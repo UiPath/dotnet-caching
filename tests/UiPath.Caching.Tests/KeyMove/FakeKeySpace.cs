@@ -25,6 +25,9 @@ internal sealed class FakeKeySpace(string nativePrefix, string legacyPrefix) : I
 
     public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [$"{PrefixOf(side)}{cacheId}:*"];
 
+    public (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null) =>
+        (OwnersOf(group, side, key, kind), []);
+
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
     {
         OnOwnerOf?.Invoke(key);

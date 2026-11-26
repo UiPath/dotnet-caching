@@ -29,6 +29,10 @@ internal sealed record KeyMoveCache(
     TimeSpan? MoveMinTtl = null,
     KeyMoveKind Kind = KeyMoveKind.String)
 {
+    public Func<string, (string? Key, bool Foreign)>? ReadNative { get; init; }
+
+    public bool HasNativeParts { get; init; }
+
     public string PatternOf(MoveSide side) => side == MoveSide.Native ? NativePattern : InPlacePattern;
 
     public bool Owns(MoveSide side, string key) => side == MoveSide.Native

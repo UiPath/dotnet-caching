@@ -29,19 +29,19 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>the in-place key to the caller key, or null for a key that is not the cache's.</summary>
     public required Func<string, string?> ParseInPlaceKey { get; init; }
 
-    /// <summary>Glob over every native key of the cache, without the connection's key prefix; it starts with the library key prefix, the application's namespace.</summary>
-    public required string NativePattern { get; init; }
+    /// <summary>The format for native keys in the application namespace, without the connector prefix.</summary>
+    public required INativeKeyFormat NativeKeyFormat { get; init; }
 
-    /// <summary>Maps the caller key to the native key, which starts with the library key prefix.</summary>
-    public required Func<string, string> FormatNativeKey { get; init; }
+    /// <summary>The current values in the format's declared order, leaving the version to <see cref="Version"/>.</summary>
+    public NativeKeyParts Parts { get; init; }
 
-    /// <summary>Maps the native key to the caller key or returns null if the cache does not own it.</summary>
-    public required Func<string, string?> ParseNativeKey { get; init; }
+    /// <summary>The version read once when the router is built, for the format's version part. Previously unversioned native keys age out.</summary>
+    public Func<string>? Version { get; init; }
 
     /// <summary>The ownership predicate for in-place keys; by default a key that <see cref="ParseInPlaceKey"/> reads is owned.</summary>
     public Func<string, bool>? OwnsInPlaceKey { get; init; }
 
-    /// <summary>The ownership predicate for native keys; by default a key that <see cref="ParseNativeKey"/> reads is owned.</summary>
+    /// <summary>An optional predicate over the full native key, including its parts, to separate caches that share a pattern.</summary>
     public Func<string, bool>? OwnsNativeKey { get; init; }
 
     /// <summary>The remaining life below which the mover leaves a key of this cache to its next read, overriding the group's <see cref="KeyMoveBuilder.UseMoveMinTtl"/>; null follows the group. Zero moves every key. A <see cref="NoOrigin"/> cache is always moved in full, and a read-through promotion ignores it.</summary>

@@ -8,6 +8,9 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache nat
 {
     private readonly KeyMoveOptions _options = options ?? new();
 
+    public Func<string, string>? NativeKeyWithParts(string name) =>
+        caches.FirstOrDefault(c => c.Name == name && c.HasNativeParts)?.FormatNative;
+
     /// <summary>The binding of the cache named <paramref name="name"/>, or null when it is not a key move cache.</summary>
     public KeyMoveBinding<T>? Bind<T>(string name)
         where T : class

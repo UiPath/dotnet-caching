@@ -35,7 +35,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         var (data, _, made) = await Prepare(kit, new RegisteredKeySpace([wide, narrow], tag + ":n:"), [$"{tag}:n:a:k1", $"{tag}:n:b:k2", $"{tag}:n:b:k3"]);
         try
         {
-            (await data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(3, "the b keys match both patterns and are counted once");
+            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the b keys match both patterns and are counted once");
         }
         finally
         {
@@ -55,7 +55,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([a, b], tag + ":n:"), [$"{tag}:n:a:k1", $"{tag}:n:b:k2", both], alerts.Add);
         try
         {
-            (await data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(3, "the shared key counts as present");
+            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the shared key counts as present");
             var found = (await inventory.RunAsync(kit.Group, CancellationToken.None))!;
             found.Ambiguous.Should().Be(0, "the inventory scans the in-place side, where the key does not exist");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
@@ -123,7 +123,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([Claimant("a"), Claimant("c")], tag + ":n:"), [$"{tag}:n:a:k1", nativeShared, legacyShared, $"{tag}:n:c:only-unmanaged"], alerts.Add);
         try
         {
-            (await data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(2, "a's own key and the shared one; c's own key is not ours");
+            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's own key and the shared one; c's own key is not ours");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
             var act = () => data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
@@ -163,7 +163,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([broad, foreign], tag + ":n:"), [own, theirs, theirsLegacy, $"{tag}:l:a:k4"], alerts.Add);
         try
         {
-            (await data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(2, "a's key and the one the other group's cache also owns");
+            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's key and the one the other group's cache also owns");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
             var act = () => data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
@@ -239,7 +239,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
 
     private static async Task AssertManagedPurgeAsync(StateKit kit, string tag, string prefix, GroupDataOps data, KeyInventory inventory)
     {
-        (await data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(2, "the stripped key reaches the predicate; c is not managed and the unprefixed key is not found");
+        (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "the stripped key reaches the predicate; c is not managed and the unprefixed key is not found");
         var found = (await inventory.RunAsync(kit.Group, CancellationToken.None))!;
         found.Residue.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 1, ["b"] = 1 });
         found.Movable.Should().Be(2);

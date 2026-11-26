@@ -662,9 +662,10 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
             Group = Group,
             InPlacePattern = $"{InPlacePrefix}*",
             ParseInPlaceKey = key => key.StartsWith(InPlacePrefix, StringComparison.Ordinal) ? key[InPlacePrefix.Length..] : null,
-            NativePattern = $"{nativePrefix}*",
-            FormatNativeKey = N,
-            ParseNativeKey = key => key.StartsWith(nativePrefix, StringComparison.Ordinal) ? key[nativePrefix.Length..] : null,
+            NativeKeyFormat = new DelegateNativeKeyFormat(
+                $"{nativePrefix}*",
+                N,
+                key => key.StartsWith(nativePrefix, StringComparison.Ordinal) ? key[nativePrefix.Length..] : null),
         };
         configureServices?.Invoke(services);
         services.AddCachingRouter(

@@ -18,7 +18,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
         kit.Kit.Topology.Layout = (real, _) => new ClusterLayout([new MasterLayout(real.Masters[0].Endpoint, [new SlotRange(0, 100)], 0)]);
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*101 of 16384*");
     }
@@ -30,7 +30,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "a", "k1");
         kit.Kit.Topology.Layout = (_, _) => new ClusterLayout([new MasterLayout(new DnsEndPoint("down.invalid", 6379), [new SlotRange(0, HashSlot.Count - 1)], 0)]);
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*not connected*");
     }
@@ -43,7 +43,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "b", "k2");
         kit.Kit.Topology.Layout = (real, n) => n == 2 ? Moved(real) : real;
 
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(2, "the counts of the first attempt are dropped with it");
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2, "the counts of the first attempt are dropped with it");
         (await kit.Inventory.RunAsync(kit.Group, Ct))!.Residue.Values.Sum().Should().Be(0, "the inventory scans the legacy side");
     }
 
@@ -53,7 +53,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
         kit.Kit.Topology.Layout = (real, n) => n % 2 == 0 ? Moved(real) : real;
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*kept changing*");
     }
@@ -65,7 +65,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "a", "k1");
         kit.Kit.Topology.Layout = (real, n) => n == 1 ? real.WithUnsettled([5]) : real;
 
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(1);
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(1);
     }
 
     [Fact]

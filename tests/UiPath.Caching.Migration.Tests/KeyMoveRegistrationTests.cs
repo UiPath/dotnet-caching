@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -232,9 +233,7 @@ public class KeyMoveRegistrationTests
         Group = "g1",
         InPlacePattern = "l:a:*",
         ParseInPlaceKey = null!,
-        NativePattern = "lib:n:a:*",
-        FormatNativeKey = key => "lib:n:a:" + key,
-        ParseNativeKey = _ => null,
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", "n:a"),
     };
 
     private static (string Rule, Func<RouterBuilder> Make, string Message)[] RefusalCases() =>
@@ -271,6 +270,7 @@ public class KeyMoveRegistrationTests
         ("empty scan pattern", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", nativePattern: " "))), "scan pattern"),
         ("source life not positive", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", ttl: TimeSpan.Zero))), "MaxSourceTtl"),
         ("caches that share a pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", nativePattern: "lib:n:*")).AddCache(Cache("b", nativePattern: "lib:n:*"))), "ownership predicate"),
+        ("caches with versions that share a native pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Versioned("a", "2")).AddCache(Versioned("b", "3"))), "ownership predicate"),
     ];
 
     private static RouterBuilder Valid() => Builder(Routed("a", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")));
@@ -303,11 +303,16 @@ public class KeyMoveRegistrationTests
         InPlacePattern = inPlacePattern ?? $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
         AtMostOnce = atMostOnce,
-        NativePattern = nativePattern ?? $"lib:n:{name}:*",
-        FormatNativeKey = formatNative ?? (key => $"lib:n:{name}:{key}"),
-        ParseNativeKey = key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null,
+        NativeKeyFormat = new DelegateNativeKeyFormat(nativePattern ?? $"lib:n:{name}:*", formatNative ?? (key => $"lib:n:{name}:{key}"), key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null),
         OwnsNativeKey = owns,
         MoveMinTtl = moveMinTtl,
+    };
+
+    private static KeyMoveCacheRegistration Versioned(string name, string version) => new()
+    {
+        Name = name, Group = "g1", Version = () => version, InPlacePattern = $"l:{name}:*",
+        ParseInPlaceKey = _ => null,
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", "n", "version"),
     };
 
     private sealed class Stage : IMigrationStageSource

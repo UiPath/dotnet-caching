@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -172,9 +173,7 @@ public sealed class KeyMoveStartupTests
         Group = "g",
         InPlacePattern = "l:*",
         ParseInPlaceKey = key => key.StartsWith("l:", StringComparison.Ordinal) ? key[2..] : null,
-        NativePattern = "kmstart:s:*",
-        FormatNativeKey = key => $"kmstart:s:{key}",
-        ParseNativeKey = key => key.StartsWith("kmstart:s:", StringComparison.Ordinal) ? key[10..] : null,
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "kmstart", "s"),
     };
 
     private sealed class Stage : IMigrationStageSource

@@ -15,6 +15,9 @@ internal interface IGroupKeySpace
     /// <summary>The registered caches that own the key, restricted to the given Redis type when supplied.</summary>
     IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null);
 
+    /// <summary>Returns owner names and names in the group with foreign or unreadable keys.</summary>
+    (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null);
+
     /// <summary>False when the key's owner maps it to a destination outside the namespace or onto a reserved key, which is a defect of the registration, not a class a mover may skip.</summary>
     bool HasValidDestination(string group, MoveSide side, string cacheId, string key);
 

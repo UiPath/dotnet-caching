@@ -209,6 +209,9 @@ public sealed class HashRegistrationTests : RouterTestBase
 
         cappedClient.Parts.MaxHashFields.Should().Be(6);
         defaultedClient.Parts.MaxHashFields.Should().Be(Cap);
+        var codec = new KeyMove.ItemHashCodec();
+        var binding = new KeyMoveHashBinding<Item>(codec, codec, k => k, k => "old:" + k, false, Cap);
+        Bound(Hash("items", binding: binding), withParts: true).Client.Parts.NativeKey("key").Should().Be("native:key");
         cappedClasses.IsDroppable("items", MoveSide.Legacy, 7).Should().BeTrue("the inventory judges by the cap of the binding in force");
         cappedClasses.IsDroppable("items", MoveSide.Legacy, 6).Should().BeFalse();
         defaultedClasses.IsDroppable("items", MoveSide.Legacy, 7).Should().BeFalse();
@@ -245,7 +248,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         return new ServiceCollection().AddKeyedSingleton(RouterServiceCollectionExtensions.StackName, factory).BuildServiceProvider();
     }
 
-    private static RouterHashCacheRegistration<Item> Hash(string name, string group = "g", TimeSpan? window = null, TimeSpan? localCap = null, int? maxFields = null, TimeSpan? defaultExpiry = null) => new()
+    private static RouterHashCacheRegistration<Item> Hash(string name, string group = "g", TimeSpan? window = null, TimeSpan? localCap = null, int? maxFields = null, TimeSpan? defaultExpiry = null, KeyMoveHashBinding<Item>? binding = null) => new()
     {
         Name = name,
         Group = group,
@@ -255,6 +258,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         LocalCap = localCap ?? TimeSpan.Zero,
         MaxHashFields = maxFields,
         DefaultExpiry = defaultExpiry,
+        KeyMove = binding,
     };
 
     private static RouterCacheRegistration<string> Text(string name, string group = "g") => new() { Name = name, Group = group, Source = new TextSource(), RedisKey = key => $"l:{name}:{key}" };
@@ -265,9 +269,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         Group = "g1",
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativePattern = $"lib:n:{name}:*",
-        FormatNativeKey = key => $"lib:n:{name}:{key}",
-        ParseNativeKey = key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null,
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", $"n:{name}"),
         Kind = kind,
     };
 
@@ -275,10 +277,10 @@ public sealed class HashRegistrationTests : RouterTestBase
 
     private LibraryParts HashParts(FakeMigrationHashCache? store = null) => Parts(new FakeMigrationCache()) with { HashStore = store ?? new FakeMigrationHashCache() };
 
-    private (KeyMoveHashClient<Item> Client, KeyMoveValueClasses Classes) Bound(RouterHashCacheRegistration<Item> registration)
+    private (KeyMoveHashClient<Item> Client, KeyMoveValueClasses Classes) Bound(RouterHashCacheRegistration<Item> registration, bool withParts = false)
     {
         var classes = new KeyMoveValueClasses();
-        var cache = new KeyMoveCache(registration.Name, "g", false, false, false, null, "p*", k => k, k => k, "n*", k => k, k => k, Kind: KeyMoveKind.Hash);
+        var cache = new KeyMoveCache(registration.Name, "g", false, false, false, null, "p*", k => k, k => k, "n*", k => "native:" + k, k => k, Kind: KeyMoveKind.Hash) { HasNativeParts = withParts };
         var binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], new KeyMoveOptions { MaxHashFields = Cap }, classes, new Hashes(), new Hashes());
         var plane = new KeyMove.StubPlane("g", new EpochGate());
         var routed = new RoutedHashCache<Item>(NewCore(), registration);

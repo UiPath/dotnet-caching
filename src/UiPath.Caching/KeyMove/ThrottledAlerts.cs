@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>Passes an alert on at most once for each group, code and detail in a period, so a scan that meets the same key every pass raises it once per poll.</summary>
+/// <summary>Throttles alerts by group, code and scope or detail.</summary>
 internal sealed class ThrottledAlerts(Action<KeyMoveAlert>? inner, TimeProvider time, TimeSpan period)
 {
     private const int PruneAbove = 10_000;
@@ -17,7 +17,7 @@ internal sealed class ThrottledAlerts(Action<KeyMoveAlert>? inner, TimeProvider 
         }
 
         var now = time.GetTimestamp();
-        var key = $"{alert.Group}|{alert.Code}|{alert.Detail}";
+        var key = $"{alert.Group}|{alert.Code}|{alert.Scope ?? alert.Detail}";
         if (!TryReserve(key, now))
         {
             return;

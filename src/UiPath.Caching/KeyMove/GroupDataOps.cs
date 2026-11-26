@@ -9,14 +9,14 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="dataScripts">The scripts over the view that names data keys and control records, with the connector prefix.</param>
 internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null) : IGroupDataOps
 {
-    public async Task<long> CountNativeAsync(string group, CancellationToken cancellationToken)
+    public async Task<(long Owned, bool Blocked)> InspectNativeAsync(string group, CancellationToken cancellationToken)
     {
         if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
-            return 0;
+            return default;
         }
 
-        return await CountAsync(group, MoveSide.Native, state.CacheIds, cancellationToken).ConfigureAwait(false);
+        return await InspectAsync(group, state.CacheIds, cancellationToken).ConfigureAwait(false);
     }
 
     public Task PurgeNativeAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Native, guard, cancellationToken);
@@ -51,15 +51,17 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     private static List<string> Managed(IReadOnlyList<string> owners, IReadOnlyList<string> cacheIds) =>
         [.. owners.Where(o => cacheIds.Contains(o, StringComparer.Ordinal))];
 
-    private Task<long> CountAsync(string group, MoveSide side, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
+    private Task<(long Owned, bool Blocked)> InspectAsync(string group, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
     {
-        async Task<long> Count(IAsyncEnumerable<string> keys)
+        async Task<(long Owned, bool Blocked)> Inspect(IAsyncEnumerable<string> keys)
         {
             long found = 0;
+            var blocked = false;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the native inventory never passes over it.
-                var owners = space.OwnersOf(group, side, key);
+                var (owners, blockers) = space.Inspect(group, MoveSide.Native, key);
+                blocked |= blockers.Any(cacheIds.Contains);
                 if (Managed(owners, cacheIds).Count > 0)
                 {
                     found++;
@@ -67,10 +69,10 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 }
             }
 
-            return found;
+            return (found, blocked);
         }
 
-        return scanner.RunAsync(space.Patterns(group, side), Count, cancellationToken);
+        return scanner.RunAsync(space.Patterns(group, MoveSide.Native), Inspect, cancellationToken);
     }
 
     private async Task PurgeAsync(string group, MoveSide side, DataGuard guard, CancellationToken cancellationToken)

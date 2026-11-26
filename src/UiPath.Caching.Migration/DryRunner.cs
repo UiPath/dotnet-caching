@@ -117,7 +117,6 @@ internal sealed class DryRunner
             var keys = ReadScanReply(reply, out cursor);
             foreach (var key in keys.Where(key => !earlier.Any(p => GlobPatterns.Matches(p.Glob, key))))
             {
-                run.Scanned++;
                 await InventoryKeyAsync(unit, key, pattern.Kind, run, cancellationToken).ConfigureAwait(false);
             }
 
@@ -158,8 +157,13 @@ internal sealed class DryRunner
     private async Task InventoryKeyAsync(ScanUnit unit, string key, KeyMoveKind? kind, Run run, CancellationToken cancellationToken)
     {
         await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
-        var owners = _space.OwnersOf(_group, _side, key, kind);
+        var (owners, blockers) = _space.Inspect(_group, _side, key, kind);
+        if (owners.Count == 0 && blockers.Count > 0)
+        {
+            return;
+        }
 
+        run.Scanned++;
         if (CountUnowned(owners, run))
         {
             return;

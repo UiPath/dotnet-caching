@@ -57,16 +57,16 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         }
 
         await FlushAsync(group, side, t3, residue, totals, batch).ConfigureAwait(false);
-        return new InventoryResult(residue, totals.Movable, totals.Canary, totals.Ambiguous, totals.Invalid, totals.Droppable, totals.ExpectedUnmapped);
+        return new InventoryResult(residue, totals.Movable, totals.Canary, totals.Ambiguous, totals.Invalid, totals.Droppable, totals.ExpectedUnmapped, totals.Blocking);
     }
 
     private string? CountKey(string group, MoveSide side, string key, KeyMoveKind kind, Dictionary<string, long> residue, AttemptTotals totals)
     {
-        var owners = space.OwnersOf(group, side, key, kind);
-        if (owners.Count == 0)
+        var (owners, blockers) = space.Inspect(group, side, key, kind);
+        RecordBlockers(group, key, blockers, residue, totals);
+        if (owners.Count == 0 && blockers.Count == 0)
         {
             totals.ExpectedUnmapped++;
-            return null;
         }
 
         var managed = owners.Where(o => residue.ContainsKey(o)).ToArray();
@@ -91,6 +91,15 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
 
         alert?.Invoke(new KeyMoveAlert(group, "ambiguous_ownership", $"{key}: {string.Join(',', owners)}"));
         return null;
+    }
+
+    private void RecordBlockers(string group, string key, IReadOnlyList<string> blockers, Dictionary<string, long> residue, AttemptTotals totals)
+    {
+        foreach (var blocker in blockers.Where(residue.ContainsKey))
+        {
+            totals.Blocking++;
+            alert?.Invoke(new KeyMoveAlert(group, "unowned_source_key", $"Key '{key}' blocks the drain of cache '{blocker}'.") { Scope = blocker });
+        }
     }
 
     private async Task FlushAsync(string group, MoveSide side, long? t3, Dictionary<string, long> residue, AttemptTotals totals, List<string> batch)
@@ -169,6 +178,8 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         public long Invalid { get; set; }
 
         public long ExpectedUnmapped { get; set; }
+
+        public long Blocking { get; set; }
 
         public long? Canary { get; set; } = canary;
     }

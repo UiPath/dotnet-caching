@@ -95,6 +95,9 @@ internal sealed class MoverUnitRunner
         }
     }
 
+    internal Task<TimeSpan?> RunOnceAsync(KeyMoveData data, CancellationToken cancellationToken) =>
+        RunPassAsync(data, cancellationToken);
+
     private static bool SameEndpoint(string source, IServer server) =>
         source.StartsWith(server.EndPoint.ToString() + "#", StringComparison.Ordinal);
 

@@ -48,7 +48,7 @@ public sealed class DirectCacheKeyspaceTests(RedisContainerFixture fixture) : ID
         await kit.Db.StringSetAsync(movingLegacy, "v");
         try
         {
-            (await data.CountNativeAsync(kit.Group, Ct)).Should().Be(2, "the moving cache's two keys; its broad predicate also accepts the direct ones, which only the exclusion keeps out");
+            (await data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2, "the moving cache's two keys; its broad predicate also accepts the direct ones, which only the exclusion keeps out");
             var state = (await kit.Store.ReadAsync(kit.Group, Ct))!;
             await data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), Ct);
             await data.PurgeLegacyAsync(kit.Group, new DataGuard(state.Id, null), Ct);

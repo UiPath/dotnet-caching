@@ -527,6 +527,9 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [];
 
+        public (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null) =>
+            (OwnersOf(group, side, key, kind), []);
+
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];
 
         public bool HasValidDestination(string group, MoveSide side, string cacheId, string key) => true;

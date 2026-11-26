@@ -23,4 +23,6 @@ public sealed class KeyMoveAlert
 
     /// <summary>What the code names, such as a cache, a key or a node.</summary>
     public string Detail { get; }
+
+    internal string? Scope { get; init; }
 }

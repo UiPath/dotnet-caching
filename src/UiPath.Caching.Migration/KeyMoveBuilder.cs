@@ -136,7 +136,7 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey)> routed, IReadOnlySet<string>? hashNames = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed, IReadOnlySet<string>? hashNames = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -191,15 +191,14 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey)> routed, string prefix, IReadOnlySet<string>? hashNames)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed, string prefix, IReadOnlySet<string>? hashNames)
     {
         MoveKeyNames.ValidateName(cache.Name, nameof(cache));
-        if (cache.ParseInPlaceKey is null || cache.ParseNativeKey is null || cache.FormatNativeKey is null)
+        if (cache.ParseInPlaceKey is null || cache.NativeKeyFormat is null)
         {
-            throw new InvalidOperationException($"The key move cache '{cache.Name}' needs ParseInPlaceKey, ParseNativeKey and FormatNativeKey.");
+            throw new InvalidOperationException($"The key move cache '{cache.Name}' needs ParseInPlaceKey and NativeKeyFormat.");
         }
 
-        ValidateKeyspace(cache, prefix);
         if (cache.MoveMinTtl is { } minTtl && minTtl < TimeSpan.Zero)
         {
             throw new InvalidOperationException($"The key move cache '{cache.Name}' has a MoveMinTtl that is negative.");
@@ -215,7 +214,67 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The key move cache '{cache.Name}' is not registered with the router in the group '{cache.Group}'.");
         }
 
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, cache.NativePattern, cache.FormatNativeKey, cache.ParseNativeKey, cache.OwnsInPlaceKey, cache.OwnsNativeKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames));
+        var format = cache.NativeKeyFormat;
+        var parts = CurrentParts(cache, router.Version);
+        var pattern = format.Pattern(NativeKeyParts.None);
+        string Format(string key) => format.Format(key, parts);
+        (string? Key, bool Foreign) Read(string key) => format.TryParse(key, out var caller, out var found)
+            ? (caller, found != parts)
+            : (null, false);
+        string? Parse(string key) => Read(key) is (var caller, false) ? caller : null;
+
+        ValidateKeyspace(cache, prefix, pattern, Format);
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, Format, Parse, cache.OwnsInPlaceKey, cache.OwnsNativeKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
+        {
+            ReadNative = Read,
+            HasNativeParts = format.Parts.Count != 0,
+        };
+    }
+
+    private static NativeKeyParts CurrentParts(KeyMoveCacheRegistration cache, string? routerVersion)
+    {
+        var names = cache.NativeKeyFormat.Parts.ToArray();
+        if (!cache.Parts.IsFor(names))
+        {
+            throw new InvalidOperationException($"The native parts of '{cache.Name}' must follow the format's declared order.");
+        }
+
+        var values = names.Select((_, i) => cache.Parts[i]).ToArray();
+        var versionIndex = Array.IndexOf(names, "version");
+        SetVersion(cache, routerVersion, values, versionIndex);
+        return new NativeKeyParts(names, values);
+    }
+
+    private static void SetVersion(KeyMoveCacheRegistration cache, string? routerVersion, string?[] values, int index)
+    {
+        var provider = cache.Version;
+        if (index >= 0 && values[index] is not null)
+        {
+            throw new InvalidOperationException($"Set the version of '{cache.Name}' only through Version.");
+        }
+
+        if (provider is null)
+        {
+            return;
+        }
+
+        if (index < 0)
+        {
+            throw new InvalidOperationException($"The native key format of '{cache.Name}' needs a 'version' part.");
+        }
+
+        var version = provider();
+        if (!NativeKeyParts.IsValidValue(version))
+        {
+            throw new InvalidOperationException($"The version of '{cache.Name}' must have 1–64 characters from [A-Za-z0-9._-].");
+        }
+
+        if (routerVersion is not null && version != routerVersion)
+        {
+            throw new InvalidOperationException($"The key move version '{version}' of '{cache.Name}' differs from its router version '{routerVersion}'.");
+        }
+
+        values[index] = version;
     }
 
     // The router registration decides what a cache stores: a hash cache is the one added with AddHash. A registration that names another kind is a mistake.
@@ -235,9 +294,9 @@ public sealed class KeyMoveBuilder
         return kind;
     }
 
-    private static void ValidateKeyspace(KeyMoveCacheRegistration cache, string prefix)
+    private static void ValidateKeyspace(KeyMoveCacheRegistration cache, string prefix, string pattern, Func<string, string> format)
     {
-        if (string.IsNullOrWhiteSpace(cache.InPlacePattern) || string.IsNullOrWhiteSpace(cache.NativePattern))
+        if (string.IsNullOrWhiteSpace(cache.InPlacePattern) || string.IsNullOrWhiteSpace(pattern))
         {
             throw new InvalidOperationException($"The key move cache '{cache.Name}' needs a scan pattern for each side.");
         }
@@ -247,14 +306,14 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' starts with a wildcard, so it would cover the whole keyspace; it must start with the application's own key text.");
         }
 
-        if (!cache.NativePattern.StartsWith(prefix, StringComparison.Ordinal))
+        if (!pattern.StartsWith(prefix, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"The native pattern '{cache.NativePattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
+            throw new InvalidOperationException($"The native pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
         }
 
-        if (!UnderPrefix(cache, prefix))
+        if (!UnderPrefix(format, prefix))
         {
-            throw new InvalidOperationException($"FormatNativeKey of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
+            throw new InvalidOperationException($"NativeKeyFormat of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
         }
 
         if (cache.MaxSourceTtl is { } ttl && ttl <= TimeSpan.Zero)
@@ -264,14 +323,14 @@ public sealed class KeyMoveBuilder
     }
 
     // A formatted key is checked on probes, since a function cannot be proved for every key; the key space checks every key it meets again.
-    private static bool UnderPrefix(KeyMoveCacheRegistration cache, string prefix)
+    private static bool UnderPrefix(Func<string, string> format, string prefix)
     {
         foreach (var probe in new[] { "k", "key:1", "0" })
         {
             string made;
             try
             {
-                made = cache.FormatNativeKey(probe);
+                made = format(probe);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -331,7 +390,7 @@ public sealed class KeyMoveBuilder
         return groups;
     }
 
-    private void ValidateRelationships(HashSet<string> groups, List<KeyMoveCache> caches, HashSet<string> names, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey)> routed)
+    private void ValidateRelationships(HashSet<string> groups, List<KeyMoveCache> caches, HashSet<string> names, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed)
     {
         var named = _moveMinTtl.Keys.FirstOrDefault(g => !groups.Contains(g));
         if (named is not null)

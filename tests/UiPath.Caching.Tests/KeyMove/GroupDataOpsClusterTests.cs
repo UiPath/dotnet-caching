@@ -22,7 +22,7 @@ public class GroupDataOpsClusterTests
         await kit.Kit.Db.StringSetAsync(unprefixed, "v");
         var state = await kit.StateAsync();
 
-        (await kit.Data.CountNativeAsync(kit.Group, CancellationToken.None)).Should().Be(60, "the pattern starts with the prefix and the prefix is stripped before the ownership predicate");
+        (await kit.Data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(60, "the pattern starts with the prefix and the prefix is stripped before the ownership predicate");
         await kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
         foreach (var key in keys)

@@ -391,6 +391,12 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => inner.PatternsOf(group, cacheId, side);
 
+        public (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null)
+        {
+            onOwnersAsked();
+            return inner.Inspect(group, side, key, kind);
+        }
+
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
         {
             onOwnersAsked();
