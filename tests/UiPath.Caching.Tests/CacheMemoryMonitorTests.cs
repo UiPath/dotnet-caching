@@ -19,10 +19,13 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     public async Task Works_as_expected()
     {
         _memoryCache.Set(_fixture.Create<string>(), _fixture.Create<object>());
+        var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _telemetryProvider.When(p => p.TrackMetric(_statsMetricName, Arg.Any<double>(), Arg.Any<TelemetryTags<string>>())).Do(_ => flushed.TrySetResult());
         var monitor = Sut.MonitorTask;
         await _clock.WhenTimersCreatedAsync(0);
 
         _clock.Advance(_statisticsFlushInterval.Multiply(5));
+        await flushed.Task.WaitAsync(TestContext.Current.CancellationToken);
         monitor.IsCompleted.Should().BeFalse();
         Sut.Dispose();
         await monitor.WaitAsync(TestContext.Current.CancellationToken);
@@ -47,7 +50,7 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
 
     public ValueTask InitializeAsync()
     {
-        _telemetryProvider = _fixture.Create<ICachingTelemetryProvider>();
+        _telemetryProvider = Substitute.For<ICachingTelemetryProvider>();
         _statsMetricName = _fixture.Create<string>();
         _statisticsFlushInterval = TimeSpan.FromMilliseconds(100);
         _memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions

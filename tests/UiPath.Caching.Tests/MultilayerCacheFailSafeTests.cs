@@ -613,8 +613,10 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         return Task.FromResult(value);
     };
 
-    private MultilayerCache Build(InMemoryCacheOptions options, Microsoft.Extensions.Logging.ILogger? logger = null, IDistributedLock? distributedLock = null) =>
-        RunTables.Track(new MultilayerCache(
+    private MultilayerCache Build(InMemoryCacheOptions options, Microsoft.Extensions.Logging.ILogger? logger = null, IDistributedLock? distributedLock = null)
+    {
+        options.TrackStatistics = false;
+        return RunTables.Track(new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             NullCache.Instance,
             new MemoryCacheFactory(_clock, NullLoggerFactory.Instance),
@@ -629,6 +631,7 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
             policyFactory: NullCachePolicyFactory.Instance,
             clock: _clock,
             logger: logger ?? NullLogger.Instance));
+    }
 
     private sealed class CountingLogger : Microsoft.Extensions.Logging.ILogger
     {

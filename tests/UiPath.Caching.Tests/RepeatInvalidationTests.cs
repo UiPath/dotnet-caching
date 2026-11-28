@@ -231,6 +231,8 @@ public class RepeatInvalidationTests
     {
         var a = peers.Add("a");
         var b = peers.Add("b", new InMemoryRedisCacheOptions { RepeatInvalidationAfter = repeat }, clock: clock);
+        // The connection monitor polls once and stops, so only the timers a test schedules are left.
+        clock.Advance(TimeSpan.FromSeconds(5));
         await a.Cache.SetAsync(Key, "old", null, Ct);
         (await b.Cache.GetAsync<string>(Key, null, Ct)).Should().Be("old");
         b.Local.TryGetValue(Key, out _).Should().BeTrue();
