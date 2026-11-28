@@ -15,9 +15,10 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
 {
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.";
 
-    // Fresh is 300 ms, gone is 1 s, so the idle horizon is 1 s.
-    private static readonly FormatNegotiationOptions Negotiation = new() { AdvertiseInterval = TimeSpan.FromMilliseconds(100), LivenessWindow = TimeSpan.FromMilliseconds(100) };
-    private static readonly TimeSpan Quarantine = TimeSpan.FromMilliseconds(200);
+    // Fresh is 30 s, gone is 100 s, so the idle horizon is 100 s. Redis ages idle times and entries on its own clock,
+    // so the windows are long enough that the real time a loaded run takes cannot cross one.
+    private static readonly FormatNegotiationOptions Negotiation = new() { AdvertiseInterval = TimeSpan.FromSeconds(10), LivenessWindow = TimeSpan.FromSeconds(10) };
+    private static readonly TimeSpan Quarantine = TimeSpan.FromSeconds(20);
 
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly CacheOptions _cacheOptions = new() { Enabled = true, AppShortName = $"rp{Guid.NewGuid():N}"[..10] };
@@ -73,7 +74,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         }
         else
         {
-            await AdvertiseAsync(owner, ageMs: 5000);
+            await AdvertiseAsync(owner, ageMs: 500_000);
         }
 
         await PassAsync();
@@ -103,7 +104,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         }
         else
         {
-            await AdvertiseAsync(owner, ageMs: 5000);
+            await AdvertiseAsync(owner, ageMs: 500_000);
         }
 
         var maintainer = await PassAsync();
@@ -158,7 +159,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         Assert.SkipUnless(fixture.Enabled, Skip);
         Assert.SkipUnless(fixture.ServerVersion >= new Version(7, 2), "Idle time counts read attempts from Redis 7.2.");
         await JoinAsync(owner);
-        await AdvanceAsync(TimeSpan.FromMilliseconds(1300));
+        await AdvanceAsync(TimeSpan.FromSeconds(130));
 
         await AdvertiseAsync("urn:alive");
         await PassAsync();
@@ -181,7 +182,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
             await Db.StreamReadGroupAsync(_stream, owner, owner, ">", 1);
             await AdvertiseAsync("urn:alive");
             await PassAsync();
-            await AdvanceAsync(TimeSpan.FromMilliseconds(100));
+            await AdvanceAsync(TimeSpan.FromSeconds(10));
         }
 
         (await GroupsAsync()).Should().Contain(owner);
@@ -196,7 +197,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         const string owner = "urn:back-again";
         await JoinAsync(owner);
         await AdvertiseAsync("urn:alive");
-        await AdvertiseAsync(owner, ageMs: 5000);
+        await AdvertiseAsync(owner, ageMs: 500_000);
         await PassAsync();
         await AdvanceAsync(Quarantine * 2);
 
@@ -214,7 +215,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         Assert.SkipUnless(fixture.Enabled, Skip);
         const string owner = "urn:unknown-node";
         await JoinAsync(owner);
-        await AdvanceAsync(TimeSpan.FromMilliseconds(1300));
+        await AdvanceAsync(TimeSpan.FromSeconds(130));
 
         await PassAsync();
         await AdvanceAsync(Quarantine * 2);
@@ -229,7 +230,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         Assert.SkipUnless(fixture.Enabled, Skip);
         const string owner = "urn:gone-node";
         await JoinAsync(owner);
-        await AdvanceAsync(TimeSpan.FromMilliseconds(1300));
+        await AdvanceAsync(TimeSpan.FromSeconds(130));
         await Db.StringSetAsync(NodeListKey, "not a hash");
 
         await PassAsync();
@@ -250,7 +251,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         const string owner = "urn:back-between-reads";
         await JoinAsync(owner);
         await AdvertiseAsync("urn:alive");
-        await AdvertiseAsync(owner, left: left, ageMs: left ? 0 : 5000);
+        await AdvertiseAsync(owner, left: left, ageMs: left ? 0 : 500_000);
         await PassAsync();
         await AdvanceAsync(Quarantine * 2);
         await AdvertiseAsync("urn:alive");
@@ -350,7 +351,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         const string owner = "urn:old-entry";
         await JoinAsync(owner);
         await AdvertiseAsync("urn:alive");
-        await AdvertiseAsync(owner, ageMs: 5000);
+        await AdvertiseAsync(owner, ageMs: 500_000);
         await PassAsync(before: RefuseScripts);
         await AdvanceAsync(Quarantine * 2);
         await AdvertiseAsync("urn:alive");
