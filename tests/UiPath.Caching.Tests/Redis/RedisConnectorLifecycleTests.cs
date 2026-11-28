@@ -890,14 +890,25 @@ public class RedisConnectorLifecycleTests
         return (new WeakReference(pending, trackResurrection: true), faulted);
     }
 
+    /// <summary>Collects until <paramref name="pending"/> is gone, or gives up after a bounded number of collections: the thread that faulted the task may still hold it on its stack.</summary>
     [SuppressMessage("SonarAnalyzer.CSharp", "S1215", Justification = "An unobserved task exception is published during finalization.")]
     private static async Task CollectAbandonedConnectAsync(WeakReference pending, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        await Task.Yield();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (!pending.IsAlive)
+            {
+                return;
+            }
+
+            // On one core the faulting thread runs again only when this one gives up the processor.
+            Thread.Yield();
+            await Task.Yield();
+        }
     }
 
     private static IServer StubServer(bool isReplica, bool isConnected)
