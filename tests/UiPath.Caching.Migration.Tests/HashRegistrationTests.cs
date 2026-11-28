@@ -269,7 +269,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         Group = "g1",
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", $"n:{name}"),
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
         Kind = kind,
     };
 

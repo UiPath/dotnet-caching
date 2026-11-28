@@ -270,7 +270,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task A_hash_dry_run_scans_its_registered_type_and_leaves_the_hash_in_place()
+    public async Task A_hash_dry_run_counts_a_string_beside_its_hash_as_unmapped_and_leaves_the_hash_in_place()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await kit.SetAsync(kit.L("hash"), new Dictionary<string, string> { ["field"] = "value" });
@@ -282,8 +282,9 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
 
         var report = await runner.RunAsync(Ct);
 
-        report.Scanned.Should().Be(1);
+        report.Scanned.Should().Be(2);
         report.Caches[kit.Kit.Cid].Movable.Should().Be(1);
+        report.Caches[string.Empty].Counts[DryRunClasses.ExpectedUnmapped].Should().Be(1, "the drain counts a string under a hash cache the same way");
         report.EstimatedNativeBytes.Should().Be(10);
         (await kit.Kit.ExistsAsync(kit.L("hash"))).Should().BeTrue();
         (await kit.Kit.ExistsAsync(kit.N("hash"))).Should().BeFalse();

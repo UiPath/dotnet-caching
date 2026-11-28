@@ -12,11 +12,17 @@ internal interface IGroupKeySpace
     /// <summary>The glob patterns of one cache's keys on <paramref name="side"/>, each starting with the library prefix; empty for a cache that is not registered in the group.</summary>
     IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side);
 
+    /// <summary>The names of the caches registered in the group.</summary>
+    IReadOnlyList<string> CacheIds(string group) => [];
+
     /// <summary>The registered caches that own the key, restricted to the given Redis type when supplied.</summary>
     IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null);
 
-    /// <summary>Returns owner names and names in the group with foreign or unreadable keys.</summary>
-    (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null);
+    /// <summary>Inspects ownership and retains the parsed caller key for mapping to the other side.</summary>
+    KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false);
+
+    /// <summary>Returns the patterns needed to check for blockers beyond the ordinary source scan.</summary>
+    IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];
 
     /// <summary>False when the key's owner maps it to a destination outside the namespace or onto a reserved key, which is a defect of the registration, not a class a mover may skip.</summary>
     bool HasValidDestination(string group, MoveSide side, string cacheId, string key);
@@ -29,9 +35,6 @@ internal interface IGroupKeySpace
 
     /// <summary>A cache of the group that stores strings, or none at all, owns <paramref name="pattern"/>, so the mover scans it for strings.</summary>
     bool HoldsStrings(string group, MoveSide side, string pattern);
-
-    /// <summary>K2 or K2N: the caller key that the cache reads from <paramref name="key"/> on <paramref name="side"/>; null when the cache does not read it.</summary>
-    string? CallerKeyOf(string group, MoveSide side, string cacheId, string key);
 
     /// <summary>What the cache stores under each key, so the inventory asks for the right length without guessing from an error.</summary>
     KeyMoveKind KindOf(string group, string cacheId);

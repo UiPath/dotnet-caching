@@ -8,5 +8,5 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="InvalidMapping">Owned keys whose registration maps them outside the namespace or onto a reserved key; a defect that no mover pass can finish, so the drain evidence fails while any exists.</param>
 /// <param name="Canary">Owned keys whose life says they were written after copying. Null in reverse moves or when the time of copying is unknown.</param>
 /// <param name="ExpectedUnmapped">Keys matching the group patterns with no owner or blocker.</param>
-/// <param name="Blocking">Foreign or unreadable source keys that prevent the drain.</param>
+/// <param name="Blocking">Foreign or unreadable keys that prevent the drain.</param>
 internal sealed record InventoryResult(IReadOnlyDictionary<string, long> Residue, long Movable, long? Canary, long Ambiguous = 0, long InvalidMapping = 0, long Droppable = 0, long ExpectedUnmapped = 0, long Blocking = 0);

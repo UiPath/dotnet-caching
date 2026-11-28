@@ -1,3 +1,4 @@
+using System.Buffers;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
@@ -6,11 +7,13 @@ namespace UiPath.Caching.Migration;
 
 public sealed class RouterBuilder
 {
+    private static readonly SearchValues<char> ForbiddenVersionCharacters = SearchValues.Create("@+={} ");
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
     private readonly Dictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> _routed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
 
     internal IReadOnlyList<Func<RouterCore, (string Name, Type Type, object Cache)>> Registrations => _registrations;
@@ -273,22 +276,36 @@ public sealed class RouterBuilder
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, _hashNames);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames);
         }
 
         return KeyMove;
     }
 
-    private static string? ReadVersion(Func<string>? provider, string name, string parameterName)
+    private string? ReadVersion(Func<string>? provider, string name, string parameterName)
     {
         if (provider is null)
         {
             return null;
         }
 
-        var version = provider() ?? throw new ArgumentException($"The version provider of cache '{name}' returned null.", parameterName);
-        return NativeKeyParts.IsValidValue(version)
-            ? version
-            : throw new ArgumentException($"The version of cache '{name}' must have 1–64 characters from [A-Za-z0-9._-].", parameterName);
+        var version = VersionOf(provider) ?? throw new ArgumentException($"The version provider of cache '{name}' returned null.", parameterName);
+        if (string.IsNullOrWhiteSpace(version) || version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) >= 0)
+        {
+            throw new ArgumentException($"The version of cache '{name}' must be non-empty and hold no '@', '+', '=', braces or spaces.", parameterName);
+        }
+
+        return version;
+    }
+
+    private string? VersionOf(Func<string> provider)
+    {
+        if (!_versions.TryGetValue(provider, out var version))
+        {
+            version = provider();
+            _versions.Add(provider, version);
+        }
+
+        return version;
     }
 }

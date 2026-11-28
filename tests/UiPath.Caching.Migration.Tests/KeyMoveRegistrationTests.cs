@@ -129,7 +129,8 @@ public class KeyMoveRegistrationTests
             .AddCache(Cache("a", nativePattern: "lib:n:*", owns: k => k.StartsWith("lib:n:a", StringComparison.Ordinal)))
             .AddCache(Cache("b", nativePattern: "lib:n:*", owns: k => k.StartsWith("lib:n:b", StringComparison.Ordinal)))).BuildKeyMove()!;
 
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:b1").Should().Equal("b");
+        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:b:entry").Should().Equal("b");
+        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:b1").Should().BeEmpty();
     }
 
     [Fact]
@@ -233,7 +234,7 @@ public class KeyMoveRegistrationTests
         Group = "g1",
         InPlacePattern = "l:a:*",
         ParseInPlaceKey = null!,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", "n:a"),
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", "a"),
     };
 
     private static (string Rule, Func<RouterBuilder> Make, string Message)[] RefusalCases() =>
@@ -310,7 +311,7 @@ public class KeyMoveRegistrationTests
 
     private static KeyMoveCacheRegistration Versioned(string name, string version) => new()
     {
-        Name = name, Group = "g1", Version = () => version, InPlacePattern = $"l:{name}:*",
+        Name = name, Group = "g1", Version = () => version, InPlaceKeysHaveNoVersion = true, InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = _ => null,
         NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", "n", "version"),
     };

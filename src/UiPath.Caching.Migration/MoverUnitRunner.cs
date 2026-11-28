@@ -491,7 +491,8 @@ internal sealed class MoverUnitRunner
     // Check ownership and key mapping before promotion. EndBatch ends the batch, RetryOom asks for one more try of the key, and anything else is the bytes published.
     private async Task<long> MoveKeyAsync(string key, KeyMoveKind kind, Tally tally, IMoveOwnership ownership, bool retryOnOom, Action<string> observeWrite, CancellationToken cancellationToken)
     {
-        var owners = _space.OwnersOf(_group, _side, key, kind);
+        var inspection = _space.Inspect(_group, _side, key, kind);
+        var owners = inspection.Owners;
         if (owners.Count == 0)
         {
             // Another group's key, an unmanaged cache's, a direct cache's, or none: not the mover's, and not counted.
@@ -523,14 +524,7 @@ internal sealed class MoverUnitRunner
             return 0;
         }
 
-        if (!_space.IsMovable(_group, _side, cacheId, key, null))
-        {
-            tally.Skip(cacheId, Unmappable);
-            return 0;
-        }
-
-        // The cache's map reads the caller key from the scanned side: L forward, N reverse.
-        if (_space.CallerKeyOf(_group, _side, cacheId, key) is not { } caller)
+        if (inspection.Map() is not { Movable: true, Caller: { } caller })
         {
             tally.Skip(cacheId, Unmappable);
             return 0;

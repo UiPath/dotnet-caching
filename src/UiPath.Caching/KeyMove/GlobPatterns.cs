@@ -23,22 +23,6 @@ internal static class GlobPatterns
         return MatchBytes(Encoding.UTF8.GetBytes(pattern), Encoding.UTF8.GetBytes(text), ref skipLongerMatches, 0);
     }
 
-    public static bool AnyMayOverlap(IReadOnlyList<string> patterns)
-    {
-        for (var i = 0; i < patterns.Count; i++)
-        {
-            for (var j = i + 1; j < patterns.Count; j++)
-            {
-                if (MayOverlap(patterns[i], patterns[j]))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     private static string Head(string pattern)
     {
         var cut = pattern.AsSpan().IndexOfAny(Meta);

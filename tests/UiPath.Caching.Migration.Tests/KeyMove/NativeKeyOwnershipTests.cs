@@ -10,6 +10,121 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(MoverPasses.Forward)]
+    [InlineData(MoverPasses.Reverse)]
+    public async Task Shard_wrapping_preserves_the_legacy_caller_key(string direction)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Create(':', shardKey: true), kit.Names.LibraryPrefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var native = setup.Caches.Single().FormatNative("42");
+        native.Should().EndWith(":{42}");
+        var forward = direction == MoverPasses.Forward;
+        var source = forward ? kit.L("42") : native;
+        var destination = forward ? native : kit.L("42");
+        await kit.PrepareAsync("42");
+        await kit.SetStateAsync("S3", direction: direction);
+        await kit.Db.StringSetAsync(source, "value", TimeSpan.FromHours(1));
+
+        var parts = new KeyMoveClientParts<Item>(kit.Group, kit.Cid, false, kit.L, setup.Caches.Single().FormatNative, ItemCodec.Instance, ItemCodec.Instance, kit.Plain, kit.Plane, clock, () => TimeSpan.FromSeconds(30));
+        await RunPassAsync(kit, setup, new KeyMover<Item>(parts), direction, new ThrottledAlerts(null, clock, TimeSpan.Zero));
+
+        (await kit.Db.StringGetAsync(destination)).ToString().Should().Be("value");
+        (await kit.Db.KeyExistsAsync(source)).Should().BeFalse();
+        (await kit.Db.KeyExistsAsync(kit.L("{42}"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(MoverPasses.Forward)]
+    [InlineData(MoverPasses.Reverse)]
+    public async Task Fresh_drain_inventory_checks_for_foreign_keys_on_the_destination(string direction)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, kit.Names.LibraryPrefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var (store, scanner) = ScanServices(kit);
+        var inventory = new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", clock);
+        var drain = new InventoryMoverStatus(inventory, clock, (_, _, _) => Task.FromResult(true));
+        await kit.SetStateAsync("S3", direction: direction);
+        await WriteStateAsync(kit, direction);
+        var state = (await store.ReadAsync(kit.Group, Ct))!;
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+
+        var foreign = direction == MoverPasses.Forward
+            ? format.Format("entry", new NativeKeyParts(format.Parts, "3", "west"))
+            : kit.L("foreign");
+        var next = state with { Id = "next", AllAck = "next" };
+        await kit.Db.StringSetAsync(foreign, "value");
+        (await drain.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
+
+        await kit.Db.KeyDeleteAsync(foreign);
+        clock.Advance(InventoryMoverStatus.ReuseFor);
+        (await drain.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Malformed_native_keys_block_only_under_their_exact_keyspace_and_alert_per_key()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var prefix = kit.Names.LibraryPrefix;
+        var users = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "users", "version", "region");
+        var orders = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "orders", "version", "region");
+        var setup = Build(kit, users);
+        var alerts = new List<KeyMoveAlert>();
+        var throttle = new ThrottledAlerts(alerts.Add, clock, TimeSpan.FromMinutes(1));
+        var (store, scanner) = ScanServices(kit);
+        var inventory = new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", clock, alert: throttle.Raise);
+        var data = new GroupDataOps(scanner, setup.KeySpace, store, kit.Scripts, kit.Scripts, kit.Names, alert: throttle.Raise);
+        await kit.SetStateAsync("S3", direction: MoverPasses.Reverse);
+        await WriteStateAsync(kit, MoverPasses.Reverse);
+
+        var other = orders.Format("embedded~users:42", new NativeKeyParts(orders.Parts, "2", "west"));
+        GlobPatterns.Matches(users.Pattern(NativeKeyParts.None), other).Should().BeTrue();
+        await kit.Db.StringSetAsync(other, "value");
+        (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(0);
+
+        var broken = new[] { prefix + "~bad!~west~users:42", prefix + "~2~bad!~users:43" };
+        await kit.Db.StringSetAsync(broken[0], "value");
+        await kit.Db.ListRightPushAsync(broken[1], "value");
+
+        (await data.InspectNativeAsync(kit.Group, Ct)).Should().Be((0L, true));
+        alerts.Should().ContainSingle().Which.Code.Should().Be("unparseable_native_key");
+        (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
+        (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
+        alerts.Should().ContainSingle("the rest of the keys wait for the next period");
+        clock.Advance(TimeSpan.FromMinutes(1));
+        (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
+        alerts.Should().HaveCount(2);
+        alerts[1].Detail.Should().EndWith("more since the last alert.");
+    }
+
+    [Fact]
+    public async Task Persistent_unversioned_native_keys_block_reverse_confirmation()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var prefix = kit.Names.LibraryPrefix;
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var (store, scanner) = ScanServices(kit);
+        var inventory = new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", clock);
+        var drain = new InventoryMoverStatus(inventory, clock, (_, _, _) => Task.FromResult(true));
+        var old = prefix + "values:42";
+        await kit.Db.StringSetAsync(old, "value");
+        await kit.SetStateAsync("S3", direction: MoverPasses.Reverse);
+        await WriteStateAsync(kit, MoverPasses.Reverse);
+        var state = (await store.ReadAsync(kit.Group, Ct))!;
+
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        await kit.Db.KeyDeleteAsync(old);
+        clock.Advance(InventoryMoverStatus.ReuseFor);
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+    }
+
     [Fact]
     public async Task Foreign_part_values_block_drain_and_survive_purge_sweep_and_the_reverse_mover()
     {
@@ -83,7 +198,101 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
         result = (await inventory.RunAsync(kit.Group, Ct))!;
         result.Blocking.Should().Be(1);
         result.InvalidMapping.Should().Be(1);
-        alerts.Should().HaveCount(2).And.Contain(a => a.Detail.Contains(unowned, StringComparison.Ordinal));
+        alerts.Should().HaveCount(2, "the two foreign-version keys raise one alert per cache").And.Contain(a => a.Detail.Contains(unowned, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_reverse_drain_counts_an_owned_key_and_a_blocking_key_together_and_passes_only_when_both_are_gone()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, kit.Names.LibraryPrefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var (store, scanner) = ScanServices(kit);
+        var inventory = new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", clock);
+        var drain = new InventoryMoverStatus(inventory, clock, (_, _, _) => Task.FromResult(true));
+        var owned = setup.Caches.Single().FormatNative("own@2");
+        var blocking = format.Format("other", new NativeKeyParts(format.Parts, "3", "west"));
+        await kit.SetStateAsync("S3", direction: MoverPasses.Reverse);
+        await WriteStateAsync(kit, MoverPasses.Reverse);
+        await kit.Db.StringSetAsync(owned, "value");
+        await kit.Db.StringSetAsync(blocking, "value");
+        var state = (await store.ReadAsync(kit.Group, Ct))!;
+
+        var both = (await inventory.RunAsync(kit.Group, state, Ct))!;
+        both.Residue[kit.Cid].Should().Be(1);
+        both.Blocking.Should().Be(1);
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+
+        await kit.Db.KeyDeleteAsync(owned);
+        clock.Advance(InventoryMoverStatus.ReuseFor);
+        var blockedOnly = (await inventory.RunAsync(kit.Group, state, Ct))!;
+        blockedOnly.Residue[kit.Cid].Should().Be(0);
+        blockedOnly.Blocking.Should().Be(1);
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+
+        await kit.Db.KeyDeleteAsync(blocking);
+        clock.Advance(InventoryMoverStatus.ReuseFor);
+        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_dry_run_blocks_on_the_keys_the_drain_scans_beyond_the_ordinary_pattern()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var prefix = kit.Names.LibraryPrefix;
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var units = new MultiplexerScanUnits(() => kit.Mux);
+        await kit.Db.StringSetAsync(prefix + "values:42", "value");
+        await kit.Db.StringSetAsync(format.Format("entry", new NativeKeyParts(format.Parts, "3", "west")), "value");
+
+        var reverse = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Native).RunAsync(Ct);
+        var forward = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Legacy).RunAsync(Ct);
+
+        reverse.Caches[kit.Cid].Counts[DryRunClasses.Blocked].Should().Be(2, "the unversioned layout and the foreign version both block a reverse drain");
+        forward.Caches[kit.Cid].Counts[DryRunClasses.Blocked].Should().Be(1, "a forward drain scans the destination for the foreign version only");
+    }
+
+    [Fact]
+    public async Task The_dry_run_and_the_drain_block_on_the_same_keys_of_a_string_cache()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var prefix = kit.Names.LibraryPrefix;
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "values", "version", "region");
+        var setup = Build(kit, format);
+        var db = kit.Db;
+        await db.StringSetAsync(setup.Caches.Single().FormatNative("own"), "value");
+        await db.StringSetAsync(format.Format("version", new NativeKeyParts(format.Parts, "3", "west")), "value");
+        await db.StringSetAsync(format.Format("region", new NativeKeyParts(format.Parts, "2", "east")), "value");
+        await db.ListRightPushAsync(format.Format("list", new NativeKeyParts(format.Parts, "3", "west")), "value");
+        await db.StringSetAsync(prefix + "values:42", "value");
+        await db.ListRightPushAsync(prefix + "values:43", "value");
+        await db.StringSetAsync(kit.L("own"), "value");
+        await db.ListRightPushAsync(kit.L("foreign"), "value");
+        await db.ListRightPushAsync(kit.L("list"), "value");
+
+        await AssertSameBlockedSetAsync(kit, setup);
+    }
+
+    [Fact]
+    public async Task The_dry_run_and_the_drain_block_on_the_same_keys_of_a_hash_cache()
+    {
+        await using var hashes = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var kit = hashes.Kit;
+        var prefix = kit.Names.LibraryPrefix;
+        var format = new RedisNativeKeyFormat(RedisKeyFormat.Colon, prefix[..^1], "hashes", "version");
+        var setup = BuildHash(kit, format);
+        var fields = new Dictionary<string, string> { ["field"] = "value" };
+        await hashes.SetAsync(setup.Caches.Single().FormatNative("own"), fields);
+        await hashes.SetAsync(format.Format("version", new NativeKeyParts(format.Parts, "3")), fields);
+        await kit.Db.StringSetAsync(format.Format("string", new NativeKeyParts(format.Parts, "3")), "value");
+        await kit.Db.StringSetAsync(prefix + "hashes:42", "value");
+        await hashes.SetAsync(kit.L("own"), fields);
+        await kit.Db.StringSetAsync(kit.L("string"), "value");
+
+        await AssertSameBlockedSetAsync(kit, setup);
     }
 
     [Fact]
@@ -143,10 +352,41 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
         setup.KeySpace.OwnersOf(kit.Group, MoveSide.Native, foreign, KeyMoveKind.Hash).Should().BeEmpty();
 
         var units = new MultiplexerScanUnits(() => kit.Mux);
-        var dry = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Native).RunAsync(Ct);
-        dry.Scanned.Should().Be(1);
+        var blockedAlerts = new List<KeyMoveAlert>();
+        var dry = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Native, alert: blockedAlerts.Add).RunAsync(Ct);
+        dry.Scanned.Should().Be(3);
+        dry.Caches[kit.Cid].Counts[DryRunClasses.Blocked].Should().Be(1, "only the hash with a foreign version blocks the drain");
+        dry.Caches[string.Empty].Counts[DryRunClasses.ExpectedUnmapped].Should().Be(1, "a string under a hash cache version is not the cache's key");
+        dry.Caches[kit.Cid].Counts[DryRunClasses.Hash].Should().Be(1);
+        blockedAlerts.Should().ContainSingle().Which.Detail.Should().Contain(foreign);
         await CheckHashDrainAsync(kit, setup, foreign);
     }
+
+    private static async Task AssertSameBlockedSetAsync(KeyMoveKit kit, KeyMoveSetup setup)
+    {
+        var (store, scanner) = ScanServices(kit);
+        var units = new MultiplexerScanUnits(() => kit.Mux);
+        var blockedAny = false;
+        foreach (var direction in new[] { MoverPasses.Forward, MoverPasses.Reverse })
+        {
+            await kit.SetStateAsync("S3", direction: direction);
+            await WriteStateAsync(kit, direction);
+            var state = (await store.ReadAsync(kit.Group, Ct))!;
+            var drained = new List<KeyMoveAlert>();
+            await new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", kit.Clock, alert: drained.Add).RunAsync(kit.Group, state, Ct);
+            var dried = new List<KeyMoveAlert>();
+            var side = direction == MoverPasses.Forward ? MoveSide.Legacy : MoveSide.Native;
+            await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: side, alert: dried.Add).RunAsync(Ct);
+
+            BlockedKeys(dried).Should().Equal(BlockedKeys(drained), direction);
+            blockedAny |= BlockedKeys(drained).Length > 0;
+        }
+
+        blockedAny.Should().BeTrue("the key set must block something for the comparison to mean anything");
+    }
+
+    private static string[] BlockedKeys(List<KeyMoveAlert> alerts) =>
+        [.. alerts.Where(a => a.Detail.StartsWith("Key '", StringComparison.Ordinal)).Select(a => a.Detail).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     private static async Task CheckHashDrainAsync(KeyMoveKit kit, KeyMoveSetup setup, string foreign)
     {
@@ -185,7 +425,7 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
             {
                 Name = kit.Cid, Group = kit.Group, InPlacePattern = kit.L("*"),
                 ParseInPlaceKey = key => key.StartsWith(kit.L(""), StringComparison.Ordinal) ? key[kit.L("").Length..] : null,
-                NativeKeyFormat = format, Version = () => "2", OwnsNativeKey = _ => true,
+                NativeKeyFormat = format, Version = () => "2", InPlaceKeysHaveNoVersion = true, OwnsNativeKey = _ => true,
             })).BuildKeyMove()!;
 
     private static KeyMoveSetup Build(KeyMoveKit kit, INativeKeyFormat format) => new RouterBuilder()
@@ -195,7 +435,7 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
             {
                 Name = kit.Cid, Group = kit.Group, InPlacePattern = kit.L("*"),
                 ParseInPlaceKey = key => key.StartsWith(kit.L(""), StringComparison.Ordinal) && key != kit.L("foreign") ? key[kit.L("").Length..] : null,
-                NativeKeyFormat = format, Parts = new NativeKeyParts(format.Parts, null, "west"), Version = () => "2",
+                NativeKeyFormat = format, Parts = new NativeKeyParts(format.Parts, null, "west"), Version = () => "2", InPlaceKeysHaveNoVersion = true,
                 OwnsNativeKey = key => key.StartsWith(kit.Names.LibraryPrefix + "~2~west~", StringComparison.Ordinal),
             })).BuildKeyMove()!;
 
@@ -222,6 +462,8 @@ public sealed class NativeKeyOwnershipTests(RedisFixture fixture)
             key == "broken" ? throw new FormatException() : inner.Format(key, parts);
 
         public string Pattern(NativeKeyParts parts) => inner.Pattern(parts);
+
+        public bool IsInKeyspace(string nativeKey) => inner.IsInKeyspace(nativeKey);
 
         public bool TryParse(string nativeKey, out string key, out NativeKeyParts parts) => inner.TryParse(nativeKey, out key, out parts);
     }

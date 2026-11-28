@@ -124,7 +124,7 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         Kind = kind,
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", $"n:{name}"),
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
     };
 
     private sealed class Stage : IMigrationStageSource

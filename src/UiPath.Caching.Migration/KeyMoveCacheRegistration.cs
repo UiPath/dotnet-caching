@@ -23,7 +23,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The longest life of a value the old client wrote, which bounds the canary and the soak before done; null when unknown.</summary>
     public TimeSpan? MaxSourceTtl { get; init; }
 
-    /// <summary>Glob over every in-place key of the cache, without the connection's key prefix.</summary>
+    /// <summary>Glob over every in-place key of the cache, covering every version and omitting the connection's key prefix.</summary>
     public required string InPlacePattern { get; init; }
 
     /// <summary>the in-place key to the caller key, or null for a key that is not the cache's.</summary>
@@ -35,7 +35,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The current values in the format's declared order, leaving the version to <see cref="Version"/>.</summary>
     public NativeKeyParts Parts { get; init; }
 
-    /// <summary>The version read once when the router is built, for the format's version part. Previously unversioned native keys age out.</summary>
+    /// <summary>The value of the version part, read once during registration, required for a format that declares parts.</summary>
     public Func<string>? Version { get; init; }
 
     /// <summary>The ownership predicate for in-place keys; by default a key that <see cref="ParseInPlaceKey"/> reads is owned.</summary>
@@ -43,6 +43,12 @@ public sealed class KeyMoveCacheRegistration
 
     /// <summary>An optional predicate over the full native key, including its parts, to separate caches that share a pattern.</summary>
     public Func<string, bool>? OwnsNativeKey { get; init; }
+
+    /// <summary>A caller key the format must format, parse and round-trip when registered; without one, the format is checked on a few generic keys and skipped where it accepts none of them.</summary>
+    public string? SampleKey { get; init; }
+
+    /// <summary>Declares that the in-place keys carry no version, so the pattern is not checked against the version; the pattern must still match the router's key.</summary>
+    public bool InPlaceKeysHaveNoVersion { get; init; }
 
     /// <summary>The remaining life below which the mover leaves a key of this cache to its next read, overriding the group's <see cref="KeyMoveBuilder.UseMoveMinTtl"/>; null follows the group. Zero moves every key. A <see cref="NoOrigin"/> cache is always moved in full, and a read-through promotion ignores it.</summary>
     public TimeSpan? MoveMinTtl { get; init; }

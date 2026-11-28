@@ -13,6 +13,9 @@ public interface INativeKeyFormat
     /// <summary>Receives the complete native key and reads its caller key and parts, including values from other registrations.</summary>
     bool TryParse(string nativeKey, out string key, out NativeKeyParts parts);
 
+    /// <summary>Identifies keys under the exact keyspace prefix so unreadable keys can block a drain.</summary>
+    bool IsInKeyspace(string nativeKey) => false;
+
     /// <summary>Returns a Redis glob over the given parts, with an unset part matching every value.</summary>
     string Pattern(NativeKeyParts parts);
 }

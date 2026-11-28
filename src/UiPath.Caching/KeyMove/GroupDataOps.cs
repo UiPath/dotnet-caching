@@ -60,12 +60,12 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the native inventory never passes over it.
-                var (owners, blockers) = space.Inspect(group, MoveSide.Native, key);
-                blocked |= blockers.Any(cacheIds.Contains);
-                if (Managed(owners, cacheIds).Count > 0)
+                var inspection = space.Inspect(group, MoveSide.Native, key);
+                blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
+                if (Managed(inspection.Owners, cacheIds).Count > 0)
                 {
                     found++;
-                    Report(group, key, owners);
+                    Report(group, key, inspection.Owners);
                 }
             }
 
@@ -73,6 +73,18 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         }
 
         return scanner.RunAsync(space.Patterns(group, MoveSide.Native), Inspect, cancellationToken);
+    }
+
+    private bool ReportBlockers(string group, string key, IReadOnlyList<KeyBlocker> blockers, IReadOnlyList<string> cacheIds)
+    {
+        var blocked = false;
+        foreach (var blocker in blockers.Where(b => cacheIds.Contains(b.Cache)))
+        {
+            blocked = true;
+            alert?.Invoke(blocker.ToAlert(group, key));
+        }
+
+        return blocked;
     }
 
     private async Task PurgeAsync(string group, MoveSide side, DataGuard guard, CancellationToken cancellationToken)

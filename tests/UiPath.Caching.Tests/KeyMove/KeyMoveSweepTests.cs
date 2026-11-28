@@ -184,12 +184,12 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
             {
                 var own = Native(cache.Name, shardKeys, name);
                 GlobPatterns.Matches(cache.NativePattern, own).Should().BeTrue($"{own} is a key of {cache.Name}, pattern {cache.NativePattern}");
-                cache.Owns(MoveSide.Native, own).Should().BeTrue();
+                cache.ParseNative(own).Should().NotBeNull();
                 foreach (var other in caches.Where(c => c != cache))
                 {
                     var foreign = Native(other.Name, shardKeys, name);
                     GlobPatterns.Matches(cache.NativePattern, foreign).Should().BeFalse($"{foreign} is a key of {other.Name}, not of {cache.Name} (pattern {cache.NativePattern})");
-                    cache.Owns(MoveSide.Native, foreign).Should().BeFalse();
+                    cache.ParseNative(foreign).Should().BeNull();
                 }
 
                 foreach (var key in direct)
@@ -391,10 +391,10 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => inner.PatternsOf(group, cacheId, side);
 
-        public (IReadOnlyList<string> Owners, IReadOnlyList<string> Blockers) Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null)
+        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false)
         {
             onOwnersAsked();
-            return inner.Inspect(group, side, key, kind);
+            return inner.Inspect(group, side, key, kind, includeUnversionedNative);
         }
 
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
@@ -414,8 +414,6 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         public KeyMoveKind KindOf(string group, string cacheId) => inner.KindOf(group, cacheId);
 
         public TimeSpan? MaxSourceTtl(string group, string cacheId) => inner.MaxSourceTtl(group, cacheId);
-
-        public string? CallerKeyOf(string group, MoveSide side, string cacheId, string key) => inner.CallerKeyOf(group, side, cacheId, key);
 
         public TimeSpan MoveMinTtl(string group, string cacheId) => inner.MoveMinTtl(group, cacheId);
     }

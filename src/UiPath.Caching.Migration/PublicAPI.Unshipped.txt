@@ -333,6 +333,7 @@ static UiPath.Caching.Migration.KeyMoveStatus.operator !=(UiPath.Caching.Migrati
 static UiPath.Caching.Migration.KeyMoveStatus.operator ==(UiPath.Caching.Migration.KeyMoveStatus? left, UiPath.Caching.Migration.KeyMoveStatus? right) -> bool
 UiPath.Caching.Migration.INativeKeyFormat
 UiPath.Caching.Migration.INativeKeyFormat.Format(string! key, UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.INativeKeyFormat.IsInKeyspace(string! nativeKey) -> bool
 UiPath.Caching.Migration.INativeKeyFormat.Parts.get -> System.Collections.Generic.IReadOnlyList<string!>!
 UiPath.Caching.Migration.INativeKeyFormat.Pattern(UiPath.Caching.Migration.NativeKeyParts parts) -> string!
 UiPath.Caching.Migration.INativeKeyFormat.TryParse(string! nativeKey, out string! key, out UiPath.Caching.Migration.NativeKeyParts parts) -> bool
@@ -340,16 +341,22 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.NativeKeyFormat.get -> UiPath.
 UiPath.Caching.Migration.KeyMoveCacheRegistration.NativeKeyFormat.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Parts.get -> UiPath.Caching.Migration.NativeKeyParts
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Parts.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.SampleKey.get -> string?
+UiPath.Caching.Migration.KeyMoveCacheRegistration.SampleKey.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.InPlaceKeysHaveNoVersion.get -> bool
+UiPath.Caching.Migration.KeyMoveCacheRegistration.InPlaceKeysHaveNoVersion.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Version.get -> System.Func<string!>?
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Version.init -> void
 UiPath.Caching.Migration.NativeKeyParts
 UiPath.Caching.Migration.NativeKeyParts.Equals(UiPath.Caching.Migration.NativeKeyParts other) -> bool
 UiPath.Caching.Migration.NativeKeyParts.NativeKeyParts() -> void
 UiPath.Caching.Migration.NativeKeyParts.NativeKeyParts(System.Collections.Generic.IReadOnlyList<string!>! names, params string?[]! values) -> void
+UiPath.Caching.Migration.NativeKeyParts.TryGet(string! name, out string? value) -> bool
 UiPath.Caching.Migration.NativeKeyParts.this[int index].get -> string?
 UiPath.Caching.Migration.NativeKeyParts.this[string! name].get -> string?
 UiPath.Caching.Migration.RedisNativeKeyFormat
 UiPath.Caching.Migration.RedisNativeKeyFormat.Format(string! key, UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.RedisNativeKeyFormat.IsInKeyspace(string! nativeKey) -> bool
 UiPath.Caching.Migration.RedisNativeKeyFormat.Parts.get -> System.Collections.Generic.IReadOnlyList<string!>!
 UiPath.Caching.Migration.RedisNativeKeyFormat.Pattern(UiPath.Caching.Migration.NativeKeyParts parts) -> string!
 UiPath.Caching.Migration.RedisNativeKeyFormat.RedisNativeKeyFormat(UiPath.Caching.Redis.RedisKeyFormat! format, string! app, string! keyspace, params string![]! parts) -> void
