@@ -314,6 +314,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         _connector!.OnConnectionRestored += (_, _) => restored.TrySetResult();
         await _admin!.GetServer(_admin.GetEndPoints()[0]).ExecuteAsync("CLIENT", "KILL", "TYPE", "pubsub");
         await restored.Task.WaitAsync(TestContext.Current.CancellationToken);
+        // The client takes the subscription again fire-and-forget before it raises the restore, and a PING on the subscription connection is answered after it.
+        await _connector.Subscriber.PingAsync();
         await ReadyAsync();
         (await SubscribersAsync()).Should().Be(1, "the subscription is taken again");
 
