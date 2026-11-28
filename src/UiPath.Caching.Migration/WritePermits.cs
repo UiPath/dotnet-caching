@@ -49,7 +49,9 @@ internal sealed class WritePermits(TimeProvider clock, int max) : IDisposable
     /// <summary>Keeps the permit until <paramref name="done"/> holds or <paramref name="cap"/> has passed, then returns it.</summary>
     public void ReleaseWhen(Func<bool> done, DateTimeOffset cap)
     {
-        if (clock.GetUtcNow() >= cap || done())
+        // The cap is a wall time from outside; the wait itself counts on the monotonic scale.
+        var deadline = clock.After(cap - clock.GetUtcNow());
+        if (clock.GetTimestamp() >= deadline || done())
         {
             Release();
             return;
@@ -60,9 +62,9 @@ internal sealed class WritePermits(TimeProvider clock, int max) : IDisposable
             {
                 try
                 {
-                    while (clock.GetUtcNow() < cap && !done())
+                    while (clock.GetTimestamp() < deadline && !done())
                     {
-                        await Task.Delay(HoldPoll < cap - clock.GetUtcNow() ? HoldPoll : cap - clock.GetUtcNow(), clock, StopToken).ConfigureAwait(false);
+                        await Task.Delay(HoldPoll < clock.Until(deadline) ? HoldPoll : clock.Until(deadline), clock, StopToken).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException)

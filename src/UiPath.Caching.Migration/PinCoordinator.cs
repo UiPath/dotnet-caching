@@ -134,11 +134,11 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     public void RequestRefresh() => Volatile.Write(ref _refreshRequested, 1);
 
     /// <summary>Reads the setting and the state once before the first call is admitted, for at most <paramref name="bound"/> of real time; a group that is not known by then fails closed.</summary>
-    public void Initialize(TimeSpan bound)
+    public void Initialize(TimeSpan bound, TimeProvider startupClock)
     {
         EvaluatePins();
         // Not disposed until the read ends, so a read that outlives the wait is still cut off at the bound.
-        var limit = new CancellationTokenSource(bound);
+        var limit = new CancellationTokenSource(bound, startupClock);
         var read = Task.Run(() => RefreshAsync(limit.Token), CancellationToken.None);
         _ = read.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try

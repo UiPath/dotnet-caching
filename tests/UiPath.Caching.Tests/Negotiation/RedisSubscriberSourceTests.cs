@@ -29,7 +29,7 @@ public class RedisSubscriberSourceTests
     {
         Wire(Server("a", connected: true), Server("b", connected: false));
 
-        var endpoints = () => new RedisSubscriberSource(_connector).Endpoints();
+        var endpoints = () => new RedisSubscriberSource(_connector, Clock).Endpoints();
 
         endpoints.Should().Throw<InvalidOperationException>().WithMessage("*b*not connected*");
     }
@@ -39,7 +39,7 @@ public class RedisSubscriberSourceTests
     {
         Wire(Server("a", true), Server("b", true), Server("s", true, ServerType.Sentinel));
 
-        var endpoints = new RedisSubscriberSource(_connector).Endpoints();
+        var endpoints = new RedisSubscriberSource(_connector, Clock).Endpoints();
 
         endpoints.Select(e => ((DnsEndPoint)e).Host).Should().Equal("a", "b");
     }
@@ -57,7 +57,7 @@ public class RedisSubscriberSourceTests
             Store = new NodeListStore(_nodeList.Connector, "ads"),
             NodeList = new StreamNodeList(new NoGroups(), new FormatNegotiationOptions()),
             PubSub = new Subscriptions(),
-            Subscribers = new PubSubNodeList(new RedisSubscriberSource(_connector)),
+            Subscribers = new PubSubNodeList(new RedisSubscriberSource(_connector, Clock)),
             Options = new FormatNegotiationOptions { UpgradeHold = TimeSpan.Zero },
         });
         await sut.AdvertiseAsync(Ct);
@@ -82,7 +82,7 @@ public class RedisSubscriberSourceTests
         var server = Server("a", true, count: 1);
         Wire(server);
         _multiplexer.Configuration.Returns("a:6379,channelPrefix=pfx:");
-        var source = new RedisSubscriberSource(_connector);
+        var source = new RedisSubscriberSource(_connector, Clock);
 
         await source.CountAsync(source.Endpoints()[0], [Channel, "other"], Ct);
 
@@ -95,7 +95,7 @@ public class RedisSubscriberSourceTests
         var server = Server("a", true, count: 1);
         Wire(server);
         _multiplexer.Configuration.Returns("a:6379");
-        var source = new RedisSubscriberSource(_connector);
+        var source = new RedisSubscriberSource(_connector, Clock);
 
         await source.CountAsync(source.Endpoints()[0], [Channel], Ct);
 

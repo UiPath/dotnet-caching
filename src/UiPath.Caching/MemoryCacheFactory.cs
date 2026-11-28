@@ -26,7 +26,7 @@ public sealed class MemoryCacheFactory(TimeProvider clock, ILoggerFactory logger
         return new MemoryCache(Options.Create(memoryCacheOptions), loggerFactory);
     }
 
-    private sealed class SystemClockAdapter(TimeProvider clock) : ISystemClock
+    internal sealed class SystemClockAdapter(TimeProvider clock) : ISystemClock
     {
         public DateTimeOffset UtcNow => clock.GetUtcNow();
     }

@@ -224,7 +224,7 @@ internal sealed partial class RouterCore
     public async Task SettlePendingAsync(IRouterParticipant[] participants)
     {
         var settled = Task.WhenAll(participants.Select(p => p.WhenPendingSettledAsync()));
-        if (!await BoundedStop.CompletesAsync(settled, CleanupBound).ConfigureAwait(false))
+        if (!await BoundedStop.CompletesAsync(settled, CleanupBound, Clock).ConfigureAwait(false))
         {
             var pending = participants.SelectMany(p => p.PendingKeys()).Select(p => $"{p.Cache}/{p.Key} until {p.Until:O}");
             LogPendingWait(string.Join(", ", pending));

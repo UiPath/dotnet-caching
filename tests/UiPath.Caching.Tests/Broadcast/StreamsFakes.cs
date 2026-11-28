@@ -8,6 +8,9 @@ namespace UiPath.Caching.Tests.Broadcast;
 /// <summary>A connector, and the errors a server answers the Streams probe with.</summary>
 internal static class StreamsFakes
 {
+    /// <summary>The system clock, for the tests that still wait in real time.</summary>
+    internal static TimeProvider SystemClock => TimeProvider.System;
+
     internal static RedisServerException UnknownCommand() => new(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'XGROUP', with args beginning with: 'CREATE'");
 
     internal static RedisServerException NoPermission() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM User app has no permissions to run the 'xgroup' command");
@@ -46,8 +49,8 @@ internal static class StreamsFakes
         .Distinct()
         .ToList();
 
-    internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null) =>
-        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger());
+    internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null, TimeProvider? clock = null) =>
+        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? SystemClock);
 
     /// <summary>A capability for a connector of its own, with its retries sped up.</summary>
     internal static BroadcastCapability Capability(IRedisConnector connector)

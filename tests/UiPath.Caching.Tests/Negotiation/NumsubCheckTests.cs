@@ -15,6 +15,7 @@ public class NumsubCheckTests
     private readonly IRedisConnector _connector = Substitute.For<IRedisConnector>();
     private readonly FakeNodeListServer _nodeList = new();
     private readonly ILogger _logger = Substitute.For<ILogger>();
+    private readonly ManualTimeProvider _clock = new();
 
     public NumsubCheckTests()
     {
@@ -101,7 +102,16 @@ public class NumsubCheckTests
         var calls = 0;
         Wire(Server("a", _ => Interlocked.Increment(ref calls) < 3 ? 0 : 1));
 
-        (await Source(wait: TimeSpan.FromSeconds(5)).CheckCountsAsync(Ct)).Should().Be(NumsubCheck.Reliable);
+        var check = Source(wait: TimeSpan.FromSeconds(5)).CheckCountsAsync(Ct);
+        while (!check.IsCompleted)
+        {
+            if (!_clock.TryAdvanceToNextTimer())
+            {
+                await Task.Yield();
+            }
+        }
+
+        (await check).Should().Be(NumsubCheck.Reliable);
     }
 
     [Fact]
@@ -194,7 +204,7 @@ public class NumsubCheckTests
         return server;
     }
 
-    private RedisSubscriberSource Source(TimeSpan? wait = null) => new(_connector, _logger) { CheckWait = wait ?? TimeSpan.FromSeconds(1) };
+    private RedisSubscriberSource Source(TimeSpan? wait = null) => new(_connector, _clock, _logger) { CheckWait = wait ?? TimeSpan.FromSeconds(1) };
 
     private void Wire(params IServer[] servers)
     {

@@ -43,7 +43,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         DstState = Writer(DstDb, state, DstCaps, kit.DstReplicaFree, Lease);
         SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCaps, kit.SrcReplicaFree, null);
         DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCaps, kit.DstReplicaFree, null);
-        Sequence = new InstanceTransitionSequence(Placement, Conns, DstState, SrcWriter, _ => DstMaster, Views, Generations, Options, (kind, detail) => Reports.Add((kind, detail)));
+        Sequence = new InstanceTransitionSequence(Placement, Conns, DstState, SrcWriter, _ => DstMaster, Views, Generations, Options, Time, (kind, detail) => Reports.Add((kind, detail)));
     }
 
     internal enum CutMode

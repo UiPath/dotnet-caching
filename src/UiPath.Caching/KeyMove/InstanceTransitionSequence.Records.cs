@@ -11,8 +11,8 @@ internal sealed partial class InstanceTransitionSequence
     internal async Task<PreflightResult> DstPreflightAsync(string group, CancellationToken cancellationToken)
     {
         var failures = new List<PreflightFailure>();
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        bound.CancelAfter(options.DstPreflightTimeout);
+        using var timeout = new CancellationTokenSource(options.DstPreflightTimeout, time);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var database = conns.Barrier(RecordSide.Dst);
         try
         {

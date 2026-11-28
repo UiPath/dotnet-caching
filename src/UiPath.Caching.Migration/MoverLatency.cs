@@ -13,7 +13,7 @@ internal sealed class MoverLatency(TimeProvider time)
 #else
     private readonly object _gate = new();
 #endif
-    private readonly (DateTimeOffset At, TimeSpan Elapsed)[] _ring = new (DateTimeOffset, TimeSpan)[Capacity];
+    private readonly (long At, TimeSpan Elapsed)[] _ring = new (long, TimeSpan)[Capacity];
     private int _next;
     private int _count;
     private int _timeouts;
@@ -22,7 +22,7 @@ internal sealed class MoverLatency(TimeProvider time)
     {
         lock (_gate)
         {
-            _ring[_next] = (time.GetUtcNow(), elapsed);
+            _ring[_next] = (time.GetTimestamp(), elapsed);
             _next = (_next + 1) % Capacity;
             _count = Math.Min(_count + 1, Capacity);
         }
@@ -39,13 +39,12 @@ internal sealed class MoverLatency(TimeProvider time)
     /// <summary>The p99 of the samples within <paramref name="window"/>, or null while there are too few; older samples are forgotten.</summary>
     public TimeSpan? P99(TimeSpan window)
     {
-        var from = time.GetUtcNow() - window;
         var copy = new List<TimeSpan>(_count);
         lock (_gate)
         {
             for (var i = 0; i < _count; i++)
             {
-                if (_ring[i].At >= from)
+                if (time.GetElapsedTime(_ring[i].At) <= window)
                 {
                     copy.Add(_ring[i].Elapsed);
                 }

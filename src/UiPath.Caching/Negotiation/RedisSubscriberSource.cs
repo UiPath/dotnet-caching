@@ -1,11 +1,10 @@
-using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Negotiation;
 
-internal sealed class RedisSubscriberSource(IRedisConnector redis, ILogger? logger = null) : ISubscriberSource
+internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider clock, ILogger? logger = null) : ISubscriberSource
 {
     private static readonly TimeSpan PollEvery = TimeSpan.FromMilliseconds(50);
 
@@ -125,7 +124,7 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, ILogger? logg
         await subscriber.SubscribeAsync(channel, ignore).ConfigureAwait(false);
         try
         {
-            var deadline = Stopwatch.StartNew();
+            var started = clock.GetTimestamp();
             while (true)
             {
                 var replies = await Task.WhenAll(endpoints.Select(endpoint => CountAsync(endpoint, [name], cancellationToken))).ConfigureAwait(false);
@@ -146,12 +145,12 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, ILogger? logg
                     return NumsubCheck.Reliable;
                 }
 
-                if (deadline.Elapsed >= CheckWait)
+                if (clock.GetElapsedTime(started) >= CheckWait)
                 {
                     return NumsubCheck.Inconclusive;
                 }
 
-                await Task.Delay(PollEvery, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(PollEvery, clock, cancellationToken).ConfigureAwait(false);
             }
         }
         finally

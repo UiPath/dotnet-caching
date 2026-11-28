@@ -41,7 +41,7 @@ internal sealed class RehydrationCoordinator(
     private readonly ConcurrentDictionary<string, byte> _inFlight = new(StringComparer.Ordinal);
     // Timestamp lets us evict entries older than MaxCooldown so the dictionary can't grow
     // unbounded for high-cardinality caches where a key fails once and never recurs.
-    private readonly ConcurrentDictionary<string, (int Count, long FailedAtTicks)> _failureCount = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (int Count, long FailedAt)> _failureCount = new(StringComparer.Ordinal);
 
     /// <param name="rehydrateAsync">Records on the run the keys it adopted from the inner tier instead of generating.</param>
     public bool TryTrigger(
@@ -393,8 +393,7 @@ internal sealed class RehydrationCoordinator(
         {
             return 0;
         }
-        var nowTicks = clock.GetUtcNow().UtcTicks;
-        if (nowTicks - entry.FailedAtTicks > maxCooldown.Ticks)
+        if (clock.GetElapsedTime(entry.FailedAt) > maxCooldown)
         {
             _failureCount.TryRemove(new KeyValuePair<string, (int, long)>(key, entry));
             return 0;
@@ -404,11 +403,11 @@ internal sealed class RehydrationCoordinator(
 
     private void IncrementFailureCount(string key)
     {
-        var nowTicks = clock.GetUtcNow().UtcTicks;
+        var now = clock.GetTimestamp();
         _failureCount.AddOrUpdate(
             key,
             static (_, ts) => (1, ts),
             static (_, current, ts) => (current.Count + 1, ts),
-            nowTicks);
+            now);
     }
 }

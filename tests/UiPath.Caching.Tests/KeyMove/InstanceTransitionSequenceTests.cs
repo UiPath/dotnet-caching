@@ -261,7 +261,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         // The resume expects a replica the Dst does not have: before the marker dst_preflight would stop it, from the marker on the completion never aborts.
         var options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = 1 };
         var reports = new List<string>();
-        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, (kind, _) => reports.Add(kind));
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, (kind, _) => reports.Add(kind));
         (await sequence.DstPreflightAsync(kit.Group, CancellationToken.None)).Ok.Should().BeFalse("the Dst has no replica");
 
         (await sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);

@@ -99,7 +99,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         Telemetry = telemetryProvider;
         _cacheEntryFactory = _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _failSafeConfigured = _defaultPolicy.FailSafeEnabled == true || policyFactory.Keys.Any(key => policyFactory.Resolve(key)?.FailSafeEnabled == true);
-        _monitor = _memoryCache.Monitor(multiLayerCacheOptions, Telemetry, GetType().Name);
+        _monitor = _memoryCache.Monitor(multiLayerCacheOptions, Telemetry, GetType().Name, clock);
         _clock = clock;
         _systemClock = ReferenceEquals(clock, TimeProvider.System);
         var redisOptions = multiLayerCacheOptions as InMemoryRedisCacheOptions;
@@ -483,7 +483,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>The key's fail-safe value while the cooldown after fail-safe last returned it runs: a miss returns it without reading the inner tier or running the generator.</summary>
     private protected bool TryGetCooling<T>(string name, CachePolicy policy, [NotNullWhen(true)] out ICacheEntry<T?>? entry)
     {
-        if (TryGetStale<T>(name, policy, out var value, out var kept) && value.Cooling(_clock.GetUtcNow()))
+        if (TryGetStale<T>(name, policy, out var value, out var kept) && value.Cooling(_clock))
         {
             entry = new StaleEntry<T>(value, kept);
             return true;
@@ -497,7 +497,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <param name="late">The generator's own answer when fail-safe stopped waiting for it, for a joined caller that did not opt in.</param>
     private protected ICacheEntry<T?> ServeStale<T>(LoggedKey key, StaleValue value, ICacheEntry<T?> entry, CachePolicy policy, string reason, Exception? failure, Task<ICacheEntry<T?>>? late = null)
     {
-        value.Cool(_clock.GetUtcNow(), policy.FailSafeCooldown ?? StaleValues.DefaultCooldown);
+        value.Cool(_clock, policy.FailSafeCooldown ?? StaleValues.DefaultCooldown);
         Telemetry.TryTrackEvent(FailSafeServedEvent, [new(FailSafeTagCache, Name), new(FailSafeTagReason, reason)]);
         LogFailSafeServed(failure, key, reason);
         return new StaleEntry<T>(value, entry, failure, late);
@@ -691,6 +691,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private IConnectionState GetConnectionMonitor(params object?[] connectionStates)
     {
         var lst = connectionStates.OfType<IConnectionState>().ToArray();
-        return lst.Length == 0 ? NullConnectionStateMonitor.Instance : new ConnectionStateMonitor(Telemetry, _multiLayerCacheOptions.ConnectionMonitorPeriod ?? TimeSpan.FromSeconds(5), lst);
+        return lst.Length == 0 ? NullConnectionStateMonitor.Instance : new ConnectionStateMonitor(Telemetry, _multiLayerCacheOptions.ConnectionMonitorPeriod ?? TimeSpan.FromSeconds(5), _clock, lst);
     }
 }

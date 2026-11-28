@@ -39,6 +39,7 @@ internal sealed partial class FormatMigrator : IDisposable
     private long _gated;
     private long _bytes;
     private int _jobs;
+    private TaskCompletionSource? _idle;
     private int _lossyKeys;
     private Task? _worker;
     private ITimer? _flushTimer;
@@ -326,11 +327,11 @@ internal sealed partial class FormatMigrator : IDisposable
     internal void NoteFailure(Exception ex) => LogFailure(ex);
 
     /// <summary>Completes when nothing is queued or running; for a test that has to know a read's offer has been dealt with.</summary>
-    internal async Task WhenIdleAsync(CancellationToken token)
+    internal Task WhenIdleAsync(CancellationToken token)
     {
-        while (Volatile.Read(ref _jobs) > 0)
+        lock (_gate)
         {
-            await Task.Delay(1, token).ConfigureAwait(false);
+            return _jobs == 0 ? Task.CompletedTask : (_idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
         }
     }
 
@@ -414,8 +415,11 @@ internal sealed partial class FormatMigrator : IDisposable
                 }
             }
 
-            // Last, so WhenIdleAsync, which reads it without the lock, sees the job finished only after its bookkeeping.
-            _jobs--;
+            if (--_jobs == 0)
+            {
+                _idle?.TrySetResult();
+                _idle = null;
+            }
         }
     }
 

@@ -363,6 +363,45 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
+    public async Task The_wait_for_a_probe_that_cannot_tell_ends_when_the_injected_clock_reaches_the_timeout()
+    {
+        var clock = new ManualTimeProvider();
+        var connector = StreamsFakes.Connector(out var database, out _);
+        database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
+            .Returns(_ => new TaskCompletionSource<bool>().Task);
+        var sut = StreamsFakes.Capability(connector);
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
+
+        var waiting = sut.WaitDecidedAsync(Wait, Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(Wait));
+        waiting.IsCompleted.Should().BeFalse();
+        clock.Advance(Wait);
+
+        (await waiting).Should().Be(StreamsState.Unknown);
+    }
+
+    [Fact]
+    public async Task A_timed_out_probe_tries_again_when_the_injected_clock_passes_the_retry_delay()
+    {
+        var clock = new ManualTimeProvider();
+        var connector = StreamsFakes.Connector(out var database, out _);
+        var attempts = 0;
+        database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
+            .Returns(_ => ++attempts < 2
+                ? Task.FromException<bool>(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Unknown))
+                : Task.FromResult(true));
+        var sut = StreamsFakes.Capability(connector);
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
+
+        var decided = sut.WaitDecidedAsync(Wait, Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.InitialRetryDelay));
+        decided.IsCompleted.Should().BeFalse();
+        clock.Advance(sut.InitialRetryDelay);
+
+        (await decided).Should().Be(StreamsState.Supported);
+    }
+
+    [Fact]
     public async Task Waiting_is_cut_short_by_the_callers_token()
     {
         var connector = StreamsFakes.Connector(out _, out _);

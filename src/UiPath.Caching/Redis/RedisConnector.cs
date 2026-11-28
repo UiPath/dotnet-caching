@@ -34,7 +34,7 @@ public sealed partial class RedisConnector : IRedisConnector
     private readonly IRedisConfigurationOptionsProvider _redisConfigurationOptionsProvider;
     private readonly IConnectionMultiplexerFactory _connectionMultiplexerFactory;
     private readonly IEnumerable<IRedisConnectionConfigurator>? _configurators;
-    private readonly Timer? _hangDetectionTimer;
+    private readonly ITimer? _hangDetectionTimer;
     private readonly ITimer? _staleEndpointTimer;
     private readonly TimeSpan _staleEndpointThreshold;
     private readonly TimeSpan _staleEndpointScanInterval;
@@ -123,7 +123,7 @@ public sealed partial class RedisConnector : IRedisConnector
         {
             var hangDetectionDueTime = _redisOptions.HangDetectionDueTime ?? TimeSpan.FromSeconds(30);
             var hangDetectionPeriod = _redisOptions.HangDetectionPeriod ?? TimeSpan.FromSeconds(5);
-            _hangDetectionTimer = new Timer(_ => OnHangScan(), null, hangDetectionDueTime, hangDetectionPeriod);
+            _hangDetectionTimer = _clock.CreateTimer(_ => OnHangScan(), null, hangDetectionDueTime, hangDetectionPeriod);
         }
         _staleEndpointThreshold = _redisOptions.StaleEndpointThreshold > TimeSpan.Zero ? _redisOptions.StaleEndpointThreshold : TimeSpan.FromMinutes(1);
         _staleEndpointScanInterval = _redisOptions.StaleEndpointScanInterval > TimeSpan.Zero ? _redisOptions.StaleEndpointScanInterval : TimeSpan.FromSeconds(30);

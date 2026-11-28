@@ -59,7 +59,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     /// <param name="attempt">True when the step is done and nothing is left to retry.</param>
     public void Add(string key, DateTimeOffset giveUpAt, Func<CancellationToken, Task<bool>> attempt, WriteLease lease = default)
     {
-        var entry = new Entry(key, giveUpAt, attempt, options.RetryInitial, clock.GetTimestamp() + Ticks(options.RetryInitial)) { Lease = lease };
+        var entry = new Entry(key, clock.After(giveUpAt - clock.GetUtcNow()), attempt, options.RetryInitial, clock.GetTimestamp() + Ticks(options.RetryInitial)) { Lease = lease };
         switch (Register(entry))
         {
             case Registration.Stopped:
@@ -238,7 +238,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     private bool TryBeginAttempt(Entry entry, bool all, out CancellationToken token)
     {
         token = default;
-        if (clock.GetUtcNow() >= entry.GiveUpAt)
+        if (clock.GetTimestamp() >= entry.GiveUpAt)
         {
             Expire(entry);
             return false;
@@ -404,7 +404,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class Entry(string key, DateTimeOffset giveUpAt, Func<CancellationToken, Task<bool>> attempt, TimeSpan backoff, long due)
+    private sealed class Entry(string key, long giveUpAt, Func<CancellationToken, Task<bool>> attempt, TimeSpan backoff, long due)
     {
         public string Key { get; } = key;
 
@@ -412,7 +412,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
 
         public WriteLease Lease { get; init; }
 
-        public DateTimeOffset GiveUpAt { get; } = giveUpAt;
+        public long GiveUpAt { get; } = giveUpAt;
 
         public Func<CancellationToken, Task<bool>> Attempt { get; } = attempt;
 

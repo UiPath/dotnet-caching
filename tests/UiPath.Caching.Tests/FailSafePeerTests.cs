@@ -233,9 +233,8 @@ public class FailSafePeerTests
         await ExpireAsync(peers);
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        _clock.HasTimers.Should().BeFalse("the only timer below is the soft timeout's");
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, policy, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
 
         (await call).Should().Be("v1");
@@ -265,7 +264,7 @@ public class FailSafePeerTests
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, soft, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
         (await call).Should().Be("v1");
         release.SetResult("v2");
@@ -286,7 +285,7 @@ public class FailSafePeerTests
         await ExpireAsync(peers);
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, policy, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
         (await call).Should().Be("v1");
         var announced = a.Published.Count;
@@ -311,7 +310,7 @@ public class FailSafePeerTests
         await ExpireAsync(peers);
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, policy, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
         (await call).Should().Be("v1");
         var told = a.Inner.GeneratorAges.Count;
@@ -336,7 +335,7 @@ public class FailSafePeerTests
         a.Inner.RemovedWhileLoading = _ => true;
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, policy, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
         (await call).Should().Be("v1");
 
@@ -415,9 +414,8 @@ public class FailSafePeerTests
         await WarmAsync(a, "v1");
         await ExpireAsync(peers);
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _clock.HasTimers.Should().BeFalse("the only timer below is the soft timeout's");
         var call = a.Cache.GetOrAddAsync(Key, _ => release.Task, policy, Ct).AsTask();
-        await CachePeers.Until(() => _clock.HasTimers);
+        await CachePeers.Until(() => _clock.HasTimerDueIn(TimeSpan.FromMilliseconds(50)));
         _clock.Advance(TimeSpan.FromSeconds(1));
         (await call).Should().Be("v1");
 

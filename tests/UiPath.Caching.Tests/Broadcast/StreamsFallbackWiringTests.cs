@@ -318,7 +318,8 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
             services,
             Options.Create(new RedisStreamsTopicOptions { StreamsUnsupported = StreamsUnsupportedAction.Fail }),
             Options.Create(new CacheOptions { AppShortName = "app" }),
-            NullLoggerFactory.Instance);
+            NullLoggerFactory.Instance,
+            StreamsFakes.SystemClock);
     }
 
     private static RedisPubSubTopicProvider PubSub(IRedisConnector connector) => new(

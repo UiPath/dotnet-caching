@@ -136,6 +136,15 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
         }
     }
 
+    /// <summary>How many timers fire exactly <paramref name="remaining"/> from now.</summary>
+    public int TimersDueIn(TimeSpan remaining)
+    {
+        lock (_gate)
+        {
+            return _timers.Count(timer => timer.Due - _elapsed == remaining);
+        }
+    }
+
     /// <summary>How long until <paramref name="timer"/>, one of this clock's timers, fires; null when it is not armed.</summary>
     public TimeSpan? DueIn(ITimer timer)
     {

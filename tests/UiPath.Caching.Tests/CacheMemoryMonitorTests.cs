@@ -6,22 +6,26 @@ namespace UiPath.Caching.Tests;
 public class CacheMemoryMonitorTests : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
+    private readonly ManualTimeProvider _clock = new();
 
     private ICachingTelemetryProvider _telemetryProvider = default!;
     private string _statsMetricName = default!;
     private TimeSpan _statisticsFlushInterval = default!;
     private MemoryCache _memoryCache = default!;
     private CacheMemoryMonitor? _sut;
-    private CacheMemoryMonitor Sut => _sut ??= new CacheMemoryMonitor(_statsMetricName, _statisticsFlushInterval, _memoryCache, _telemetryProvider);
+    private CacheMemoryMonitor Sut => _sut ??= new CacheMemoryMonitor(_statsMetricName, _statisticsFlushInterval, _memoryCache, _telemetryProvider, _clock);
 
     [Fact]
     public async Task Works_as_expected()
     {
         _memoryCache.Set(_fixture.Create<string>(), _fixture.Create<object>());
-        Func<Task> act = async () => await Sut.MonitorTask;
-        await act.Should().NotCompleteWithinAsync(_statisticsFlushInterval.Multiply(5));
+        var monitor = Sut.MonitorTask;
+        await _clock.WhenTimersCreatedAsync(0);
+
+        _clock.Advance(_statisticsFlushInterval.Multiply(5));
+        monitor.IsCompleted.Should().BeFalse();
         Sut.Dispose();
-        await act.Should().CompleteWithinAsync(_statisticsFlushInterval.Multiply(10));
+        await monitor.WaitAsync(TestContext.Current.CancellationToken);
     }
 
     [Fact]

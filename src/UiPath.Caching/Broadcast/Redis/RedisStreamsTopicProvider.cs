@@ -73,7 +73,7 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
         Enabled = _redisStreamsTopicOptions.Enabled;
         PubSubFallback = pubSubFallback;
         _capability = BroadcastCapability.For(redis);
-        _probeSettings = StreamsProbeSettings.For(_redisStreamsTopicOptions, _cacheOptions, _logger);
+        _probeSettings = StreamsProbeSettings.For(_redisStreamsTopicOptions, _cacheOptions, _logger, _clock);
         _capability.Attach(_probeSettings);
     }
 

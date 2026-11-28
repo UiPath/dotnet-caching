@@ -7,6 +7,7 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
     private readonly List<ManualTimer> _timers = [];
     private readonly global::System.Threading.Channels.Channel<TimeSpan> _scheduled = global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private TimeSpan _elapsed;
+    private TimeSpan _wallJump;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -38,7 +39,16 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
     {
         lock (_gate)
         {
-            return start + _elapsed;
+            return start + _elapsed + _wallJump;
+        }
+    }
+
+    /// <summary>Moves the wall clock alone, as a clock correction does; timestamps and timers stay where they are.</summary>
+    public void JumpWall(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _wallJump += by;
         }
     }
 

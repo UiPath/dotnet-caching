@@ -44,7 +44,7 @@ internal sealed partial class KeyMoveHashClient<T>
             ThrowIfRefreshMetadataRefused(plan);
         }
 
-        var at = expiry.Deadline ?? (expiry.Relative is { } span ? _p.Clock.GetUtcNow() + span : throw new ArgumentException("The router resolves the default life before a refresh.", nameof(expiry)));
+        var at = expiry.Deadline ?? (expiry.Relative is { } span ? _p.Clock.ToDateTimeOffset(span) : throw new ArgumentException("The router resolves the default life before a refresh.", nameof(expiry)));
 
         // A life that is a count below 1 ms is a delete.
         if ((long)Math.Ceiling((at - _p.Clock.GetUtcNow()).TotalMilliseconds) < 1)

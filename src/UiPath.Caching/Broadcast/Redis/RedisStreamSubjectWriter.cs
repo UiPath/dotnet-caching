@@ -120,8 +120,8 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         _context = context;
         _connectionState = connectionState;
         _redis = redis;
-        _stream = stream ?? new RedisStreamPort(context, redis, clock);
         _clock = clock ?? TimeProvider.System;
+        _stream = stream ?? new RedisStreamPort(context, redis, _clock);
         _topicName = context.Topic.ToString();
         _ownSource = Encoding.UTF8.GetBytes(StreamSource.Of(context.SourceUri));
         _skipOwnUndecoded = !context.EmitStreamReceivedEvent;

@@ -165,7 +165,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
     }
 
     private void Open(string sessionId) =>
-        _sessions.TryAdd(sessionId, new RedisProfileEntry(new ProfilingSession(sessionId), _clock.GetUtcNow()));
+        _sessions.TryAdd(sessionId, new RedisProfileEntry(new ProfilingSession(sessionId), _clock.GetTimestamp()));
 
     private void Close(string sessionId)
     {
@@ -212,7 +212,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 
             if (!remove && _options.ProfilerSessionMaxLifespan.HasValue)
             {
-                remove = _clock.GetUtcNow().Subtract(entry.Value.Created) > _options.ProfilerSessionMaxLifespan;
+                remove = _clock.GetElapsedTime(entry.Value.Created) > _options.ProfilerSessionMaxLifespan;
             }
 
             if (!remove && _options.ProfilerSessionMaxChecks.HasValue)
@@ -253,14 +253,14 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 
     private sealed record RedisProfileEntry
     {
-        public RedisProfileEntry(ProfilingSession session, DateTimeOffset created)
+        public RedisProfileEntry(ProfilingSession session, long created)
         {
             Session = session;
             Created = created;
         }
         public ProfilingSession Session { get; }
 
-        public DateTimeOffset Created { get; }
+        public long Created { get; }
 
         public int Count { get; set; }
     }

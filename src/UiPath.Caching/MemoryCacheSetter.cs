@@ -235,8 +235,7 @@ internal abstract class MemoryCacheSetter(
 
         try
         {
-            using var cts = new CancellationTokenSource();
-            cts.CancelAfter(cacheOptions.Timeout);
+            using var cts = new CancellationTokenSource(cacheOptions.Timeout, Clock);
             var options = CreateEntry(metadataState, cts.Token);
             var newEntry = metadataState.CacheEntity.NewEntry(options.Expiration, options.Metadata);
             // Same value, new expiry or metadata: the entry it replaces keeps its tracking, and its last read still counts.

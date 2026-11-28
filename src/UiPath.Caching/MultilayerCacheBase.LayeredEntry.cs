@@ -248,9 +248,9 @@ public abstract partial class MultilayerCacheBase
 
             var rehydrate = policy.Rehydrate!;
             var options = shape.BuildOptions(originalCacheKey, entryExpiration, ct);
-            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var budget = RehydrationCoordinator.AdoptReadTimeout(rehydrate, duration);
-            read.CancelAfter(budget);
+            using var timeout = new CancellationTokenSource(budget, cache._clock);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
             var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
             Task<ICacheEntry<TValue>>? reading = null;
             ICacheEntry<TValue> fetched;

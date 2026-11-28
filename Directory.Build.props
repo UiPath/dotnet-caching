@@ -59,4 +59,9 @@
     <ProjectReference Include="$(MSBuildThisFileDirectory)src/UiPath.Caching.Analyzers/UiPath.Caching.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" IsAspireProjectResource="false" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)src/UiPath.Caching.Analyzers.CodeFixes/UiPath.Caching.Analyzers.CodeFixes.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" IsAspireProjectResource="false" />
   </ItemGroup>
+  <!-- Library code reads time and schedules work only through the injected TimeProvider; src/BannedSymbols.txt lists what that rules out (RS0030). -->
+  <ItemGroup Condition="'$(IsRoslynComponent)' != 'true' And $([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').StartsWith('src'))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)src/BannedSymbols.txt" Link="BannedSymbols.txt" />
+  </ItemGroup>
 </Project>

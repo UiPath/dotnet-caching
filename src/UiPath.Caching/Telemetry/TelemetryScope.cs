@@ -26,7 +26,6 @@ public struct TelemetryScope
 
     private readonly Target? _target;
     private readonly long _startTimestamp;
-    private readonly long _startUtcTicks;
 
     // 0 while running; the elapsed timestamp ticks plus one once stopped.
     private long _stoppedElapsed;
@@ -45,7 +44,6 @@ public struct TelemetryScope
         _target = Targets.GetValue(provider, static _ => new())
             .GetOrAdd((clock, providerName, callerMethod, cacheObjectType.Name), static (scope, provider) => new Target(provider, scope.Clock, scope.Provider, scope.Method, scope.TypeName), provider);
         _startTimestamp = clock.GetTimestamp();
-        _startUtcTicks = clock.GetUtcNow().UtcTicks;
     }
 
     public readonly bool IsEnabled => _target is not null;
@@ -77,7 +75,7 @@ public struct TelemetryScope
         }
 
         var elapsed = Elapsed(target);
-        var startTime = new DateTimeOffset(_startUtcTicks, TimeSpan.Zero);
+        var startTime = target.Clock.GetUtcNow() - target.Clock.GetElapsedTime(_startTimestamp);
         var batchId = Guid.NewGuid().ToString();
         TelemetryTags<string> hitProperties = default;
         TelemetryTags<string> missProperties = default;

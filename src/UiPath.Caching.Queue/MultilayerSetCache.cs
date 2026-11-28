@@ -36,7 +36,7 @@ internal sealed class MultilayerSetCache : ISetCache
         _memoryCache = memoryCacheFactory.Get(options);
         _memorySetCache = new MemorySetCache(_memoryCache, serializer, options, _clock);
         _localMaxExpiration = options.LocalMaxExpiration;
-        _connectionState = options.ConnectionMonitorEnabled ? GetConnectionMonitor(inner, options.ConnectionMonitorPeriod) : NullConnectionStateMonitor.Instance;
+        _connectionState = options.ConnectionMonitorEnabled ? GetConnectionMonitor(inner, options.ConnectionMonitorPeriod, _clock) : NullConnectionStateMonitor.Instance;
         _useLocalOnlyWhenDisconnected = options.UseLocalOnlyWhenDisconnected && options.ConnectionMonitorEnabled;
         _localMaxExpirationDisconnected = options.LocalMaxExpirationDisconnected;
         _defaultExpiration = options.DefaultExpiration;
@@ -207,9 +207,9 @@ internal sealed class MultilayerSetCache : ISetCache
         }
     }
 
-    private static IConnectionState GetConnectionMonitor(ISetCache inner, TimeSpan? period) =>
+    private static IConnectionState GetConnectionMonitor(ISetCache inner, TimeSpan? period, TimeProvider clock) =>
         inner is IConnectionState state
-            ? new ConnectionStateMonitor(NullTelemetryProvider.Instance, period ?? TimeSpan.FromSeconds(5), state)
+            ? new ConnectionStateMonitor(NullTelemetryProvider.Instance, period ?? TimeSpan.FromSeconds(5), clock, state)
             : NullConnectionStateMonitor.Instance;
 
     private static IEnumerable<T> Materialize<T>(IEnumerable<T> items)

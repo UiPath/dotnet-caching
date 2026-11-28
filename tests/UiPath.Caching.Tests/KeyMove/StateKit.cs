@@ -22,7 +22,7 @@ internal sealed class StateKit : IAsyncDisposable
         Topology = new HookedTopology(Real);
         Sampler = new ControlSampler(ControlDb, names, Topology);
         Store = new StateStore(database, names, Scripts, Sampler, Time);
-        Sequence = new TransitionSequence(Topology, names, options, Report, Time);
+        Sequence = new TransitionSequence(Topology, names, options, Time, Report);
         Records = new ControlRecordReader(ControlDb, names);
         Recovery = new StateRecovery(Store, Store, Records, Sequence, Time);
         Upkeep = new ControlUpkeep(Records, Sequence, Store, options, Time, Report);
