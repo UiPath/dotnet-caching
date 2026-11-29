@@ -20,7 +20,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task A_hash_cache_the_router_binds_is_moved_by_the_mover_of_the_router_through_the_states_to_native_and_the_drain_completes()
+    public async Task A_hash_cache_the_router_binds_is_moved_by_the_mover_of_the_router_through_the_states_to_standard_and_the_drain_completes()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         var keys = new[] { "k1", "k2", "k3" };
@@ -258,9 +258,9 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         await kit.SeedAsync(key);
         var group = kit.Kit.Group;
         var connector = kit.Kit.L(string.Empty);
-        var native = kit.Kit.N(string.Empty);
-        var cache = new KeyMoveCache(kit.Kit.Cid, group, false, false, false, null, "\u0001*", k => k, k => k, native + "*", kit.Kit.N, k => k[native.Length..]);
-        var space = new RegisteredKeySpace([cache], native);
+        var standard = kit.Kit.N(string.Empty);
+        var cache = new KeyMoveCache(kit.Kit.Cid, group, false, false, false, null, "\u0001*", k => k, k => k, standard + "*", kit.Kit.N, k => k[standard.Length..]);
+        var space = new RegisteredKeySpace([cache], standard);
         var targets = new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = kit.Target };
 
         await RunPassAsync(Host(kit.Kit, space, targets, kit.Units, kit.State(), connector));
@@ -285,7 +285,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         report.Scanned.Should().Be(2);
         report.Caches[kit.Kit.Cid].Movable.Should().Be(1);
         report.Caches[string.Empty].Counts[DryRunClasses.ExpectedUnmapped].Should().Be(1, "the drain counts a string under a hash cache the same way");
-        report.EstimatedNativeBytes.Should().Be(10);
+        report.EstimatedStandardBytes.Should().Be(10);
         (await kit.Kit.ExistsAsync(kit.L("hash"))).Should().BeTrue();
         (await kit.Kit.ExistsAsync(kit.N("hash"))).Should().BeFalse();
         await kit.Db.KeyDeleteAsync(kit.L("stray"));
@@ -319,7 +319,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_wrong_type_destination_preserves_the_legacy_hash_and_blocks_the_pass(bool replaceAfterPublish)
+    public async Task A_wrong_type_destination_preserves_the_in_place_hash_and_blocks_the_pass(bool replaceAfterPublish)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, clock: new ManualTimeProvider(Start));
         await kit.Kit.PrepareAsync("k");
@@ -402,7 +402,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
             Group = kit.Kit.Group,
             Source = new FakeHashBackend([], new ManualTimeProvider(Start)),
             RedisKey = kit.L,
-            KeyMove = new KeyMoveHashBinding<Item>(kit.Client.Parts.InPlace, kit.Client.Parts.Native, kit.L, kit.N, false, kit.Client.Parts.MaxHashFields),
+            KeyMove = new KeyMoveHashBinding<Item>(kit.Client.Parts.InPlace, kit.Client.Parts.Standard, kit.L, kit.N, false, kit.Client.Parts.MaxHashFields),
         };
         var cache = new RoutedHashCache<Item>(core, registration);
         var source = new Uri($"urn:hash-mover-{Guid.NewGuid():N}");
@@ -492,7 +492,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         var scanner = new MasterScanner(() => kit.Kit.Mux.GetServers(), topology, kit.Db.Database, string.Empty, clock, TimeSpan.Zero);
         var parts = kit.Client.Parts;
         var values = new KeyMoveValueClasses();
-        values.AddHash(kit.Kit.Cid, new KeyMoveHashBinding<Item>(parts.InPlace, parts.Native, kit.L, kit.N, noOrigin, parts.MaxHashFields));
+        values.AddHash(kit.Kit.Cid, new KeyMoveHashBinding<Item>(parts.InPlace, parts.Standard, kit.L, kit.N, noOrigin, parts.MaxHashFields));
         var status = new InventoryMoverStatus(new KeyInventory(scanner, space, store, kit.Db, string.Empty, clock, values: values), clock, moverEvidence: Passes(kit, space).EvidenceAsync);
         try
         {
@@ -509,8 +509,8 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
     {
         // A shared pattern covers every key and the caches tell their keys apart by the caller key.
         var pattern = shared ? string.Empty : prefix;
-        // The head and the tail of a native key, around the caller key.
-        var native = kit.N("\u0001").Split('\u0001');
+        // The head and the tail of a standard key, around the caller key.
+        var standard = kit.N("\u0001").Split('\u0001');
         var lPrefix = kit.L(string.Empty);
         return new KeyMoveCache(
             id,
@@ -522,11 +522,11 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
             lPrefix + pattern + "*",
             kit.L,
             k => k.StartsWith(lPrefix + prefix, StringComparison.Ordinal) ? k[lPrefix.Length..] : null,
-            native[0] + pattern + "*" + native[1],
+            standard[0] + pattern + "*" + standard[1],
             kit.N,
-            k => k.StartsWith(native[0] + prefix, StringComparison.Ordinal) && k.EndsWith(native[1], StringComparison.Ordinal) ? k[native[0].Length..^native[1].Length] : null,
+            k => k.StartsWith(standard[0] + prefix, StringComparison.Ordinal) && k.EndsWith(standard[1], StringComparison.Ordinal) ? k[standard[0].Length..^standard[1].Length] : null,
             OwnsInPlace: shared ? k => k.StartsWith(lPrefix + prefix, StringComparison.Ordinal) : null,
-            OwnsNative: shared ? k => k.StartsWith(native[0] + prefix, StringComparison.Ordinal) : null,
+            OwnsStandard: shared ? k => k.StartsWith(standard[0] + prefix, StringComparison.Ordinal) : null,
             Kind: hash ? KeyMoveKind.Hash : KeyMoveKind.String);
     }
 

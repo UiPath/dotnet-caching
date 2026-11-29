@@ -106,7 +106,7 @@ public class StateStoreTests(RedisContainerFixture fixture)
         var monitor = Monitor(kit, listed: true);
         await monitor.StepAsync(kit.Group, CancellationToken.None);
 
-        monitor.RulesFor(kit.Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionNativeFirst && r.Alerts.Contains("state_missing"));
+        monitor.RulesFor(kit.Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionStandardFirst && r.Alerts.Contains("state_missing"));
     }
 
     [Fact]

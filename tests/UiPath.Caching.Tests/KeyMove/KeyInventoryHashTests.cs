@@ -29,7 +29,7 @@ public class KeyInventoryHashTests(RedisContainerFixture fixture)
         var inventory = new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, spy, kit.Prefix, kit.Kit.Time, values: new Cap3(seen, noOrigin: false));
         var keys = new List<string>
         {
-            await kit.SetAsync(MoveSide.Legacy, "a", "mv-string", value: "12345"),
+            await kit.SetAsync(MoveSide.InPlace, "a", "mv-string", value: "12345"),
             await SetHashAsync(kit, "b", "mv-at", Cap),
             await SetHashAsync(kit, "b", "mv-over", Cap + 1),
         };
@@ -90,7 +90,7 @@ public class KeyInventoryHashTests(RedisContainerFixture fixture)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         kit.Space.Kinds["b"] = KeyMoveKind.Hash;
-        var wrong = await kit.SetAsync(MoveSide.Legacy, "b", "mv-string", value: "x");
+        var wrong = await kit.SetAsync(MoveSide.InPlace, "b", "mv-string", value: "x");
         if (list)
         {
             await kit.Kit.Db.KeyDeleteAsync(kit.Prefix + wrong);
@@ -119,7 +119,7 @@ public class KeyInventoryHashTests(RedisContainerFixture fixture)
 
     private static async Task<string> SetHashAsync(DataOpsKit kit, string cache, string name, int fields)
     {
-        var key = $"{kit.Space.PrefixOf(MoveSide.Legacy)}{cache}:{name}";
+        var key = $"{kit.Space.PrefixOf(MoveSide.InPlace)}{cache}:{name}";
         await kit.Kit.Db.HashSetAsync(kit.Prefix + key, [.. Enumerable.Range(0, fields).Select(i => new HashEntry($"f{i}", "v"))]);
         return key;
     }

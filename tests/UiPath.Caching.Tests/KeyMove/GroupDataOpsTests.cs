@@ -18,13 +18,13 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task A_purge_deletes_the_owned_keys_of_the_managed_caches_and_leaves_every_other_key(bool useScripts, string prefix)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts, prefix);
-        var owned = new[] { await kit.SetAsync(MoveSide.Native, "a", "k1"), await kit.SetAsync(MoveSide.Native, "b", "k2", TimeSpan.FromHours(1)) };
-        var unmanaged = await kit.SetAsync(MoveSide.Native, "c", "k3");
-        var legacy = await kit.SetAsync(MoveSide.Legacy, "a", "k4");
+        var owned = new[] { await kit.SetAsync(MoveSide.Standard, "a", "k1"), await kit.SetAsync(MoveSide.Standard, "b", "k2", TimeSpan.FromHours(1)) };
+        var unmanaged = await kit.SetAsync(MoveSide.Standard, "c", "k3");
+        var inPlace = await kit.SetAsync(MoveSide.InPlace, "a", "k4");
         var state = await kit.StateAsync();
 
-        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2);
-        await kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), Ct);
+        (await kit.Data.InspectStandardAsync(kit.Group, Ct)).Owned.Should().Be(2);
+        await kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), Ct);
 
         foreach (var key in owned)
         {
@@ -32,20 +32,20 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         }
 
         (await kit.ExistsAsync(unmanaged)).Should().BeTrue("an unmanaged cache is not owned");
-        (await kit.ExistsAsync(legacy)).Should().BeTrue("a native purge never touches L");
-        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(0);
+        (await kit.ExistsAsync(inPlace)).Should().BeTrue("a standard purge never touches L");
+        (await kit.Data.InspectStandardAsync(kit.Group, Ct)).Owned.Should().Be(0);
         (await kit.StateAsync()).State.Should().Be("S1", "PurgeData never touches the state");
         (await kit.ControlDb.HashGetAsync(kit.Kit.Names.Control(kit.Group, 0), "ep")).HasValue.Should().BeTrue("nor a control record");
     }
 
     [Fact]
-    public async Task The_legacy_purge_deletes_only_the_owned_L_keys()
+    public async Task The_in_place_purge_deletes_only_the_owned_L_keys()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        var l = await kit.SetAsync(MoveSide.Legacy, "a", "k1");
-        var n = await kit.SetAsync(MoveSide.Native, "a", "k2");
+        var l = await kit.SetAsync(MoveSide.InPlace, "a", "k1");
+        var n = await kit.SetAsync(MoveSide.Standard, "a", "k2");
 
-        await kit.Data.PurgeLegacyAsync(kit.Group, new DataGuard((await kit.StateAsync()).Id, null), Ct);
+        await kit.Data.PurgeInPlaceAsync(kit.Group, new DataGuard((await kit.StateAsync()).Id, null), Ct);
 
         (await kit.ExistsAsync(l)).Should().BeFalse();
         (await kit.ExistsAsync(n)).Should().BeTrue();
@@ -57,11 +57,11 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task A_purge_decided_under_an_identity_the_state_left_deletes_nothing(bool useScripts)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts);
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
         var old = await kit.StateAsync();
         await kit.MoveToAsync("S2");
 
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(old.Id, null), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(old.Id, null), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>();
         (await kit.ExistsAsync(key)).Should().BeTrue();
@@ -73,11 +73,11 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task The_server_refuses_each_delete_whose_slot_holds_a_newer_identity_even_when_the_state_still_shows_the_old_one(bool useScripts)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts);
-        var keys = new[] { await kit.SetAsync(MoveSide.Native, "a", "k1"), await kit.SetAsync(MoveSide.Native, "a", "k2") };
+        var keys = new[] { await kit.SetAsync(MoveSide.Standard, "a", "k1"), await kit.SetAsync(MoveSide.Standard, "a", "k2") };
         var state = await kit.StateAsync();
         await kit.ControlDb.HashSetAsync(kit.Kit.Names.Control(kit.Group, 0), "id", "newer");
 
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>();
         foreach (var key in keys)
@@ -90,12 +90,12 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task A_lease_taken_over_before_the_run_stops_it_before_any_delete()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
         var lead = kit.Kit.Names.Lead(kit.Group);
         await kit.Kit.Db.StringSetAsync(lead, "successor");
 
         var id = (await kit.StateAsync()).Id;
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(id, new LeaseFence(lead, "stale-leader")), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(id, new LeaseFence(lead, "stale-leader")), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*lease*");
         (await kit.ExistsAsync(key)).Should().BeTrue();
@@ -109,7 +109,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         var keys = new List<string>();
         for (var n = 0; n < 4; n++)
         {
-            keys.Add(await kit.SetAsync(MoveSide.Native, "a", "k" + n));
+            keys.Add(await kit.SetAsync(MoveSide.Standard, "a", "k" + n));
         }
 
         var lead = kit.Kit.Names.Lead(kit.Group);
@@ -124,7 +124,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         };
 
         var id = (await kit.StateAsync()).Id;
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(id, new LeaseFence(lead, "me")), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(id, new LeaseFence(lead, "me")), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>();
         var left = 0;
@@ -140,37 +140,37 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task Keys_that_keep_appearing_end_the_purge_with_a_refusal_after_the_pass_limit()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        await kit.SetAsync(MoveSide.Native, "a", "k0");
+        await kit.SetAsync(MoveSide.Standard, "a", "k0");
         var n = 0;
-        kit.Space.OnOwnerOf = _ => kit.Kit.Db.StringSet(kit.Prefix + kit.Space.PrefixOf(MoveSide.Native) + "a:late" + Interlocked.Increment(ref n), "v");
+        kit.Space.OnOwnerOf = _ => kit.Kit.Db.StringSet(kit.Prefix + kit.Space.PrefixOf(MoveSide.Standard) + "a:late" + Interlocked.Increment(ref n), "v");
 
         var id = (await kit.StateAsync()).Id;
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(id, null), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(id, null), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*passes*");
-        await kit.Kit.Db.KeyDeleteAsync([.. Enumerable.Range(1, n + 1).Select(i => (RedisKey)(kit.Space.PrefixOf(MoveSide.Native) + "a:late" + i))]);
+        await kit.Kit.Db.KeyDeleteAsync([.. Enumerable.Range(1, n + 1).Select(i => (RedisKey)(kit.Space.PrefixOf(MoveSide.Standard) + "a:late" + i))]);
     }
 
     [Fact]
-    public async Task The_legacy_purge_ends_with_the_first_complete_pass_even_when_Phase_A_keeps_refilling_L()
+    public async Task The_in_place_purge_ends_with_the_first_complete_pass_even_when_Phase_A_keeps_refilling_L()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        await kit.SetAsync(MoveSide.Legacy, "a", "k0");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k0");
         var n = 0;
-        kit.Space.OnOwnerOf = _ => kit.Kit.Db.StringSet(kit.Prefix + kit.Space.PrefixOf(MoveSide.Legacy) + "a:refill" + Interlocked.Increment(ref n), "v");
+        kit.Space.OnOwnerOf = _ => kit.Kit.Db.StringSet(kit.Prefix + kit.Space.PrefixOf(MoveSide.InPlace) + "a:refill" + Interlocked.Increment(ref n), "v");
         var id = (await kit.StateAsync()).Id;
 
-        await kit.Data.PurgeLegacyAsync(kit.Group, new DataGuard(id, null), Ct);
+        await kit.Data.PurgeInPlaceAsync(kit.Group, new DataGuard(id, null), Ct);
 
-        (await kit.ExistsAsync(kit.Space.PrefixOf(MoveSide.Legacy) + "a:k0")).Should().BeFalse();
-        await kit.Kit.Db.KeyDeleteAsync([.. Enumerable.Range(1, n + 1).Select(i => (RedisKey)(kit.Space.PrefixOf(MoveSide.Legacy) + "a:refill" + i))]);
+        (await kit.ExistsAsync(kit.Space.PrefixOf(MoveSide.InPlace) + "a:k0")).Should().BeFalse();
+        await kit.Kit.Db.KeyDeleteAsync([.. Enumerable.Range(1, n + 1).Select(i => (RedisKey)(kit.Space.PrefixOf(MoveSide.InPlace) + "a:refill" + i))]);
     }
 
     [Fact]
     public async Task The_operator_purge_runs_in_a_group_that_never_started_without_any_control_record_and_never_touches_the_state()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true, started: false);
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
         (await kit.ControlDb.KeyExistsAsync(kit.Kit.Names.Control(kit.Group, 0))).Should().BeFalse();
 
         (await kit.Data.PurgeDataAsync(kit.Group, Ct)).Should().Be(PurgeOutcome.Purged);
@@ -185,7 +185,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         await kit.MoveToAsync("S0");
         await kit.Kit.ControlDb.KeyDeleteAsync(kit.Kit.Names.Control(kit.Group, 0));
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
 
         (await kit.Data.PurgeDataAsync(kit.Group, Ct)).Should().Be(PurgeOutcome.Refused);
 
@@ -198,10 +198,10 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         await kit.MoveToAsync("S0");
         await kit.Kit.ControlDb.KeyDeleteAsync(kit.Kit.Names.Control(kit.Group, 0));
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
         var id = (await kit.StateAsync()).Id;
 
-        var act = () => kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(id, null, AllowNoRecord: true), Ct);
+        var act = () => kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(id, null, AllowNoRecord: true), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*started*");
         (await kit.ExistsAsync(key)).Should().BeTrue();
@@ -211,7 +211,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public async Task The_operator_purge_still_refuses_a_record_of_another_identity_and_a_group_that_is_not_in_S0_or_has_no_state()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true, started: false);
-        var key = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k1");
         await kit.ControlDb.HashSetAsync(kit.Kit.Names.Control(kit.Group, 0), "id", "other");
 
         (await kit.Data.PurgeDataAsync(kit.Group, Ct)).Should().Be(PurgeOutcome.Refused);

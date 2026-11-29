@@ -19,9 +19,9 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public IReadOnlyList<(int Slot, RedisKey Key)> Control(RecordSide side, string group) => Names(side).ControlRecords(group);
 
-    public RedisKey ForwardFence(string nativeKey) => _dst.ForwardFence(nativeKey);
+    public RedisKey ForwardFence(string standardKey) => _dst.ForwardFence(standardKey);
 
-    public RedisKey ReverseFence(string legacyKey) => _src.ReverseFence(legacyKey);
+    public RedisKey ReverseFence(string inPlaceKey) => _src.ReverseFence(inPlaceKey);
 
     public IDatabase Adverts(RecordSide side) => Database(side);
 

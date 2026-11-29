@@ -195,9 +195,9 @@ public sealed class KeyMoveBuilder
     private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames)
     {
         MoveKeyNames.ValidateName(cache.Name, nameof(cache));
-        if (cache.ParseInPlaceKey is null || cache.NativeKeyFormat is null)
+        if (cache.ParseInPlaceKey is null || cache.StandardKeyFormat is null)
         {
-            throw new InvalidOperationException($"The key move cache '{cache.Name}' needs ParseInPlaceKey and NativeKeyFormat.");
+            throw new InvalidOperationException($"The key move cache '{cache.Name}' needs ParseInPlaceKey and StandardKeyFormat.");
         }
 
         if (cache.MoveMinTtl is { } minTtl && minTtl < TimeSpan.Zero)
@@ -216,31 +216,31 @@ public sealed class KeyMoveBuilder
         }
 
         var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
-        var format = cache.NativeKeyFormat;
-        var pattern = format.Pattern(NativeKeyParts.None);
+        var format = cache.StandardKeyFormat;
+        var pattern = format.Pattern(StandardKeyParts.None);
         ValidateKeyspace(cache, prefix, pattern);
-        ValidateNativeFormat(cache, parts, prefix, pattern);
+        ValidateStandardFormat(cache, parts, prefix, pattern);
         string Format(string key) => format.Format(key, parts);
         string? Parse(string key) => format.TryParse(key, out var caller, out var found) && found == parts ? caller : null;
 
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, Format, Parse, cache.OwnsInPlaceKey, cache.OwnsNativeKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, Format, Parse, cache.OwnsInPlaceKey, cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
         {
-            NativeBinding = BindFormat(format, parts),
-            HasNativeParts = format.Parts.Count != 0,
+            StandardBinding = BindFormat(format, parts),
+            HasStandardParts = format.Parts.Count != 0,
         };
     }
 
-    private static NativeKeyBinding BindFormat(INativeKeyFormat format, NativeKeyParts parts)
+    private static StandardKeyBinding BindFormat(IStandardKeyFormat format, StandardKeyParts parts)
     {
         var version = VersionOf(parts);
-        var redis = format as RedisNativeKeyFormat;
+        var redis = format as RedisStandardKeyFormat;
         object identity = redis is null ? format : redis.Identity;
-        return new NativeKeyBinding(identity, parts, version, Parse, found => IsOtherVersion((NativeKeyParts)found), format.IsInKeyspace, version is null ? null : redis?.UnversionedPrefix);
+        return new StandardKeyBinding(identity, parts, version, Parse, found => IsOtherVersion((StandardKeyParts)found), format.IsInKeyspace, version is null ? null : redis?.UnversionedPrefix);
 
         (string? Caller, object? Parts) Parse(string key) =>
             format.TryParse(key, out var caller, out var found) && found.IsFor(format.Parts) ? (caller, found) : default;
 
-        bool IsOtherVersion(NativeKeyParts found)
+        bool IsOtherVersion(StandardKeyParts found)
         {
             if (version is null || VersionOf(found) == version)
             {
@@ -258,21 +258,21 @@ public sealed class KeyMoveBuilder
             return true;
         }
 
-        static string? VersionOf(NativeKeyParts values) => values.TryGet("version", out var found) ? found : null;
+        static string? VersionOf(StandardKeyParts values) => values.TryGet("version", out var found) ? found : null;
     }
 
-    private static NativeKeyParts CurrentParts(KeyMoveCacheRegistration cache, string? routerVersion, Func<string, string> inPlaceKey, Func<Func<string>, string?> readVersion)
+    private static StandardKeyParts CurrentParts(KeyMoveCacheRegistration cache, string? routerVersion, Func<string, string> inPlaceKey, Func<Func<string>, string?> readVersion)
     {
-        var names = cache.NativeKeyFormat.Parts.ToArray();
-        if (cache.Parts != NativeKeyParts.None && !cache.Parts.IsFor(names))
+        var names = cache.StandardKeyFormat.Parts.ToArray();
+        if (cache.Parts != StandardKeyParts.None && !cache.Parts.IsFor(names))
         {
-            throw new InvalidOperationException($"The native parts of '{cache.Name}' must follow the format's declared order.");
+            throw new InvalidOperationException($"The standard parts of '{cache.Name}' must follow the format's declared order.");
         }
 
         var values = names.Select((_, i) => cache.Parts[i]).ToArray();
         var versionIndex = Array.IndexOf(names, "version");
         SetVersion(cache, routerVersion, inPlaceKey, readVersion, values, versionIndex);
-        return new NativeKeyParts(names, values);
+        return new StandardKeyParts(names, values);
     }
 
     private static void SetVersion(KeyMoveCacheRegistration cache, string? routerVersion, Func<string, string> inPlaceKey, Func<Func<string>, string?> readVersion, string?[] values, int index)
@@ -287,7 +287,7 @@ public sealed class KeyMoveBuilder
         {
             if (values.Length != 0)
             {
-                throw new InvalidOperationException($"The native key format of '{cache.Name}' declares parts and requires a key move Version.");
+                throw new InvalidOperationException($"The standard key format of '{cache.Name}' declares parts and requires a key move Version.");
             }
 
             return;
@@ -295,11 +295,11 @@ public sealed class KeyMoveBuilder
 
         if (index < 0)
         {
-            throw new InvalidOperationException($"The native key format of '{cache.Name}' needs a 'version' part.");
+            throw new InvalidOperationException($"The standard key format of '{cache.Name}' needs a 'version' part.");
         }
 
         var version = readVersion(provider);
-        if (!NativeKeyParts.IsValidValue(version))
+        if (!StandardKeyParts.IsValidValue(version))
         {
             throw new InvalidOperationException($"The version of '{cache.Name}' must have 1–64 characters from [A-Za-z0-9._-].");
         }
@@ -403,7 +403,7 @@ public sealed class KeyMoveBuilder
 
         if (!pattern.StartsWith(prefix, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"The native pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
+            throw new InvalidOperationException($"The standard pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
         }
 
         if (cache.MaxSourceTtl is { } ttl && ttl <= TimeSpan.Zero)
@@ -413,9 +413,9 @@ public sealed class KeyMoveBuilder
     }
 
     // A formatted key is checked on probes, since a function cannot be proved for every key; the key space checks every key it meets again.
-    private static void ValidateNativeFormat(KeyMoveCacheRegistration cache, NativeKeyParts parts, string prefix, string pattern)
+    private static void ValidateStandardFormat(KeyMoveCacheRegistration cache, StandardKeyParts parts, string prefix, string pattern)
     {
-        var format = cache.NativeKeyFormat;
+        var format = cache.StandardKeyFormat;
         var sample = cache.SampleKey;
         foreach (var probe in sample is null ? new[] { "k", "key:1", "0" } : [sample])
         {
@@ -428,7 +428,7 @@ public sealed class KeyMoveBuilder
             {
                 if (sample is not null)
                 {
-                    throw new InvalidOperationException($"The native key format of '{cache.Name}' does not accept its sample key.", ex);
+                    throw new InvalidOperationException($"The standard key format of '{cache.Name}' does not accept its sample key.", ex);
                 }
 
                 continue;
@@ -438,46 +438,46 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static void CheckProbeKey(KeyMoveCacheRegistration cache, INativeKeyFormat format, NativeKeyParts parts, string prefix, string pattern, string made)
+    private static void CheckProbeKey(KeyMoveCacheRegistration cache, IStandardKeyFormat format, StandardKeyParts parts, string prefix, string pattern, string made)
     {
         if (made is null || !made.StartsWith(prefix, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"NativeKeyFormat of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
+            throw new InvalidOperationException($"StandardKeyFormat of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
         }
 
         if (!GlobPatterns.Matches(pattern, made))
         {
-            throw new InvalidOperationException($"The native scan pattern of '{cache.Name}' does not cover the keys the format makes.");
+            throw new InvalidOperationException($"The standard scan pattern of '{cache.Name}' does not cover the keys the format makes.");
         }
 
         if (!format.TryParse(made, out var parsed, out var found) || found != parts || format.Format(parsed, found) != made)
         {
-            throw new InvalidOperationException($"The native key format of '{cache.Name}' must round-trip caller keys and their parts.");
+            throw new InvalidOperationException($"The standard key format of '{cache.Name}' must round-trip caller keys and their parts.");
         }
     }
 
     // Two caches of a group that scan the same pattern can tell their keys apart only by a predicate of their own.
     private static void RefuseSharedPatterns(List<KeyMoveCache> caches)
     {
-        foreach (var side in new[] { MoveSide.Legacy, MoveSide.Native })
+        foreach (var side in new[] { MoveSide.InPlace, MoveSide.Standard })
         {
             var shared = caches.GroupBy(c => c.PatternOf(side)).FirstOrDefault(g => g.Any(a => g.Any(b => a != b && NeedsOwnershipPredicate(side, a, b))));
             if (shared is not null)
             {
-                throw new InvalidOperationException($"The key move caches {string.Join(", ", shared.Select(c => $"'{c.Name}'"))} scan the same {(side == MoveSide.Native ? "native" : "in-place")} pattern '{shared.Key}'; each needs an ownership predicate that separates its keys from the others'.");
+                throw new InvalidOperationException($"The key move caches {string.Join(", ", shared.Select(c => $"'{c.Name}'"))} scan the same {(side == MoveSide.Standard ? "standard" : "in-place")} pattern '{shared.Key}'; each needs an ownership predicate that separates its keys from the others'.");
             }
         }
     }
 
     private static bool NeedsOwnershipPredicate(MoveSide side, KeyMoveCache first, KeyMoveCache second)
     {
-        if (side == MoveSide.Legacy)
+        if (side == MoveSide.InPlace)
         {
             return first.OwnsInPlace is null || second.OwnsInPlace is null;
         }
 
-        return (first.OwnsNative is null || second.OwnsNative is null)
-            && !(first.NativeBinding is { } a && second.NativeBinding is { } b && Equals(a.Identity, b.Identity) && a.Version == b.Version && !Equals(a.Parts, b.Parts));
+        return (first.OwnsStandard is null || second.OwnsStandard is null)
+            && !(first.StandardBinding is { } a && second.StandardBinding is { } b && Equals(a.Identity, b.Identity) && a.Version == b.Version && !Equals(a.Parts, b.Parts));
     }
 
     // A moving cache must keep clear of the keyspaces of the caches the app uses directly, by its scan patterns.
@@ -485,7 +485,7 @@ public sealed class KeyMoveBuilder
     {
         foreach (var cache in caches)
         {
-            foreach (var (side, pattern) in new[] { ("in-place", cache.InPlacePattern), ("native", cache.NativePattern) })
+            foreach (var (side, pattern) in new[] { ("in-place", cache.InPlacePattern), ("standard", cache.StandardPattern) })
             {
                 if (_excluded.FirstOrDefault(excluded => GlobPatterns.MayOverlap(excluded, pattern)) is { } clash)
                 {

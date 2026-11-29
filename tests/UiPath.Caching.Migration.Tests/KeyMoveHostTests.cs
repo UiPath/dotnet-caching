@@ -387,7 +387,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
             ["RouterCaching:Redis:FormatNegotiation:AdvertiseInterval"] = "00:00:01",
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var source = new LegacySource(_redis!, "advc");
+        var source = new InPlaceSource(_redis!, "advc");
         var services = new ServiceCollection().AddLogging()
             .AddSingleton<TimeProvider>(clock ?? (TimeProvider)new SignalingTimeProvider(_serverTime));
 
@@ -398,7 +398,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
             {
                 router
                     .UseLibraryWhen(_ => true)
-                    .UseEnvelope(new LegacyEnvelopeProxy())
+                    .UseEnvelope(new InPlaceEnvelopeProxy())
                     .UseNodeIdentity("kmh" + _unique + node)
                     .UseSourceConnection(() => Db)
                     .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = Group, Source = source, RedisKey = source.RedisKey });
@@ -527,7 +527,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [];
 
-        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false) =>
+        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false) =>
             new(OwnersOf(group, side, key, kind), []);
 
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];

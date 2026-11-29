@@ -21,16 +21,16 @@ public class KeyMoveValueClassesTests
         var classes = new KeyMoveValueClasses();
         classes.Add("a", new KeyMoveBinding<Item>(ItemCodec.Instance, otherCachesNulls ? new ItemCodec([]) : new ItemCodec(), k => k, k => k, noOrigin));
 
-        classes.IsDroppable("a", MoveSide.Legacy, length).Should().Be(expected);
+        classes.IsDroppable("a", MoveSide.InPlace, length).Should().Be(expected);
     }
 
     [Fact]
-    public void The_native_side_is_judged_by_the_in_place_codecs_nulls_and_an_unbound_cache_is_never_droppable()
+    public void The_standard_side_is_judged_by_the_in_place_codecs_nulls_and_an_unbound_cache_is_never_droppable()
     {
         var classes = new KeyMoveValueClasses();
         classes.Add("a", new KeyMoveBinding<Item>(new ItemCodec([]), ItemCodec.Instance, k => k, k => k, false));
 
-        classes.IsDroppable("a", MoveSide.Native, 0).Should().BeFalse("L caches nulls, so a null in N moves back");
-        classes.IsDroppable("other", MoveSide.Legacy, 0).Should().BeFalse();
+        classes.IsDroppable("a", MoveSide.Standard, 0).Should().BeFalse("L caches nulls, so a null in N moves back");
+        classes.IsDroppable("other", MoveSide.InPlace, 0).Should().BeFalse();
     }
 }

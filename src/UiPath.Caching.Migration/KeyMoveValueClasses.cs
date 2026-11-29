@@ -23,7 +23,7 @@ internal sealed class KeyMoveValueClasses : IValueClassifier
         _caches[cacheId] = (side, length) => Droppable(
             Classify(length, binding.Options.MaxValueBytes),
             binding.NoOrigin,
-            (side == MoveSide.Native ? binding.InPlace : binding.Native).EncodeNull() is not null);
+            (side == MoveSide.Standard ? binding.InPlace : binding.Standard).EncodeNull() is not null);
 
     // The field count decides, as it does in the hash codec and in the read: the inventory asks for the HLEN and never reads a hash.
     public void AddHash<T>(string cacheId, KeyMoveHashBinding<T> binding)
@@ -31,7 +31,7 @@ internal sealed class KeyMoveValueClasses : IValueClassifier
         _caches[cacheId] = (side, length) => Droppable(
             KeyMoveHashSize.OfLength(length, binding.MaxHashFields),
             binding.NoOrigin,
-            (side == MoveSide.Native ? binding.InPlace : binding.Native).CachesNulls);
+            (side == MoveSide.Standard ? binding.InPlace : binding.Standard).CachesNulls);
 
     public bool IsDroppable(string cacheId, MoveSide side, long length) =>
         _caches.TryGetValue(cacheId, out var verdict) && verdict(side, length);

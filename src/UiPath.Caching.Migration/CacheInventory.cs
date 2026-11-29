@@ -32,7 +32,7 @@ internal sealed class CacheInventory
     public long Movable => _counts.GetValueOrDefault(DryRunClasses.Movable);
 
     /// <summary>The mean encoded length of the sample times the movable keys; the movable source bytes when there is no encoded sample.</summary>
-    public long EstimatedNativeBytes => EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable);
+    public long EstimatedStandardBytes => EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable);
 
     /// <summary>Whether the next probed key is decoded: every key up to the cap, then one in every <see cref="DryRunOptions.SampleEvery"/>.</summary>
     public bool ShouldDecode(DryRunOptions options) =>

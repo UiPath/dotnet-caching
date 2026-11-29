@@ -9,10 +9,10 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
     private const int LifeBatch = 256;
 
     /// <summary>The side data leaves in the state's direction: L going forward, N going back.</summary>
-    public static MoveSide SourceOf(StateRecord state) => state.Direction == "rev" ? MoveSide.Native : MoveSide.Legacy;
+    public static MoveSide SourceOf(StateRecord state) => state.Direction == "rev" ? MoveSide.Standard : MoveSide.InPlace;
 
     /// <summary>Whether the source side holds keys of the pre-version layout, which block the drain.</summary>
-    public static bool IncludesUnversioned(MoveSide side) => side == MoveSide.Native;
+    public static bool IncludesUnversioned(MoveSide side) => side == MoveSide.Standard;
 
     /// <summary>The patterns the drain scans on the source side.</summary>
     public static IReadOnlyList<string> SourcePatterns(IGroupKeySpace space, string group, MoveSide side, IReadOnlyList<string> cacheIds) =>
@@ -22,7 +22,7 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
 
     /// <summary>The patterns the drain scans on the destination side, for blockers only.</summary>
     public static IReadOnlyList<string> DestinationPatterns(IGroupKeySpace space, string group, MoveSide side, IReadOnlyList<string> cacheIds) =>
-        space.AdditionalBlockerPatterns(group, side, cacheIds, side == MoveSide.Legacy ? MoveSide.Native : MoveSide.Legacy);
+        space.AdditionalBlockerPatterns(group, side, cacheIds, side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace);
 
     /// <summary>Inspects a scanned key by its Redis type, as the drain and the dry run both do; null when the key is gone.</summary>
     public static KeyInspection? InspectKey(IGroupKeySpace space, string group, MoveSide side, string key, RedisType type, bool includeUnversioned, out KeyMoveKind? kind)
@@ -54,13 +54,13 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
     {
         var side = SourceOf(state);
         var cacheIds = state.CacheIds;
-        var t3 = side == MoveSide.Legacy ? state.S3AckedAt : null;
+        var t3 = side == MoveSide.InPlace ? state.S3AckedAt : null;
 
         var includeUnversioned = IncludesUnversioned(side);
         var patterns = SourcePatterns(space, group, side, cacheIds);
         var source = new ScanScope(group, side, cacheIds, t3, IncludeUnversioned: includeUnversioned);
         var result = await ScanAsync(patterns, source, cancellationToken).ConfigureAwait(false);
-        var other = side == MoveSide.Legacy ? MoveSide.Native : MoveSide.Legacy;
+        var other = side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
         var destinationPatterns = DestinationPatterns(space, group, side, cacheIds);
         if (destinationPatterns.Count > 0)
         {

@@ -49,7 +49,7 @@ public sealed class KeyMoveSideTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task The_database_recorder_observes_native_keys()
+    public async Task The_database_recorder_observes_standard_keys()
     {
         KeyRecordingDatabase? recorder = null;
         await using var kit = await KeyMoveKit.CreateAsync(fixture, interceptDb: db => KeyRecordingDatabase.Over(db, out recorder));
@@ -67,9 +67,9 @@ public sealed class KeyMoveSideTests(RedisFixture fixture)
     private static HashSet<string> SourceKeys(KeyMoveKit kit, string[] keys)
     {
         // The two sides share a control record outside a cluster.
-        var nativeControls = keys.Select(key => kit.Names.ControlFor(kit.Group, kit.N(key)).ToString()).ToHashSet();
+        var standardControls = keys.Select(key => kit.Names.ControlFor(kit.Group, kit.N(key)).ToString()).ToHashSet();
         return keys.SelectMany(key => new[] { kit.L(key), kit.Names.ControlFor(kit.Group, kit.L(key)).ToString() })
-            .Where(key => !nativeControls.Contains(key))
+            .Where(key => !standardControls.Contains(key))
             .ToHashSet();
     }
 

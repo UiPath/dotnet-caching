@@ -39,16 +39,16 @@ internal static class StartGates
         return preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
     }
 
-    /// <summary>A start requires an empty native keyspace for the managed caches.</summary>
-    public static async Task<GateFailure?> NativeEmptyAsync(StepInput i)
+    /// <summary>A start requires an empty standard keyspace for the managed caches.</summary>
+    public static async Task<GateFailure?> StandardEmptyAsync(StepInput i)
     {
-        var (owned, blocked) = await i.NativeInventory().ConfigureAwait(false);
+        var (owned, blocked) = await i.StandardInventory().ConfigureAwait(false);
         if (blocked)
         {
-            return new GateFailure(KeyMoveGateIds.StartNativeEmpty, "unowned_native_keys");
+            return new GateFailure(KeyMoveGateIds.StartStandardEmpty, "unowned_standard_keys");
         }
 
-        return owned == 0 ? null : new GateFailure(KeyMoveGateIds.StartNativeEmpty, $"native_keys:{owned}");
+        return owned == 0 ? null : new GateFailure(KeyMoveGateIds.StartStandardEmpty, $"standard_keys:{owned}");
     }
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)

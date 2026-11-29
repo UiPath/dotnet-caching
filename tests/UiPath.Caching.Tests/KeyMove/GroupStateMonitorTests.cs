@@ -34,7 +34,7 @@ public class GroupStateMonitorTests
         var next = await monitor.StepAsync(Group, CancellationToken.None);
 
         next.Should().Be(TimeSpan.FromSeconds(2));
-        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionNativeFirst && r.Writes == WriteRule.FailClosed && r.Alerts.Contains("no_snapshot"));
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.Alerts.Contains("no_snapshot"));
         _alerts.Should().ContainSingle().Which.Alert.Should().Be("no_snapshot");
 
         _reader.Fail = false;
@@ -110,7 +110,7 @@ public class GroupStateMonitorTests
 
         await monitor.StepAsync(Group, CancellationToken.None);
 
-        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Relevant && r.Reads == ReadRule.UnionNativeFirst && r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Relevant && r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
     }
 
     [Fact]
@@ -145,7 +145,7 @@ public class GroupStateMonitorTests
         var stale = monitor.RulesFor(Group);
 
         stale.Writes.Should().Be(WriteRule.FailClosed);
-        stale.Reads.Should().Be(state == "S0" ? ReadRule.Follow : ReadRule.UnionNativeFirst);
+        stale.Reads.Should().Be(state == "S0" ? ReadRule.Follow : ReadRule.UnionStandardFirst);
         stale.WithdrawAcks.Should().BeTrue();
         stale.Alerts.Should().Contain("snapshot_stale");
         monitor.AckedFor(Group).Should().BeNull();
@@ -209,7 +209,7 @@ public class GroupStateMonitorTests
         await monitor.StepAsync(Group, CancellationToken.None);
 
         var rules = monitor.RulesFor(Group);
-        rules.Reads.Should().Be(keeps ? ReadRule.Follow : ReadRule.UnionNativeFirst);
+        rules.Reads.Should().Be(keeps ? ReadRule.Follow : ReadRule.UnionStandardFirst);
         rules.Writes.Should().Be(keeps ? WriteRule.Follow : WriteRule.FailClosed);
         rules.Alerts.Should().Contain("state_missing");
     }
@@ -224,7 +224,7 @@ public class GroupStateMonitorTests
         await monitor.StepAsync(Group, CancellationToken.None);
 
         var rules = monitor.RulesFor(Group);
-        rules.Reads.Should().Be(ReadRule.UnionNativeFirst);
+        rules.Reads.Should().Be(ReadRule.UnionStandardFirst);
         rules.Writes.Should().Be(WriteRule.Follow);
         rules.Acting.Should().Match<ActedState>(a => a.State == "S5" && !a.Swept);
     }
@@ -240,7 +240,7 @@ public class GroupStateMonitorTests
 
         _time.Advance(TimeSpan.FromSeconds(4));
         var waiting = monitor.RulesFor(Group);
-        waiting.Reads.Should().Be(ReadRule.UnionNativeFirst);
+        waiting.Reads.Should().Be(ReadRule.UnionStandardFirst);
         waiting.Writes.Should().Be(WriteRule.WaitThenFailClosed);
         waiting.WriteWait.Should().Be(TimeSpan.FromSeconds(6));
         waiting.Acting!.Id.Should().Be("old", "the node never acts on an identity before dur=1");
@@ -269,7 +269,7 @@ public class GroupStateMonitorTests
 
         rules.Alerts.Should().Contain("identity_conflict");
         rules.Writes.Should().Be(WriteRule.FailClosed);
-        rules.Reads.Should().Be(ReadRule.UnionNativeFirst);
+        rules.Reads.Should().Be(ReadRule.UnionStandardFirst);
         rules.Acting.Should().Match<ActedState>(a => a.Ep == 5 && a.State == "S3");
 
         _reader.State = FakeStateReader.Record("S3", 6, "next");
@@ -324,7 +324,7 @@ public class GroupStateMonitorTests
         var next = await monitor.StepAsync(Group, CancellationToken.None);
 
         next.Should().Be(TimeSpan.FromSeconds(2));
-        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Relevant && r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionNativeFirst && r.Alerts.Contains("state_missing"));
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Relevant && r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionStandardFirst && r.Alerts.Contains("state_missing"));
     }
 
     [Theory]

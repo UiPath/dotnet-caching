@@ -2,7 +2,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>One cache of a key move group: its traits and the key map between its in-place and native keys.</summary>
+/// <summary>One cache of a key move group: its traits and the key map between its in-place and standard keys.</summary>
 public sealed class KeyMoveCacheRegistration
 {
     /// <summary>The name of the cache's router registration.</summary>
@@ -17,7 +17,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The cache holds claims that two creators must not both win across the flip, so it is treated as <see cref="NoOrigin"/>; the runbook also holds its claim traffic during a reverse.</summary>
     public bool AtMostOnce { get; init; }
 
-    /// <summary>The app refills what is lost: it consents to the cold start of X11 (which purges N and the L residue), and accepts that a late native write can leave a stale native key or delete an in-place key.</summary>
+    /// <summary>The app refills what is lost: it consents to the cold start of X11 (which purges N and the L residue), and accepts that a late standard write can leave a stale standard key or delete an in-place key.</summary>
     public bool AcceptRefill { get; init; }
 
     /// <summary>The longest life of a value the old client wrote, which bounds the canary and the soak before done; null when unknown.</summary>
@@ -29,11 +29,11 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>the in-place key to the caller key, or null for a key that is not the cache's.</summary>
     public required Func<string, string?> ParseInPlaceKey { get; init; }
 
-    /// <summary>The format for native keys in the application namespace, without the connector prefix.</summary>
-    public required INativeKeyFormat NativeKeyFormat { get; init; }
+    /// <summary>The format for standard keys in the application namespace, without the connector prefix.</summary>
+    public required IStandardKeyFormat StandardKeyFormat { get; init; }
 
     /// <summary>The current values in the format's declared order, leaving the version to <see cref="Version"/>.</summary>
-    public NativeKeyParts Parts { get; init; }
+    public StandardKeyParts Parts { get; init; }
 
     /// <summary>The value of the version part, read once during registration, required for a format that declares parts.</summary>
     public Func<string>? Version { get; init; }
@@ -41,8 +41,8 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The ownership predicate for in-place keys; by default a key that <see cref="ParseInPlaceKey"/> reads is owned.</summary>
     public Func<string, bool>? OwnsInPlaceKey { get; init; }
 
-    /// <summary>An optional predicate over the full native key, including its parts, to separate caches that share a pattern.</summary>
-    public Func<string, bool>? OwnsNativeKey { get; init; }
+    /// <summary>An optional predicate over the full standard key, including its parts, to separate caches that share a pattern.</summary>
+    public Func<string, bool>? OwnsStandardKey { get; init; }
 
     /// <summary>A caller key the format must format, parse and round-trip when registered; without one, the format is checked on a few generic keys and skipped where it accepts none of them.</summary>
     public string? SampleKey { get; init; }

@@ -85,10 +85,10 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         var hash = router.GetHash<List<long>>("hash");
         var value = new List<long> { 1, 2, 3 };
         var fields = new Dictionary<string, List<long>?> { ["field"] = value };
-        var source = new LegacyHashSource(_redis!, _cacheName);
+        var source = new InPlaceHashSource(_redis!, _cacheName);
         var early = source.RedisKey("early");
         (await hash.SetAsync("early", fields, Lifetime, Ct)).Should().BeTrue();
-        ((byte[]?)await Db.HashGetAsync(early, "field")).Should().Equal(LegacyEnvelope.Write(value));
+        ((byte[]?)await Db.HashGetAsync(early, "field")).Should().Equal(InPlaceEnvelope.Write(value));
 
         await UseSwitchedFormatAsync(router, clock);
 
@@ -103,7 +103,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         format = "json";
         (await hash.SetAsync("written", fields, Lifetime, Ct)).Should().BeTrue();
-        ((byte[]?)await Db.HashGetAsync(written, "field")).Should().Equal(LegacyEnvelope.Write(value));
+        ((byte[]?)await Db.HashGetAsync(written, "field")).Should().Equal(InPlaceEnvelope.Write(value));
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         await cache.SetAsync("early", value, Lifetime, Ct);
 
-        (await Bytes("early")).Should().Equal(LegacyEnvelope.Write(value), "no node has acknowledged the pin yet, so the gate is closed and the group writes the envelope");
+        (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value), "no node has acknowledged the pin yet, so the gate is closed and the group writes the envelope");
         await RefreshFormatsAsync(node, TimeSpan.FromSeconds(4));
         await cache.SetAsync("k", value, Lifetime, Ct);
         (await Bytes("k"))![0].Should().Be(TestFormatSerializer.Id, "the group is switched once every node reads the format");
@@ -126,12 +126,12 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         (await Db.KeyTimeToLiveAsync(RedisKeyOf("k")))!.Value.Should().BeCloseTo(Lifetime, TimeSpan.FromSeconds(10));
         (await Db.StringGetAsync($"mg:{{{ScopeTokens.For(_app)}:g}}:sw")).ToString().Should().Be("1", "the point of no return is recorded");
         (await cache.GetAsync("k", Ct)).Should().Equal(value, "the header format reads back through the router");
-        (await Bytes("early")).Should().Equal(LegacyEnvelope.Write(value), "a value written before the switch is not touched");
+        (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value), "a value written before the switch is not touched");
 
         format = "json";
         await cache.SetAsync("down", value, Lifetime, Ct);
 
-        (await Bytes("down")).Should().Equal(LegacyEnvelope.Write(value), "a writer set back to json writes the envelope on the next write");
+        (await Bytes("down")).Should().Equal(InPlaceEnvelope.Write(value), "a writer set back to json writes the envelope on the next write");
         (await cache.GetAsync("k", Ct)).Should().Equal(value, "a value already converted still reads");
         (await cache.GetAsync("early", Ct)).Should().Equal(value);
     }
@@ -153,7 +153,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
             await Db.StringSetAsync(binding.InPlaceKey("early"), early);
         }
 
-        (await Bytes("early")).Should().Equal(LegacyEnvelope.Write(value));
+        (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value));
 
         await UseSwitchedFormatAsync(router, clock);
         var switched = binding.InPlace.Encode(value, out var switchedLease);
@@ -228,7 +228,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         for (var pass = 0; pass < 3; pass++)
         {
             (await plain.SetAsync("k", value, clock.ToDateTimeOffset(Lifetime), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-            (await Bytes("k")).Should().Equal(LegacyEnvelope.Write(value), "the group's keys move, so it keeps its format");
+            (await Bytes("k")).Should().Equal(InPlaceEnvelope.Write(value), "the group's keys move, so it keeps its format");
             await RefreshFormatsAsync(node, TimeSpan.FromSeconds(4));
         }
 
@@ -262,7 +262,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         for (var i = 0; i < 6; i++)
         {
-            (await Bytes($"k{i}")).Should().Equal(LegacyEnvelope.Write(value));
+            (await Bytes($"k{i}")).Should().Equal(InPlaceEnvelope.Write(value));
         }
 
         (await Db.KeyExistsAsync($"mg:{{{ScopeTokens.For(_app)}:g}}:sw")).Should().BeFalse("nothing asked for MessagePack, so no switch was recorded");
@@ -282,17 +282,17 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         _nodes.Remove(first);
         await first.DisposeAsync();
 
-        var restarted = new CountingSource(new LegacySource(_redis!, _cacheName));
+        var restarted = new CountingSource(new InPlaceSource(_redis!, _cacheName));
         var afterRestart = Cache(NewNode("b", () => false, () => null, () => false, source: restarted));
         (await afterRestart.GetAsync("k", Ct)).Should().Equal(value, "the switch is durable: the pin setting is gone and the group predicate says source, and the library still answers");
 
-        var throwing = new CountingSource(new LegacySource(_redis!, _cacheName));
+        var throwing = new CountingSource(new InPlaceSource(_redis!, _cacheName));
         var afterThrow = Cache(NewNode("c", () => throw new InvalidOperationException("no setting"), () => throw new InvalidOperationException("no setting"), () => throw new InvalidOperationException("no setting"), source: throwing));
         (await afterThrow.GetAsync("k", Ct)).Should().Equal(value);
         await afterThrow.SetAsync("written", value, Lifetime, Ct);
-        (await Bytes("written")).Should().Equal(LegacyEnvelope.Write(value), "a write setting that throws writes the envelope");
+        (await Bytes("written")).Should().Equal(InPlaceEnvelope.Write(value), "a write setting that throws writes the envelope");
 
-        var down = new CountingSource(new LegacySource(_redis!, _cacheName));
+        var down = new CountingSource(new InPlaceSource(_redis!, _cacheName));
         var noLibrary = Cache(NewNode("d", () => false, () => null, () => false, deadLibrary: true, source: down));
         var factoryRuns = 0;
         Task<List<long>?> Factory(CancellationToken token)
@@ -373,8 +373,8 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
             ["Caching:Redis:FormatNegotiation:UpgradeHold"] = "00:00:04",
             ["Caching:Redis:FormatNegotiation:MaxViewAge"] = "00:00:20",
         }).Build();
-        var legacy = source ?? new LegacySource(_redis!, _cacheName);
-        var redisKey = new LegacySource(_redis!, _cacheName).RedisKey;
+        var inPlace = source ?? new InPlaceSource(_redis!, _cacheName);
+        var redisKey = new InPlaceSource(_redis!, _cacheName).RedisKey;
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock ?? new SignalingTimeProvider(_serverTime));
 
         services.AddCaching(configuration, builder =>
@@ -394,19 +394,19 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
                     {
                         Name = "lists",
                         Group = "g",
-                        Source = legacy,
+                        Source = inPlace,
                         RedisKey = redisKey,
                         LocalCap = TimeSpan.Zero,
                         DefaultExpiry = Lifetime,
                     })
                     .UseLibraryWhen(_ => (useLibrary ?? (() => true))())
                     .UsePinWhen(_ => pinned())
-                    .UseEnvelope(new LegacyEnvelopeProxy())
+                    .UseEnvelope(new InPlaceEnvelopeProxy())
                     .UseValueSerializers(stack => stack.AddValueSerializer("messagepack", [TestFormatSerializer.Id], _ => new TestFormatSerializer()))
                     .UseWriteFormatWhen(_ => format());
                 if (includeHash)
                 {
-                    var hash = new LegacyHashSource(_redis!, _cacheName);
+                    var hash = new InPlaceHashSource(_redis!, _cacheName);
                     router.AddHash(new RouterHashCacheRegistration<List<long>> { Name = "hash", Group = "g", Source = hash, RedisKey = hash.RedisKey });
                 }
 
@@ -429,7 +429,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     private void RegisterMove(RouterBuilder router, Action<KeyMoveAlert> alert)
     {
         var inPlace = RedisKeyOf(string.Empty);
-        var native = $"{_app}:native:";
+        var standard = $"{_app}:standard:";
         router.UseKeyMove(new FixedStage(), moves => moves.UseLibraryKeyPrefix($"{_app}:").AddGroup("g", listed: true).OnAlert(alert)
             .AddCache(new KeyMoveCacheRegistration
             {
@@ -437,7 +437,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
                 Group = "g",
                 InPlacePattern = inPlace + "*",
                 ParseInPlaceKey = key => key.StartsWith(inPlace, StringComparison.Ordinal) ? key[inPlace.Length..] : null,
-                NativeKeyFormat = new DelegateNativeKeyFormat(native + "*", key => native + key, key => key.StartsWith(native, StringComparison.Ordinal) ? key[native.Length..] : null),
+                StandardKeyFormat = new DelegateStandardKeyFormat(standard + "*", key => standard + key, key => key.StartsWith(standard, StringComparison.Ordinal) ? key[standard.Length..] : null),
             }));
     }
 

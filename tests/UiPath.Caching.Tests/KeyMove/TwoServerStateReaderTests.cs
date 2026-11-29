@@ -102,7 +102,7 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         }
         else
         {
-            rules.Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionNativeFirst && r.Acting!.Ep == previousEp, "np=1 stays closed, with reads over the union");
+            rules.Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Reads == ReadRule.UnionStandardFirst && r.Acting!.Ep == previousEp, "np=1 stays closed, with reads over the union");
         }
     }
 

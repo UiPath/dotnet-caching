@@ -49,12 +49,12 @@ public sealed class KeyMoveHashOutcomeTests(RedisFixture fixture)
         path.KeepsStoredOnFill.Should().BeTrue();
         path.SettleWithin.Should().Be(TimeSpan.FromSeconds(30));
         path.InFlightKeys.Should().BeEmpty();
-        kit.Client.Hints.Set("k", kit.Kit.Id, MoveSide.Legacy);
+        kit.Client.Hints.Set("k", kit.Kit.Id, MoveSide.InPlace);
         path.KeyChanged("k");
-        kit.Client.Hints.Has("k", kit.Kit.Id, MoveSide.Legacy).Should().BeFalse();
-        kit.Client.Hints.Set("k", kit.Kit.Id, MoveSide.Legacy);
+        kit.Client.Hints.Has("k", kit.Kit.Id, MoveSide.InPlace).Should().BeFalse();
+        kit.Client.Hints.Set("k", kit.Kit.Id, MoveSide.InPlace);
         path.Gap();
-        kit.Client.Hints.Has("k", kit.Kit.Id, MoveSide.Legacy).Should().BeFalse();
+        kit.Client.Hints.Has("k", kit.Kit.Id, MoveSide.InPlace).Should().BeFalse();
         await path.StopRetriesAsync();
     }
 

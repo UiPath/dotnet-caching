@@ -9,14 +9,14 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 {
     private readonly List<string> _prepared = [];
     private readonly EpochGate _gate = new();
-    private readonly string? _nativePrefix;
+    private readonly string? _standardPrefix;
     private long _events;
     private long _ep;
     private long? _limit;
 
-    private KeyMoveKit(ConnectionMultiplexer mux, bool useScripts, bool noOrigin, TimeProvider clock, KeyMoveOptions options, string unique, Version version, Func<KeyMoveKit, IMoveSide<Item>>? source, Func<IDatabase, IDatabase>? interceptDb, IKeyMoveCodec<Item>? inPlace, IKeyMoveCodec<Item>? native, string? nativePrefix)
+    private KeyMoveKit(ConnectionMultiplexer mux, bool useScripts, bool noOrigin, TimeProvider clock, KeyMoveOptions options, string unique, Version version, Func<KeyMoveKit, IMoveSide<Item>>? source, Func<IDatabase, IDatabase>? interceptDb, IKeyMoveCodec<Item>? inPlace, IKeyMoveCodec<Item>? standard, string? standardPrefix)
     {
-        _nativePrefix = nativePrefix;
+        _standardPrefix = standardPrefix;
         Mux = mux;
         Unique = unique;
         Group = "g" + unique;
@@ -29,7 +29,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         Plane = new StubPlane(Group, _gate) { Data = interceptDb is null ? SideData : Intercepted(SideData, interceptDb, useScripts, version) };
         Plain = new PlainPathStub();
         Clock = clock;
-        Client = new KeyMoveClient<Item>(new KeyMoveClientParts<Item>(Group, Cid, noOrigin, L, N, inPlace ?? ItemCodec.Instance, native ?? ItemCodec.Instance, Plain, Plane, clock, () => TimeSpan.FromSeconds(30))
+        Client = new KeyMoveClient<Item>(new KeyMoveClientParts<Item>(Group, Cid, noOrigin, L, N, inPlace ?? ItemCodec.Instance, standard ?? ItemCodec.Instance, Plain, Plane, clock, () => TimeSpan.FromSeconds(30))
         {
             Options = options,
             Schedule = Schedule,
@@ -86,7 +86,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     public long Ep => _ep;
 
-    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? native = null, string? nativePrefix = null)
+    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? standard = null, string? standardPrefix = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
         var connection = fixture.ConnectionString;
@@ -101,7 +101,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         try
         {
             var version = mux.GetServers().Where(s => !s.IsReplica).Select(s => s.Version).Min() ?? new Version(7, 0);
-            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, native, nativePrefix);
+            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix);
         }
         catch
         {
@@ -118,10 +118,10 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     public string L(string key) => $"km4:{Unique}:L:{key}";
 
-    // A cluster needs a tag in every native key, so its fence and control record sit in its slot.
+    // A cluster needs a tag in every standard key, so its fence and control record sit in its slot.
     public string N(string key)
     {
-        if (_nativePrefix is { } prefix)
+        if (_standardPrefix is { } prefix)
         {
             return prefix + key;
         }

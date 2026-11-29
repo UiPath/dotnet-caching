@@ -50,12 +50,12 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     }
 
     [Fact]
-    public void A_binder_gives_each_in_place_codec_the_policy_of_its_group_and_leaves_the_native_side_alone()
+    public void A_binder_gives_each_in_place_codec_the_policy_of_its_group_and_leaves_the_standard_side_alone()
     {
         var inPlace = new RecordingCodecCache();
-        var native = new RecordingCodecCache();
+        var standard = new RecordingCodecCache();
         var asked = new List<string>();
-        var binder = new KeyMoveBinder(inPlace, native, [Cache("c", "g1")], inPlacePolicy: group =>
+        var binder = new KeyMoveBinder(inPlace, standard, [Cache("c", "g1")], inPlacePolicy: group =>
         {
             asked.Add(group);
             return new WriteLease(WriteFormats.MessagePackPolicy, null);
@@ -63,11 +63,11 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
         var binding = binder.Bind<Item>("c")!;
 
         binding.InPlace.Encode(new Item("a"));
-        binding.Native.Encode(new Item("a"));
+        binding.Standard.Encode(new Item("a"));
 
         asked.Should().Equal("g1");
         inPlace.Policies.Should().Equal(WriteFormats.MessagePackPolicy);
-        native.Policies.Should().ContainSingle().Which.Should().BeNull();
+        standard.Policies.Should().ContainSingle().Which.Should().BeNull();
     }
 
     [Theory]
@@ -77,7 +77,7 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     {
         var clock = NewClock();
         var inPlace = new RecordingHashCodecCache();
-        var native = new RecordingHashCodecCache();
+        var standard = new RecordingHashCodecCache();
         var groups = new List<string>();
         var cache = Cache("c", "g") with { Kind = KeyMoveKind.Hash };
         var switchAt = clock.GetUtcNow().AddSeconds(1);
@@ -86,7 +86,7 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
             new RecordingCodecCache(),
             [cache],
             inPlaceHash: inPlace,
-            nativeHash: native,
+            standardHash: standard,
             inPlaceKeepsSystemFields: systemFields,
             inPlacePolicy: group =>
             {
@@ -98,11 +98,11 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
 
         clock.Advance(TimeSpan.FromSeconds(1));
         binding.InPlace.EncodeFields(fields, null);
-        binding.Native.EncodeFields(fields, null);
+        binding.Standard.EncodeFields(fields, null);
 
         groups.Should().Equal("g");
         inPlace.Policies.Should().Equal(WriteFormats.MessagePackPolicy);
-        native.Policies.Should().ContainSingle().Which.Should().BeNull();
+        standard.Policies.Should().ContainSingle().Which.Should().BeNull();
     }
 
     [Fact]

@@ -26,12 +26,12 @@ internal sealed class KeyPromotion<T>
         _options = parts.Options;
         _readThrough = readThrough;
         _reverse = reverse;
-        _target = reverse ? parts.InPlace : parts.Native;
+        _target = reverse ? parts.InPlace : parts.Standard;
     }
 
     private long FenceTtlMs => (long)_options.FenceTtl.TotalMilliseconds;
 
-    // A cached null on the native side is the answer when that side caches nulls; on the in-place side it is a miss.
+    // A cached null on the standard side is the answer when that side caches nulls; on the in-place side it is a miss.
     public static PathRead<T> Interpret(KeyMoveSnap snap, IKeyMoveCodec<T> codec, bool authoritativeNull = false)
     {
         if (snap.Kind != ReadOutcome.Found)
@@ -114,7 +114,7 @@ internal sealed class KeyPromotion<T>
     /// <param name="ownership">Asked before CAP, PUB and the compare-delete, the steps that write; the read-through passes <see cref="AlwaysOwned.Instance"/>.</param>
     public async ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
-        var target = _reverse ? _p.InPlaceKey(key) : _p.NativeKey(key);
+        var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
         var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
         var run = new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
 
@@ -186,7 +186,7 @@ internal sealed class KeyPromotion<T>
             return probe;
         }
 
-        var exists = await ExistsAsync(_p.NativeKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
+        var exists = await ExistsAsync(_p.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
         return exists switch
         {
             true => probe with { Class = DryRunClasses.Duplicate, EncodedBytes = null },
@@ -288,7 +288,7 @@ internal sealed class KeyPromotion<T>
         // In reverse an L that exists is an older copy, which the publish replaces.
         if (capture.DestinationExists && run.Mover is null && !_reverse)
         {
-            return PromotionResult<T>.Of(PromotionKind.NativeExists, await ReadNativeAsync(run.Target, cancellationToken).ConfigureAwait(false));
+            return PromotionResult<T>.Of(PromotionKind.StandardExists, await ReadStandardAsync(run.Target, cancellationToken).ConfigureAwait(false));
         }
 
         return null;
@@ -452,7 +452,7 @@ internal sealed class KeyPromotion<T>
         return await PublishOutcomeAsync(run, published, uncached, cancellationToken).ConfigureAwait(false);
     }
 
-    // The oversized native value stays until the release sweep. Its older legacy copy must be gone before the pass can count the skip.
+    // The oversized standard value stays until the release sweep. Its older in-place copy must be gone before the pass can count the skip.
     private async ValueTask<PromotionResult<T>> DeleteOversizedTargetAsync(PromotionRun run, Capture capture, PathRead<T> uncached, CancellationToken cancellationToken)
     {
         var publication = PublicationOf(capture, MoveScripts.NoExpiry);
@@ -483,8 +483,8 @@ internal sealed class KeyPromotion<T>
             case MoveScripts.Published:
                 return (false, null);
             case MoveScripts.DestinationExists when run.Mover is null:
-                var found = await ReadNativeAsync(run.Target, cancellationToken).ConfigureAwait(false);
-                return (false, PromotionResult<T>.Of(PromotionKind.PublishFoundNative, found.Kind == ReadOutcome.Found || found.Stops ? found : uncached));
+                var found = await ReadStandardAsync(run.Target, cancellationToken).ConfigureAwait(false);
+                return (false, PromotionResult<T>.Of(PromotionKind.PublishFoundStandard, found.Kind == ReadOutcome.Found || found.Stops ? found : uncached));
             case MoveScripts.DestinationExists:
                 // The duplicate runs its compare-delete anyway, so L drains.
                 return (true, null);
@@ -544,7 +544,7 @@ internal sealed class KeyPromotion<T>
     private async ValueTask<DryRunProbe> ProbeDecodedAsync(string key, MoverFlavor mover, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
         // Only the mover and the key of the run are read on this path: it never fences, publishes or deletes.
-        var run = new PromotionRun(key, _p.NativeKey(key), default, mover, null!, null!, 0, AlwaysOwned.Instance, Quiet: true);
+        var run = new PromotionRun(key, _p.StandardKey(key), default, mover, null!, null!, 0, AlwaysOwned.Instance, Quiet: true);
         var bytes = snap.Bytes?.Length ?? 0;
         var (served, skipped) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
         if (skipped is { } stop)
@@ -554,7 +554,7 @@ internal sealed class KeyPromotion<T>
 
         try
         {
-            var encoded = served.Value is null ? _p.Native.EncodeNull()! : _p.Native.Encode(served.Value);
+            var encoded = served.Value is null ? _p.Standard.EncodeNull()! : _p.Standard.Encode(served.Value);
             return new DryRunProbe(DryRunClasses.Movable, bytes, encoded.Length, Decoded: true);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -563,8 +563,8 @@ internal sealed class KeyPromotion<T>
         }
     }
 
-    private async ValueTask<PathRead<T>> ReadNativeAsync(string n, CancellationToken cancellationToken) =>
-        Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+    private async ValueTask<PathRead<T>> ReadStandardAsync(string n, CancellationToken cancellationToken) =>
+        Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
 
     private async ValueTask<KeyMoveSnap> SourceSnapAsync(string key, CancellationToken cancellationToken, Action<long, long>? observeSourceTtl = null)
     {

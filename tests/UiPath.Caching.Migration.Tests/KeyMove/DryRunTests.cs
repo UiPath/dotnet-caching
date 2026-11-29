@@ -135,7 +135,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await using var kit = await MoverKit.CreateAsync(fixture);
         await kit.SeedAsync("a1", "b1");
         var cache = CacheOf(kit);
-        var overlapping = cache with { Name = "overlap", InPlacePattern = kit.Kit.L("a[12]"), OwnsInPlace = _ => false, OwnsNative = _ => false };
+        var overlapping = cache with { Name = "overlap", InPlacePattern = kit.Kit.L("a[12]"), OwnsInPlace = _ => false, OwnsStandard = _ => false };
         var space = new RegisteredKeySpace([cache, overlapping], kit.Kit.N(string.Empty));
 
         var report = await Runner(kit, space: space).RunAsync(Ct);
@@ -223,7 +223,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         var report = await Runner(kit, options: new DryRunOptions { DecodeCap = 1, SampleEvery = 100 }).RunAsync(Ct);
 
         report.Caches[kit.Kit.Cid].Decoded.Should().Be(1);
-        report.EstimatedNativeBytes.Should().Be(40);
+        report.EstimatedStandardBytes.Should().Be(40);
     }
 
     [Fact]
@@ -234,7 +234,7 @@ public sealed class DryRunTests(RedisFixture fixture)
 
         var report = await Runner(kit).RunAsync(Ct);
 
-        report.EstimatedNativeBytes.Should().Be(0);
+        report.EstimatedStandardBytes.Should().Be(0);
         report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(10));
     }
 
@@ -251,7 +251,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         var report = await Runner(kit, options: new DryRunOptions { DecodeCap = 0, SampleEvery = 3 }).RunAsync(Ct);
 
         report.Caches[kit.Kit.Cid].EncodedKeys.Should().Be(0);
-        report.EstimatedNativeBytes.Should().Be(7);
+        report.EstimatedStandardBytes.Should().Be(7);
     }
 
     [Theory]
@@ -482,7 +482,7 @@ public sealed class DryRunTests(RedisFixture fixture)
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
         await kit.Db.StringSetAsync(kit.Kit.L("key"), "value", TimeSpan.FromMinutes(1));
-        await kit.Db.StringSetAsync(kit.Kit.N("key"), "native");
+        await kit.Db.StringSetAsync(kit.Kit.N("key"), "standard");
 
         var probe = await kit.Target.ProbeAsync("key", Hour, decode, Ct);
 
@@ -549,8 +549,8 @@ public sealed class DryRunTests(RedisFixture fixture)
 
     private static KeyMoveCache CacheOf(MoverKit kit)
     {
-        var legacy = kit.Kit.L(string.Empty);
-        var native = kit.Kit.N(string.Empty);
+        var inPlace = kit.Kit.L(string.Empty);
+        var standard = kit.Kit.N(string.Empty);
         return new KeyMoveCache(
             kit.Kit.Cid,
             kit.Kit.Group,
@@ -558,12 +558,12 @@ public sealed class DryRunTests(RedisFixture fixture)
             false,
             false,
             null,
-            legacy + "*",
+            inPlace + "*",
             kit.Kit.L,
-            key => key.StartsWith(legacy, StringComparison.Ordinal) ? key[legacy.Length..] : null,
-            native + "*",
+            key => key.StartsWith(inPlace, StringComparison.Ordinal) ? key[inPlace.Length..] : null,
+            standard + "*",
             kit.Kit.N,
-            key => key.StartsWith(native, StringComparison.Ordinal) ? key[native.Length..] : null);
+            key => key.StartsWith(standard, StringComparison.Ordinal) ? key[standard.Length..] : null);
     }
 
     private static Dictionary<string, long> Counts(DryRunReport report, string cacheId) => report.Caches[cacheId].Counts.ToDictionary(c => c.Key, c => c.Value);

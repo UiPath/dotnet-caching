@@ -4,7 +4,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// The value text is the field's bytes and an empty field is a null; a value that starts with "junk:" cannot be read. The native side keeps system fields, as the library does:
+// The value text is the field's bytes and an empty field is a null; a value that starts with "junk:" cannot be read. The standard side keeps system fields, as the library does:
 // the metadata field holds the user metadata as JSON, or is empty when it stands for an empty hash, and the version field counts the writes.
 internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields = false, int maxFields = 4096, int maxBytes = 4 * 1024 * 1024) : IKeyMoveHashCodec<Item>
 {

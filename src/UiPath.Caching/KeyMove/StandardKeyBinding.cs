@@ -1,6 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
-internal sealed record NativeKeyBinding(
+internal sealed record StandardKeyBinding(
     object Identity,
     object Parts,
     string? Version,

@@ -55,7 +55,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     [InlineData(true)]
     public async Task An_S3_rev_read_of_a_cached_null_on_N_returns_absent_and_promotes_nothing(bool duringPromotion)
     {
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, native: new ItemCodec("null:"u8.ToArray()));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, standard: new ItemCodec("null:"u8.ToArray()));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3", direction: "rev");
         await kit.Db.StringSetAsync(kit.L("k"), "older");
@@ -92,7 +92,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     {
         await using var kit = await CreateAsync(scripts: true);
         string[] hits = ["a", "b", "c"];
-        string[] keys = includeMisses ? [.. hits, "legacy", "missing"] : hits;
+        string[] keys = includeMisses ? [.. hits, "in-place", "missing"] : hits;
         await kit.PrepareAsync(keys);
         await kit.SetStateAsync("S3", direction: "rev");
         foreach (var key in hits)
@@ -102,7 +102,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
 
         if (includeMisses)
         {
-            await kit.Db.StringSetAsync(kit.L("legacy"), "l:older");
+            await kit.Db.StringSetAsync(kit.L("in-place"), "l:older");
         }
 
         var reads = await kit.Client.ReadManyAsync(keys, Ct);
@@ -116,7 +116,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
 
         if (includeMisses)
         {
-            reads["legacy"].Value!.Name.Should().Be("older");
+            reads["in-place"].Value!.Name.Should().Be("older");
             reads["missing"].Kind.Should().Be(ReadOutcome.Absent);
         }
 
@@ -124,7 +124,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         kit.Hints().Count.Should().Be(0);
     }
 
-    // The direction leaves the forward run as it was: L to N in the native format under G, an nx publish, then the delete of L.
+    // The direction leaves the forward run as it was: L to N in the standard format under G, an nx publish, then the delete of L.
     [Fact]
     public async Task A_forward_promotion_is_unchanged_by_the_reverse_direction()
     {
@@ -217,7 +217,7 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         await kit.SetStateAsync(state, direction: "rev");
         if (reads == "blind")
         {
-            kit.Plane.Rules = kit.Plane.Rules with { Reads = ReadRule.UnionNativeFirst };
+            kit.Plane.Rules = kit.Plane.Rules with { Reads = ReadRule.UnionStandardFirst };
         }
 
         await kit.Db.StringSetAsync(kit.N("k"), "n:v1");
@@ -512,5 +512,5 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     private static string ReverseFence(KeyMoveKit kit, string key) => kit.Names.ReverseFence(kit.L(key)).ToString();
 
     private Task<KeyMoveKit> CreateAsync(bool scripts, bool noOrigin = false) =>
-        KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, inPlace: new TaggedItemCodec("l:"), native: new TaggedItemCodec("n:"));
+        KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, inPlace: new TaggedItemCodec("l:"), standard: new TaggedItemCodec("n:"));
 }

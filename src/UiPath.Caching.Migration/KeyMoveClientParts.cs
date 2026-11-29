@@ -4,7 +4,7 @@ namespace UiPath.Caching.Migration;
 
 /// <param name="NoOrigin">The cache declares <c>NoOrigin</c>, which <c>AtMostOnce</c> implies.</param>
 /// <param name="InPlaceKey">The caller key mapped to L as logical text.</param>
-/// <param name="NativeKey">The caller key mapped to N.</param>
+/// <param name="StandardKey">The caller key mapped to N.</param>
 /// <param name="Plain">The path of off and of an unmanaged cache.</param>
 /// <param name="Mappable">False for a key whose maps do not round trip, which is never promoted.</param>
 internal sealed record KeyMoveClientParts<T>(
@@ -12,9 +12,9 @@ internal sealed record KeyMoveClientParts<T>(
     string CacheId,
     bool NoOrigin,
     Func<string, string> InPlaceKey,
-    Func<string, string> NativeKey,
+    Func<string, string> StandardKey,
     IKeyMoveCodec<T> InPlace,
-    IKeyMoveCodec<T> Native,
+    IKeyMoveCodec<T> Standard,
     IPathClient<T> Plain,
     IKeyMovePlane Plane,
     TimeProvider Clock,

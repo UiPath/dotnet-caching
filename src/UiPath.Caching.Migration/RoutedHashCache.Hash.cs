@@ -115,7 +115,7 @@ internal sealed partial class RoutedHashCache<T>
 
     private async ValueTask<IDictionary<string, T?>> FieldsAsync(string key, string[]? fields, CancellationToken token)
     {
-        // An empty selector reads the whole hash, as the native cache does.
+        // An empty selector reads the whole hash, as the standard cache does.
         if (fields is { Length: 0 })
         {
             fields = null;

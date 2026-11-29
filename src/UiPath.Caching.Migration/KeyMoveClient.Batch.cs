@@ -120,7 +120,7 @@ internal sealed partial class KeyMoveClient<T>
         {
             try
             {
-                return (long?)(long)await data.Db.ExecuteAsync("PTTL", [Key(Native(missing[i]))], flags).ConfigureAwait(false);
+                return (long?)(long)await data.Db.ExecuteAsync("PTTL", [Key(Standard(missing[i]))], flags).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -154,7 +154,7 @@ internal sealed partial class KeyMoveClient<T>
     {
         null => PathRead<T>.Of(ReadOutcome.Unavailable),
         -2 => PathRead<T>.Of(ReadOutcome.Absent),
-        _ => Interpret(new KeyMoveSnap(ReadOutcome.Found, (byte[]?)value ?? [], Math.Max(-1, life.Value), _p.Clock.GetUtcNow()), _p.Native, authoritativeNull: true),
+        _ => Interpret(new KeyMoveSnap(ReadOutcome.Found, (byte[]?)value ?? [], Math.Max(-1, life.Value), _p.Clock.GetUtcNow()), _p.Standard, authoritativeNull: true),
     };
 
     // One MGET per slot; the indexes of the keys whose slot could not be read come back apart.
@@ -163,13 +163,13 @@ internal sealed partial class KeyMoveClient<T>
         var flags = replica ? CommandFlags.PreferReplica : Master;
         var values = new RedisValue[keys.Count];
         var failed = new HashSet<int>();
-        var groups = keys.Select((key, index) => (key, index)).GroupBy(p => data.Names.SlotOf(Native(p.key))).ToList();
+        var groups = keys.Select((key, index) => (key, index)).GroupBy(p => data.Names.SlotOf(Standard(p.key))).ToList();
         var reads = groups.Select(async group =>
         {
             var members = group.ToArray();
             try
             {
-                var got = await data.Db.StringGetAsync([.. members.Select(m => Key(Native(m.key)))], flags).ConfigureAwait(false);
+                var got = await data.Db.StringGetAsync([.. members.Select(m => Key(Standard(m.key)))], flags).ConfigureAwait(false);
                 for (var i = 0; i < members.Length; i++)
                 {
                     values[members[i].index] = got[i];
@@ -191,7 +191,7 @@ internal sealed partial class KeyMoveClient<T>
     {
         // Only the source existence probe is batched, using one pipeline of EXISTS on the masters.
         var identity = plan.Identity;
-        var candidates = missing.Where(k => !_hints.Has(k, identity, MoveSide.Legacy)).ToList();
+        var candidates = missing.Where(k => !_hints.Has(k, identity, MoveSide.InPlace)).ToList();
         foreach (var hinted in missing.Except(candidates))
         {
             result[hinted] = PathRead<T>.Of(ReadOutcome.Absent);
@@ -241,7 +241,7 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     private async Task<(string Key, PathRead<T> Read)> MissOfAsync(string key, string identity, CancellationToken cancellationToken) =>
-        (key, await MissAsync(key, Native(key), identity, cancellationToken).ConfigureAwait(false));
+        (key, await MissAsync(key, Standard(key), identity, cancellationToken).ConfigureAwait(false));
 
     // Capture each key before taking its source snapshot.
     private async Task<(string Key, PathRead<T> Read)> PromoteKeyAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)

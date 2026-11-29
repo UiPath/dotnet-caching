@@ -221,7 +221,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     }
 
     [Fact]
-    public async Task A_selected_read_answers_what_the_native_read_answers_for_every_kind_of_selector()
+    public async Task A_selected_read_answers_what_the_standard_read_answers_for_every_kind_of_selector()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var node = NewNode();
@@ -231,7 +231,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         routed.IsSubscribed.Should().BeTrue();
         _library = true;
         IHashCache<List<long>> surface = routed;
-        var native = ((LibraryHashPathClient<List<long>>)routed.Library).Cache!;
+        var standard = ((LibraryHashPathClient<List<long>>)routed.Library).Cache!;
         await surface.SetAsync(new CacheKey("sel"), Fields(("a", "1"), ("b", "2,3")), Life, Ct);
         await Db.HashSetAsync(RedisKeyOf("sel"), "bad", "{not an envelope");
 
@@ -239,15 +239,15 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         foreach (var selector in selectors)
         {
             var expected = selector is null
-                ? await native.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("sel")), (CachePolicy?)null, Ct)
-                : await native.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("sel")), selector, null, Ct);
+                ? await standard.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("sel")), (CachePolicy?)null, Ct)
+                : await standard.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("sel")), selector, null, Ct);
             var routedRead = selector is null ? await surface.GetAsync(new CacheKey("sel"), Ct) : await surface.GetAsync(new CacheKey("sel"), selector, Ct);
 
             routedRead.Should().BeEquivalentTo(expected, $"selector [{string.Join(",", selector ?? ["<null>"])}]");
         }
 
         var absent = await surface.GetAsync(new CacheKey("nokey"), ["a"], Ct);
-        absent.Should().BeEquivalentTo(await native.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("nokey")), ["a"], null, Ct));
+        absent.Should().BeEquivalentTo(await standard.GetAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("nokey")), ["a"], null, Ct));
     }
 
     [Fact]
@@ -263,14 +263,14 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         var redisKey = RedisKeyOf("key");
         RedisValue undecodable = new byte[] { 0x1E, 1, 2, 3 };
         await Db.HashSetAsync(redisKey, [new HashEntry("a", RedisValue.EmptyString), new HashEntry("b", undecodable)]);
-        var native = ((LibraryHashPathClient<List<long>>)routed.Library).Cache!;
+        var standard = ((LibraryHashPathClient<List<long>>)routed.Library).Cache!;
         IHashCache<List<long>> cache = routed;
         var expected = new Dictionary<string, List<long>?> { ["a"] = null };
 
         var key = CacheKey.Verbatim(redisKey);
-        (await ((IMigrationHashCache)native).ReadSnapshotAsync<List<long>>(key, null, Ct)).Outcome.Should().Be(SnapshotOutcome.Unreadable);
-        (await native.GetAsync<List<long>>(key, ["a"], null, Ct)).Should().BeEquivalentTo(expected);
-        (await native.GetAsync<List<long>>(key, ["a", "b"], null, Ct)).Should().BeEmpty();
+        (await ((IMigrationHashCache)standard).ReadSnapshotAsync<List<long>>(key, null, Ct)).Outcome.Should().Be(SnapshotOutcome.Unreadable);
+        (await standard.GetAsync<List<long>>(key, ["a"], null, Ct)).Should().BeEquivalentTo(expected);
+        (await standard.GetAsync<List<long>>(key, ["a", "b"], null, Ct)).Should().BeEmpty();
         (await cache.GetAsync("key", ["a", "b"], Ct)).Should().BeEmpty();
         (await cache.GetAsync("key", ["a"], Ct)).Should().BeEquivalentTo(expected);
     }
@@ -327,7 +327,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
             ["Caching:Broadcast:RedisPubSub:Enabled"] = "false",
             ["Caching:Broadcast:RedisStreams:Enabled"] = "true",
         }).Build();
-        var source = new LegacyHashSource(_redis!, _cacheName);
+        var source = new InPlaceHashSource(_redis!, _cacheName);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new ManualTimeProvider(_serverTime));
         services.AddCaching(configuration, builder => builder.AddRedisConnection());
         services.AddCachingRouter(
@@ -338,7 +338,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
                     .UseLibraryWhen(_ => useLibrary?.Invoke() ?? _library);
                 if (useEnvelope)
                 {
-                    router.UseEnvelope(new LegacyEnvelopeProxy());
+                    router.UseEnvelope(new InPlaceEnvelopeProxy());
                 }
 
                 if (pinned)

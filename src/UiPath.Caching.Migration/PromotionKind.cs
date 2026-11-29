@@ -13,10 +13,10 @@ internal enum PromotionKind
     SourceAbsent,
 
     /// <summary>The capture saw N already there (read-through only); <c>Read</c> is the master read of N.</summary>
-    NativeExists,
+    StandardExists,
 
     /// <summary>The publish found N (read-through only); <c>Read</c> is N when it is found again, else the decoded L value uncached.</summary>
-    PublishFoundNative,
+    PublishFoundStandard,
 
     /// <summary>CAP answered that the identity changed; <c>Readmitted</c> tells whether the unit moved to the new one.</summary>
     IdentityAtCapture,

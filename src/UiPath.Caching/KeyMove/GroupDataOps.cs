@@ -9,7 +9,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="dataScripts">The scripts over the view that names data keys and control records, with the connector prefix.</param>
 internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null) : IGroupDataOps
 {
-    public async Task<(long Owned, bool Blocked)> InspectNativeAsync(string group, CancellationToken cancellationToken)
+    public async Task<(long Owned, bool Blocked)> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
@@ -19,9 +19,9 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         return await InspectAsync(group, state.CacheIds, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task PurgeNativeAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Native, guard, cancellationToken);
+    public Task PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Standard, guard, cancellationToken);
 
-    public Task PurgeLegacyAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Legacy, guard, cancellationToken);
+    public Task PurgeInPlaceAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.InPlace, guard, cancellationToken);
 
     /// <summary>The operator command: deletes the owned N keys of a group in off; it never touches records or state.</summary>
     public async Task<PurgeOutcome> PurgeDataAsync(string group, CancellationToken cancellationToken)
@@ -39,7 +39,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         try
         {
             // A missing record is repaired, not purged around, unless the group provably never started: no X1 ever stamped moveId.
-            await PurgeAsync(group, MoveSide.Native, new DataGuard(state.Id, null, AllowNoRecord: state.MoveId is null), cancellationToken).ConfigureAwait(false);
+            await PurgeAsync(group, MoveSide.Standard, new DataGuard(state.Id, null, AllowNoRecord: state.MoveId is null), cancellationToken).ConfigureAwait(false);
             return PurgeOutcome.Purged;
         }
         catch (PurgeRefusedException)
@@ -59,8 +59,8 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
             var blocked = false;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the native inventory never passes over it.
-                var inspection = space.Inspect(group, MoveSide.Native, key);
+                // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
+                var inspection = space.Inspect(group, MoveSide.Standard, key);
                 blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
                 if (Managed(inspection.Owners, cacheIds).Count > 0)
                 {
@@ -72,7 +72,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
             return (found, blocked);
         }
 
-        return scanner.RunAsync(space.Patterns(group, MoveSide.Native), Inspect, cancellationToken);
+        return scanner.RunAsync(space.Patterns(group, MoveSide.Standard), Inspect, cancellationToken);
     }
 
     private bool ReportBlockers(string group, string key, IReadOnlyList<KeyBlocker> blockers, IReadOnlyList<string> cacheIds)
@@ -101,7 +101,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 
             // N must end empty, so a master pass finding no owned key confirms it. L serves the router's per-group path again once nodes acknowledge off.
             // AcceptRefill covers data a refill can rewrite, so the first complete pass that deleted everything it saw is the last.
-            if (seen == 0 || side == MoveSide.Legacy)
+            if (seen == 0 || side == MoveSide.InPlace)
             {
                 return;
             }

@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// Hash fills: a generator result on a miss is a whole-hash NX create. In S1 and S2 it is FILLH on L with no fence; in S3 and S4 it is FILLH on N's staging key with the fence replaced; in S5 it is native.
+// Hash fills: a generator result on a miss is a whole-hash NX create. In S1 and S2 it is FILLH on L with no fence; in S3 and S4 it is FILLH on N's staging key with the fence replaced; in S5 it is standard.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveHashFillTests(RedisFixture fixture)
@@ -93,7 +93,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
     [Fact]
     public async Task A_fill_that_loses_to_a_hash_of_N_returns_the_winner_and_a_cached_empty_winner_is_the_answer()
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: true);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
         await kit.Kit.PrepareAsync("k", "e");
         await kit.Kit.SetStateAsync("S3");
         await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["w"] = "won" });
@@ -112,7 +112,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task In_S5_a_fill_is_a_native_create_that_never_replaces_a_hash()
+    public async Task In_S5_a_fill_is_a_standard_create_that_never_replaces_a_hash()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
@@ -136,7 +136,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         (await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "1")), Fill(kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromSeconds(-1))), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
 
-        await using var nulls = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: true);
+        await using var nulls = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
         await nulls.Kit.PrepareAsync("k");
         await nulls.Kit.SetStateAsync("S3");
         (await nulls.Client.FillAsync("k", KeyMoveHashKit.Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);

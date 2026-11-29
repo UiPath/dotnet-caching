@@ -38,7 +38,7 @@ internal sealed partial class KeyMoveClient<T>
 
     private async ValueTask<ReadStep<T>> PromoteOnceAsync(string key, KeyMovePlan plan, int attempt, bool probed, CancellationToken cancellationToken)
     {
-        var n = Native(key);
+        var n = Standard(key);
 
         var identity = plan.Identity;
 
@@ -46,19 +46,19 @@ internal sealed partial class KeyMoveClient<T>
         if (!probed)
         {
             // Verify a replica miss on the master before consulting the hint.
-            var replica = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+            var replica = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
             if (!replica.FallsThrough)
             {
                 return ReadStep<T>.Of(replica);
             }
 
-            var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+            var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
             if (!master.FallsThrough)
             {
                 return ReadStep<T>.Of(master);
             }
 
-            if (_hints.Has(key, identity, MoveSide.Legacy))
+            if (_hints.Has(key, identity, MoveSide.InPlace))
             {
                 return ReadStep<T>.Of(ReadOutcome.Absent);
             }
@@ -120,10 +120,10 @@ internal sealed partial class KeyMoveClient<T>
     // A miss sets a hint only after one final master read.
     private async ValueTask<PathRead<T>> MissAsync(string key, string n, string identity, CancellationToken cancellationToken)
     {
-        var again = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+        var again = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
         if (again.FallsThrough)
         {
-            _hints.Set(key, identity, MoveSide.Legacy);
+            _hints.Set(key, identity, MoveSide.InPlace);
         }
 
         return again;

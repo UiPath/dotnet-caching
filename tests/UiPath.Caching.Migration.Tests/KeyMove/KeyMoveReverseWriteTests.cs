@@ -280,5 +280,5 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
     private static string ReverseFence(KeyMoveKit kit, string key) => kit.Names.ReverseFence(kit.L(key)).ToString();
 
     private Task<KeyMoveKit> CreateAsync(bool scripts, bool noOrigin = false) =>
-        KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, inPlace: new TaggedItemCodec("l:"), native: new TaggedItemCodec("n:"));
+        KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, inPlace: new TaggedItemCodec("l:"), standard: new TaggedItemCodec("n:"));
 }

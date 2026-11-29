@@ -50,7 +50,7 @@ internal static partial class StepPlanner
         return StepPlan.Wait(StagePending, verdict.Complete ? $"retire:{verdict.Remaining}" : "retire:scanning");
     }
 
-    // The reverse pass inventories native keys and is independent of the canary and holds.
+    // The reverse pass inventories standard keys and is independent of the canary and holds.
     private static async Task<StepPlan> FromCopyingBackAsync(StepInput i)
     {
         var drain = await i.Drain().ConfigureAwait(false);
@@ -88,7 +88,7 @@ internal static partial class StepPlanner
             return StepPlan.Wait(StagePending, "release_consent");
         }
 
-        return new StepPlan(StepKind.Transit, new TransitionSpec("X10", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Pre: PreStep.SweepNative, Binding: BindingChange.ClearAll));
+        return new StepPlan(StepKind.Transit, new TransitionSpec("X10", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Pre: PreStep.SweepStandard, Binding: BindingChange.ClearAll));
     }
 
     private static (List<(string Field, string Value)> Set, List<string> Delete) ResidueFields(StateRecord state, IReadOnlyDictionary<string, long> residue)

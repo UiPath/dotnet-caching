@@ -14,8 +14,8 @@ internal sealed class DryRunReport
         Caches = caches ?? throw new ArgumentNullException(nameof(caches));
         Units = units;
         Scanned = scanned;
-        EstimatedNativeBytes = caches.Values.Sum(c => c.EstimatedNativeBytes);
-        EstimatedDuration = DurationOf(Caches.Values.Sum(c => c.Probed), EstimatedNativeBytes, Math.Max(units, 1), rates ?? throw new ArgumentNullException(nameof(rates)));
+        EstimatedStandardBytes = caches.Values.Sum(c => c.EstimatedStandardBytes);
+        EstimatedDuration = DurationOf(Caches.Values.Sum(c => c.Probed), EstimatedStandardBytes, Math.Max(units, 1), rates ?? throw new ArgumentNullException(nameof(rates)));
     }
 
     /// <summary>The inventory of each cache by cache id; keys no cache claims are under the empty id.</summary>
@@ -29,7 +29,7 @@ internal sealed class DryRunReport
 
     public bool HasUnavailableKeys => Caches.Values.Any(c => c.Counts.ContainsKey(DryRunClasses.Unavailable));
 
-    public long EstimatedNativeBytes { get; }
+    public long EstimatedStandardBytes { get; }
 
     /// <summary>How long the move takes at the starting rate of every unit, the slower of the keys and the bytes.</summary>
     public TimeSpan EstimatedDuration { get; }
@@ -59,9 +59,9 @@ internal sealed class DryRunReport
             Field("units", Units),
             Field("scanned", Scanned),
         };
-        if (_side == MoveSide.Legacy)
+        if (_side == MoveSide.InPlace)
         {
-            fields.Add(Field("estimated_native_bytes", EstimatedNativeBytes));
+            fields.Add(Field("estimated_standard_bytes", EstimatedStandardBytes));
             fields.Add(Field("estimated_duration_ms", (long)EstimatedDuration.TotalMilliseconds));
         }
 
@@ -88,9 +88,9 @@ internal sealed class DryRunReport
 
     private static KeyValuePair<string, string> Field(string name, long value) => new(name, value.ToString(CultureInfo.InvariantCulture));
 
-    private static TimeSpan DurationOf(long probed, long nativeBytes, int units, KeyMoveMoverOptions rates)
+    private static TimeSpan DurationOf(long probed, long standardBytes, int units, KeyMoveMoverOptions rates)
     {
-        var seconds = Math.Max(probed / rates.StartKeysPerSecond, nativeBytes / rates.StartBytesPerSecond) / units;
+        var seconds = Math.Max(probed / rates.StartKeysPerSecond, standardBytes / rates.StartBytesPerSecond) / units;
         return TimeSpan.FromSeconds(seconds);
     }
 }

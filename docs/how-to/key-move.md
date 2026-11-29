@@ -1,6 +1,6 @@
 # Operating a key move
 
-A key move copies the keys of a group from their in-place form to the native keys of the library, then retires the in-place keys. This page covers running a move once `UseKeyMove` is registered (see [Routing between an existing Redis client and the library](router.md)).
+A key move copies the keys of a group from their in-place form to the standard keys of the library (the `{app}{sep}{keyspace}{sep}{name}` layout every direct cache uses), then retires the in-place keys. This page covers running a move once `UseKeyMove` is registered (see [Routing between an existing Redis client and the library](router.md)).
 
 Two things drive a move:
 
@@ -59,9 +59,9 @@ A flag below `done` on a done group only raises the `flag_below_closed` alert.
 | `Off` | Every cache reads and writes its in-place keys. | Run `InitializeAsync`, then `RunDryRunAsync`. Read the dry run's counts, size buckets, memory estimate and duration. | `start` if the release floor was not attested with `AttestReleaseFloor()`. `start_unsettled`, `start_no_dry_run`, `start_memory` or `control_records_evictable` when a start check fails for a known reason. |
 | `Preparing` | Every node writes the move's forms; the in-place side is still the authority. | All nodes acknowledge it. | None. |
 | `Switching` | Caches without an origin close their writes while the last in-place writers drain. | Switching ends on its own. | `skip_barrier` while a transition is still pending and a replica never confirms it. |
-| `Copying` | The native side is the authority. Reads promote keys, and the mover copies the rest. | Watch the mover's progress and `BlockingGates`. | `force_reverse` to step back past a failing reverse gate. |
+| `Copying` | The standard side is the authority. Reads promote keys, and the mover copies the rest. | Watch the mover's progress and `BlockingGates`. | `force_reverse` to step back past a failing reverse gate. |
 | `Copied` | The mover found no key left. Reads still fall back to the in-place keys for the residue. | Read `Residue`. Wait for the soak. Keep the code that reads the in-place keys deployed. | `close` or `close_force` covers the residue. `close_force` also allows closing before the soak or with canary keys. |
-| `Done` | The group uses the native keys only, and the leftover in-place keys are swept. | Nothing. | `abandon` to start every cache cold. `skip_lswept_wait` can be stored at this stage and has no effect on the sweep. |
+| `Done` | The group uses the standard keys only, and the leftover in-place keys are swept. | Nothing. | `abandon` to start every cache cold. `skip_lswept_wait` can be stored at this stage and has no effect on the sweep. |
 
 An approval holds for the state it was stored in. It is void once the state moves, or once the evidence it covers changes, such as the residue of a `close`. `Approvals` in the status lists only the valid ones.
 
@@ -100,9 +100,9 @@ Common codes:
 | --- | --- | --- |
 | `Off` | Nothing to do. | Nothing was written. |
 | `Preparing`, `Switching` | Set the flag to `off`. | The group returns to `Off`. Nothing was moved. |
-| `Copying`, `Copied` | Set the flag to `off`. If a reverse gate fails, approve `force_reverse`. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the native keys back. Approve `release` at `copied-back` to sweep the native keys and return to `off`. If old markers block the step back, `retire_markers` lets it go on. |
+| `Copying`, `Copied` | Set the flag to `off`. If a reverse gate fails, approve `force_reverse`. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. Approve `release` at `copied-back` to sweep the standard keys and return to `off`. If old markers block the step back, `retire_markers` lets it go on. |
 | `Copied` | Set the flag to `copying`. | The group returns to `Copying`. |
-| `Done` | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its native keys. |
+| `Done` | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its standard keys. |
 
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.

@@ -40,7 +40,7 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     {
         var report = await router.DryRunAsync(Registered(group), reverse ? "rev" : "fwd", cancellationToken).ConfigureAwait(false);
         var caches = report.Caches.ToDictionary(c => c.Key, c => new KeyMoveDryRunCache(c.Value.Counts, c.Value.Sizes), StringComparer.Ordinal);
-        return new KeyMoveDryRun(report.Scanned, report.EstimatedNativeBytes, report.EstimatedDuration, caches);
+        return new KeyMoveDryRun(report.Scanned, report.EstimatedStandardBytes, report.EstimatedDuration, caches);
     }
 
     internal static KeyMoveStatus StatusOf(string group, StateRecord state)

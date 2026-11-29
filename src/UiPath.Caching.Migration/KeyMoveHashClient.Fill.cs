@@ -113,7 +113,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         var l = InPlace(key);
-        var n = Native(key);
+        var n = Standard(key);
         var inPlace = FillAttempt.LandsInPlace(mode);
         var encoded = TryEncodeFill(fields, metadata, inPlace, out var stored, out var lease);
         using var format = lease;
@@ -141,7 +141,7 @@ internal sealed partial class KeyMoveHashClient<T>
         try
         {
             var inPlaceMetadata = _p.InPlace.CarriesMetadata ? metadata : null;
-            stored = inPlace ? _p.InPlace.EncodeFields(fields, inPlaceMetadata, out lease) : _p.Native.EncodeFields(fields, metadata);
+            stored = inPlace ? _p.InPlace.EncodeFields(fields, inPlaceMetadata, out lease) : _p.Standard.EncodeFields(fields, metadata);
             return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
@@ -229,7 +229,7 @@ internal sealed partial class KeyMoveHashClient<T>
     {
         var held = fill.InPlace
             ? HashReads<T>.Interpret(await _reads.SnapAsync(fill.L, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), _p.InPlace)
-            : HashReads<T>.Interpret(await _reads.SnapAsync(fill.N, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+            : HashReads<T>.Interpret(await _reads.SnapAsync(fill.N, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
         box.Lost = true;
         box.CachedEmpty = held.Stops;
         box.Stored = held.Kind == ReadOutcome.Found ? held.Fields : null;

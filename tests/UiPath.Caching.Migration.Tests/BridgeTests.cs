@@ -172,7 +172,7 @@ public sealed class BridgeTests : RouterTestBase
         services.AddCachingRouter(configuration, router => router
             .Add(new RouterCacheRegistration<Item> { Name = "items", Group = "g", Source = source, RedisKey = key => key })
             .UseLibraryWhen(_ => false)
-            .UseEnvelope(new LegacyEnvelopeProxy())
+            .UseEnvelope(new InPlaceEnvelopeProxy())
             .UseLibrarySettleBound(TimeSpan.FromSeconds(5))
             .UseNodeIdentity("bridge1")
             .UseChannelBridge(bridge));

@@ -119,7 +119,7 @@ internal static class PlannerKit
             TimeSpan.FromSeconds(60),
             facts,
             _ => Task.FromResult(preflight ?? new PreflightResult([])),
-            () => data.InspectNativeAsync(Group, CancellationToken.None),
+            () => data.InspectStandardAsync(Group, CancellationToken.None),
             () => mover.DrainAsync(Group, state, CancellationToken.None),
             () => mover.ResidueInventoryAsync(Group, CancellationToken.None),
             () => Task.FromResult(retire ?? RetireVerdict.Done));

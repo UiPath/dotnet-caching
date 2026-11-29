@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The helping cleanup of a live supersession marker: the delete, fenced by the marker's own binding, of the superseded in-place copy, then the removal of the exact marker. It publishes nothing.</summary>
-internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, string> inPlaceKey, Func<string, string> nativeKey, string group, string cacheId) : ISupersessionHandler
+internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, string> inPlaceKey, Func<string, string> standardKey, string group, string cacheId) : ISupersessionHandler
 {
     public async Task<SupersessionAction> OnSupersededAsync(SupersededKey context, CancellationToken cancellationToken)
     {
@@ -13,7 +13,7 @@ internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, s
         }
 
         var l = inPlaceKey(context.Key);
-        var n = nativeKey(context.Key);
+        var n = standardKey(context.Key);
         long deleted;
         try
         {

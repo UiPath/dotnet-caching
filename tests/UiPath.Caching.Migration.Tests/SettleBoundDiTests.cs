@@ -105,7 +105,7 @@ public sealed class SettleBoundDiTests(RedisFixture fixture)
                     RedisKey = key => key,
                 })
                 .UseLibraryWhen(_ => false)
-                .UseEnvelope(new LegacyEnvelopeProxy()));
+                .UseEnvelope(new InPlaceEnvelopeProxy()));
         more?.Invoke(services);
         return services.BuildServiceProvider();
     }

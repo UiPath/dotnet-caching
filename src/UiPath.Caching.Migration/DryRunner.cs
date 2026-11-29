@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>The mover's scan with every step that writes taken out: reads the keys of a group and reports what a move would do with them; on the native side it only sorts the keys by ownership.</summary>
+/// <summary>The mover's scan with every step that writes taken out: reads the keys of a group and reports what a move would do with them; on the standard side it only sorts the keys by ownership.</summary>
 internal sealed class DryRunner
 {
     private readonly string _group;
@@ -20,7 +20,7 @@ internal sealed class DryRunner
     private readonly MoveSide _side;
     private readonly Action<KeyMoveAlert>? _alert;
 
-    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.Legacy, Action<KeyMoveAlert>? alert = null)
+    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null)
     {
         _alert = alert;
         _group = group ?? throw new ArgumentNullException(nameof(group));
@@ -52,7 +52,7 @@ internal sealed class DryRunner
         var data = await ConnectedDataAsync(cancellationToken).ConfigureAwait(false);
         var units = await _units.ListAsync(cancellationToken).ConfigureAwait(false);
         var cacheIds = _space.CacheIds(_group);
-        var other = _side == MoveSide.Legacy ? MoveSide.Native : MoveSide.Legacy;
+        var other = _side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
         var source = KeyInventory.SourcePatterns(_space, _group, _side, cacheIds);
         var destination = KeyInventory.DestinationPatterns(_space, _group, _side, cacheIds);
         var patterns = new List<ScanPass> { new(source, _side, false) };
@@ -204,18 +204,18 @@ internal sealed class DryRunner
     {
         var cacheId = inspection.Owners[0];
         var inventory = run.Of(cacheId);
-        if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && (_side == MoveSide.Native || !_targets.ContainsKey(cacheId)))
+        if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && (_side == MoveSide.Standard || !_targets.ContainsKey(cacheId)))
         {
             inventory.Count(DryRunClasses.Hash);
         }
-        else if (_side == MoveSide.Native)
+        else if (_side == MoveSide.Standard)
         {
             var movable = inspection.Map().Movable;
             inventory.Count(movable ? DryRunClasses.Movable : DryRunClasses.Unmappable);
         }
         else
         {
-            return InventoryLegacyKeyAsync(unit, inspection, cacheId, inventory, cancellationToken);
+            return InventoryInPlaceKeyAsync(unit, inspection, cacheId, inventory, cancellationToken);
         }
 
         return Task.CompletedTask;
@@ -231,7 +231,7 @@ internal sealed class DryRunner
         }
     }
 
-    private async Task InventoryLegacyKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
+    private async Task InventoryInPlaceKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
     {
         if (!_targets.TryGetValue(cacheId, out var target))
         {

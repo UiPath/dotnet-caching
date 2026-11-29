@@ -205,7 +205,7 @@ public sealed class RouterHostTests
                 router
                     .Add(new RouterCacheRegistration<Item> { Name = "items", Group = "g", Source = source, RedisKey = key => key })
                     .UseLibraryWhen(_ => true)
-                    .UseEnvelope(new LegacyEnvelopeProxy());
+                    .UseEnvelope(new InPlaceEnvelopeProxy());
                 if (identity is not null)
                 {
                     router.UseNodeIdentity(identity);

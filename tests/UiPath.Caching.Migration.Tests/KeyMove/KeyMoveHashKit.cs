@@ -23,12 +23,12 @@ internal sealed class KeyMoveHashKit : IAsyncDisposable
 
     public IDatabase Db => Kit.Db;
 
-    public static async Task<KeyMoveHashKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, KeyMoveOptions? options = null, bool nativeNulls = false, bool inPlaceNulls = false, int maxFields = 4096, IKeyMoveHashCodec<Item>? inPlace = null, IKeyMoveHashCodec<Item>? native = null, string? nativePrefix = null, TimeProvider? clock = null, Func<string, bool>? mappable = null, IHashPathClient<Item>? plain = null, Func<IDatabase, IDatabase>? interceptDb = null)
+    public static async Task<KeyMoveHashKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, KeyMoveOptions? options = null, bool standardNulls = false, bool inPlaceNulls = false, int maxFields = 4096, IKeyMoveHashCodec<Item>? inPlace = null, IKeyMoveHashCodec<Item>? standard = null, string? standardPrefix = null, TimeProvider? clock = null, Func<string, bool>? mappable = null, IHashPathClient<Item>? plain = null, Func<IDatabase, IDatabase>? interceptDb = null)
     {
         var settings = options ?? new KeyMoveOptions();
-        var kit = await KeyMoveKit.CreateAsync(fixture, useScripts, noOrigin, cluster, clock, settings, nativePrefix: nativePrefix, interceptDb: interceptDb);
+        var kit = await KeyMoveKit.CreateAsync(fixture, useScripts, noOrigin, cluster, clock, settings, standardPrefix: standardPrefix, interceptDb: interceptDb);
         var stub = new HashPlainStub();
-        var parts = new KeyMoveHashClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, inPlace ?? new ItemHashCodec(inPlaceNulls, false, maxFields, settings.MaxValueBytes), native ?? new ItemHashCodec(nativeNulls, true, maxFields, settings.MaxValueBytes), maxFields, plain ?? stub, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
+        var parts = new KeyMoveHashClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, inPlace ?? new ItemHashCodec(inPlaceNulls, false, maxFields, settings.MaxValueBytes), standard ?? new ItemHashCodec(standardNulls, true, maxFields, settings.MaxValueBytes), maxFields, plain ?? stub, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
         {
             Options = settings,
             Schedule = kit.Schedule,

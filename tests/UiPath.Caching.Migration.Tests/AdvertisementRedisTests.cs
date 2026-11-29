@@ -281,7 +281,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var source = new LegacySource(_redis!, "advc");
+        var source = new InPlaceSource(_redis!, "advc");
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(_clock);
         services.AddCaching(configuration, builder => builder.AddRedisConnection());
         if (ownSection)
@@ -297,7 +297,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
             configuration,
             router => router
                 .UseLibraryWhen(_ => true)
-                .UseEnvelope(new LegacyEnvelopeProxy())
+                .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseNodeIdentity(identity)
                 .UseSourceConnection(() => ObserveWrites(Db))
                 .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = "advg", Source = source, RedisKey = source.RedisKey }),

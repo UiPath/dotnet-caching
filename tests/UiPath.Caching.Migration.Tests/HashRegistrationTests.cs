@@ -211,10 +211,10 @@ public sealed class HashRegistrationTests : RouterTestBase
         defaultedClient.Parts.MaxHashFields.Should().Be(Cap);
         var codec = new KeyMove.ItemHashCodec();
         var binding = new KeyMoveHashBinding<Item>(codec, codec, k => k, k => "old:" + k, false, Cap);
-        Bound(Hash("items", binding: binding), withParts: true).Client.Parts.NativeKey("key").Should().Be("native:key");
-        cappedClasses.IsDroppable("items", MoveSide.Legacy, 7).Should().BeTrue("the inventory judges by the cap of the binding in force");
-        cappedClasses.IsDroppable("items", MoveSide.Legacy, 6).Should().BeFalse();
-        defaultedClasses.IsDroppable("items", MoveSide.Legacy, 7).Should().BeFalse();
+        Bound(Hash("items", binding: binding), withParts: true).Client.Parts.StandardKey("key").Should().Be("standard:key");
+        cappedClasses.IsDroppable("items", MoveSide.InPlace, 7).Should().BeTrue("the inventory judges by the cap of the binding in force");
+        cappedClasses.IsDroppable("items", MoveSide.InPlace, 6).Should().BeFalse();
+        defaultedClasses.IsDroppable("items", MoveSide.InPlace, 7).Should().BeFalse();
     }
 
     [Fact]
@@ -228,7 +228,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         var prepare = () => routed.Prepare(HashParts() with { Binder = binder, KeyMove = new KeyMove.StubPlane("g", new EpochGate()) });
 
         prepare.Should().Throw<InvalidOperationException>().WithMessage("*'items'*Redis cache provider*");
-        classes.IsDroppable("items", MoveSide.Legacy, 99999).Should().BeFalse();
+        classes.IsDroppable("items", MoveSide.InPlace, 99999).Should().BeFalse();
         routed.IsSubscribed.Should().BeFalse();
     }
 
@@ -269,7 +269,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         Group = "g1",
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
         Kind = kind,
     };
 
@@ -280,7 +280,7 @@ public sealed class HashRegistrationTests : RouterTestBase
     private (KeyMoveHashClient<Item> Client, KeyMoveValueClasses Classes) Bound(RouterHashCacheRegistration<Item> registration, bool withParts = false)
     {
         var classes = new KeyMoveValueClasses();
-        var cache = new KeyMoveCache(registration.Name, "g", false, false, false, null, "p*", k => k, k => k, "n*", k => "native:" + k, k => k, Kind: KeyMoveKind.Hash) { HasNativeParts = withParts };
+        var cache = new KeyMoveCache(registration.Name, "g", false, false, false, null, "p*", k => k, k => k, "n*", k => "standard:" + k, k => k, Kind: KeyMoveKind.Hash) { HasStandardParts = withParts };
         var binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], new KeyMoveOptions { MaxHashFields = Cap }, classes, new Hashes(), new Hashes());
         var plane = new KeyMove.StubPlane("g", new EpochGate());
         var routed = new RoutedHashCache<Item>(NewCore(), registration);

@@ -44,7 +44,7 @@ public class StepPlannerForwardTests
         var plan = await DecideAsync(Input(Preparing, stable: TimeSpan.FromMinutes(2)));
 
         Takes(plan, "X3", "S3", "fwd", 1);
-        plan.Spec!.Pre.Should().Be(PreStep.NativeInventory);
+        plan.Spec!.Pre.Should().Be(PreStep.StandardInventory);
         plan.Spec.NewMoveId.Should().BeFalse("only X1, X7 and X13 write moveId");
     }
 
@@ -54,7 +54,7 @@ public class StepPlannerForwardTests
         var plan = await DecideAsync(Input(Freeze, stable: TimeSpan.Zero, facts: new FakeGroupFacts { NoOrigin = true }));
 
         Takes(plan, "X3", "S3", "fwd", 1);
-        plan.Spec!.Pre.Should().Be(PreStep.NativeInventory);
+        plan.Spec!.Pre.Should().Be(PreStep.StandardInventory);
     }
 
     [Fact]

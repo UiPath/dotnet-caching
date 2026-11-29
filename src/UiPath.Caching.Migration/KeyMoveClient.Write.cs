@@ -26,7 +26,7 @@ internal sealed partial class KeyMoveClient<T>
             KeyMoveMode.Preparing => [SourceStep(delete)],
             KeyMoveMode.Switching when !_p.NoOrigin => [SourceStep(delete)],
             KeyMoveMode.Copying or KeyMoveMode.Copied => DualWriteSteps(delete),
-            KeyMoveMode.Done => NativeWriteSteps(delete, plan.Act is { Swept: true }),
+            KeyMoveMode.Done => StandardWriteSteps(delete, plan.Act is { Swept: true }),
 
             // Reverse: Src is N and the target is L under GL.
             KeyMoveMode.ReverseS1 when !_p.NoOrigin => [SourceStep(delete), WriteStep.BumpDel],
@@ -37,10 +37,10 @@ internal sealed partial class KeyMoveClient<T>
 
     private static WriteStep SourceStep(bool delete) => delete ? WriteStep.SrcDel : WriteStep.SrcSet;
 
-    private static WriteStep[] NativeWriteSteps(bool delete, bool swept)
+    private static WriteStep[] StandardWriteSteps(bool delete, bool swept)
     {
-        var native = delete ? WriteStep.NativeDel : WriteStep.NativeSet;
-        return swept ? [native] : [WriteStep.SrcDel, native];
+        var standard = delete ? WriteStep.StandardDel : WriteStep.StandardSet;
+        return swept ? [standard] : [WriteStep.SrcDel, standard];
     }
 
     private static SchedulePointStep Point(WriteStep step) => step switch
@@ -48,7 +48,7 @@ internal sealed partial class KeyMoveClient<T>
         WriteStep.SrcSet => SchedulePointStep.SourceSet,
         WriteStep.SrcDel => SchedulePointStep.SourceDelete,
         WriteStep.BumpSet or WriteStep.BumpSetMarked or WriteStep.BumpDel => SchedulePointStep.Bump,
-        _ => SchedulePointStep.NativeWrite,
+        _ => SchedulePointStep.StandardWrite,
     };
 
     private static long BooleanCode(bool result) => result ? 1 : 0;
@@ -58,7 +58,7 @@ internal sealed partial class KeyMoveClient<T>
     private static InvalidOperationException MissingWriteValue() => new("A set step requires an encoded value.");
 
     private static bool ExpiredSet(WriteStep step, long px, bool boundedRetry) =>
-        boundedRetry && px < 1 && step is WriteStep.SrcSet or WriteStep.BumpSet or WriteStep.BumpSetMarked or WriteStep.NativeSet;
+        boundedRetry && px < 1 && step is WriteStep.SrcSet or WriteStep.BumpSet or WriteStep.BumpSetMarked or WriteStep.StandardSet;
 
     private WriteStep[] DualWriteSteps(bool delete)
     {
@@ -219,8 +219,8 @@ internal sealed partial class KeyMoveClient<T>
         {
             if (value is not null)
             {
-                var sourceCodec = reverse ? _p.Native : Source.Codec;
-                var targetCodec = reverse ? Source.Codec : _p.Native;
+                var sourceCodec = reverse ? _p.Standard : Source.Codec;
+                var targetCodec = reverse ? Source.Codec : _p.Standard;
                 if (steps.Contains(WriteStep.SrcSet))
                 {
                     sourceBytes = sourceCodec.Encode(value, out lease);
@@ -318,7 +318,7 @@ internal sealed partial class KeyMoveClient<T>
             return;
         }
 
-        var control = ControlOf(data, Native(form.CallerKey));
+        var control = ControlOf(data, Standard(form.CallerKey));
         var field = data.Names.MarkerField(_p.InPlaceKey(form.CallerKey));
         if (Unmarks.Saturated)
         {
@@ -404,8 +404,8 @@ internal sealed partial class KeyMoveClient<T>
                 WriteStep.BumpSet when retry => await data.Scripts.BumpIfFenceAsync(TargetOf(data, form), form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px).ConfigureAwait(false),
                 WriteStep.BumpSet => await data.Scripts.BumpAsync(TargetOf(data, form), form.Id, form.Nonce, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px).ConfigureAwait(false),
                 WriteStep.BumpDel => await SendBumpDeleteAsync(data, form, retry).ConfigureAwait(false),
-                WriteStep.NativeSet => BooleanCode(await data.Db.StringSetAsync(Key(Native(form.CallerKey)), form.TargetBytes ?? throw MissingWriteValue(), Expiry(px), When.Always, Master).ConfigureAwait(false)),
-                _ => BooleanCode(await data.Db.KeyDeleteAsync(Key(Native(form.CallerKey)), Master).ConfigureAwait(false)),
+                WriteStep.StandardSet => BooleanCode(await data.Db.StringSetAsync(Key(Standard(form.CallerKey)), form.TargetBytes ?? throw MissingWriteValue(), Expiry(px), When.Always, Master).ConfigureAwait(false)),
+                _ => BooleanCode(await data.Db.KeyDeleteAsync(Key(Standard(form.CallerKey)), Master).ConfigureAwait(false)),
             };
             return new StepSent(code);
         }
@@ -431,7 +431,7 @@ internal sealed partial class KeyMoveClient<T>
         var deadline = now + _options.CommandTimeout;
         try
         {
-            var n = Native(form.CallerKey);
+            var n = Standard(form.CallerKey);
             var reply = await data.Scripts.BumpMarkedAsync(Fenced(data, n), form.Id, form.Nonce, FenceTtlMs, form.TargetBytes ?? throw MissingWriteValue(), px, data.Names.MarkerField(_p.InPlaceKey(form.CallerKey)), form.First, deadline.ToUnixTimeMilliseconds()).ConfigureAwait(false);
             return new StepSent(reply.Committed ? 1 : reply.Code, null, reply.Marker);
         }
@@ -455,7 +455,7 @@ internal sealed partial class KeyMoveClient<T>
     {
         if (!form.Reverse)
         {
-            return Fenced(data, Native(form.CallerKey));
+            return Fenced(data, Standard(form.CallerKey));
         }
 
         return ReverseFenced(data, form.CallerKey);
@@ -478,7 +478,7 @@ internal sealed partial class KeyMoveClient<T>
                 : Source.SetAsync(form.CallerKey, form.Id, form.SourceBytes ?? throw MissingWriteValue(), px, false);
         }
 
-        var n = Native(form.CallerKey);
+        var n = Standard(form.CallerKey);
         return step == WriteStep.SrcDel
             ? data.Scripts.SourceDeleteAsync(Key(n), ControlOf(data, n), form.Id)
             : data.Scripts.SourceSetAsync(Key(n), ControlOf(data, n), form.Id, form.SourceBytes ?? throw MissingWriteValue(), px, false);

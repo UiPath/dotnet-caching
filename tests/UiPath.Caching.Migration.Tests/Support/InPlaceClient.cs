@@ -5,7 +5,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>A value envelope of an older client, {"t":"alias","v":value}, written and read as that client does.</summary>
-internal static class LegacyEnvelope
+internal static class InPlaceEnvelope
 {
     public static string Alias(Type type) => type == typeof(List<long>) ? "ListInt64" : type.Name;
 
@@ -37,11 +37,11 @@ internal static class LegacyEnvelope
     }
 }
 
-internal sealed class LegacyEnvelopeProxy : ISerializerProxy<byte[]>
+internal sealed class InPlaceEnvelopeProxy : ISerializerProxy<byte[]>
 {
-    public byte[]? Serialize(object? value) => value is null ? null : LegacyEnvelope.Write(value);
+    public byte[]? Serialize(object? value) => value is null ? null : InPlaceEnvelope.Write(value);
 
-    public T? Deserialize<T>(byte[]? value) => LegacyEnvelope.Read<T>(value);
+    public T? Deserialize<T>(byte[]? value) => InPlaceEnvelope.Read<T>(value);
 
     public bool TryDeserialize<T>(string? value, out T? result)
     {
@@ -57,7 +57,7 @@ internal sealed class LegacyEnvelopeProxy : ISerializerProxy<byte[]>
 }
 
 /// <summary>The older client for one cache: key n:{cache},c:{key}, SET with an absolute expiry, and a clear that scans the cache's pattern.</summary>
-internal sealed class LegacySource(IConnectionMultiplexer redis, string cacheName) : ISourceCache<List<long>>
+internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheName) : ISourceCache<List<long>>
 {
     public string RedisKey(string key) => $"n:{cacheName},c:{key}";
 
@@ -80,7 +80,7 @@ internal sealed class LegacySource(IConnectionMultiplexer redis, string cacheNam
 
         try
         {
-            return LegacyEnvelope.Read<List<long>>((byte[]?)raw) is { } value ? SourceRead<List<long>>.Found(value) : SourceRead<List<long>>.Unreadable;
+            return InPlaceEnvelope.Read<List<long>>((byte[]?)raw) is { } value ? SourceRead<List<long>>.Found(value) : SourceRead<List<long>>.Unreadable;
         }
         catch (JsonException)
         {
@@ -90,12 +90,12 @@ internal sealed class LegacySource(IConnectionMultiplexer redis, string cacheNam
 
     public async ValueTask<WriteResult> SetAsync(string key, List<long> value, CacheExpiry expiry, CancellationToken cancellationToken)
     {
-        await WriteAsync(redis.GetDatabase(), RedisKey(key), LegacyEnvelope.Write(value), expiry.Deadline, When.Always).ConfigureAwait(false);
+        await WriteAsync(redis.GetDatabase(), RedisKey(key), InPlaceEnvelope.Write(value), expiry.Deadline, When.Always).ConfigureAwait(false);
         return WriteOutcome.Committed;
     }
 
     public async ValueTask<AddResult> TryAddAsync(string key, List<long> value, CacheExpiry expiry, CancellationToken cancellationToken) =>
-        await WriteAsync(redis.GetDatabase(), RedisKey(key), LegacyEnvelope.Write(value), expiry.Deadline, When.NotExists).ConfigureAwait(false)
+        await WriteAsync(redis.GetDatabase(), RedisKey(key), InPlaceEnvelope.Write(value), expiry.Deadline, When.NotExists).ConfigureAwait(false)
             ? AddOutcome.Added
             : AddOutcome.Exists;
 
@@ -141,7 +141,7 @@ internal sealed class LegacySource(IConnectionMultiplexer redis, string cacheNam
 }
 
 /// <summary>The older client for one hash cache: key h:{cache},c:{key}, one envelope per field, an absolute expiry, and a clear that scans the cache's pattern.</summary>
-internal sealed class LegacyHashSource(IConnectionMultiplexer redis, string cacheName) : ISourceHashCache<List<long>>
+internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cacheName) : ISourceHashCache<List<long>>
 {
     public string RedisKey(string key) => $"h:{cacheName},c:{key}";
 
@@ -165,7 +165,7 @@ internal sealed class LegacyHashSource(IConnectionMultiplexer redis, string cach
             return SourceRead<IDictionary<string, List<long>?>>.Absent;
         }
 
-        IDictionary<string, List<long>?> read = entries.ToDictionary(e => e.Name.ToString(), e => LegacyEnvelope.Read<List<long>>((byte[]?)e.Value));
+        IDictionary<string, List<long>?> read = entries.ToDictionary(e => e.Name.ToString(), e => InPlaceEnvelope.Read<List<long>>((byte[]?)e.Value));
         return SourceRead<IDictionary<string, List<long>?>>.Found(read);
     }
 
@@ -177,7 +177,7 @@ internal sealed class LegacyHashSource(IConnectionMultiplexer redis, string cach
             await database.KeyDeleteAsync(RedisKey(key)).ConfigureAwait(false);
         }
 
-        await database.HashSetAsync(RedisKey(key), [.. fields.Select(f => new HashEntry(f.Key, f.Value is null ? RedisValue.EmptyString : LegacyEnvelope.Write(f.Value)))]).ConfigureAwait(false);
+        await database.HashSetAsync(RedisKey(key), [.. fields.Select(f => new HashEntry(f.Key, f.Value is null ? RedisValue.EmptyString : InPlaceEnvelope.Write(f.Value)))]).ConfigureAwait(false);
         if (expiry.Deadline == DateTimeOffset.MaxValue)
         {
             await database.KeyPersistAsync(RedisKey(key)).ConfigureAwait(false);

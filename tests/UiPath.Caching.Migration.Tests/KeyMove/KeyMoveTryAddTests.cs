@@ -107,7 +107,7 @@ public sealed class KeyMoveTryAddTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task S4_creates_by_FILL_after_the_union_check_and_S5_by_a_native_NX()
+    public async Task S4_creates_by_FILL_after_the_union_check_and_S5_by_a_standard_NX()
     {
         await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: true);
         await kit.PrepareAsync("a", "b");

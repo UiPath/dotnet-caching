@@ -41,7 +41,7 @@ internal sealed partial class KeyMoveClient<T>
             return default;
         }
 
-        // Plain writes land on the in-place key while the reads prefer the native one, and the move can advance between the read and the write: no admitted form exists, so the fill is refused.
+        // Plain writes land on the in-place key while the reads prefer the standard one, and the move can advance between the read and the write: no admitted form exists, so the fill is refused.
         if (PlanFor(write: true).Mode == KeyMoveMode.Plain)
         {
             return default;
@@ -92,7 +92,7 @@ internal sealed partial class KeyMoveClient<T>
             {
                 var (found, expiration) = onSource
                     ? await ExpiryOnSourceAsync(key, cancellationToken).ConfigureAwait(false)
-                    : await ExpiryOnNativeAsync(data, key).ConfigureAwait(false);
+                    : await ExpiryOnStandardAsync(data, key).ConfigureAwait(false);
                 if (found)
                 {
                     return expiration;
@@ -199,15 +199,15 @@ internal sealed partial class KeyMoveClient<T>
         return (true, snap.TtlMs < 0 ? null : ExpirationAfter(snap.TtlMs));
     }
 
-    private async ValueTask<(bool Found, DateTimeOffset? Expiration)> ExpiryOnNativeAsync(KeyMoveData data, string key)
+    private async ValueTask<(bool Found, DateTimeOffset? Expiration)> ExpiryOnStandardAsync(KeyMoveData data, string key)
     {
-        var life = await data.Db.KeyTimeToLiveAsync(Key(Native(key)), Master).ConfigureAwait(false);
+        var life = await data.Db.KeyTimeToLiveAsync(Key(Standard(key)), Master).ConfigureAwait(false);
         if (life is { } span)
         {
             return (true, ExpirationAfter((long)Math.Ceiling(span.TotalMilliseconds)));
         }
 
-        return (await data.Db.KeyExistsAsync(Key(Native(key)), Master).ConfigureAwait(false), null);
+        return (await data.Db.KeyExistsAsync(Key(Standard(key)), Master).ConfigureAwait(false), null);
     }
 
     private async ValueTask<TryAddResult<T>> TryAddHelpingAsync(string key, T value, long px, KeyMovePlan plan, CancellationToken cancellationToken)
@@ -281,7 +281,7 @@ internal sealed partial class KeyMoveClient<T>
             return TryAddResult<T>.Failed(WriteOutcome.NotSent);
         }
 
-        var n = Native(key);
+        var n = Standard(key);
         try
         {
             var mode = plan.Mode;
@@ -296,9 +296,9 @@ internal sealed partial class KeyMoveClient<T>
             var code = mode switch
             {
                 KeyMoveMode.Preparing or KeyMoveMode.Switching => await Source.SetAsync(key, unit.Id, inPlaceBytes!, px, true).ConfigureAwait(false),
-                KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), _p.Native.Encode(value), Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
-                KeyMoveMode.Copied => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Native.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
-                KeyMoveMode.ReverseS1 => await CreateOnNativeAsync(data, n, key, value, px, unit).ConfigureAwait(false),
+                KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), _p.Standard.Encode(value), Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
+                KeyMoveMode.Copied => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Standard.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
+                KeyMoveMode.ReverseS1 => await CreateOnStandardAsync(data, n, key, value, px, unit).ConfigureAwait(false),
                 KeyMoveMode.ReverseS4 => await data.Scripts.FillAsync(ReverseFenced(data, key), unit.Id, inPlaceBytes!, px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
                 KeyMoveMode.ReverseS3 => await CaptureAndPublishAsync(data, Source.Key(key), key, value, px, unit, cancellationToken, reverse: true).ConfigureAwait(false),
                 _ => await CaptureAndPublishAsync(data, n, key, value, px, unit, cancellationToken).ConfigureAwait(false),
@@ -327,9 +327,9 @@ internal sealed partial class KeyMoveClient<T>
         };
 
     // In returning, fill N under G, then delete L under GL only if created. Claim after creation, so a refused trailing step neither reruns nor undoes it.
-    private async ValueTask<long> CreateOnNativeAsync(KeyMoveData data, string n, string key, T value, long px, AdmittedUnit unit)
+    private async ValueTask<long> CreateOnStandardAsync(KeyMoveData data, string n, string key, T value, long px, AdmittedUnit unit)
     {
-        var created = await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Native.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false);
+        var created = await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Standard.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false);
         if (created != MoveScripts.Published)
         {
             return created;
@@ -342,7 +342,7 @@ internal sealed partial class KeyMoveClient<T>
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {
-            // The native fill already committed the claim, so a trailing delete failure preserves that result.
+            // The standard fill already committed the claim, so a trailing delete failure preserves that result.
             _ = ex;
         }
 
@@ -371,7 +371,7 @@ internal sealed partial class KeyMoveClient<T>
 
             var publication = PublicationFor(capture, px, MoveScripts.NoExpiry);
             await At(SchedulePointStep.Publish).ConfigureAwait(false);
-            var bytes = (reverse ? Source.Codec : _p.Native).Encode(value, out var lease);
+            var bytes = (reverse ? Source.Codec : _p.Standard).Encode(value, out var lease);
             using var format = lease;
             var code = await data.Scripts.PublishAsync(keys, unit.Id, bytes, publication).ConfigureAwait(false);
             if (code != MoveScripts.FenceMoved)
@@ -411,7 +411,7 @@ internal sealed partial class KeyMoveClient<T>
     private async ValueTask<bool> AnyExistsAsync(string target, string key, bool reverse, CancellationToken cancellationToken)
     {
         var source = reverse
-            ? await ExistsAsync(Native(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false)
+            ? await ExistsAsync(Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false)
             : await SourceExistsAsync(key, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         return source != false || await ExistsAsync(target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false) != false;
     }

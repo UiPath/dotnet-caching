@@ -15,10 +15,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     public async Task The_inventory_counts_owned_source_keys_per_cache_with_a_zero_for_a_cache_that_holds_none()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
-        await kit.SetAsync(MoveSide.Legacy, "a", "mv2");
-        await kit.SetAsync(MoveSide.Legacy, "c", "k3");
-        await kit.SetAsync(MoveSide.Native, "b", "k4");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "mv2");
+        await kit.SetAsync(MoveSide.InPlace, "c", "k3");
+        await kit.SetAsync(MoveSide.Standard, "b", "k4");
 
         var inventory = (await kit.Inventory.RunAsync(kit.Group, Ct))!;
 
@@ -27,14 +27,14 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_reverse_inventory_counts_native_keys_without_measuring_a_canary()
+    public async Task A_reverse_inventory_counts_standard_keys_without_measuring_a_canary()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         using var counted = new KeyMoveMeterRecorder("cache.keymove.canary_keys", kit.Group);
         kit.Space.MaxTtl["b"] = TimeSpan.FromMinutes(10);
-        await kit.SetAsync(MoveSide.Native, "b", "k1", TimeSpan.FromHours(1));
-        await kit.SetAsync(MoveSide.Native, "b", "mv2");
-        await kit.SetAsync(MoveSide.Legacy, "b", "k2");
+        await kit.SetAsync(MoveSide.Standard, "b", "k1", TimeSpan.FromHours(1));
+        await kit.SetAsync(MoveSide.Standard, "b", "mv2");
+        await kit.SetAsync(MoveSide.InPlace, "b", "k2");
         kit.Kit.Time.Advance(TimeSpan.FromMinutes(1));
         var state = await kit.MoveToAsync("S4", "rev", 1);
         var t3 = kit.Kit.Time.GetUtcNow().ToUnixTimeMilliseconds();
@@ -44,7 +44,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
 
         inventory.Residue["b"].Should().Be(2);
         inventory.Movable.Should().Be(1);
-        KeyInventory.SourceOf(state).Should().Be(MoveSide.Native);
+        KeyInventory.SourceOf(state).Should().Be(MoveSide.Standard);
         inventory.Canary.Should().BeNull();
         counted.Measured.Should().BeEmpty();
     }
@@ -56,10 +56,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         using var counted = new KeyMoveMeterRecorder("cache.keymove.canary_keys", kit.Group);
         kit.Kit.Time.Advance(TimeSpan.FromDays(1));
         kit.Space.MaxTtl["a"] = TimeSpan.FromMinutes(10);
-        await kit.SetAsync(MoveSide.Legacy, "a", "long", TimeSpan.FromHours(1));
-        await kit.SetAsync(MoveSide.Legacy, "a", "longer", TimeSpan.FromHours(2));
-        await kit.SetAsync(MoveSide.Legacy, "a", "short", TimeSpan.FromSeconds(30));
-        await kit.SetAsync(MoveSide.Legacy, "a", "never");
+        await kit.SetAsync(MoveSide.InPlace, "a", "long", TimeSpan.FromHours(1));
+        await kit.SetAsync(MoveSide.InPlace, "a", "longer", TimeSpan.FromHours(2));
+        await kit.SetAsync(MoveSide.InPlace, "a", "short", TimeSpan.FromSeconds(30));
+        await kit.SetAsync(MoveSide.InPlace, "a", "never");
         (await kit.Inventory.RunAsync(kit.Group, Ct))!.Canary.Should().BeNull("no S3 time, no evidence");
 
         var state = await kit.StateAsync();
@@ -79,11 +79,11 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var state = await kit.StateAsync();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         state = await kit.StateAsync();
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
 
         (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time).DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("only the mover can say its pass finished");
         (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainAsync(kit.Group, state, Ct))!.Should().Match<DrainReport>(r => r.Passed && r.Residue["a"] == 1 && r.Canary == 0);
-        await kit.SetAsync(MoveSide.Legacy, "a", "mv2");
+        await kit.SetAsync(MoveSide.InPlace, "a", "mv2");
         (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("a movable key is left");
     }
 
@@ -104,9 +104,9 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         });
         var lengths = new System.Collections.Concurrent.ConcurrentBag<long>();
         var inventory = new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, spy, kit.Prefix, kit.Kit.Time, values: new DropsAtLength(lengths));
-        var movable = await kit.SetAsync(MoveSide.Legacy, "a", "mv1");
-        await kit.SetAsync(MoveSide.Legacy, "a", "mv2", value: string.Empty);
-        await kit.SetAsync(MoveSide.Legacy, "a", "mv3", value: new string('x', 11));
+        var movable = await kit.SetAsync(MoveSide.InPlace, "a", "mv1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "mv2", value: string.Empty);
+        await kit.SetAsync(MoveSide.InPlace, "a", "mv3", value: new string('x', 11));
         var status = new InventoryMoverStatus(inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
 
         var before = (await inventory.RunAsync(kit.Group, Ct))!;
@@ -134,7 +134,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
             return InterceptingProxy.Proceed;
         });
         var inventory = new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, spy, kit.Prefix, kit.Kit.Time);
-        await kit.SetAsync(MoveSide.Legacy, "a", "mv1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "mv1");
 
         (await inventory.RunAsync(kit.Group, Ct))!.Residue["a"].Should().Be(1);
 
@@ -148,7 +148,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var state = await kit.StateAsync();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         state = await kit.StateAsync();
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
         var clean = true;
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(clean), TimeSpan.FromSeconds(10));
 
@@ -191,7 +191,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var state = await kit.StateAsync();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         state = await kit.StateAsync();
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
         string? evidence = "topology-one";
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, null, TimeSpan.FromSeconds(10), (_, _, _) => Task.FromResult<string?>(evidence));
 
@@ -215,7 +215,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     public async Task A_forward_report_is_null_without_the_time_of_S3_and_the_residue_inventory_still_answers()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        await kit.SetAsync(MoveSide.Legacy, "b", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "b", "k1");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
         (await status.DrainAsync(kit.Group, await kit.StateAsync(), Ct)).Should().BeNull();
@@ -241,7 +241,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var state = await kit.StateAsync();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         state = await kit.StateAsync();
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
         var events = new List<string>();
         kit.Space.OnOwnerOf = _ => events.Add("scan");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) =>
@@ -267,7 +267,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         var state = await kit.StateAsync();
         kit.Space.MaxTtl["a"] = TimeSpan.FromMinutes(10);
-        await kit.SetAsync(MoveSide.Legacy, "a", "long", TimeSpan.FromHours(1));
+        await kit.SetAsync(MoveSide.InPlace, "a", "long", TimeSpan.FromHours(1));
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
         (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
@@ -286,8 +286,8 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         var state = await kit.StateAsync();
         state = state with { AllAck = state.Id, Values = new Dictionary<string, string> { [StateFields.T3At] = "1" } };
-        await kit.SetAsync(MoveSide.Legacy, "a", "legacy");
-        await kit.SetAsync(MoveSide.Native, "b", "native");
+        await kit.SetAsync(MoveSide.InPlace, "a", "in-place");
+        await kit.SetAsync(MoveSide.Standard, "b", "standard");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
         (await status.DrainAsync(kit.Group, state, Ct))!.Residue["a"].Should().Be(1);
@@ -302,11 +302,11 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         var state = (await kit.StateAsync()) with { Direction = "rev" };
-        await kit.SetAsync(MoveSide.Native, "b", "first");
+        await kit.SetAsync(MoveSide.Standard, "b", "first");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
         (await status.DrainAsync(kit.Group, state, Ct))!.Residue["b"].Should().Be(1);
-        await kit.SetAsync(MoveSide.Native, "b", "second");
+        await kit.SetAsync(MoveSide.Standard, "b", "second");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
 
         var next = await status.DrainAsync(kit.Group, state with { Id = "next" }, Ct);
@@ -337,10 +337,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         state = await kit.StateAsync();
         kit.Space.InvalidDestination = k => k.Contains(":bad", StringComparison.Ordinal);
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
-        await kit.SetAsync(MoveSide.Legacy, "a", "skipped-class");
+        await kit.SetAsync(MoveSide.InPlace, "a", "skipped-class");
 
         (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("a key in an accepted skip class does not block");
-        await kit.SetAsync(MoveSide.Legacy, "a", "bad1");
+        await kit.SetAsync(MoveSide.InPlace, "a", "bad1");
         kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1));
 
         var inventory = (await kit.Inventory.RunAsync(kit.Group, Ct))!;

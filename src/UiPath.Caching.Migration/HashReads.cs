@@ -12,7 +12,7 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
 
     private KeyMoveData? Data => parts.Plane.Data;
 
-    /// <summary>A hash that is cached empty on the native side is the answer when that side caches nulls; on the in-place side it is a miss. A read never applies the caps of a promotion.</summary>
+    /// <summary>A hash that is cached empty on the standard side is the answer when that side caches nulls; on the in-place side it is a miss. A read never applies the caps of a promotion.</summary>
     public static HashRead<T> Interpret(HashSnap snap, IKeyMoveHashCodec<T> codec, bool authoritativeNull = false, string[]? fields = null)
     {
         if (snap.Kind != ReadOutcome.Found)
@@ -154,14 +154,14 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
     /// <summary>N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.</summary>
     public async ValueTask<HashReadStep<T>> ReadUnionAsync(string key, bool withSource, string[]? fields, CancellationToken cancellationToken)
     {
-        var n = parts.NativeKey(key);
-        var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields);
+        var n = parts.StandardKey(key);
+        var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
         if (!first.FallsThrough)
         {
             return HashReadStep<T>.Of(first);
         }
 
-        var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields);
+        var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
         if (!master.FallsThrough || !withSource)
         {
             return HashReadStep<T>.Of(master);
@@ -173,7 +173,7 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
             return HashReadStep<T>.Of(source);
         }
 
-        return HashReadStep<T>.Of(Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields));
+        return HashReadStep<T>.Of(Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields));
     }
 
     private static DateTimeOffset? Expiration(HashSnap snap) => snap.TtlMs < 0 ? null : snap.At.AddMilliseconds(snap.TtlMs);

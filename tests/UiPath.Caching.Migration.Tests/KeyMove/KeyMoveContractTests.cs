@@ -18,7 +18,7 @@ public sealed class KeyMoveContractTests(RedisFixture fixture)
         await using var kit = await KeyMoveKit.CreateAsync(fixture);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S0");
-        kit.Plane.Rules = kit.Plane.Rules with { Reads = ReadRule.UnionNativeFirst };
+        kit.Plane.Rules = kit.Plane.Rules with { Reads = ReadRule.UnionStandardFirst };
 
         // The plain fill would land on the in-place key, which the reads do not prefer and a move can have emptied meanwhile.
         (await kit.Client.TryFillAsync("k", new Item("fill"), null, Ct)).Outcome.Should().Be(FillOutcome.Failed);
@@ -75,10 +75,10 @@ public sealed class KeyMoveContractTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(kit.N("n"), "v", TimeSpan.FromMinutes(7));
 
         var left = await kit.Client.TimeToLiveAsync("k", Ct);
-        var native = await kit.Client.ExpireTimeAsync("n", Ct);
+        var standard = await kit.Client.ExpireTimeAsync("n", Ct);
 
         left!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
-        native.Should().NotBeNull();
+        standard.Should().NotBeNull();
         (await kit.GetAsync(kit.L("k"))).Should().Be("junk:1");
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse("nothing was promoted");
         (await kit.Client.TimeToLiveAsync("absent", Ct)).Should().BeNull();
@@ -169,7 +169,7 @@ public sealed class KeyMoveContractTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task A_persistent_native_key_outranks_a_timed_source_key_and_a_failed_expiry_read_reports_unavailability()
+    public async Task A_persistent_standard_key_outranks_a_timed_source_key_and_a_failed_expiry_read_reports_unavailability()
     {
         await using var kit = await KeyMoveKit.CreateAsync(fixture);
         await kit.PrepareAsync("k");

@@ -19,7 +19,7 @@ internal interface IGroupKeySpace
     IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null);
 
     /// <summary>Inspects ownership and retains the parsed caller key for mapping to the other side.</summary>
-    KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false);
+    KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false);
 
     /// <summary>Returns the patterns needed to check for blockers beyond the ordinary source scan.</summary>
     IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide);

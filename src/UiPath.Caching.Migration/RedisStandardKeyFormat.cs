@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 
 /// <summary>A Redis key format that writes named parts between the application separator and the keyspace.</summary>
 /// <remarks>With parts, a ~ marker precedes the ~-terminated values. A hash tag that encloses the entire caller key is treated as shard wrapping on parse.</remarks>
-public sealed class RedisNativeKeyFormat : INativeKeyFormat
+public sealed class RedisStandardKeyFormat : IStandardKeyFormat
 {
     private const char Delimiter = '~';
     private readonly RedisKeyFormat _format;
@@ -14,7 +14,7 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
     private readonly string[] _names;
 
     /// <summary>Uses the Redis format's case normalization, separator and shard key rules for an application and keyspace.</summary>
-    public RedisNativeKeyFormat(RedisKeyFormat format, string app, string keyspace, params string[] parts)
+    public RedisStandardKeyFormat(RedisKeyFormat format, string app, string keyspace, params string[] parts)
     {
         _format = format;
         ValidateName(keyspace, format.Separator, nameof(keyspace));
@@ -44,7 +44,7 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
 
     internal (string Head, string Tail, bool ShardKey, string PartNames) Identity { get; }
 
-    public string Format(string key, NativeKeyParts parts)
+    public string Format(string key, StandardKeyParts parts)
     {
         ValidateParts(parts);
         var wrap = NeedsTag(key);
@@ -60,16 +60,16 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
             static (buffer, state) => state.Format.Write(buffer, state.Key, state.Parts, state.Wrap));
     }
 
-    public bool TryParse(string nativeKey, out string key, out NativeKeyParts parts)
+    public bool TryParse(string standardKey, out string key, out StandardKeyParts parts)
     {
         key = string.Empty;
-        parts = NativeKeyParts.None;
-        if (!nativeKey.StartsWith(_head, StringComparison.Ordinal))
+        parts = StandardKeyParts.None;
+        if (!standardKey.StartsWith(_head, StringComparison.Ordinal))
         {
             return false;
         }
 
-        var rest = nativeKey.AsSpan(_head.Length);
+        var rest = standardKey.AsSpan(_head.Length);
         var values = Parts.Count == 0 ? Array.Empty<string?>() : new string?[Parts.Count];
         if (!ReadParts(ref rest, values) || !rest.StartsWith(_tail, StringComparison.Ordinal))
         {
@@ -85,13 +85,13 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
         key = _format.ShardKey && name[0] == '{' && name[^1] == '}' && name.AsSpan(1, name.Length - 2).IndexOfAny('{', '}') < 0
             ? name[1..^1]
             : name;
-        parts = values.Length == 0 ? NativeKeyParts.None : NativeKeyParts.Wrap(_names, values);
+        parts = values.Length == 0 ? StandardKeyParts.None : StandardKeyParts.Wrap(_names, values);
         return true;
     }
 
-    public string Pattern(NativeKeyParts parts)
+    public string Pattern(StandardKeyParts parts)
     {
-        if (parts != NativeKeyParts.None)
+        if (parts != StandardKeyParts.None)
         {
             ValidateParts(parts);
         }
@@ -102,14 +102,14 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
     }
 
     /// <inheritdoc/>
-    public bool IsInKeyspace(string nativeKey)
+    public bool IsInKeyspace(string standardKey)
     {
-        if (!nativeKey.StartsWith(_head, StringComparison.Ordinal))
+        if (!standardKey.StartsWith(_head, StringComparison.Ordinal))
         {
             return false;
         }
 
-        var rest = nativeKey.AsSpan(_head.Length);
+        var rest = standardKey.AsSpan(_head.Length);
         for (var i = 0; i < Parts.Count; i++)
         {
             var end = rest.IndexOf(Delimiter);
@@ -137,7 +137,7 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
         for (var i = 0; i < values.Length; i++)
         {
             var end = rest.IndexOf(Delimiter);
-            if (end < 0 || (end != 0 && !NativeKeyParts.IsValidValue(rest[..end])))
+            if (end < 0 || (end != 0 && !StandardKeyParts.IsValidValue(rest[..end])))
             {
                 return false;
             }
@@ -149,7 +149,7 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
         return true;
     }
 
-    private void ValidateParts(NativeKeyParts parts)
+    private void ValidateParts(StandardKeyParts parts)
     {
         if (!parts.IsFor(Parts))
         {
@@ -166,13 +166,13 @@ public sealed class RedisNativeKeyFormat : INativeKeyFormat
 
         if (key.Length == 0 || !RedisHashTag.ContainsNoBraces(key))
         {
-            _ = RedisHashTag.EnsureTag(key, nameof(RedisNativeKeyFormat));
+            _ = RedisHashTag.EnsureTag(key, nameof(RedisStandardKeyFormat));
         }
 
         return true;
     }
 
-    private void Write(Span<char> buffer, string key, NativeKeyParts parts, bool wrap)
+    private void Write(Span<char> buffer, string key, StandardKeyParts parts, bool wrap)
     {
         _head.AsSpan().CopyTo(buffer);
         buffer = buffer[_head.Length..];

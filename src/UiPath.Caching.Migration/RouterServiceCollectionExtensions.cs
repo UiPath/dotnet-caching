@@ -103,10 +103,10 @@ public static class RouterServiceCollectionExtensions
         LibrarySettleBound.ThrowIfBeyondHorizon(LibrarySettleBound.Join(connection?.ConnectionString, connection?.ConnectionStringExtraParams));
     }
 
-    /// <summary>Both sides of a key move need a cache that can encode: the application's for the native format and the router's own for the in-place one.</summary>
+    /// <summary>Both sides of a key move need a cache that can encode: the application's for the standard format and the router's own for the in-place one.</summary>
     internal static void ValidateCodecCaches(ICacheFactory application, ICacheFactory router)
     {
-        _ = CodecCacheOf(application) ?? throw MissingNativeCodecCache();
+        _ = CodecCacheOf(application) ?? throw MissingStandardCodecCache();
         _ = CodecCacheOf(router) ?? throw MissingRouterCodecCache();
     }
 
@@ -434,7 +434,7 @@ public static class RouterServiceCollectionExtensions
             dryRuns);
     }
 
-    // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the native side is the application's Redis cache, with its serializers and effective format.
+    // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the standard side is the application's Redis cache, with its serializers and effective format.
     // The hash codec caches are made the same way and are optional: a host that registers no hash cache in a key move group never asks for them, and binding a hash cache without them fails at startup.
     private static KeyMoveBinder KeyMoveBinderFor(IServiceProvider root, ICache routerCache, KeyMoveSetup setup, bool inPlaceKeepsSystemFields, Func<string, WriteLease> inPlacePolicy)
     {
@@ -447,11 +447,11 @@ public static class RouterServiceCollectionExtensions
         var hashes = setup.Caches.Any(c => c.Kind == KeyMoveKind.Hash);
         return new KeyMoveBinder(
             inPlace,
-            NativeCodecCache(root) ?? throw MissingNativeCodecCache(),
+            StandardCodecCache(root) ?? throw MissingStandardCodecCache(),
             setup.Caches,
             classes: setup.Values as KeyMoveValueClasses,
             inPlaceHash: hashes ? HashCodecCacheOf(root.GetRequiredKeyedService<ICacheFactory>(StackName)) : null,
-            nativeHash: hashes ? HashCodecCacheOf(root.GetRequiredService<ICacheFactory>()) : null,
+            standardHash: hashes ? HashCodecCacheOf(root.GetRequiredService<ICacheFactory>()) : null,
             inPlaceKeepsSystemFields: inPlaceKeepsSystemFields,
             inPlacePolicy: inPlacePolicy);
     }
@@ -463,10 +463,10 @@ public static class RouterServiceCollectionExtensions
     private static IByteCodecCache? CodecCacheOf(ICacheFactory factory) =>
         factory.CreateCache(KnownCacheProviderNames.Redis) as IByteCodecCache;
 
-    private static IByteCodecCache? NativeCodecCache(IServiceProvider root) => CodecCacheOf(root.GetRequiredService<ICacheFactory>());
+    private static IByteCodecCache? StandardCodecCache(IServiceProvider root) => CodecCacheOf(root.GetRequiredService<ICacheFactory>());
 
-    private static InvalidOperationException MissingNativeCodecCache() =>
-        new("UseKeyMove needs the application's Redis cache for the native format: add AddRedis to the application's caching and enable the Redis cache provider.");
+    private static InvalidOperationException MissingStandardCodecCache() =>
+        new("UseKeyMove needs the application's Redis cache for the standard format: add AddRedis to the application's caching and enable the Redis cache provider.");
 
     private static InvalidOperationException MissingRouterCodecCache() =>
         new("UseKeyMove needs the router's own Redis cache for the in-place format: enable the Redis cache provider in the router's caching section.");

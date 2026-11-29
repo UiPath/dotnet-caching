@@ -106,12 +106,12 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         var l = InPlace(key);
-        var n = Native(key);
+        var n = Standard(key);
         var fence = new FenceBump(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);
 
         // The options refresh with no metadata clears what the side holding the hash keeps, atomically with the expiry: where the library caches nulls it leaves the empty marker, as its own refresh does. An in-place foreign format has no metadata to clear.
         var clearing = withOptions && metadata is null;
-        var clearOfN = MetadataClear(clearing, _p.Native.CachesNulls);
+        var clearOfN = MetadataClear(clearing, _p.Standard.CachesNulls);
         var clearOfL = MetadataClear(clearing && _p.InPlace.CarriesMetadata, _p.InPlace.CachesNulls);
         try
         {
@@ -151,7 +151,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<(WriteResult Result, bool Again)> RefreshForwardAsync(string key, long at, HashMetadataClear clear, AdmittedUnit unit, KeyMoveData data, FenceBump fence, CancellationToken cancellationToken)
     {
         var l = InPlace(key);
-        var n = Native(key);
+        var n = Standard(key);
         for (var attempt = 0; attempt < MaxEnsureAttempts; attempt++)
         {
             var code = await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false);
@@ -192,7 +192,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<(WriteResult Result, bool Again)> RefreshReverseAsync(string key, long at, HashMetadataClear clear, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
     {
         var l = InPlace(key);
-        var present = await _reads.ExistsAsync(Native(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+        var present = await _reads.ExistsAsync(Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (present == false)
         {
             return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false));

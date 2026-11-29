@@ -12,11 +12,11 @@ public sealed class NegativeHintsTests
     {
         var hints = new NegativeHints(new ManualTimeProvider(Start), TimeSpan.FromSeconds(5), 10);
 
-        hints.Set("k", "1:id1:fwd", MoveSide.Legacy);
+        hints.Set("k", "1:id1:fwd", MoveSide.InPlace);
 
-        hints.Has("k", "1:id1:fwd", MoveSide.Legacy).Should().BeTrue();
-        hints.Has("k", "1:id1:fwd", MoveSide.Native).Should().BeFalse("a hint that L is absent says nothing about N");
-        hints.Has("k", "2:id2:rev", MoveSide.Legacy).Should().BeFalse();
+        hints.Has("k", "1:id1:fwd", MoveSide.InPlace).Should().BeTrue();
+        hints.Has("k", "1:id1:fwd", MoveSide.Standard).Should().BeFalse("a hint that L is absent says nothing about N");
+        hints.Has("k", "2:id2:rev", MoveSide.InPlace).Should().BeFalse();
     }
 
     [Fact]
@@ -24,11 +24,11 @@ public sealed class NegativeHintsTests
     {
         var hints = new NegativeHints(new ManualTimeProvider(Start), TimeSpan.FromSeconds(5), 10);
 
-        hints.Set("k", "2:id2:rev", MoveSide.Legacy);
-        hints.Set("k", "2:id2:rev", MoveSide.Native);
+        hints.Set("k", "2:id2:rev", MoveSide.InPlace);
+        hints.Set("k", "2:id2:rev", MoveSide.Standard);
 
-        hints.Has("k", "2:id2:rev", MoveSide.Native).Should().BeTrue();
-        hints.Has("k", "2:id2:rev", MoveSide.Legacy).Should().BeFalse();
+        hints.Has("k", "2:id2:rev", MoveSide.Standard).Should().BeTrue();
+        hints.Has("k", "2:id2:rev", MoveSide.InPlace).Should().BeFalse();
         hints.Count.Should().Be(1);
     }
 
@@ -37,10 +37,10 @@ public sealed class NegativeHintsTests
     {
         var clock = new ManualTimeProvider(Start);
         var hints = new NegativeHints(clock, TimeSpan.FromSeconds(5), 10);
-        hints.Set("k", "1:id1:fwd", MoveSide.Native);
+        hints.Set("k", "1:id1:fwd", MoveSide.Standard);
 
         clock.Advance(TimeSpan.FromSeconds(5));
 
-        hints.Has("k", "1:id1:fwd", MoveSide.Native).Should().BeFalse();
+        hints.Has("k", "1:id1:fwd", MoveSide.Standard).Should().BeFalse();
     }
 }

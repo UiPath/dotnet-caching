@@ -11,7 +11,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 {
     private KeyMoveData? Data => parts.Plane.Data;
 
-    private IKeyMoveHashCodec<T> TargetCodec => reverse ? parts.InPlace : parts.Native;
+    private IKeyMoveHashCodec<T> TargetCodec => reverse ? parts.InPlace : parts.Standard;
 
     private KeyMoveOptions Options => parts.Options;
 
@@ -34,7 +34,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return new DryRunProbe(reason, bytes, null);
         }
 
-        var exists = await reads.ExistsAsync(parts.NativeKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
+        var exists = await reads.ExistsAsync(parts.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
         if (exists != false)
         {
             return new DryRunProbe(exists is null ? DryRunClasses.Unavailable : DryRunClasses.Duplicate, bytes, null);
@@ -134,26 +134,26 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     private async ValueTask<HashPromotionResult<T>> PromoteOnceAsync(string key, HashPromotionFlavour flavour, KeyMovePlan plan, int attempt, string[]? fields, MoveRequest? move, CancellationToken cancellationToken)
     {
         var l = parts.InPlaceKey(key);
-        var n = parts.NativeKey(key);
+        var n = parts.StandardKey(key);
         var identity = plan.Identity;
         var ensure = flavour == HashPromotionFlavour.Ensure;
 
         // A merge has probed L itself. A read goes N on a replica, N on the master, the hint, then the probe, so a genuine miss makes no fence.
         if (!ensure)
         {
-            var replica = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields);
+            var replica = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
             if (!replica.FallsThrough)
             {
                 return Done(replica);
             }
 
-            var master = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields);
+            var master = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
             if (!master.FallsThrough)
             {
                 return Done(master);
             }
 
-            if (hints.Has(key, identity, MoveSide.Legacy))
+            if (hints.Has(key, identity, MoveSide.InPlace))
             {
                 return Done(ReadOutcome.Absent);
             }
@@ -228,7 +228,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     private PromotionPass NewPass(string key, bool ensure, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData data, (string[]? Fields, MoveRequest? Move) context)
     {
         var l = parts.InPlaceKey(key);
-        var n = parts.NativeKey(key);
+        var n = parts.StandardKey(key);
         var (source, target) = reverse ? (n, l) : (l, n);
         var fence = reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
         var keys = new FencedKeys(fence, target, data.Names.ControlFor(parts.Group, target));
@@ -345,7 +345,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         {
             if (reverse)
             {
-                return parts.Native.DecodeFields(snap.Stored());
+                return parts.Standard.DecodeFields(snap.Stored());
             }
 
             return snap.Entries!.Any(e => KnownFieldNames.IsReserved(e.Name.ToString()) && !(parts.InPlace.CarriesMetadata && KnownFieldNames.IsSystemField(e.Name.ToString()))) ? DecodedHash<T>.Of(DecodeClass.Unreadable, snap.Entries!.Length) : parts.InPlace.DecodeFields(snap.Stored());
@@ -577,13 +577,13 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         // Pick the side using the whole-hash outcome before considering selected fields.
         var snap = await reads.SnapAsync(pass.Target, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
-        var existing = HashReads<T>.Interpret(snap, parts.Native, authoritativeNull: true);
+        var existing = HashReads<T>.Interpret(snap, parts.Standard, authoritativeNull: true);
         if (existing.Kind != ReadOutcome.Found && !existing.Stops && uncached is { } fallback)
         {
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, fallback);
         }
 
-        return Done(existing.Kind == ReadOutcome.Unreadable ? HashReads<T>.RecoverFields(snap, parts.Native, pass.Fields) : existing);
+        return Done(existing.Kind == ReadOutcome.Unreadable ? HashReads<T>.RecoverFields(snap, parts.Standard, pass.Fields) : existing);
     }
 
     private async ValueTask<HashPromotionResult<T>> ConfirmMoverDestinationAsync(PromotionPass pass, HashRead<T> served, CancellationToken cancellationToken)
@@ -635,10 +635,10 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     // Only a second miss on the destination primary sets the hint.
     private async ValueTask<HashRead<T>> MissAsync(string key, string n, string identity, string[]? fields, CancellationToken cancellationToken)
     {
-        var again = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Native, authoritativeNull: true, fields: fields);
+        var again = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
         if (again.FallsThrough)
         {
-            hints.Set(key, identity, MoveSide.Legacy);
+            hints.Set(key, identity, MoveSide.InPlace);
         }
 
         return again;

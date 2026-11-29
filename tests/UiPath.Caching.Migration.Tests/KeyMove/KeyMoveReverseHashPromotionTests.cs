@@ -128,12 +128,12 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_reverse_read_recovers_selected_fields_from_the_answering_hash(bool native)
+    public async Task A_reverse_read_recovers_selected_fields_from_the_answering_hash(bool standard)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3", direction: "rev");
-        var side = native ? kit.N("k") : kit.L("k");
+        var side = standard ? kit.N("k") : kit.L("k");
         var stored = new Dictionary<string, string>(Original) { ["broken"] = "junk:value" };
         await kit.SetAsync(side, stored);
 
@@ -142,7 +142,7 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
         read.Kind.Should().Be(ReadOutcome.Found);
         read.Fields.Should().BeEquivalentTo(KeyMoveHashKit.Items(("a", "1")));
         read.Uncached.Should().BeTrue();
-        SchedulePointStep[] steps = native ? [SchedulePointStep.ReadDestinationOnMaster] : [SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.ReadSource];
+        SchedulePointStep[] steps = standard ? [SchedulePointStep.ReadDestinationOnMaster] : [SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.ReadSource];
         kit.Kit.Schedule.Steps.Should().Equal(steps);
         (await kit.AllFieldsAsync(side)).Should().BeEquivalentTo(stored);
     }
@@ -187,17 +187,17 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
     [InlineData("a")]
     public async Task An_S3_rev_merge_blocks_when_N_has_no_storable_fields_and_L_is_stale(string emptyField)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: true);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3", direction: "rev");
-        var native = new Dictionary<string, string> { [emptyField] = string.Empty };
+        var standard = new Dictionary<string, string> { [emptyField] = string.Empty };
         var stale = new Dictionary<string, string> { ["stale"] = "1" };
-        await kit.SetAsync(kit.N("k"), native);
+        await kit.SetAsync(kit.N("k"), standard);
         await kit.SetAsync(kit.L("k"), stale);
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(native);
+        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(standard);
         (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(stale);
     }
 

@@ -15,18 +15,18 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
     [InlineData("S1", "S2", 3)]
     [InlineData("S2", "S3", 3)]
     public async Task An_interrupted_transition_restores_acknowledged_values_on_L(string committed, string interrupted, int requestedStage) =>
-        await RestoreLedgerAsync(committed, interrupted, requestedStage, native: false);
+        await RestoreLedgerAsync(committed, interrupted, requestedStage, standard: false);
 
     [Theory]
     [InlineData("S3", "S4", 4)]
     [InlineData("S4", "S5", 5)]
     public async Task An_interrupted_transition_restores_acknowledged_values_on_N(string committed, string interrupted, int requestedStage) =>
-        await RestoreLedgerAsync(committed, interrupted, requestedStage, native: true);
+        await RestoreLedgerAsync(committed, interrupted, requestedStage, standard: true);
 
     [Theory]
     [InlineData("S3")]
     [InlineData("S4")]
-    public async Task Native_reads_continue_while_reverse_movement_is_pending(string committed)
+    public async Task Standard_reads_continue_while_reverse_movement_is_pending(string committed)
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, committed);
@@ -34,8 +34,8 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await host.AssertValueAsync("kept", [1]);
 
         await host.ExpectAlertAsync("stage_pending");
-        (await host.NativeKeysAsync()).Should().Equal(host.Native("kept"));
-        (await host.LegacyKeysAsync()).Should().BeEmpty();
+        (await host.StandardKeysAsync()).Should().Equal(host.Standard("kept"));
+        (await host.InPlaceKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -47,11 +47,11 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await EnterReverseAsync(host);
         await host.WriteAsync("kept", [2]);
         await host.AssertValueAsync("kept", [2]);
-        (await host.LegacyKeysAsync()).Should().Equal(host.Legacy("kept"));
+        (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("kept"));
     }
 
     [Fact]
-    public async Task The_reverse_mover_returns_untouched_native_values_to_the_legacy_path()
+    public async Task The_reverse_mover_returns_untouched_standard_values_to_the_in_place_path()
     {
         Assert.Skip("not built yet: the reverse mover");
         await using var host = await MovingCacheHost.CreateAsync(fixture);
@@ -61,19 +61,19 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await host.ApproveAsync(ApprovalKinds.Release);
         await host.AdvanceAsync("S0", "none");
         await host.AssertValueAsync("kept", [1]);
-        (await host.LegacyKeysAsync()).Should().Equal(host.Legacy("kept"));
-        (await host.NativeKeysAsync()).Should().BeEmpty();
+        (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("kept"));
+        (await host.StandardKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
-    public async Task Done_data_stays_native_after_control_repair_and_a_lowered_stage_request()
+    public async Task Done_data_stays_standard_after_control_repair_and_a_lowered_stage_request()
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         var ledger = await SeedLedgerAsync(host);
         await DriveToAsync(host, "S5");
         await ApplyWritesAsync(host, ledger, revision: 1, acceptsWrites: true, Ct);
         var done = await host.StateAsync();
-        await host.Db.KeyDeleteAsync(host.Names.ControlFor(MovingCacheHost.Group, host.Native("kept"))).WaitAsync(Ct);
+        await host.Db.KeyDeleteAsync(host.Names.ControlFor(MovingCacheHost.Group, host.Standard("kept"))).WaitAsync(Ct);
 
         await host.UpkeepAsync();
         var repaired = await host.StateAsync();
@@ -86,27 +86,27 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await ApplyWritesAsync(host, ledger, revision: 2, acceptsWrites: true, Ct);
         await host.ExpectAlertAsync("abandon_refused");
         await host.AdvanceAsync("S5");
-        await AssertLedgerAsync(host, ledger, native: true);
-        await host.SeedAsync("legacy-only", [9]);
-        (await host.Cache.GetAsync("legacy-only", Ct)).Should().BeNull();
+        await AssertLedgerAsync(host, ledger, standard: true);
+        await host.SeedAsync("in-place-only", [9]);
+        (await host.Cache.GetAsync("in-place-only", Ct)).Should().BeNull();
     }
 
     [Fact]
-    public async Task Close_refuses_legacy_residue_that_grew_after_drain()
+    public async Task Close_refuses_in_place_residue_that_grew_after_drain()
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, "S4");
         await host.ApproveAsync(ApprovalKinds.Close);
-        await host.SeedAsync("late-legacy-value", [9]);
+        await host.SeedAsync("late-in-place-value", [9]);
         await host.SetStageAsync(5);
 
         await host.ExpectAlertAsync("close_pending", detail: $"{KeyMoveGateIds.CloseInventory}:{MovingCacheHost.CacheId}");
-        (await host.LegacyKeysAsync()).Should().Equal(host.Legacy("late-legacy-value"));
+        (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("late-in-place-value"));
         await host.AssertValueAsync("kept", [1]);
-        await host.WriteAsync("late-legacy-value", [10]);
+        await host.WriteAsync("late-in-place-value", [10]);
         await host.AdvanceAsync("S5");
-        await host.AssertValueAsync("late-legacy-value", [10]);
-        (await host.LegacyKeysAsync()).Should().BeEmpty();
+        await host.AssertValueAsync("late-in-place-value", [10]);
+        (await host.InPlaceKeysAsync()).Should().BeEmpty();
     }
 
     private static async Task<Dictionary<string, List<long>?>> SeedLedgerAsync(MovingCacheHost host)
@@ -146,23 +146,23 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         }
     }
 
-    private static async Task AssertLedgerAsync(MovingCacheHost host, IReadOnlyDictionary<string, List<long>?> ledger, bool native)
+    private static async Task AssertLedgerAsync(MovingCacheHost host, IReadOnlyDictionary<string, List<long>?> ledger, bool standard)
     {
-        if (native)
+        if (standard)
         {
-            await host.AssertNativeLedgerAsync(ledger);
-            (await host.LegacyKeysAsync()).Should().BeEmpty();
+            await host.AssertStandardLedgerAsync(ledger);
+            (await host.InPlaceKeysAsync()).Should().BeEmpty();
         }
         else
         {
             foreach (var (key, value) in ledger)
             {
-                var bytes = (byte[]?)(await host.Db.StringGetAsync(host.Legacy(key), CommandFlags.DemandMaster).WaitAsync(Ct));
-                LegacyEnvelope.Read<List<long>>(bytes).Should().Equal(value, $"Redis L must contain the last acknowledged value for {key}");
+                var bytes = (byte[]?)(await host.Db.StringGetAsync(host.InPlace(key), CommandFlags.DemandMaster).WaitAsync(Ct));
+                InPlaceEnvelope.Read<List<long>>(bytes).Should().Equal(value, $"Redis L must contain the last acknowledged value for {key}");
             }
 
-            (await host.LegacyKeysAsync()).Should().BeEquivalentTo(ledger.Keys.Select(host.Legacy));
-            (await host.NativeKeysAsync()).Should().BeEmpty();
+            (await host.InPlaceKeysAsync()).Should().BeEquivalentTo(ledger.Keys.Select(host.InPlace));
+            (await host.StandardKeysAsync()).Should().BeEmpty();
         }
 
         foreach (var (key, value) in ledger)
@@ -203,8 +203,8 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await host.AdvanceAsync("S3");
         await host.StartMoverAsync();
         await host.WaitForMoverPassAsync();
-        (await host.Db.KeyExistsAsync(host.Native("kept")).WaitAsync(Ct)).Should().BeTrue();
-        (await host.Db.KeyExistsAsync(host.Legacy("kept")).WaitAsync(Ct)).Should().BeFalse();
+        (await host.Db.KeyExistsAsync(host.Standard("kept")).WaitAsync(Ct)).Should().BeTrue();
+        (await host.Db.KeyExistsAsync(host.InPlace("kept")).WaitAsync(Ct)).Should().BeFalse();
         if (stage == "S3")
         {
             await host.WaitForMoverPassAsync();
@@ -223,12 +223,12 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await host.AdvanceAsync("S5");
     }
 
-    private async Task RestoreLedgerAsync(string committed, string interrupted, int requestedStage, bool native)
+    private async Task RestoreLedgerAsync(string committed, string interrupted, int requestedStage, bool standard)
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         var ledger = await SeedLedgerAsync(host);
         await DriveToAsync(host, committed);
-        if (native)
+        if (standard)
         {
             await host.StopMoverAsync();
         }
@@ -271,15 +271,15 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
             restored.NPop.Should().Be(before.NPop);
             await writes.WaitAsync(Ct);
 
-            await AssertLedgerAsync(host, ledger, native);
+            await AssertLedgerAsync(host, ledger, standard);
             if (committed is "S1" or "S2")
             {
                 await host.AdvanceAsync("S0", "none");
-                await AssertLedgerAsync(host, ledger, native);
+                await AssertLedgerAsync(host, ledger, standard);
             }
 
             await ApplyWritesAsync(host, ledger, revision: 3, acceptsWrites: true, Ct);
-            await AssertLedgerAsync(host, ledger, native);
+            await AssertLedgerAsync(host, ledger, standard);
         }
         finally
         {
