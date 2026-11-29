@@ -57,6 +57,31 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
+    public async Task A_waiter_sees_the_decision_only_after_its_warning_is_logged()
+    {
+        var connector = StreamsFakes.Connector(out var database, out _);
+        database.ProbeFails(StreamsFakes.UnknownCommand());
+        var logger = new HeldLogger();
+        var sut = StreamsFakes.Capability(connector);
+
+        try
+        {
+            _ = sut.Start(StreamsFakes.Settings(logger: logger));
+            await logger.Entered.WaitAsync(Bound, Token);
+            var waiting = sut.WaitDecidedAsync(Timeout.InfiniteTimeSpan, Token);
+
+            waiting.IsCompleted.Should().BeFalse("the warning is still being logged");
+            logger.Release();
+            (await waiting.WaitAsync(Bound, Token)).Should().Be(StreamsState.Unsupported);
+            logger.Warnings.Should().Be(1);
+        }
+        finally
+        {
+            logger.Release();
+        }
+    }
+
+    [Fact]
     public async Task A_missing_permission_makes_the_server_unsupported()
     {
         var connector = StreamsFakes.Connector(out var database, out _);
@@ -448,4 +473,35 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
     // A probe that cannot decide retries for as long as the connector lives: a disposed connector ends it, as the test's end would.
     private static void Stop(IRedisConnector connector) =>
         ValueTaskStubs.Returns(connector.ConnectAsync(Arg.Any<CancellationToken>()), _ => ValueTask.FromException(new ObjectDisposedException("connector")));
+
+    /// <summary>Holds each warning until released.</summary>
+    private sealed class HeldLogger : ILogger
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _warnings;
+
+        public Task Entered => _entered.Task;
+
+        public int Warnings => Volatile.Read(ref _warnings);
+
+        public void Release() => _released.TrySetResult();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel < LogLevel.Warning)
+            {
+                return;
+            }
+
+            _entered.TrySetResult();
+            _released.Task.GetAwaiter().GetResult();
+            Interlocked.Increment(ref _warnings);
+        }
+    }
 }
