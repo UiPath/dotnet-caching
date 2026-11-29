@@ -103,8 +103,11 @@ public class NumsubCheckTests
         Wire(Server("a", _ => Interlocked.Increment(ref calls) < 3 ? 0 : 1));
 
         var check = Source(wait: TimeSpan.FromSeconds(5)).CheckCountsAsync(Ct);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        bound.CancelAfter(TimeSpan.FromSeconds(30));
         while (!check.IsCompleted)
         {
+            bound.Token.ThrowIfCancellationRequested();
             if (!_clock.TryAdvanceToNextTimer())
             {
                 await Task.Yield();

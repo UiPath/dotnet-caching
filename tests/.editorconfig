@@ -44,6 +44,3 @@ dotnet_diagnostic.RS0030.severity = none
 
 [UiPath.Caching.Tests/Redis/RemoveTombstoneRedisIntegrationTests.cs]
 dotnet_diagnostic.RS0030.severity = none
-
-[UiPath.Caching.Tests/Broadcast/StreamsFakes.cs]
-dotnet_diagnostic.RS0030.severity = none

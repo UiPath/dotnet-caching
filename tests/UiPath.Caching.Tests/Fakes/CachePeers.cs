@@ -461,6 +461,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public bool ReadThrows { get; set; }
 
+        /// <summary>The token of the latest single-key read.</summary>
+        public CancellationToken LastSingleReadToken { get; private set; }
+
         /// <summary>When set, the next single-key read waits for it after it has read the store, then answers with what it read.</summary>
 #pragma warning disable S2292 // The backing field is exchanged through Interlocked.
         public Task? AfterNextRead
@@ -735,6 +738,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             // The hold is chosen before the count a test waits on.
             var (hold, ignoresCancellation) = (Hold, HoldIgnoresCancellation);
+            LastSingleReadToken = token;
             Interlocked.Increment(ref _singleReads);
             Changed.Pulse();
             Changes.Pulse();

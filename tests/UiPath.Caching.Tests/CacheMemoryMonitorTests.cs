@@ -5,6 +5,8 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Tests;
 public class CacheMemoryMonitorTests : IAsyncLifetime
 {
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private readonly ManualTimeProvider _clock = new();
 
@@ -25,10 +27,10 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         await _clock.WhenTimersCreatedAsync(0);
 
         _clock.Advance(_statisticsFlushInterval.Multiply(5));
-        await flushed.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await flushed.Task.WaitAsync(Bound, TestContext.Current.CancellationToken);
         monitor.IsCompleted.Should().BeFalse();
         Sut.Dispose();
-        await monitor.WaitAsync(TestContext.Current.CancellationToken);
+        await monitor.WaitAsync(Bound, TestContext.Current.CancellationToken);
     }
 
     [Fact]

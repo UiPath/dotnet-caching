@@ -69,16 +69,15 @@ internal sealed class TestNode : IAsyncDisposable
         IPinStore? pinStore = null,
         string? scope = null,
         ILogger? logger = null,
-        TimeProvider? startupClock = null)
+        SignalingTimeProvider? time = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
         var libraryBackend = new FakeBackend(store, clock);
-        var core = sharedCore ?? new RouterCore(new SignalingTimeProvider(clock), useLibrary ?? (_ => true), logger ?? NullLogger.Instance)
+        var core = sharedCore ?? new RouterCore(time ?? new SignalingTimeProvider(clock), useLibrary ?? (_ => true), logger ?? NullLogger.Instance)
         {
             BypassFlag = bypass,
             SourceTimeout = sourceTimeout ?? TimeSpan.FromSeconds(30),
-            StartupClock = startupClock,
             StartBound = startBound ?? TimeSpan.FromSeconds(5),
             CleanupBound = cleanupBound ?? TimeSpan.FromSeconds(10),
         };

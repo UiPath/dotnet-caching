@@ -147,10 +147,15 @@ public class MultilayerCacheRehydrateAdoptTests
             await b.Cache.GetOrAddAsync<string>(Key, new Generated(null).Run, Rehydrating(Warm), Ct);
 
             await clock.WhenTimerAsync(() => clock.TimersDueIn(budget) == 2);
+            var read = b.Inner.LastSingleReadToken;
+            read.IsCancellationRequested.Should().BeFalse("the budget has not passed on the injected clock");
+
+            clock.Advance(budget);
+
+            read.IsCancellationRequested.Should().BeTrue("the read token is cancelled by the budget on the injected clock");
         }
         finally
         {
-            clock.Advance(budget);
             late.TrySetResult();
             await CacheWork.CompleteAsync(b.Cache);
         }

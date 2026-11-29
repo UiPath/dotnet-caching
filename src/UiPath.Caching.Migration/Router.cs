@@ -158,7 +158,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
     internal void Start()
     {
         // The switch state is read before the first call is admitted.
-        _core.Pins?.Initialize(_core.StartBound, _core.StartupClock ?? TimeProvider.System);
+        _core.Pins?.Initialize(_core.StartBound, _core.Clock);
         _core.Start();
         AttachBridge();
         if (Advertiser is { } advertiser)

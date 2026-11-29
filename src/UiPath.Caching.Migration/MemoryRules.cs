@@ -7,10 +7,10 @@ internal sealed class MemoryRules
     public static readonly string[] Reasons = ["noeviction", "memory_ceiling", "evicted", "memory_growth"];
 
     private readonly Dictionary<string, long> _evicted = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<(DateTimeOffset At, long Used)>> _history = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(TimeSpan At, long Used)>> _history = new(StringComparer.Ordinal);
 
-    /// <summary>The reason of the strongest rule that holds over the primaries in <paramref name="nodes"/>, or null. Call it once for each reading, in order.</summary>
-    public string? Evaluate(IEnumerable<NodeInfo> nodes, DateTimeOffset now, KeyMoveMoverOptions options)
+    /// <summary>The reason of the strongest rule that holds over the primaries in <paramref name="nodes"/>, or null; <paramref name="now"/> is a monotonic offset. Call it once for each reading, in order.</summary>
+    public string? Evaluate(IEnumerable<NodeInfo> nodes, TimeSpan now, KeyMoveMoverOptions options)
     {
         var worst = int.MaxValue;
         foreach (var node in nodes.Where(n => !n.IsReplica))
@@ -25,7 +25,7 @@ internal sealed class MemoryRules
         return worst == int.MaxValue ? null : Reasons[worst];
     }
 
-    private string? EvaluateNode(NodeInfo node, DateTimeOffset now, KeyMoveMoverOptions options)
+    private string? EvaluateNode(NodeInfo node, TimeSpan now, KeyMoveMoverOptions options)
     {
         string? hit = null;
         if (node.MaxMemory > 0 && node.UsedMemory >= options.MemoryCeilingFraction * node.MaxMemory)

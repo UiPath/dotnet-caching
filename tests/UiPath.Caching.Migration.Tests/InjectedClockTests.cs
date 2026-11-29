@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -55,5 +57,71 @@ public sealed class InjectedClockTests
         await set.RunDueAsync(all: true);
 
         gaveUp.Should().Equal("k");
+    }
+
+    [Fact]
+    public async Task The_memory_growth_guard_keeps_its_history_when_the_wall_clock_jumps()
+    {
+        const long Mib = 1024 * 1024;
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions { MaxMemoryGrowthBytesPerSecond = Mib, MemoryGrowthWindow = TimeSpan.FromMinutes(1) });
+        IReadOnlyList<NodeInfo> nodes = [new("u1", false, 100 * Mib, 1000 * Mib, "allkeys-lru", 0, 0, null, null)];
+        var watch = new RedisInfoWatch(_ => Task.FromResult(nodes), options, _clock);
+        await watch.ReadAsync(TestContext.Current.CancellationToken);
+
+        _clock.JumpWall(TimeSpan.FromDays(1));
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        nodes = [new("u1", false, 140 * Mib, 1000 * Mib, "allkeys-lru", 0, 0, null, null)];
+
+        (await watch.ReadAsync(TestContext.Current.CancellationToken)).MemoryPause.Should().Be("memory_growth");
+    }
+
+    [Fact]
+    public async Task The_start_read_of_the_pin_state_is_bounded_on_the_injected_clock()
+    {
+        var clock = new SignalingTimeProvider(_clock);
+        var bound = TimeSpan.FromSeconds(5);
+        var core = new RouterCore(clock, _ => false, NullLogger.Instance);
+        var pins = new PinCoordinator(core, _ => true, new HangingPinStore(), "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "a#router" };
+        core.Pins = pins;
+        pins.GroupFor("g");
+
+        var starting = Task.Run(() => pins.Initialize(bound, clock), TestContext.Current.CancellationToken);
+        await clock.WaitForTimerWhileRunningAsync(bound + TimeSpan.FromSeconds(1), starting, TestContext.Current.CancellationToken);
+        starting.IsCompleted.Should().BeFalse();
+
+        clock.Advance(bound + TimeSpan.FromSeconds(1));
+
+        await starting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public void The_p99_reads_the_clock_once_for_all_the_samples()
+    {
+        var counting = new CountingTimeProvider(_clock);
+        var latency = new MoverLatency(counting);
+        for (var i = 0; i < 100; i++)
+        {
+            latency.Record(TimeSpan.FromMilliseconds(i));
+        }
+
+        var before = counting.Stamps;
+        latency.P99(TimeSpan.FromMinutes(1)).Should().NotBeNull();
+
+        (counting.Stamps - before).Should().Be(1);
+    }
+
+    private sealed class CountingTimeProvider(TimeProvider inner) : TimeProvider
+    {
+        private int _stamps;
+
+        public int Stamps => Volatile.Read(ref _stamps);
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override long GetTimestamp()
+        {
+            Interlocked.Increment(ref _stamps);
+            return inner.GetTimestamp();
+        }
     }
 }

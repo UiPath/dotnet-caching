@@ -230,7 +230,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     {
         var connector = StreamsFakes.Connector(out var database, out _);
         database.ProbeFails(StreamsFakes.UnknownCommand());
-        var sut = Gate(connector);
+        var sut = Gate(connector, new ManualTimeProvider());
 
         await FluentActions.Awaiting(() => sut.StartAsync(Token)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*StreamsUnsupported*Fail*");
     }
@@ -239,7 +239,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     public async Task The_gate_passes_when_the_server_runs_Streams()
     {
         var connector = StreamsFakes.Connector(out _, out _);
-        var sut = Gate(connector);
+        var sut = Gate(connector, new ManualTimeProvider());
 
         await sut.StartAsync(Token);
         await sut.StopAsync(Token);
@@ -252,10 +252,14 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     {
         var connector = StreamsFakes.Connector(out _, out _);
         ValueTaskStubs.Returns(connector.ConnectAsync(Arg.Any<CancellationToken>()), _ => new ValueTask(new TaskCompletionSource().Task));
-        var sut = Gate(connector);
+        var clock = new ManualTimeProvider();
+        var sut = Gate(connector, clock);
         sut.ProbeBudget = TimeSpan.FromMilliseconds(100);
 
-        await sut.StartAsync(Token);
+        var starting = sut.StartAsync(Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.ProbeBudget));
+        clock.Advance(sut.ProbeBudget);
+        await starting.WaitAsync(TimeSpan.FromSeconds(30), Token);
         await sut.StopAsync(Token);
 
         BroadcastCapability.For(connector).State.Should().Be(StreamsState.Unknown);
@@ -311,7 +315,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     private static IEnumerable<string> SelectableNames(IServiceProvider services) =>
         new TopicFactory(services.GetRequiredService<IOptions<CacheOptions>>(), services.GetServices<ITopicProvider>()).ProviderNames;
 
-    private static StreamsSupportGate Gate(IRedisConnector connector)
+    private static StreamsSupportGate Gate(IRedisConnector connector, TimeProvider clock)
     {
         var services = new ServiceCollection().AddSingleton(connector).BuildServiceProvider();
         return new StreamsSupportGate(
@@ -319,7 +323,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
             Options.Create(new RedisStreamsTopicOptions { StreamsUnsupported = StreamsUnsupportedAction.Fail }),
             Options.Create(new CacheOptions { AppShortName = "app" }),
             NullLoggerFactory.Instance,
-            StreamsFakes.SystemClock);
+            clock);
     }
 
     private static RedisPubSubTopicProvider PubSub(IRedisConnector connector) => new(

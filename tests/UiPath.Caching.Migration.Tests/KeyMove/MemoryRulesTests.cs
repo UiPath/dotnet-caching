@@ -5,8 +5,6 @@ public sealed class MemoryRulesTests
 {
     private const long Max = 1000 * 1024 * 1024;
 
-    private static readonly DateTimeOffset Start = new(2026, 3, 4, 12, 0, 0, TimeSpan.Zero);
-
     private static readonly KeyMoveMoverOptions Options = new() { MaxMemoryGrowthBytesPerSecond = 1024 * 1024, MemoryGrowthWindow = TimeSpan.FromSeconds(60) };
 
     [Theory]
@@ -17,7 +15,7 @@ public sealed class MemoryRulesTests
     {
         var rules = new MemoryRules();
 
-        rules.Evaluate([Primary(Max / 1000 * permille)], Start, Options).Should().Be(expected);
+        rules.Evaluate([Primary(Max / 1000 * permille)], TimeSpan.Zero, Options).Should().Be(expected);
     }
 
     [Fact]
@@ -25,7 +23,7 @@ public sealed class MemoryRulesTests
     {
         const string Text = "used_memory:4611686018427387903\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\nevicted_keys:0\r\nused_cpu_sys:1\r\nused_cpu_user:1\r\nmaster_repl_offset:1\r\n";
 
-        new MemoryRules().Evaluate([NodeInfo.Parse("u1", false, Text)], Start, Options).Should().BeNull();
+        new MemoryRules().Evaluate([NodeInfo.Parse("u1", false, Text)], TimeSpan.Zero, Options).Should().BeNull();
     }
 
     [Fact]
@@ -33,8 +31,8 @@ public sealed class MemoryRulesTests
     {
         var rules = new MemoryRules();
 
-        rules.Evaluate([Primary(Max / 100 * 96, policy: "noeviction")], Start, Options).Should().Be("noeviction");
-        rules.Evaluate([Primary(Max / 100 * 50, policy: "noeviction")], Start.AddSeconds(10), Options).Should().BeNull();
+        rules.Evaluate([Primary(Max / 100 * 96, policy: "noeviction")], TimeSpan.Zero, Options).Should().Be("noeviction");
+        rules.Evaluate([Primary(Max / 100 * 50, policy: "noeviction")], TimeSpan.FromSeconds(10), Options).Should().BeNull();
     }
 
     [Fact]
@@ -42,20 +40,20 @@ public sealed class MemoryRulesTests
     {
         var rules = new MemoryRules();
 
-        rules.Evaluate([Primary(100, evicted: 7)], Start, Options).Should().BeNull("the first reading is a baseline");
-        rules.Evaluate([Primary(100, evicted: 8)], Start.AddSeconds(10), Options).Should().Be("evicted");
-        rules.Evaluate([Primary(100, evicted: 8)], Start.AddSeconds(20), Options).Should().BeNull();
+        rules.Evaluate([Primary(100, evicted: 7)], TimeSpan.Zero, Options).Should().BeNull("the first reading is a baseline");
+        rules.Evaluate([Primary(100, evicted: 8)], TimeSpan.FromSeconds(10), Options).Should().Be("evicted");
+        rules.Evaluate([Primary(100, evicted: 8)], TimeSpan.FromSeconds(20), Options).Should().BeNull();
     }
 
     [Fact]
     public void A_counter_that_went_back_after_a_restart_is_a_new_baseline_not_an_eviction()
     {
         var rules = new MemoryRules();
-        rules.Evaluate([Primary(100, evicted: 500)], Start, Options);
+        rules.Evaluate([Primary(100, evicted: 500)], TimeSpan.Zero, Options);
 
-        rules.Evaluate([Primary(100, evicted: 0)], Start.AddSeconds(10), Options).Should().BeNull();
-        rules.Evaluate([Primary(100, evicted: 0)], Start.AddSeconds(20), Options).Should().BeNull();
-        rules.Evaluate([Primary(100, evicted: 3)], Start.AddSeconds(30), Options).Should().Be("evicted");
+        rules.Evaluate([Primary(100, evicted: 0)], TimeSpan.FromSeconds(10), Options).Should().BeNull();
+        rules.Evaluate([Primary(100, evicted: 0)], TimeSpan.FromSeconds(20), Options).Should().BeNull();
+        rules.Evaluate([Primary(100, evicted: 3)], TimeSpan.FromSeconds(30), Options).Should().Be("evicted");
     }
 
     [Fact]
@@ -64,9 +62,9 @@ public sealed class MemoryRulesTests
         var rules = new MemoryRules();
         const long Mib = 1024 * 1024;
 
-        rules.Evaluate([Primary(100 * Mib)], Start, Options).Should().BeNull();
-        rules.Evaluate([Primary(105 * Mib)], Start.AddSeconds(10), Options).Should().BeNull("0.5 MiB per second");
-        rules.Evaluate([Primary(140 * Mib)], Start.AddSeconds(20), Options).Should().Be("memory_growth", "40 MiB in 20 seconds");
+        rules.Evaluate([Primary(100 * Mib)], TimeSpan.Zero, Options).Should().BeNull();
+        rules.Evaluate([Primary(105 * Mib)], TimeSpan.FromSeconds(10), Options).Should().BeNull("0.5 MiB per second");
+        rules.Evaluate([Primary(140 * Mib)], TimeSpan.FromSeconds(20), Options).Should().Be("memory_growth", "40 MiB in 20 seconds");
     }
 
     [Fact]
@@ -74,11 +72,11 @@ public sealed class MemoryRulesTests
     {
         var rules = new MemoryRules();
         const long Mib = 1024 * 1024;
-        rules.Evaluate([Primary(100 * Mib)], Start, Options);
-        rules.Evaluate([Primary(300 * Mib)], Start.AddSeconds(10), Options).Should().Be("memory_growth");
+        rules.Evaluate([Primary(100 * Mib)], TimeSpan.Zero, Options);
+        rules.Evaluate([Primary(300 * Mib)], TimeSpan.FromSeconds(10), Options).Should().Be("memory_growth");
 
         // The jump left the window; the memory stays level after it.
-        rules.Evaluate([Primary(300 * Mib)], Start.AddSeconds(75), Options).Should().BeNull();
+        rules.Evaluate([Primary(300 * Mib)], TimeSpan.FromSeconds(75), Options).Should().BeNull();
     }
 
     [Fact]
@@ -86,16 +84,16 @@ public sealed class MemoryRulesTests
     {
         var rules = new MemoryRules();
         var off = new KeyMoveMoverOptions { MaxMemoryGrowthBytesPerSecond = 0 };
-        rules.Evaluate([Primary(0)], Start, off);
+        rules.Evaluate([Primary(0)], TimeSpan.Zero, off);
 
-        rules.Evaluate([Primary(1L << 40, max: 0)], Start.AddSeconds(10), off).Should().BeNull();
+        rules.Evaluate([Primary(1L << 40, max: 0)], TimeSpan.FromSeconds(10), off).Should().BeNull();
     }
 
     [Fact]
     public void Replicas_are_not_judged_and_the_strongest_reason_over_the_primaries_wins()
     {
         var rules = new MemoryRules();
-        rules.Evaluate([Primary(100, unit: "u1"), Primary(100, unit: "u2")], Start, Options);
+        rules.Evaluate([Primary(100, unit: "u1"), Primary(100, unit: "u2")], TimeSpan.Zero, Options);
 
         var reason = rules.Evaluate(
             [
@@ -103,11 +101,11 @@ public sealed class MemoryRulesTests
                 Primary(Max / 100 * 96, unit: "u2", policy: "noeviction"),
                 Primary(100, evicted: 5, unit: "u1"),
             ],
-            Start.AddSeconds(10),
+            TimeSpan.FromSeconds(10),
             Options);
 
         reason.Should().Be("noeviction");
-        rules.Evaluate([Primary(Max, unit: "u1", replica: true), Primary(100, unit: "u1"), Primary(100, unit: "u2")], Start.AddSeconds(20), Options).Should().BeNull("a full replica says nothing about the primary");
+        rules.Evaluate([Primary(Max, unit: "u1", replica: true), Primary(100, unit: "u1"), Primary(100, unit: "u2")], TimeSpan.FromSeconds(20), Options).Should().BeNull("a full replica says nothing about the primary");
     }
 
     private static NodeInfo Primary(long used, long evicted = 0, string policy = "allkeys-lru", long max = Max, string unit = "u1", bool replica = false) =>

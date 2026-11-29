@@ -249,8 +249,15 @@ public abstract partial class MultilayerCacheBase
             var rehydrate = policy.Rehydrate!;
             var options = shape.BuildOptions(originalCacheKey, entryExpiration, ct);
             var budget = RehydrationCoordinator.AdoptReadTimeout(rehydrate, duration);
-            using var timeout = new CancellationTokenSource(budget, cache._clock);
-            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            var system = ReferenceEquals(cache._clock, TimeProvider.System);
+            using var timeout = system ? null : new CancellationTokenSource(budget, cache._clock);
+            using var read = timeout is null ? CancellationTokenSource.CreateLinkedTokenSource(ct) : CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+#pragma warning disable RS0030 // The system clock's timer is the linked source's own: no second source per read.
+            if (system)
+            {
+                read.CancelAfter(budget);
+            }
+#pragma warning restore RS0030
             var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
             Task<ICacheEntry<TValue>>? reading = null;
             ICacheEntry<TValue> fetched;

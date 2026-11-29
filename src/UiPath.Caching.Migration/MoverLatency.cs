@@ -42,9 +42,10 @@ internal sealed class MoverLatency(TimeProvider time)
         var copy = new List<TimeSpan>(_count);
         lock (_gate)
         {
+            var now = time.GetTimestamp();
             for (var i = 0; i < _count; i++)
             {
-                if (time.GetElapsedTime(_ring[i].At) <= window)
+                if (time.GetElapsedTime(_ring[i].At, now) <= window)
                 {
                     copy.Add(_ring[i].Elapsed);
                 }

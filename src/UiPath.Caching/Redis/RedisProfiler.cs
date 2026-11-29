@@ -146,7 +146,15 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         _timer?.Dispose();
         if (_flushWorker is not null)
         {
-            _flushWorker.Wait(_options.ProfilerFlushInterval.Multiply(10));
+            try
+            {
+                _flushWorker.WaitAsync(_options.ProfilerFlushInterval.Multiply(10), _clock).GetAwaiter().GetResult();
+            }
+            catch (TimeoutException)
+            {
+                // The worker is left to finish on its own.
+            }
+
             _flushWorker.Dispose();
         }
         DrainAllSessions();

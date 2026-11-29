@@ -23,9 +23,11 @@ public sealed class InjectedClockTests
         value.Cool(_clock, TimeSpan.FromMinutes(1));
 
         _clock.Advance(TimeSpan.FromSeconds(59));
-        value.Cooling(_clock).Should().BeTrue();
+        _clock.JumpWall(TimeSpan.FromDays(1));
+        value.Cooling(_clock).Should().BeTrue("a wall clock that jumped forward does not end the cooldown");
 
         _clock.Advance(TimeSpan.FromSeconds(2));
-        value.Cooling(_clock).Should().BeFalse();
+        _clock.JumpWall(TimeSpan.FromDays(-2));
+        value.Cooling(_clock).Should().BeFalse("a wall clock that jumped back does not extend it");
     }
 }

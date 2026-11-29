@@ -19,3 +19,7 @@ T:System.Threading.Timer; Use TimeProvider.CreateTimer.
 M:System.Threading.PeriodicTimer.#ctor(System.TimeSpan); Pass the injected TimeProvider.
 M:System.Threading.Thread.Sleep(System.Int32); Await Task.Delay with the injected TimeProvider.
 M:System.Threading.Thread.Sleep(System.TimeSpan); Await Task.Delay with the injected TimeProvider.
+M:System.Threading.Tasks.Task.Wait(System.Int32); Wait with WaitAsync on the injected TimeProvider.
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan); Wait with WaitAsync on the injected TimeProvider.
+M:System.Threading.Tasks.Task.Wait(System.Int32,System.Threading.CancellationToken); Wait with WaitAsync on the injected TimeProvider.
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan,System.Threading.CancellationToken); Wait with WaitAsync on the injected TimeProvider.

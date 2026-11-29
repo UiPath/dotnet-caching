@@ -8,9 +8,6 @@ namespace UiPath.Caching.Tests.Broadcast;
 /// <summary>A connector, and the errors a server answers the Streams probe with.</summary>
 internal static class StreamsFakes
 {
-    /// <summary>The system clock, for the tests that still wait in real time.</summary>
-    internal static TimeProvider SystemClock => TimeProvider.System;
-
     internal static RedisServerException UnknownCommand() => new(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'XGROUP', with args beginning with: 'CREATE'");
 
     internal static RedisServerException NoPermission() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM User app has no permissions to run the 'xgroup' command");
@@ -50,7 +47,23 @@ internal static class StreamsFakes
         .ToList();
 
     internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null, TimeProvider? clock = null) =>
-        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? SystemClock);
+        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? new ManualTimeProvider());
+
+    /// <summary>Waits for the probe to decide, moving the clock past each retry delay until it does.</summary>
+    internal static async Task<StreamsState> DecidedAsync(BroadcastCapability capability, ManualTimeProvider clock, CancellationToken token)
+    {
+        var decided = capability.WaitDecidedAsync(Timeout.InfiniteTimeSpan, token);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TimeSpan.FromSeconds(30));
+        while (!decided.IsCompleted)
+        {
+            clock.Advance(capability.MaxRetryDelay);
+            await Task.Yield();
+            bound.Token.ThrowIfCancellationRequested();
+        }
+
+        return await decided;
+    }
 
     /// <summary>A capability for a connector of its own, with its retries sped up.</summary>
     internal static BroadcastCapability Capability(IRedisConnector connector)

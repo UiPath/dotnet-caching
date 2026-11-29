@@ -16,7 +16,13 @@ internal sealed class LocalTier : IDisposable
     public LocalTier(TimeProvider clock)
     {
         _clock = clock;
-        _memory = new MemoryCache(new MemoryCacheOptions { Clock = new MemoryCacheFactory.SystemClockAdapter(clock) });
+        var options = new MemoryCacheOptions();
+        if (!ReferenceEquals(clock, TimeProvider.System))
+        {
+            options.Clock = new MemoryCacheFactory.SystemClockAdapter(clock);
+        }
+
+        _memory = new MemoryCache(options);
     }
 
     public FillMark Capture(LocalKey key, CacheEpoch epoch)
