@@ -47,9 +47,8 @@ internal static class RedisSignals
             }
         }
 
-        Action<RedisChannel, RedisValue> handler = OnExpired;
-        await subscriber.SubscribeAsync(channel, handler);
-        return new ExpirySubscription(admin, server, subscriber, channel, handler, before, expired.Task);
+        await subscriber.SubscribeAsync(channel, OnExpired);
+        return new ExpirySubscription(admin, server, subscriber, channel, OnExpired, before, expired.Task);
     }
 
     internal sealed class ExpirySubscription(ConnectionMultiplexer admin, IServer server, ISubscriber subscriber, RedisChannel channel, Action<RedisChannel, RedisValue> handler, string before, Task expired) : IAsyncDisposable
