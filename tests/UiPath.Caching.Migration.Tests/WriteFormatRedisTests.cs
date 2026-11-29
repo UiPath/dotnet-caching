@@ -319,7 +319,8 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         var router = (Router)node.GetRequiredService<IRouter>();
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
         var clock = (SignalingTimeProvider)router.Clock;
-        var earliest = ViewInterval * 0.8;
+        // Task.Delay arms its timer in whole milliseconds, so the shortest jittered view delay can land just below 0.8 x the interval.
+        var earliest = (ViewInterval * 0.8) - TimeSpan.FromMilliseconds(1);
         var latest = ViewInterval * 1.2;
         bool IsViewTimer(TimeSpan delay) => delay >= earliest && delay <= latest;
 
