@@ -155,3 +155,24 @@ UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider.RedisStreamsTopicProvid
 UiPath.Caching.KeyMove.StringFlagStageSource
 UiPath.Caching.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
 UiPath.Caching.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void
+*REMOVED*UiPath.Caching.Redis.IProfilingSessionCommandReader
+*REMOVED*UiPath.Caching.Redis.IProfilingSessionCommandReader.Get(StackExchange.Redis.Profiling.ProfilingSession? session) -> UiPath.Caching.Redis.ProfileInfo!
+*REMOVED*UiPath.Caching.Redis.ProfileInfo
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.<Clone>$() -> UiPath.Caching.Redis.ProfileInfo!
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Commands.get -> System.Collections.Generic.IEnumerable<StackExchange.Redis.Profiling.IProfiledCommand!>!
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Commands.init -> void
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Count.get -> int
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Count.init -> void
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Deconstruct(out int Count, out string? SessionId, out System.Collections.Generic.IEnumerable<StackExchange.Redis.Profiling.IProfiledCommand!>! Commands) -> void
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.Equals(UiPath.Caching.Redis.ProfileInfo? other) -> bool
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.ProfileInfo(int Count, string? SessionId, System.Collections.Generic.IEnumerable<StackExchange.Redis.Profiling.IProfiledCommand!>! Commands) -> void
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.SessionId.get -> string?
+*REMOVED*UiPath.Caching.Redis.ProfileInfo.SessionId.init -> void
+*REMOVED*UiPath.Caching.Redis.ProfilingSessionCommandReader
+*REMOVED*UiPath.Caching.Redis.ProfilingSessionCommandReader.Get(StackExchange.Redis.Profiling.ProfilingSession? session) -> UiPath.Caching.Redis.ProfileInfo!
+*REMOVED*UiPath.Caching.Redis.ProfilingSessionCommandReader.ProfilingSessionCommandReader() -> void
+*REMOVED*override UiPath.Caching.Redis.ProfileInfo.Equals(object? obj) -> bool
+*REMOVED*override UiPath.Caching.Redis.ProfileInfo.GetHashCode() -> int
+*REMOVED*override UiPath.Caching.Redis.ProfileInfo.ToString() -> string!
+*REMOVED*static UiPath.Caching.Redis.ProfileInfo.operator !=(UiPath.Caching.Redis.ProfileInfo? left, UiPath.Caching.Redis.ProfileInfo? right) -> bool
+*REMOVED*static UiPath.Caching.Redis.ProfileInfo.operator ==(UiPath.Caching.Redis.ProfileInfo? left, UiPath.Caching.Redis.ProfileInfo? right) -> bool
