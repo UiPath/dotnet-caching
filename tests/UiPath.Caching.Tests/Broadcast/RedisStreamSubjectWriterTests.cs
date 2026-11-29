@@ -1059,8 +1059,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         using var writer = sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: Told);
         sut.MarkSubscribed();
 
-        await PollAsync();
-        (await WaitUntil(() => Volatile.Read(ref resubscribed) == 1)).Should().BeTrue("the telling runs with the gate free");
+        (await PollUntilAsync(() => Volatile.Read(ref resubscribed) == 1)).Should().BeTrue("the telling runs with the gate free");
         (await WaitUntil(() => Volatile.Read(ref reads) >= 2)).Should().BeTrue("the reader goes on");
     }
 
@@ -1074,7 +1073,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         var tokenLock = new object();
         using var holding = new ManualResetEventSlim();
         using var proceed = new ManualResetEventSlim();
-        using var telling = new ManualResetEventSlim();
+        var telling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _database.StreamReadGroupAsync(_context.Topic, _context.ConsumerGroup, _context.ConsumerName, ">", _context.PollBatchSize)
             .ReturnsForAnyArgs(StreamReads.NewOnly(_ => Interlocked.Increment(ref reads) > 0 && Interlocked.Exchange(ref lose, 0) == 1
                 ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
@@ -1083,7 +1082,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         ScriptsUnavailable();
         void Told()
         {
-            telling.Set();
+            telling.TrySetResult();
             lock (tokenLock)
             {
                 Interlocked.Increment(ref missed);
@@ -1106,10 +1105,18 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         var refreshing = Task.Run(Refresh, TestContext.Current.CancellationToken);
         holding.Wait(TestContext.Current.CancellationToken);
         Volatile.Write(ref lose, 1);
-        await _clock.WhenTimerAsync(() => _clock.HasTimers);
-        await _clock.WhenTimerAsync(() => _clock.HasTimers);
-        _clock.Advance(_pollInterval);
-        telling.Wait(TestContext.Current.CancellationToken);
+        // Timer to timer until the reader tells: a step can meet a timer let go before it fired, which leaves the poll pending.
+        // The reader then waits on the lock, so the telling itself ends the wait.
+        for (var step = 0; step < 20 && !telling.Task.IsCompleted; step++)
+        {
+            await Task.WhenAny(telling.Task, _clock.WhenTimerAsync(() => _clock.HasTimers));
+            if (!telling.Task.IsCompleted)
+            {
+                _clock.TryAdvanceToNextTimer();
+            }
+        }
+
+        await telling.Task.WaitAsync(TestContext.Current.CancellationToken);
         proceed.Set();
 
         await refreshing.WaitAsync(TestContext.Current.CancellationToken);
