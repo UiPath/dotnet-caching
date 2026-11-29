@@ -343,6 +343,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, waiter: waiter, context: _context with { PollInterval = TimeSpan.FromSeconds(30) });
         (await WaitUntil(NewEntriesRead)).Should().BeTrue();
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
 
@@ -394,6 +395,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             clock: _clock);
 
         (await WaitUntil(() => Volatile.Read(ref reads) > 0)).Should().BeTrue();
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => Volatile.Read(ref missed) == 1)).Should().BeTrue("a loss cannot be ruled out without XINFO");
@@ -522,6 +524,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         using var waiter = new SignalingFetchWaiter(TimeSpan.FromSeconds(30), timeProvider: _clock);
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, waiter: waiter, context: _context with { PollInterval = TimeSpan.FromMilliseconds(100) });
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => !checks.IsEmpty)).Should().BeTrue();
@@ -553,6 +556,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, waiter: waiter, context: _context with { PollInterval = TimeSpan.FromSeconds(30) });
         (await WaitUntil(() => Volatile.Read(ref reads) == 1)).Should().BeTrue("the first read, before any subscriber, is plain");
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => Volatile.Read(ref scripts) == 1)).Should().BeTrue("the first read in use is checked");
@@ -599,6 +603,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: () => Interlocked.Increment(ref missed), waiter: waiter, context: _context with { PollInterval = TimeSpan.FromSeconds(30) });
         (await WaitUntil(() => Volatile.Read(ref reads) == 1)).Should().BeTrue();
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => Volatile.Read(ref scripts) == 1)).Should().BeTrue("the first read in use takes the group's position from the server");
@@ -635,6 +640,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: () => Interlocked.Increment(ref missed), waiter: waiter, context: _context with { PollInterval = TimeSpan.FromSeconds(30) });
         (await WaitUntil(() => Volatile.Read(ref reads) == 1)).Should().BeTrue();
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => Volatile.Read(ref scripts) == 1)).Should().BeTrue();
@@ -672,6 +678,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, waiter: waiter, context: _context with { PollInterval = TimeSpan.FromSeconds(30) });
         (await WaitUntil(() => Volatile.Read(ref reads) == 1)).Should().BeTrue();
+        await ReaderWaitsAsync();
         sut.MarkSubscribed();
         waiter.Signal();
         (await WaitUntil(() => checks.Count == 1)).Should().BeTrue();
@@ -2695,6 +2702,12 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         await await Task.WhenAny(_operations.WhenAsync(condition), _clock.WhenTimerAsync(condition));
         return condition();
     }
+
+    /// <summary>
+    /// Waits until the reader is back in its wait, with the group its read found known. A subscriber marked before that sees no
+    /// group and wakes one more read, so a signal after it brings two reads instead of one.
+    /// </summary>
+    private async Task ReaderWaitsAsync() => (await WaitUntil(() => _clock.HasTimers)).Should().BeTrue("the reader waits after its read");
 
     /// <summary>
     /// Moves the clock from timer to timer until <paramref name="condition"/> holds. A step that met a timer let go before it fired
