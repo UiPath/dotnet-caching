@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace UiPath.Caching.Broadcast;
 
-public sealed class CacheEventFormatter : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider
+public sealed class CacheEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     public ICacheEvent? Decode(ReadOnlyMemory<byte> body) =>
         JsonSerializer.Deserialize<CacheEvent>(body.Span, CacheEventJson.Options);

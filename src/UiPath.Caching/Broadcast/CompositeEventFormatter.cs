@@ -3,7 +3,7 @@ using UiPath.Caching.Negotiation;
 namespace UiPath.Caching.Broadcast;
 
 /// <summary>Reads a body by its first byte, the id of a registered event format or else JSON; writes the one format that writes only while <paramref name="writes"/> says so, asked on every event.</summary>
-internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider
+internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     private const int IdSlots = 0x1F;
 
@@ -99,7 +99,7 @@ internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent
     /// <summary>Each format's matcher, picked by the first byte; a format without one leaves its bodies to be decoded and compared.</summary>
     public IEventSourceMatcher? CreateSourceMatcher(Uri source)
     {
-        var jsonMatcher = (_json as IEventSourceMatcherProvider)?.CreateSourceMatcher(source);
+        var jsonMatcher = _json.CreateSourceMatcher(source);
         var matchers = new IEventSourceMatcher?[IdSlots];
         var any = jsonMatcher is not null;
         for (var id = 0; id < IdSlots; id++)
@@ -109,7 +109,7 @@ internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent
                 continue;
             }
 
-            var matcher = (decoder as IEventSourceMatcherProvider)?.CreateSourceMatcher(source);
+            var matcher = decoder.CreateSourceMatcher(source);
             any |= matcher is not null;
             matchers[id] = matcher ?? NeverMatches.Instance;
         }

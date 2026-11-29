@@ -65,6 +65,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **`IEventSourceMatcherProvider` is removed.** `CreateSourceMatcher` is now a member of `IEventFormatterProxy<T>`, so a custom formatter implements it (return null when it cannot tell the source).
+
 - **The server version is a hint, not a gate.** Redis-compatible servers misreport it (Valkey always reports `7.2.4`, Dragonfly `7.4.0`, Kvrocks `7.0.0` or `4.0.0`). A cache whose server refuses `EXPIRETIME` (unknown command or `NOPERM`) answers that read and every later one from the TTL, turns read scripts off, and logs one warning. `RedisStreamHealthMaintainer` stops trimming by `MINID` after one refusal (unknown command, `NOPERM` or `syntax error`) and logs one warning; other errors propagate as before. A consumer group that already exists is recognized by its `BUSYGROUP` code whatever text follows it, and a missing stream by `no such key` with or without the `ERR` prefix.
 
 - **`ICache` and `ICache<T>` gain abstract members** (`TryFillAsync`, `SetIfChangedAsync`). **Breaking** for every type outside the library that implements `ICache` or `ICache<T>`: custom caches, wrappers and decorators, and hand-written test doubles must add them, and the code stops compiling until they do. A mock library's loose mock answers `default`, which is `Failed`. Until they are added, a fill can be `GetOrAddAsync` with a value lambda, and a conditional write `GetOrAddAsync`, a compare, then `SetAsync`.

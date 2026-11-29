@@ -62,7 +62,7 @@ internal sealed partial class RedisPubSubSubjectWriter<T> : IDisposable
         _logger = logger;
         _sourceUri = sourceUri;
         _redisChannel = redisChannel;
-        _ownSource = (formatter as IEventSourceMatcherProvider)?.CreateSourceMatcher(sourceUri);
+        _ownSource = formatter.CreateSourceMatcher(sourceUri);
         _redis.OnReconnected += OnReconnected;
         _redis.OnConnectionFailed += OnConnectionFailed;
         _redis.OnConnectionRestored += OnConnectionRestored;

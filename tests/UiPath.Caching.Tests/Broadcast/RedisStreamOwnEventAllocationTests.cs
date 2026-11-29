@@ -93,6 +93,8 @@ public sealed class RedisStreamOwnEventAllocationTests(ITestOutputHelper output)
             return inner.Decode(body);
         }
 
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => inner.Encode(@event);
     }
 }

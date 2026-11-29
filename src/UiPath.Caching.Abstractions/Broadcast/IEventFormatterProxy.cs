@@ -7,4 +7,7 @@ public interface IEventFormatterProxy<T>
     T? Decode(ReadOnlyMemory<byte> body);
 
     ReadOnlyMemory<byte> Encode(T @event);
+
+    /// <summary>A matcher that tells a payload's source without decoding it, or null when this formatter cannot.</summary>
+    IEventSourceMatcher? CreateSourceMatcher(Uri source);
 }

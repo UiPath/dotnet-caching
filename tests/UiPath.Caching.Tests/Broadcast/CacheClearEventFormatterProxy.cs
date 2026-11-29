@@ -15,6 +15,8 @@ public class CacheClearEventFormatterProxy : IEventFormatterProxy<ICacheEvent>
         return JsonSerializer.Deserialize<TestCacheEvent>(body.Span);
     }
 
+    public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
     public ReadOnlyMemory<byte> Encode(ICacheEvent clearCacheEvent)
     {
         var str = JsonSerializer.Serialize((TestCacheEvent)clearCacheEvent);

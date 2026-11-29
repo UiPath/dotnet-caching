@@ -8,6 +8,8 @@ public class TestCacheEventFormatterProxy : IEventFormatterProxy<ICacheEvent>
     public ICacheEvent? Decode(ReadOnlyMemory<byte> body) =>
         JsonSerializer.Deserialize<TestCacheEvent>(body.Span);
 
+    public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
     public ReadOnlyMemory<byte> Encode(ICacheEvent cacheEvent)
     {
         var str = JsonSerializer.Serialize((TestCacheEvent)cacheEvent);

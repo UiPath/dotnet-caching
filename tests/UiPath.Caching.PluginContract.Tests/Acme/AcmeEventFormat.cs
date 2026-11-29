@@ -20,6 +20,8 @@ public sealed class AcmeEventFormat(byte? idByte = null) : IEventFormatterProxy<
 
     public void Dispose() => Interlocked.Increment(ref _disposals);
 
+    public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
     public ReadOnlyMemory<byte> Encode(ICacheEvent @event)
     {
         using var buffer = new MemoryStream();
