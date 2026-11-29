@@ -66,9 +66,6 @@ internal sealed partial class RouterCore
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
 
-    /// <summary>The clock for the first library start bound. Null uses <see cref="TimeProvider.System"/>.</summary>
-    internal TimeProvider? StartupClock { get; init; }
-
     private bool WantBypass => Volatile.Read(ref _requested) == 1 || Volatile.Read(ref _flagSeen) == 1 || !LibraryStarted;
 
     /// <summary>Admits one operation and decides its path, or throws before anything is sent when the router is stopped.</summary>
@@ -149,7 +146,7 @@ internal sealed partial class RouterCore
         }
 
         EnsureLibraryStarting(immediate: true);
-        BoundedStop.CompletesAsync(_firstAttempt.Task, StartBound, StartupClock ?? TimeProvider.System).GetAwaiter().GetResult();
+        BoundedStop.CompletesAsync(_firstAttempt.Task, StartBound, Clock).GetAwaiter().GetResult();
 
         if (!LibraryStarted)
         {
@@ -224,7 +221,7 @@ internal sealed partial class RouterCore
     public async Task SettlePendingAsync(IRouterParticipant[] participants)
     {
         var settled = Task.WhenAll(participants.Select(p => p.WhenPendingSettledAsync()));
-        if (!await BoundedStop.CompletesAsync(settled, CleanupBound).ConfigureAwait(false))
+        if (!await BoundedStop.CompletesAsync(settled, CleanupBound, Clock).ConfigureAwait(false))
         {
             var pending = participants.SelectMany(p => p.PendingKeys()).Select(p => $"{p.Cache}/{p.Key} until {p.Until:O}");
             LogPendingWait(string.Join(", ", pending));

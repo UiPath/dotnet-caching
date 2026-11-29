@@ -7,8 +7,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>A transition (TRANSIT, EPSYNC, barrier 1 with slot-map verification, COMMIT, barrier 2, DURABLE): each step is idempotent, so a run that stopped anywhere is resumed from the stored state.</summary>
 /// <remarks>Barriers use the dedicated writer connection. A possibly applied transaction is retried only by a later resume.</remarks>
 /// <param name="report">Told of <c>no_replica</c>, <c>barrier_failed</c>, <c>barrier_stuck</c> and <c>wait_skipped</c> with a detail text.</param>
-/// <param name="time">The clock of the barriers; the system clock by default.</param>
-internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, Action<string, string>? report = null, TimeProvider? time = null) : ITransitionSequence
+/// <param name="time">The clock of the barriers.</param>
+internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : ITransitionSequence
 {
     private const int SlotBatch = 256;
     private const CommandFlags Master = CommandFlags.DemandMaster;
@@ -720,7 +720,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return (BarrierResult.Misrouted, false);
         }
 
-        var barrier = new ServerBarrier(bound.Database, bound.Owner, time ?? TimeProvider.System, replicaFree: false)
+        var barrier = new ServerBarrier(bound.Database, bound.Owner, time, replicaFree: false)
         {
             Retries = 0,
             Timeout = options.BarrierWait,

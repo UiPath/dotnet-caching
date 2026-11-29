@@ -10,7 +10,8 @@ internal sealed class StreamsSupportGate(
     IServiceProvider services,
     IOptions<RedisStreamsTopicOptions> streamOptions,
     IOptions<CacheOptions> cacheOptions,
-    ILoggerFactory loggerFactory) : IHostedService
+    ILoggerFactory loggerFactory,
+    TimeProvider clock) : IHostedService
 {
     internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);
 
@@ -24,7 +25,7 @@ internal sealed class StreamsSupportGate(
         }
 
         var capability = BroadcastCapability.For(connector);
-        var settings = StreamsProbeSettings.For(streamOptions.Value, cacheOptions.Value, loggerFactory.CreateLogger<StreamsSupportGate>());
+        var settings = StreamsProbeSettings.For(streamOptions.Value, cacheOptions.Value, loggerFactory.CreateLogger<StreamsSupportGate>(), clock);
         _ = capability.Start(settings);
         if (await capability.WaitDecidedAsync(ProbeBudget, cancellationToken).ConfigureAwait(false) == StreamsState.Unsupported)
         {

@@ -74,7 +74,9 @@ internal static class FactoryTimeout
             : CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
         if (timeout is null)
         {
+#pragma warning disable RS0030 // The system clock's timer is the linked source's own: no second source per factory run.
             linkedCts.CancelAfter(clampedTimeout);
+#pragma warning restore RS0030
         }
         try
         {

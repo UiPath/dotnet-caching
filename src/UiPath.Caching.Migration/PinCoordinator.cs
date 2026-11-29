@@ -133,17 +133,33 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
 
     public void RequestRefresh() => Volatile.Write(ref _refreshRequested, 1);
 
-    /// <summary>Reads the setting and the state once before the first call is admitted, for at most <paramref name="bound"/> of real time; a group that is not known by then fails closed.</summary>
-    public void Initialize(TimeSpan bound)
+    /// <summary>Reads the setting and the state once before the first call is admitted, for at most <paramref name="bound"/> on <paramref name="clock"/>; a group that is not known by then fails closed.</summary>
+    public void Initialize(TimeSpan bound, TimeProvider clock)
     {
         EvaluatePins();
         // Not disposed until the read ends, so a read that outlives the wait is still cut off at the bound.
-        var limit = new CancellationTokenSource(bound);
+        var system = ReferenceEquals(clock, TimeProvider.System);
+#pragma warning disable RS0030 // The system clock keeps its own timer and a blocking wait: no promise or second timer per start.
+        var limit = system ? new CancellationTokenSource(bound) : new CancellationTokenSource(bound, clock);
+#pragma warning restore RS0030
         var read = Task.Run(() => RefreshAsync(limit.Token), CancellationToken.None);
         _ = read.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
-            read.Wait(bound + TimeSpan.FromSeconds(1), CancellationToken.None);
+            if (system)
+            {
+#pragma warning disable RS0030 // See above.
+                read.Wait(bound + TimeSpan.FromSeconds(1), CancellationToken.None);
+#pragma warning restore RS0030
+            }
+            else
+            {
+                read.WaitAsync(bound + TimeSpan.FromSeconds(1), clock, CancellationToken.None).GetAwaiter().GetResult();
+            }
+        }
+        catch (TimeoutException)
+        {
+            // A read that is late leaves the groups it did not reach closed.
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

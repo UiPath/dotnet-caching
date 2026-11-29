@@ -107,9 +107,9 @@ public abstract class RouterTestBase : IAsyncDisposable
         Func<string, bool>? pinWhen = null,
         IPinStore? pinStore = null,
         string? scope = null,
-        TimeProvider? startupClock = null)
+        SignalingTimeProvider? time = null)
     {
-        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, pinWhen: pinWhen, pinStore: pinStore, scope: scope, startupClock: startupClock);
+        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, pinWhen: pinWhen, pinStore: pinStore, scope: scope, time: time);
         _nodes.Add(node);
         return node;
     }

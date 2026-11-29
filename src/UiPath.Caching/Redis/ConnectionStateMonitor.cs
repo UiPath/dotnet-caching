@@ -37,7 +37,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     {
     }
 
-    internal ConnectionStateMonitor(
+    public ConnectionStateMonitor(
         ICachingTelemetryProvider telemetryProvider,
         TimeSpan monitorInterval,
         TimeProvider timeProvider,

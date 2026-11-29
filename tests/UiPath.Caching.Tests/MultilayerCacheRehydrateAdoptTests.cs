@@ -130,6 +130,37 @@ public class MultilayerCacheRehydrateAdoptTests
         }
     }
 
+    [Fact]
+    public async Task The_budget_of_an_adoption_read_runs_on_the_injected_clock_for_the_read_token_and_for_the_wait()
+    {
+        using var peers = new CachePeers(_clock);
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var b = peers.Add("b", new InMemoryRedisCacheOptions { Timeout = Timeout.InfiniteTimeSpan }, clock: clock);
+        await HoldingAged(peers, b, Warm);
+        Refreshed(peers, "new");
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.Inner.AfterNextRead = late.Task;
+        var budget = RehydrationCoordinator.AdoptReadTimeout(Rehydrating(Warm).Rehydrate!, Duration);
+
+        try
+        {
+            await b.Cache.GetOrAddAsync<string>(Key, new Generated(null).Run, Rehydrating(Warm), Ct);
+
+            await clock.WhenTimerAsync(() => clock.TimersDueIn(budget) == 2);
+            var read = b.Inner.LastSingleReadToken;
+            read.IsCancellationRequested.Should().BeFalse("the budget has not passed on the injected clock");
+
+            clock.Advance(budget);
+
+            read.IsCancellationRequested.Should().BeTrue("the read token is cancelled by the budget on the injected clock");
+        }
+        finally
+        {
+            late.TrySetResult();
+            await CacheWork.CompleteAsync(b.Cache);
+        }
+    }
+
     [Theory]
     [InlineData("write")]
     [InlineData("removal")]

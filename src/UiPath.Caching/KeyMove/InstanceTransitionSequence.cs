@@ -13,6 +13,7 @@ internal sealed partial class InstanceTransitionSequence(
     MoveViews views,
     IGenerationSource generations,
     KeyMoveStateOptions options,
+    TimeProvider time,
     Action<string, string>? report = null) : ITransitionSequence
 {
     private const string BarrierStuckAlert = "barrier_stuck";

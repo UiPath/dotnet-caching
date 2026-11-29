@@ -16,12 +16,13 @@ internal sealed class CacheMemoryMonitor : IDisposable
     public CacheMemoryMonitor(string name,
         TimeSpan statisticsFlushInterval,
         MemoryCache memoryCache,
-        ICachingTelemetryProvider telemetryProvider)
+        ICachingTelemetryProvider telemetryProvider,
+        TimeProvider clock)
     {
         _name = name;
         _memoryCache = memoryCache;
         _telemetryProvider = telemetryProvider;
-        _timer = new PeriodicTimer(statisticsFlushInterval);
+        _timer = new PeriodicTimer(statisticsFlushInterval, clock);
         _cancelationToken = _cancellationTokenSource.Token;
         MonitorTask = Task.Run(StartMonitor, _cancelationToken);
         MonitorTask.Forget();

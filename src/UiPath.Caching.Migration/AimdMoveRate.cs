@@ -10,6 +10,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private readonly IMoverMemory? _memory;
     private readonly LastGoodOptions _options;
     private readonly TimeProvider _time;
+    private readonly long _origin;
     private readonly MoverLatency? _latency;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _refresh = new(1, 1);
@@ -17,17 +18,18 @@ internal sealed class AimdMoveRate : IMoveRate
     private readonly Flight<string?> _memoryFlight = new();
     private readonly Dictionary<string, UnitRate> _units = new(StringComparer.Ordinal);
     private bool _evaluated;
-    private DateTimeOffset _evaluatedAt;
+    private TimeSpan _evaluatedAt;
     private KeyMoveHealthState _state = KeyMoveHealthState.Green;
     private string? _memoryPause;
-    private DateTimeOffset _oomUntil;
-    private DateTimeOffset _globalNext;
+    private TimeSpan _oomUntil;
+    private TimeSpan _globalNext;
     private string? _lastPause;
 
     public AimdMoveRate(IKeyMoveHealthSource health, IMoverMemory? memory, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time, MoverLatency? latency = null)
     {
         _health = health ?? throw new ArgumentNullException(nameof(health));
         (_memory, _options, _time, _latency) = (memory, LastGoodOptions.Over(options), time ?? throw new ArgumentNullException(nameof(time)), latency);
+        _origin = _time.GetTimestamp();
     }
 
     internal Task HealthObservation => _healthFlight.Current?.Observation ?? Task.CompletedTask;
@@ -61,7 +63,7 @@ internal sealed class AimdMoveRate : IMoveRate
         string? reason;
         lock (_lock)
         {
-            reason = CurrentPause(Options(), _time.GetUtcNow());
+            reason = CurrentPause(Options(), Elapsed(), _time.GetUtcNow());
             if (reason != _lastPause)
             {
                 _lastPause = reason;
@@ -92,7 +94,7 @@ internal sealed class AimdMoveRate : IMoveRate
             }
             else if (string.Equals(result.SkipReason, "oom", StringComparison.Ordinal))
             {
-                _oomUntil = _time.GetUtcNow() + o.OomBackoff;
+                _oomUntil = Elapsed() + o.OomBackoff;
             }
         }
     }
@@ -123,13 +125,13 @@ internal sealed class AimdMoveRate : IMoveRate
         var o = Options();
         lock (_lock)
         {
-            var now = _time.GetUtcNow();
+            var now = Elapsed();
             var rate = UnitOf(unit, o);
             var unitCost = UnitCost(rate, o, keys, bytes);
             rate.Next = Max(rate.Next, now) + unitCost;
             var until = rate.Next;
             var globalCost = TimeSpan.Zero;
-            var globalUntil = DateTimeOffset.MinValue;
+            var globalUntil = TimeSpan.MinValue;
             if (o.GlobalKeysPerSecond > 0 || o.GlobalBytesPerSecond > 0)
             {
                 globalCost = Cost(keys, bytes, o.GlobalKeysPerSecond, o.GlobalBytesPerSecond);
@@ -170,7 +172,7 @@ internal sealed class AimdMoveRate : IMoveRate
                 until = Max(until, pending.GlobalUntil);
             }
 
-            var left = until - _time.GetUtcNow();
+            var left = until - Elapsed();
             if (left > TimeSpan.Zero)
             {
                 return left;
@@ -220,7 +222,7 @@ internal sealed class AimdMoveRate : IMoveRate
         return call;
     }
 
-    private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
     // The time the batch costs at the rates; a rate of zero or less is no limit. The validator keeps every rate at or above its floor, so a wait is bounded by one batch at the floor.
     private static TimeSpan Cost(int keys, long bytes, double keysPerSecond, double bytesPerSecond)
@@ -232,6 +234,8 @@ internal sealed class AimdMoveRate : IMoveRate
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
 
+    private TimeSpan Elapsed() => _time.GetElapsedTime(_origin);
+
     private KeyMoveMoverOptions Options() => _options.CurrentValue;
 
     // Callers hold the lock.
@@ -239,21 +243,21 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         if (!_units.TryGetValue(unit, out var rate))
         {
-            _units[unit] = rate = new UnitRate { Keys = Math.Min(o.StartKeysPerSecond, o.MaxKeysPerSecond), Bytes = Math.Min(o.StartBytesPerSecond, o.MaxBytesPerSecond), LastIncrease = _time.GetUtcNow() };
+            _units[unit] = rate = new UnitRate { Keys = Math.Min(o.StartKeysPerSecond, o.MaxKeysPerSecond), Bytes = Math.Min(o.StartBytesPerSecond, o.MaxBytesPerSecond), LastIncrease = Elapsed() };
         }
 
         return rate;
     }
 
     // Callers hold the lock.
-    private string? CurrentPause(KeyMoveMoverOptions options, DateTimeOffset now)
+    private string? CurrentPause(KeyMoveMoverOptions options, TimeSpan now, DateTimeOffset wall)
     {
         if (now < _oomUntil)
         {
             return "oom_backoff";
         }
 
-        if (options.Windows.Count > 0 && !options.Windows.Any(w => w.Contains(now)))
+        if (options.Windows.Count > 0 && !options.Windows.Any(w => w.Contains(wall)))
         {
             return "schedule";
         }
@@ -356,7 +360,7 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         lock (_lock)
         {
-            return !_evaluated || _time.GetUtcNow() - _evaluatedAt >= interval;
+            return !_evaluated || Elapsed() - _evaluatedAt >= interval;
         }
     }
 
@@ -364,12 +368,12 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         lock (_lock)
         {
-            var now = _time.GetUtcNow();
+            var now = Elapsed();
             (_evaluated, _evaluatedAt, _state, _memoryPause) = (true, now, state, memory);
             RouterTelemetry.CountMoverHealth(state.ToString().ToLowerInvariant());
 
             // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red.
-            var held = CurrentPause(o, now) is not null;
+            var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
             foreach (var rate in _units.Values)
             {
                 switch (state)
@@ -404,7 +408,7 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
-    private readonly record struct Pending(int Keys, long Bytes, TimeSpan ReservedUnitCost, TimeSpan GlobalCost, DateTimeOffset UnitUntil, DateTimeOffset GlobalUntil);
+    private readonly record struct Pending(int Keys, long Bytes, TimeSpan ReservedUnitCost, TimeSpan GlobalCost, TimeSpan UnitUntil, TimeSpan GlobalUntil);
 
     private sealed class UnitRate
     {
@@ -412,9 +416,9 @@ internal sealed class AimdMoveRate : IMoveRate
 
         public double Bytes { get; set; }
 
-        public DateTimeOffset LastIncrease { get; set; }
+        public TimeSpan LastIncrease { get; set; }
 
-        public DateTimeOffset Next { get; set; }
+        public TimeSpan Next { get; set; }
 
         // The last reservation, kept while its wait runs, so the wait can be costed again.
         public Pending? Pending { get; set; }

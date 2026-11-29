@@ -106,7 +106,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     internal void Initialize()
     {
-        _timer = new PeriodicTimer(_streamOptions.MaintainerCheckInterval);
+        _timer = new PeriodicTimer(_streamOptions.MaintainerCheckInterval, _clock);
         var stringKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.String, _redisOptions.PinnedKeyFormat);
         var hashKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.Hash, _redisOptions.PinnedKeyFormat);
         if (string.IsNullOrWhiteSpace(_streamOptions.MaintainerSearchPattern))

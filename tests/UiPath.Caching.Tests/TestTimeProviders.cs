@@ -21,12 +21,16 @@ public sealed class SystemClockTimeProvider(ISystemClock clock) : TimeProvider
 /// <summary>A <see cref="TimeProvider"/> that moves only when a test advances it, firing the timers that fall due.</summary>
 public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 {
+    /// <summary>The longest a test waits for a timer, so a regression fails instead of hanging.</summary>
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private readonly Fakes.TestSignal _timerCreated = new();
     private readonly List<(int Count, TaskCompletionSource Done)> _timerWaiters = [];
     private readonly List<(Func<bool> Condition, TaskCompletionSource Done)> _conditions = [];
     private TimeSpan _elapsed;
+    private TimeSpan _wallJump;
     private int _created;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -83,7 +87,7 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
         {
             if (!HasTimers)
             {
-                await scheduled.Task.WaitAsync(token);
+                await scheduled.Task.WaitAsync(WaitBound, token);
             }
         }
         finally
@@ -96,7 +100,16 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
     {
         lock (_gate)
         {
-            return start + _elapsed;
+            return start + _elapsed + _wallJump;
+        }
+    }
+
+    /// <summary>Moves the wall clock alone, as a clock correction does; timestamps and timers stay where they are.</summary>
+    public void JumpWall(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _wallJump += by;
         }
     }
 
@@ -123,16 +136,25 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 
     /// <summary>Waits until more than <paramref name="count"/> timers were ever created.</summary>
     public Task WhenTimersCreatedAsync(int count) =>
-        _timerCreated.UntilAsync(() => TimersCreated > count, TestContext.Current.CancellationToken);
+        _timerCreated.UntilAsync(() => TimersCreated > count, TestContext.Current.CancellationToken).WaitAsync(WaitBound, TestContext.Current.CancellationToken);
 
     public Task WhenTimerScheduledAsync() =>
-        _timerCreated.UntilAsync(() => HasTimers, TestContext.Current.CancellationToken);
+        _timerCreated.UntilAsync(() => HasTimers, TestContext.Current.CancellationToken).WaitAsync(WaitBound, TestContext.Current.CancellationToken);
 
     public bool HasTimerDueIn(TimeSpan remaining)
     {
         lock (_gate)
         {
             return _timers.Any(timer => timer.Due - _elapsed == remaining);
+        }
+    }
+
+    /// <summary>How many timers fire exactly <paramref name="remaining"/> from now.</summary>
+    public int TimersDueIn(TimeSpan remaining)
+    {
+        lock (_gate)
+        {
+            return _timers.Count(timer => timer.Due - _elapsed == remaining);
         }
     }
 
@@ -155,7 +177,7 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
             }
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _conditions.Add((condition, done));
-            return done.Task.WaitAsync(TestContext.Current.CancellationToken);
+            return done.Task.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
         }
     }
 
@@ -170,7 +192,7 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _timerWaiters.Add((count, done));
-            return done.Task.WaitAsync(TestContext.Current.CancellationToken);
+            return done.Task.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
         }
     }
 
@@ -226,7 +248,7 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
                 changed = _changed.Task;
             }
 
-            await changed.WaitAsync(TestContext.Current.CancellationToken);
+            await changed.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
         }
     }
 

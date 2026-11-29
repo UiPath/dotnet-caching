@@ -9,6 +9,8 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
     private CancellationToken Token => testContextAccessor.Current.CancellationToken;
 
     [Fact]
@@ -19,7 +21,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         var settings = StreamsFakes.Settings();
 
         _ = sut.Start(settings);
-        var state = await sut.WaitDecidedAsync(Wait, Token);
+        var state = await sut.DecidedWithinAsync(Wait, Token);
 
         state.Should().Be(StreamsState.Supported);
         await database.Received(1).StreamCreateConsumerGroupAsync(StreamsFakes.ProbeKey(settings), "g", StreamPosition.NewMessages, true, CommandFlags.DemandMaster);
@@ -35,7 +37,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(StreamsFakes.Settings());
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
     }
 
     [Fact]
@@ -47,7 +49,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         var sut = StreamsFakes.Capability(connector);
 
         _ = sut.Start(StreamsFakes.Settings(logger: logger));
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
         sut.Refused(StreamsFakes.UnknownCommand()).Should().BeFalse("it is decided already");
 
         sut.Reason.Should().Contain("XGROUP CREATE was refused");
@@ -63,7 +65,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(StreamsFakes.Settings());
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
     }
 
     [Fact]
@@ -77,8 +79,10 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
                 : Task.FromResult(true));
         var sut = StreamsFakes.Capability(connector);
 
-        _ = sut.Start(StreamsFakes.Settings());
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        var clock = new ManualTimeProvider();
+
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
+        (await StreamsFakes.DecidedAsync(sut, clock, Token)).Should().Be(StreamsState.Supported);
 
         attempts.Should().Be(3);
     }
@@ -115,7 +119,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         sut.State.Should().Be(StreamsState.Unsupported);
         raised.Should().Be(1);
-        (await sut.WaitDecidedAsync(TimeSpan.Zero, Token)).Should().Be(StreamsState.Unsupported);
+        (await sut.DecidedWithinAsync(TimeSpan.Zero, Token)).Should().Be(StreamsState.Unsupported);
     }
 
     [Fact]
@@ -124,7 +128,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         var connector = StreamsFakes.Connector(out _, out _);
         var sut = StreamsFakes.Capability(connector);
         _ = sut.Start(StreamsFakes.Settings());
-        await sut.WaitDecidedAsync(Wait, Token);
+        await sut.DecidedWithinAsync(Wait, Token);
 
         sut.Refused(StreamsFakes.UnknownCommand()).Should().BeTrue();
 
@@ -142,7 +146,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(settings);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
         sut.Reason.Should().Contain("keeps the consumer groups");
         logger.Records.Where(r => r.Level >= LogLevel.Warning).Should().ContainSingle().Which.Level.Should().Be(LogLevel.Warning);
         await database.Received(2).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
@@ -157,7 +161,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(settings);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
         await database.Received(1).StreamAddAsync(StreamsFakes.ProbeKey(settings), "f", "1", Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), CommandFlags.DemandMaster);
         await database.Received(1).StreamReadGroupAsync(StreamsFakes.ProbeKey(settings), "g", Arg.Any<RedisValue>(), StreamPosition.NewMessages, 1, CommandFlags.DemandMaster);
         await database.Received(2).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
@@ -172,7 +176,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(settings);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
         await database.DidNotReceive().StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), Arg.Any<CommandFlags>());
         await database.DidNotReceive().StreamReadGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<int?>(), Arg.Any<CommandFlags>());
         await database.Received(1).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
@@ -188,11 +192,12 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
                 ? Task.FromException<StreamEntry[]>(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Unknown))
                 : Task.FromException<StreamEntry[]>(StreamsFakes.NoGroup()));
         var sut = StreamsFakes.Capability(connector);
-        var settings = StreamsFakes.Settings();
+        var clock = new ManualTimeProvider();
+        var settings = StreamsFakes.Settings(clock: clock);
 
         _ = sut.Start(settings);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await StreamsFakes.DecidedAsync(sut, clock, Token)).Should().Be(StreamsState.Supported);
         attempts.Should().Be(3);
         await database.Received(6).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
     }
@@ -204,11 +209,15 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         database.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Unknown));
         var sut = StreamsFakes.Capability(connector);
-        var settings = StreamsFakes.Settings();
+        var clock = new ManualTimeProvider();
+        var settings = StreamsFakes.Settings(clock: clock);
 
         _ = sut.Start(settings);
+        var waiting = sut.DecidedWithinAsync(TimeSpan.FromMilliseconds(100), Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.InitialRetryDelay));
+        clock.Advance(TimeSpan.FromMilliseconds(100));
 
-        (await sut.WaitDecidedAsync(TimeSpan.FromMilliseconds(100), Token)).Should().Be(StreamsState.Unknown);
+        (await waiting.WaitAsync(Bound, Token)).Should().Be(StreamsState.Unknown);
         await database.Received().KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
         Stop(connector);
     }
@@ -226,7 +235,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = sut.Start(settings);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Unsupported);
         sut.Reason.Should().Contain("was refused");
         await database.Received(2).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
     }
@@ -262,8 +271,8 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
 
         _ = one.Start(settings);
         _ = two.Start(settings);
-        await one.WaitDecidedAsync(Wait, Token);
-        await two.WaitDecidedAsync(Wait, Token);
+        await one.DecidedWithinAsync(Wait, Token);
+        await two.DecidedWithinAsync(Wait, Token);
 
         var keys = StreamsFakes.ProbeKeysUsed(firstDatabase).Concat(StreamsFakes.ProbeKeysUsed(secondDatabase)).ToList();
         keys.Should().HaveCount(2).And.OnlyHaveUniqueItems();
@@ -279,7 +288,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         var settings = StreamsFakes.Settings();
 
         _ = sut.Start(settings);
-        await sut.WaitDecidedAsync(Wait, Token);
+        await sut.DecidedWithinAsync(Wait, Token);
 
         await database.Received(1).KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
     }
@@ -291,9 +300,16 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         database.ProbeFails(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "BUSYGROUP Consumer Group name already exists"));
         var sut = StreamsFakes.Capability(connector);
 
-        _ = sut.Start(StreamsFakes.Settings());
+        var clock = new ManualTimeProvider();
 
-        (await sut.WaitDecidedAsync(TimeSpan.FromMilliseconds(200), Token)).Should().Be(StreamsState.Unknown);
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
+        var waiting = sut.DecidedWithinAsync(TimeSpan.FromMilliseconds(200), Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.InitialRetryDelay));
+        clock.Advance(sut.InitialRetryDelay);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.InitialRetryDelay * 2));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        (await waiting.WaitAsync(Bound, Token)).Should().Be(StreamsState.Unknown);
         sut.State.Should().Be(StreamsState.Unknown);
         var attempts = database.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IDatabase.StreamCreateConsumerGroupAsync));
         attempts.Should().BeGreaterThan(1);
@@ -309,13 +325,13 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         var sut = StreamsFakes.Capability(connector);
         using var firstCaller = new CancellationTokenSource();
         _ = sut.Start(StreamsFakes.Settings());
-        var waiting = sut.WaitDecidedAsync(Wait, firstCaller.Token);
+        var waiting = sut.DecidedWithinAsync(Wait, firstCaller.Token);
 
         await firstCaller.CancelAsync();
         await FluentActions.Awaiting(() => waiting).Should().ThrowAsync<OperationCanceledException>();
         release.SetResult(true);
 
-        (await sut.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
     }
 
     [Fact]
@@ -351,15 +367,42 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
-    public async Task Waiting_for_a_probe_that_cannot_tell_gives_back_unknown_when_the_time_is_up()
+    public async Task The_wait_for_a_probe_that_cannot_tell_ends_when_the_injected_clock_reaches_the_timeout()
     {
+        var clock = new ManualTimeProvider();
         var connector = StreamsFakes.Connector(out var database, out _);
         database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
             .Returns(_ => new TaskCompletionSource<bool>().Task);
         var sut = StreamsFakes.Capability(connector);
-        _ = sut.Start(StreamsFakes.Settings());
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
 
-        (await sut.WaitDecidedAsync(TimeSpan.FromMilliseconds(50), Token)).Should().Be(StreamsState.Unknown);
+        var waiting = sut.DecidedWithinAsync(Wait, Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(Wait));
+        waiting.IsCompleted.Should().BeFalse();
+        clock.Advance(Wait);
+
+        (await waiting.WaitAsync(Bound, Token)).Should().Be(StreamsState.Unknown);
+    }
+
+    [Fact]
+    public async Task A_timed_out_probe_tries_again_when_the_injected_clock_passes_the_retry_delay()
+    {
+        var clock = new ManualTimeProvider();
+        var connector = StreamsFakes.Connector(out var database, out _);
+        var attempts = 0;
+        database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
+            .Returns(_ => ++attempts < 2
+                ? Task.FromException<bool>(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Unknown))
+                : Task.FromResult(true));
+        var sut = StreamsFakes.Capability(connector);
+        _ = sut.Start(StreamsFakes.Settings(clock: clock));
+
+        var decided = sut.DecidedWithinAsync(Wait, Token);
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(sut.InitialRetryDelay));
+        decided.IsCompleted.Should().BeFalse();
+        clock.Advance(sut.InitialRetryDelay);
+
+        (await decided.WaitAsync(Bound, Token)).Should().Be(StreamsState.Supported);
     }
 
     [Fact]
@@ -370,7 +413,7 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
 
-        await FluentActions.Awaiting(() => sut.WaitDecidedAsync(Wait, cancelled.Token)).Should().ThrowAsync<OperationCanceledException>();
+        await FluentActions.Awaiting(() => sut.DecidedWithinAsync(Wait, cancelled.Token)).Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Theory]

@@ -113,7 +113,7 @@ public static class RedisCollectionExtensions
             sp.GetRequiredService<IConnectionMultiplexerFactory>(),
             sp.GetRequiredService<IOptions<RedisConnectionOptions>>(),
             sp.GetService<IEnumerable<IRedisConnectionConfigurator>>(),
-            sp.GetService<TimeProvider>(),
+            sp.GetRequiredService<TimeProvider>(),
             topologyReader: null,
             logger: sp.GetService<ILoggerFactory>()?.CreateLogger<RedisConnector>()));
         builder.Services.TryAddTransient<IRedisConfigurationOptionsProvider, RedisConfigurationOptionsProvider>();

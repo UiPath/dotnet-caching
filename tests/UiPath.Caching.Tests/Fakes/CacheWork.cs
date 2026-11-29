@@ -10,7 +10,7 @@ internal static class CacheWork
         var reads = Field<InFlight<InFlightKey, object?>>(cache, typeof(MultilayerCacheBase), "_innerReads");
         var generations = Field<InFlight<InFlightKey, object?>>(cache, cache.GetType(), "_generations");
         var writes = Field<BackgroundWrites>(cache, typeof(MultilayerCacheBase), "_background");
-        await Task.WhenAll(reads.Completions().Concat(generations.Completions()).Concat(writes.Completions())).WaitAsync(TestContext.Current.CancellationToken);
+        await Task.WhenAll(reads.Completions().Concat(generations.Completions()).Concat(writes.Completions())).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
     }
 
     /// <summary>Waits for the work in flight now, then until no run is left.</summary>
@@ -22,7 +22,7 @@ internal static class CacheWork
             MultilayerCache layered => layered.RunsInFlight,
             MultilayerHashCache hashed => hashed.RunsInFlight,
             _ => 0,
-        }).WaitAsync(TestContext.Current.CancellationToken);
+        }).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
     }
 
     private static T Field<T>(object owner, Type type, string name) =>

@@ -97,12 +97,12 @@ public class RedisStreamNotifyChannelTests
             null,
             10.Milliseconds(),
             "self",
+            _clock,
             _ =>
         {
             sut!.UseChannel(literal);
             return true;
-        },
-            clock: _clock);
+        });
         using var owned = sut;
         _clock.Advance(10.Milliseconds());
         _clock.Advance(10.Milliseconds());

@@ -162,8 +162,8 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
                 streamOptions.NotifySubscriberTimeout,
                 streamOptions.NotifySubscriberDueTime,
                 _context.ConsumerName,
-                SwitchToLiteral,
-                _clock);
+                _clock,
+                SwitchToLiteral);
             // A new connection may be to another topology.
             _redis.OnReconnected += OnReconnected;
         }

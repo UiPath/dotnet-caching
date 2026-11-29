@@ -209,7 +209,7 @@ internal sealed class KeyMoveNode
         var sampler = new ControlSampler(control, names, topology);
         var store = new StateStore(database, names, stateScripts, sampler, _time);
         void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
-        var sequence = new TransitionSequence(topology, names, state, Report, _time);
+        var sequence = new TransitionSequence(topology, names, state, _time, Report);
         var records = new ControlRecordReader(control, names);
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
         var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay, alert: _setup.Alert);

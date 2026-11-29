@@ -16,10 +16,11 @@ internal sealed class RedisInfoWatch : IMoverMemory
     private readonly MemoryRules _rules = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _state = new();
-    private readonly Dictionary<string, (double Cpu, DateTimeOffset At)> _cpu = new(StringComparer.Ordinal);
+    private readonly long _origin;
+    private readonly Dictionary<string, (double Cpu, long At)> _cpu = new(StringComparer.Ordinal);
     private InfoReading? _last;
     private Exception? _lastError;
-    private DateTimeOffset _lastAt;
+    private long _lastAt;
 
     /// <param name="read">Reads the nodes; <see cref="Over"/> builds the one that reads a connection.</param>
     public RedisInfoWatch(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
@@ -27,6 +28,7 @@ internal sealed class RedisInfoWatch : IMoverMemory
         _read = read ?? throw new ArgumentNullException(nameof(read));
         _options = LastGoodOptions.Over(options);
         _time = time ?? throw new ArgumentNullException(nameof(time));
+        _origin = _time.GetTimestamp();
     }
 
     /// <summary>A watch that reads <c>INFO</c> from the primary and the replica of every scan unit.</summary>
@@ -56,12 +58,12 @@ internal sealed class RedisInfoWatch : IMoverMemory
             try
             {
                 var nodes = await _read(cancellationToken).ConfigureAwait(false);
-                var now = _time.GetUtcNow();
-                var loads = Loads(nodes, now);
-                var reading = new InfoReading(loads, _rules.Evaluate(nodes, now, options));
+                var stamp = _time.GetTimestamp();
+                var loads = Loads(nodes, stamp);
+                var reading = new InfoReading(loads, _rules.Evaluate(nodes, _time.GetElapsedTime(_origin, stamp), options));
                 lock (_state)
                 {
-                    (_last, _lastError, _lastAt) = (reading, null, now);
+                    (_last, _lastError, _lastAt) = (reading, null, stamp);
                 }
 
                 return reading;
@@ -70,7 +72,7 @@ internal sealed class RedisInfoWatch : IMoverMemory
             {
                 lock (_state)
                 {
-                    (_last, _lastError, _lastAt) = (null, ex, _time.GetUtcNow());
+                    (_last, _lastError, _lastAt) = (null, ex, _time.GetTimestamp());
                 }
 
                 throw;
@@ -124,13 +126,13 @@ internal sealed class RedisInfoWatch : IMoverMemory
     {
         InfoReading? last;
         Exception? error;
-        DateTimeOffset at;
+        long at;
         lock (_state)
         {
             (last, error, at) = (_last, _lastError, _lastAt);
         }
 
-        if ((last is null && error is null) || _time.GetUtcNow() - at >= options.EvaluationInterval)
+        if ((last is null && error is null) || _time.GetElapsedTime(at) >= options.EvaluationInterval)
         {
             return null;
         }
@@ -138,7 +140,7 @@ internal sealed class RedisInfoWatch : IMoverMemory
         return last ?? throw new InvalidOperationException("INFO could not be read: " + error!.Message, error);
     }
 
-    private List<NodeLoad> Loads(IReadOnlyList<NodeInfo> nodes, DateTimeOffset now)
+    private List<NodeLoad> Loads(IReadOnlyList<NodeInfo> nodes, long now)
     {
         var loads = new List<NodeLoad>();
         foreach (var node in nodes)
@@ -150,7 +152,7 @@ internal sealed class RedisInfoWatch : IMoverMemory
             var reached = node.Policy.Length > 0;
             if (reached && _cpu.TryGetValue(id, out var before) && now > before.At && node.CpuSeconds >= before.Cpu)
             {
-                percent = (node.CpuSeconds - before.Cpu) * 100 / (now - before.At).TotalSeconds;
+                percent = (node.CpuSeconds - before.Cpu) * 100 / _time.GetElapsedTime(before.At, now).TotalSeconds;
             }
 
             if (reached)

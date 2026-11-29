@@ -96,7 +96,7 @@ internal sealed class FormatNegotiation
             NodeList = new StreamNodeList(new RedisStreamGroupSource(connector), options),
             StreamKeys = streams is null ? null : streams.StreamKeys,
             PubSub = pubSub,
-            Subscribers = pubSub is null ? null : new PubSubNodeList(new RedisSubscriberSource(connector, loggers.CreateLogger<RedisSubscriberSource>())),
+            Subscribers = pubSub is null ? null : new PubSubNodeList(new RedisSubscriberSource(connector, clock, loggers.CreateLogger<RedisSubscriberSource>())),
             Options = options,
             Clock = clock,
             Logger = loggers.CreateLogger<FormatNegotiationService>(),

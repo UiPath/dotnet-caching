@@ -4,6 +4,8 @@ namespace UiPath.Caching.Migration.Tests.Support;
 
 internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProvider
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private readonly Channel<ScheduledTimer> _scheduled = Channel.CreateUnbounded<ScheduledTimer>();
     private readonly List<ScheduledTimer> _unmatched = [];
 
@@ -32,6 +34,8 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
 
     public async Task WaitForTimerAsync(Func<TimeSpan, bool> matches, CancellationToken token)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(WaitBound);
         _unmatched.RemoveAll(timer => !timer.Active);
         var index = _unmatched.FindIndex(timer => matches(timer.DueTime));
         if (index >= 0)
@@ -42,7 +46,7 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
 
         while (true)
         {
-            var timer = await _scheduled.Reader.ReadAsync(token);
+            var timer = await _scheduled.Reader.ReadAsync(deadline.Token);
             if (!timer.Active)
             {
                 continue;

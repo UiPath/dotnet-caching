@@ -22,7 +22,7 @@ public sealed class ModeBoundsTests : RouterTestBase
     public async Task The_start_bound_can_expire_before_the_factory_is_entered()
     {
         var bypass = true;
-        var startup = new SignalingTimeProvider(Clock.GetUtcNow());
+        var startup = new SignalingTimeProvider(Clock);
         var bound = TimeSpan.FromMilliseconds(375);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var node = NewNode(
@@ -33,7 +33,7 @@ public sealed class ModeBoundsTests : RouterTestBase
                 return Task.FromResult(Parts(new FakeMigrationCache()));
             },
             startBound: bound,
-            startupClock: startup);
+            time: startup);
 
         await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(1), Ct);
         bypass = false;
@@ -333,6 +333,21 @@ public sealed class ModeBoundsTests : RouterTestBase
         }
     }
 
+    [Fact]
+    public async Task The_start_waits_for_the_pin_state_on_the_node_clock_and_gives_up_at_the_bound()
+    {
+        var startup = new SignalingTimeProvider(Clock);
+        var bound = TimeSpan.FromMilliseconds(300);
+        var wait = bound + TimeSpan.FromSeconds(1);
+        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: () => true, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, pinWhen: _ => true, pinStore: new HangingPinStore(), time: startup), Ct);
+
+        await startup.WaitForTimerWhileRunningAsync(wait, creating, Ct);
+        creating.IsCompleted.Should().BeFalse();
+        startup.Advance(wait);
+
+        await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
     private static async Task<Exception?> Outcome(Task task)
     {
         try
@@ -348,7 +363,7 @@ public sealed class ModeBoundsTests : RouterTestBase
 
     private async Task<TestNode> StartBoundedAsync(Func<CancellationToken, Task<LibraryParts>> factory)
     {
-        var startup = new SignalingTimeProvider(Clock.GetUtcNow());
+        var startup = new SignalingTimeProvider(Clock);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var bound = TimeSpan.FromMilliseconds(300);
         Task<LibraryParts> Start(CancellationToken token)
@@ -357,11 +372,11 @@ public sealed class ModeBoundsTests : RouterTestBase
             return factory(token);
         }
 
-        var creating = Task.Run(() => NewNode(lazyLibraryAsync: Start, startBound: bound, startupClock: startup), Ct);
+        var creating = Task.Run(() => NewNode(lazyLibraryAsync: Start, startBound: bound, time: startup), Ct);
         await entered.Task.WaitAsync(Ct);
         await startup.WaitForTimerWhileRunningAsync(bound, creating, Ct);
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(bound);
-        return await creating.WaitAsync(Ct);
+        return await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
     }
 }

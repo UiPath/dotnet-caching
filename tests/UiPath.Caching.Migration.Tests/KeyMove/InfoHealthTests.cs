@@ -71,7 +71,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var present = NodeInfo.Parse("u", false, PrimaryText);
 
         present.MaxMemory.Should().Be(0);
-        new MemoryRules().Evaluate([present with { UsedMemory = long.MaxValue / 2 }], Start, new KeyMoveMoverOptions()).Should().BeNull();
+        new MemoryRules().Evaluate([present with { UsedMemory = long.MaxValue / 2 }], TimeSpan.Zero, new KeyMoveMoverOptions()).Should().BeNull();
         var absent = () => NodeInfo.Parse("u", false, Without(PrimaryText, "maxmemory"));
         absent.Should().Throw<FormatException>();
     }

@@ -54,10 +54,10 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         TimeSpan? subscriberTimeout,
         TimeSpan? subscriberDueTime,
         RedisValue self,
-        Func<Exception, bool>? onRefused = null,
-        TimeProvider? clock = null)
+        TimeProvider clock,
+        Func<Exception, bool>? onRefused = null)
     {
-        _clock = clock ?? TimeProvider.System;
+        _clock = clock;
         _channelValue = channel;
         _onRefused = onRefused;
         _redis = redis;

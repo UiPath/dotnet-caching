@@ -11,6 +11,7 @@ namespace UiPath.Caching.Tests.Redis;
 public static class StreamsReady
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     /// <summary>Starts the node's Streams probe, if its Streams provider is enabled, and waits for the decision.</summary>
     /// <returns>Whether the node's Streams topics stay on Streams: false when the server cannot run them or the node has no Streams provider.</returns>
@@ -22,6 +23,32 @@ public static class StreamsReady
     public static async Task<bool> AwaitAsync(IServiceProvider provider) =>
         provider.GetService<RedisStreamsTopicProvider>() is { Enabled: true } streams
         && await streams.DecideAsync(Timeout, TestContext.Current.CancellationToken) == StreamsState.Supported;
+
+    /// <summary>Like <see cref="AwaitAsync(IServiceProvider)"/> for a node on a fake clock, which moves the clock on while the probe has not decided.</summary>
+    public static async Task<bool> AwaitAsync(IServiceProvider provider, ManualTimeProvider time)
+    {
+        var decided = AwaitAsync(provider);
+        using var stop = new CancellationTokenSource();
+        var driver = Task.Run(
+            async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    time.Advance(Timeout);
+                    await Task.Yield();
+                }
+            },
+            CancellationToken.None);
+        try
+        {
+            return await decided.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await driver;
+        }
+    }
 
     /// <summary>
     /// Waits until every Pub/Sub channel the node's topics listen on has its subscription in place. Pub/Sub does not replay, so on a server

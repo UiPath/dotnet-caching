@@ -8,12 +8,22 @@ internal sealed class LocalTier : IDisposable
     private const int Stripes = 1024;
 
     private readonly TimeProvider _clock;
-    private readonly MemoryCache _memory = new(new MemoryCacheOptions());
+    private readonly MemoryCache _memory;
     private readonly long[] _marks = new long[Stripes];
     private readonly object[] _locks = Enumerable.Range(0, Stripes).Select(_ => new object()).ToArray();
     private readonly HashSet<LocalKey>[] _pending = Enumerable.Range(0, Stripes).Select(_ => new HashSet<LocalKey>()).ToArray();
 
-    public LocalTier(TimeProvider clock) => _clock = clock;
+    public LocalTier(TimeProvider clock)
+    {
+        _clock = clock;
+        var options = new MemoryCacheOptions();
+        if (!ReferenceEquals(clock, TimeProvider.System))
+        {
+            options.Clock = new MemoryCacheFactory.SystemClockAdapter(clock);
+        }
+
+        _memory = new MemoryCache(options);
+    }
 
     public FillMark Capture(LocalKey key, CacheEpoch epoch)
     {

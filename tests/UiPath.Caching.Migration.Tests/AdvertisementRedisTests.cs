@@ -65,7 +65,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var bound = TimeSpan.FromMilliseconds(375);
-        var core = new RouterCore(_clock, _ => true, NullLogger.Instance) { StartupClock = _clock, StartBound = bound };
+        var core = new RouterCore(_clock, _ => true, NullLogger.Instance) { StartBound = bound };
         core.UseLibrary(token => new TaskCompletionSource<LibraryParts>(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token));
         var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ObserveWrites(Db)), _key);
         await using var router = new Router(core, Array.Empty<(string, Type, object)>()) { Advertiser = Advertiser(store, core) };
@@ -178,7 +178,14 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
             .AddKeyedSingleton(RouterServiceCollectionExtensions.StackName, (_, _) => Fail<IOptions<RedisCacheOptions>>()));
         try
         {
-            var router = await Task.Run(() => provider.GetRequiredService<IRouter>(), Ct).WaitAsync(Ct);
+            var creating = Task.Run(() => provider.GetRequiredService<IRouter>(), Ct);
+            if (hangs)
+            {
+                await _clock.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(5), creating, Ct);
+                _clock.Advance(TimeSpan.FromSeconds(5));
+            }
+
+            var router = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
             await _writes.Reader.ReadAsync(Ct);
             var fields = (await Db.HashKeysAsync("caching:nodes")).Select(field => (string?)field);
             fields.Should().Contain(field => field != null && field.Contains(identity, StringComparison.Ordinal), "the advertisement needs nothing from the library");

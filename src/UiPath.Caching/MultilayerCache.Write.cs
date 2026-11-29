@@ -159,7 +159,9 @@ internal sealed partial class MultilayerCache
             : CancellationTokenSource.CreateLinkedTokenSource(token, timeoutSource.Token);
         if (timeoutSource is null)
         {
+#pragma warning disable RS0030 // The system clock's timer is the linked source's own: no second source per wait.
             bounded.CancelAfter(BoundedTimeout(timeout));
+#pragma warning restore RS0030
         }
         try
         {

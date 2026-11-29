@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
@@ -46,8 +47,32 @@ internal static class StreamsFakes
         .Distinct()
         .ToList();
 
-    internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null) =>
-        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger());
+    internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null, TimeProvider? clock = null) =>
+        new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? new ManualTimeProvider());
+
+    /// <summary>Waits for the decision on the capability's clock, which a fake one does not move, so a probe that never decides ends the wait at a real 30 s.</summary>
+    internal static Task<StreamsState> DecidedWithinAsync(this BroadcastCapability capability, TimeSpan wait, CancellationToken token) =>
+        capability.WaitDecidedAsync(wait, token).WaitAsync(TimeSpan.FromSeconds(30), token);
+
+    /// <summary>Reads the next signal, ending the wait at a real 30 s if none comes.</summary>
+    internal static Task<T> ReadWithinAsync<T>(this ChannelReader<T> reader, CancellationToken token) =>
+        reader.ReadAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(30), token);
+
+    /// <summary>Waits for the probe to decide, moving the clock past each retry delay until it does.</summary>
+    internal static async Task<StreamsState> DecidedAsync(BroadcastCapability capability, ManualTimeProvider clock, CancellationToken token)
+    {
+        var decided = capability.WaitDecidedAsync(Timeout.InfiniteTimeSpan, token);
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TimeSpan.FromSeconds(30));
+        while (!decided.IsCompleted)
+        {
+            clock.Advance(capability.MaxRetryDelay);
+            await Task.Yield();
+            bound.Token.ThrowIfCancellationRequested();
+        }
+
+        return await decided;
+    }
 
     /// <summary>A capability for a connector of its own, with its retries sped up.</summary>
     internal static BroadcastCapability Capability(IRedisConnector connector)

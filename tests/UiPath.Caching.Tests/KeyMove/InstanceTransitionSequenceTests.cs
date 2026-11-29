@@ -261,7 +261,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         // The resume expects a replica the Dst does not have: before the marker dst_preflight would stop it, from the marker on the completion never aborts.
         var options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = 1 };
         var reports = new List<string>();
-        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, (kind, _) => reports.Add(kind));
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, (kind, _) => reports.Add(kind));
         (await sequence.DstPreflightAsync(kit.Group, CancellationToken.None)).Ok.Should().BeFalse("the Dst has no replica");
 
         (await sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
@@ -283,6 +283,18 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         kit.Reports.Should().Contain(r => r.Kind == "dst_preflight");
         (await kit.RawSrc.KeyExistsAsync(kit.SrcRecord)).Should().BeFalse();
         kit.Trace.Should().NotContain("src:ctlsync");
+    }
+
+    [Fact]
+    public async Task A_dst_read_that_outlasts_the_preflight_timeout_on_the_injected_clock_fails_the_preflight()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        kit.BeforeDstHashGetAll = () => kit.Time.Advance(kit.Options.DstPreflightTimeout);
+
+        var result = await kit.Sequence.DstPreflightAsync(kit.Group, CancellationToken.None);
+
+        result.Failures.Should().Contain(f => f.Code == KeyMoveGateIds.DstPreflightTimeout);
     }
 
     [Fact]

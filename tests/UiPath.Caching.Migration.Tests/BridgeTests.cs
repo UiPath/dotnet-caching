@@ -54,8 +54,12 @@ public sealed class BridgeTests : RouterTestBase
     public async Task In_bypass_with_no_library_a_write_still_reaches_the_bridge()
     {
         var never = new TaskCompletionSource<LibraryParts>();
-        var (node, bridge) = Bridged(lazyLibraryAsync: token => never.Task.WaitAsync(token), startBound: TimeSpan.FromMilliseconds(1));
-        Clock.Advance(TimeSpan.FromSeconds(1));
+        var time = new SignalingTimeProvider(Clock);
+        var bound = TimeSpan.FromMilliseconds(1);
+        var creating = Task.Run(() => Bridged(lazyLibraryAsync: token => never.Task.WaitAsync(token), startBound: bound, time: time), Ct);
+        await time.WaitForTimerWhileRunningAsync(bound, creating, Ct);
+        time.Advance(bound);
+        var (node, bridge) = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
         await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
 
         await node.Cache.SetAsync("k", new Item("v"), default, Ct);
@@ -309,10 +313,11 @@ public sealed class BridgeTests : RouterTestBase
         Func<CancellationToken, Task<LibraryParts>>? lazyLibraryAsync = null,
         TimeSpan? startBound = null,
         TimeSpan? sourceTimeout = null,
-        FakeChannelBridge? bridge = null)
+        FakeChannelBridge? bridge = null,
+        SignalingTimeProvider? time = null)
     {
         bridge ??= new FakeChannelBridge();
-        var node = NewNode(useLibrary: useLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, sourceTimeout: sourceTimeout, bridge: bridge, bridgeOrigin: Me);
+        var node = NewNode(useLibrary: useLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, sourceTimeout: sourceTimeout, bridge: bridge, bridgeOrigin: Me, time: time);
         if (bridge.SubscribeFailures == 0 && bridge.SubscribeGate is null)
         {
             // The first Subscribe runs off the start path.

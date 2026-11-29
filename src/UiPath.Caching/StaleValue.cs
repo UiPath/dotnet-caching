@@ -3,7 +3,7 @@ namespace UiPath.Caching;
 /// <summary>One kept value: the entry, the size the local tier charged it, when its local copy expired, the end of the stale age it was written under, the store's epoch when it was kept, and the end of the cooldown after fail-safe last returned it.</summary>
 internal sealed class StaleValue(ICacheEntry entry, long size, DateTimeOffset localDeadline, DateTimeOffset until, long epoch)
 {
-    private long _cooldownUntil = DateTimeOffset.MinValue.UtcTicks;
+    private long _cooldownUntil = long.MinValue;
 
     public ICacheEntry Entry { get; } = entry;
 
@@ -17,11 +17,12 @@ internal sealed class StaleValue(ICacheEntry entry, long size, DateTimeOffset lo
     public bool Within(DateTimeOffset now, TimeSpan maxStaleAge) =>
         now < Until && now.UtcTicks - localDeadline.UtcTicks < maxStaleAge.Ticks;
 
-    public bool Cooling(DateTimeOffset now) => now.UtcTicks < Volatile.Read(ref _cooldownUntil);
+    public bool Cooling(TimeProvider clock) => clock.GetTimestamp() < Volatile.Read(ref _cooldownUntil);
 
-    public void Cool(DateTimeOffset now, TimeSpan cooldown)
+    public void Cool(TimeProvider clock, TimeSpan cooldown)
     {
-        var ticks = cooldown.Ticks > DateTimeOffset.MaxValue.UtcTicks - now.UtcTicks ? DateTimeOffset.MaxValue.UtcTicks : now.UtcTicks + cooldown.Ticks;
-        Volatile.Write(ref _cooldownUntil, ticks);
+        var now = clock.GetTimestamp();
+        var span = cooldown.TotalSeconds * clock.TimestampFrequency;
+        Volatile.Write(ref _cooldownUntil, span >= long.MaxValue - now ? long.MaxValue : now + (long)span);
     }
 }

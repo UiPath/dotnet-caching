@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
 /// <summary>The stream on Redis, through the connector's current database.</summary>
-internal sealed class RedisStreamPort(RedisStreamContext context, IRedisConnector redis, TimeProvider? clock = null) : IStreamPort
+internal sealed class RedisStreamPort(RedisStreamContext context, IRedisConnector redis, TimeProvider clock) : IStreamPort
 {
     // Runs on every read, so it returns only what the check needs: XINFO STREAM carries the first and last entries whole.
     // XINFO GROUPS grows with the number of groups, so a wake (ARGV[4] = 0) checks against the stream alone.

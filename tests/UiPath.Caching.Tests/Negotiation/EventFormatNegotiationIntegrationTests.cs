@@ -34,7 +34,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         var channel = RedisChannel.Literal($"fe-{Guid.NewGuid():N}");
         await first.GetSubscriber().SubscribeAsync(channel, (_, _) => { });
         await second.GetSubscriber().SubscribeAsync(channel, (_, _) => { });
-        var source = new RedisSubscriberSource(new Connector(asking));
+        var source = new RedisSubscriberSource(new Connector(asking), new ManualTimeProvider());
         var nodeList = new PubSubNodeList(source);
 
         source.Endpoints().Should().NotBeEmpty();
@@ -61,14 +61,14 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         var channel = $"fe-{Guid.NewGuid():N}";
         await prefixed.GetSubscriber().SubscribeAsync(RedisChannel.Literal(channel), (_, _) => { });
         await another.GetSubscriber().SubscribeAsync(RedisChannel.Literal(channel), (_, _) => { });
-        var source = new RedisSubscriberSource(new Connector(prefixed));
+        var source = new RedisSubscriberSource(new Connector(prefixed), new ManualTimeProvider());
 
         var counted = await SumAsync(source, [channel]);
 
         // The server knows the channel only with the prefix in front. Asked as the bare name, there is nobody on it.
         counted.Should().Equal(new long[] { 2 }, "two connections subscribed under the prefix, and the count is of those");
         await using var bare = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        (await new RedisSubscriberSource(new Connector(bare)).CountAsync(source.Endpoints()[0], [channel], Ct))!.Channels.Should().Equal(0L);
+        (await new RedisSubscriberSource(new Connector(bare), new ManualTimeProvider()).CountAsync(source.Endpoints()[0], [channel], Ct))!.Channels.Should().Equal(0L);
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         var pattern = RedisChannel.Pattern($"fe-{Guid.NewGuid():N}-*");
         var channel = $"fe-{Guid.NewGuid():N}";
         await asking.GetSubscriber().SubscribeAsync(RedisChannel.Literal(channel), (_, _) => { });
-        var source = new RedisSubscriberSource(new Connector(asking));
+        var source = new RedisSubscriberSource(new Connector(asking), new ManualTimeProvider());
         var before = (await source.CountAsync(source.Endpoints()[0], [channel], Ct))!.Patterns;
         await holder.GetSubscriber().SubscribeAsync(pattern, (_, _) => { });
         var nodeList = new PubSubNodeList(source);

@@ -158,7 +158,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
     internal void Start()
     {
         // The switch state is read before the first call is admitted.
-        _core.Pins?.Initialize(_core.StartBound);
+        _core.Pins?.Initialize(_core.StartBound, _core.Clock);
         _core.Start();
         AttachBridge();
         if (Advertiser is { } advertiser)
@@ -288,7 +288,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
         }
 
         // A transition that an outside caller started holds the lock until it ends; the semaphore is disposed only after every one has.
-        await BoundedStop.CompletesAsync(_core.TransitionsEnded, _core.CleanupBound).ConfigureAwait(false);
+        await BoundedStop.CompletesAsync(_core.TransitionsEnded, _core.CleanupBound, _core.Clock).ConfigureAwait(false);
         foreach (var (_, cache) in _caches.Values)
         {
             (cache as IDisposable)?.Dispose();

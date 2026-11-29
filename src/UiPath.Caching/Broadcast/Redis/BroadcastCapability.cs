@@ -46,6 +46,8 @@ internal sealed partial class BroadcastCapability
 
     internal TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+    private TimeProvider Clock => Volatile.Read(ref _settings)?.Clock ?? TimeProvider.System;
+
     public static BroadcastCapability For(IRedisConnector connector) => Instances.GetValue(connector, static c => new BroadcastCapability(c));
 
     /// <summary>The settings a refusal is logged by, when no probe is started.</summary>
@@ -89,7 +91,7 @@ internal sealed partial class BroadcastCapability
         {
             try
             {
-                await _decided.Task.WaitAsync(timeout, token).ConfigureAwait(false);
+                await _decided.Task.WaitAsync(timeout, Clock, token).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
@@ -276,7 +278,7 @@ internal sealed partial class BroadcastCapability
 
             try
             {
-                await Task.Delay(delay, stopToken).ConfigureAwait(false);
+                await Task.Delay(delay, settings.Clock, stopToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

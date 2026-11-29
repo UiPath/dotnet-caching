@@ -73,7 +73,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             RunTables.ObserveCompletions();
         }
-        await changed;
+        await changed.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         condition().Should().BeTrue();
     }
 
@@ -401,6 +401,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly ConcurrentQueue<bool> _readsOnMaster = new();
         private readonly ConcurrentQueue<int> _batchSizes = new();
         private volatile bool _connected = true;
+        private int _connectedReads;
         private int _openScopes;
         private Task? _afterNextRead;
         private int _singleReads;
@@ -461,6 +462,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public bool ReadThrows { get; set; }
 
+        /// <summary>The token of the latest single-key read.</summary>
+        public CancellationToken LastSingleReadToken { get; private set; }
+
         /// <summary>When set, the next single-key read waits for it after it has read the store, then answers with what it read.</summary>
 #pragma warning disable S2292 // The backing field is exchanged through Interlocked.
         public Task? AfterNextRead
@@ -485,9 +489,16 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, a single-key write reaches the store and then waits for it before it answers.</summary>
         public Task? AfterWrite { get; set; }
 
+        /// <summary>How many times the connection state was read.</summary>
+        public int ConnectedReads => Volatile.Read(ref _connectedReads);
+
         public bool IsConnected
         {
-            get => _connected;
+            get
+            {
+                Interlocked.Increment(ref _connectedReads);
+                return _connected;
+            }
             set
             {
                 _connected = value;
@@ -735,6 +746,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             // The hold is chosen before the count a test waits on.
             var (hold, ignoresCancellation) = (Hold, HoldIgnoresCancellation);
+            LastSingleReadToken = token;
             Interlocked.Increment(ref _singleReads);
             Changed.Pulse();
             Changes.Pulse();

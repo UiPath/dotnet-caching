@@ -53,7 +53,7 @@ internal sealed class InvalidationRetrier(
 
         lock (_gate)
         {
-            var expires = core.Clock.GetUtcNow() + cap;
+            var expires = core.Clock.After(cap);
             if (_clear is not null || (_keys.Count >= MaxKeys && !_keys.ContainsKey(key)))
             {
                 _clear = new Waiting(expires, route);
@@ -77,7 +77,7 @@ internal sealed class InvalidationRetrier(
 
         lock (_gate)
         {
-            _clear = new Waiting(core.Clock.GetUtcNow() + cap, route);
+            _clear = new Waiting(core.Clock.After(cap), route);
             _keys.Clear();
             Start();
         }
@@ -145,7 +145,7 @@ internal sealed class InvalidationRetrier(
                 }
 
                 var last = _clear?.Expires ?? _keys.Values.Max(w => w.Expires);
-                var remaining = last - core.Clock.GetUtcNow();
+                var remaining = core.Clock.Until(last);
                 wait = delay < remaining ? delay : remaining;
                 if (wait < TimeSpan.Zero)
                 {
@@ -218,7 +218,7 @@ internal sealed class InvalidationRetrier(
 
     private void Prune()
     {
-        var now = core.Clock.GetUtcNow();
+        var now = core.Clock.GetTimestamp();
         if (_clear is not null && _clear.Expires <= now)
         {
             _clear = null;
@@ -230,5 +230,5 @@ internal sealed class InvalidationRetrier(
         }
     }
 
-    private sealed record Waiting(DateTimeOffset Expires, Route Route);
+    private sealed record Waiting(long Expires, Route Route);
 }

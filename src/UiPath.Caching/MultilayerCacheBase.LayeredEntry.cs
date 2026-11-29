@@ -129,6 +129,23 @@ public abstract partial class MultilayerCacheBase
             return publishing.IsCompletedSuccessfully ? publishing : AwaitPublishAsync(publishing, options);
         }
 
+        /// <summary>A source that ends with <paramref name="ct"/> or after <paramref name="budget"/>; <paramref name="timeout"/> is the budget's own source, set only when the clock is not the system one.</summary>
+        private static CancellationTokenSource LinkReadBudget(TimeProvider clock, CancellationToken ct, TimeSpan budget, out CancellationTokenSource? timeout)
+        {
+            if (ReferenceEquals(clock, TimeProvider.System))
+            {
+                timeout = null;
+                var system = CancellationTokenSource.CreateLinkedTokenSource(ct);
+#pragma warning disable RS0030 // The system clock's timer is the linked source's own: no second source per read.
+                system.CancelAfter(budget);
+#pragma warning restore RS0030
+                return system;
+            }
+
+            timeout = new CancellationTokenSource(budget, clock);
+            return CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        }
+
         private async ValueTask<bool> AwaitPublishAsync(ValueTask<bool> publishing, TOptions options)
         {
             try
@@ -248,9 +265,10 @@ public abstract partial class MultilayerCacheBase
 
             var rehydrate = policy.Rehydrate!;
             var options = shape.BuildOptions(originalCacheKey, entryExpiration, ct);
-            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var budget = RehydrationCoordinator.AdoptReadTimeout(rehydrate, duration);
-            read.CancelAfter(budget);
+            var read = LinkReadBudget(cache._clock, ct, budget, out var timeout);
+            using var timeoutScope = timeout;
+            using var readScope = read;
             var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
             Task<ICacheEntry<TValue>>? reading = null;
             ICacheEntry<TValue> fetched;

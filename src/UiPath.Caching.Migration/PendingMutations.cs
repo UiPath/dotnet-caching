@@ -34,7 +34,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     /// <param name="hold">A task that completes when the client has no retry of the key left: the final eviction waits for it, then for one more window, because a retry changes Redis until it ends.</param>
     public void Begin(string key, TimeSpan window, Task? hold = null)
     {
-        var until = core.Clock.GetUtcNow() + window;
+        var until = core.Clock.After(window);
         Entry entry;
         lock (_gate)
         {
@@ -58,7 +58,8 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     {
         lock (_gate)
         {
-            return [.. _entries.Where(e => !e.Value.Done).Select(e => (e.Key, e.Value.Until))];
+            var now = core.Clock.GetUtcNow();
+            return [.. _entries.Where(e => !e.Value.Done).Select(e => (e.Key, now + core.Clock.Until(e.Value.Until)))];
         }
     }
 
@@ -127,7 +128,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
                 }
 
                 var holding = TryGetActiveHold(entry, out awaited);
-                left = entry.Until - core.Clock.GetUtcNow();
+                left = core.Clock.Until(entry.Until);
                 if (!holding && left <= TimeSpan.Zero)
                 {
                     entry.Done = true;
@@ -194,10 +195,10 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
 
     private void ExtendWindow(Entry entry)
     {
-        var until = core.Clock.GetUtcNow() + entry.Window;
+        var until = core.Clock.After(entry.Window);
         if (entry.Until <= until)
         {
-            entry.Until = core.Clock.GetUtcNow() + entry.Window;
+            entry.Until = until;
         }
     }
 
@@ -227,7 +228,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
 
     private sealed class Entry
     {
-        public DateTimeOffset Until { get; set; }
+        public long Until { get; set; }
 
         public TimeSpan Window { get; init; }
 
