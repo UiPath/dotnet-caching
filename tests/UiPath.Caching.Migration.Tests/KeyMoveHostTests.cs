@@ -415,6 +415,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                         State = new KeyMoveStateOptions
                         {
                             ExpectedReplicasPerMaster = 0,
+                            // The fake clocks of these tests start at the epoch, nowhere near the server's.
+                            ClockSkewBound = Timeout.InfiniteTimeSpan,
                             LeaseRenewInterval = clock is null ? LeaseInterval : DriverTestClock.StartupInterval,
                             PollInterval = clock is null ? PollInterval : DriverTestClock.StartupInterval,
                             // A snapshot read over a connection the node has not rewired yet fails; its retry keeps the poll cadence the tests advance, as the defaults do.

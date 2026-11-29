@@ -39,6 +39,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>Overrides the retry clock and optionally wraps the topology for the router's inventory scanner in tests.</summary>
     internal (TimeProvider RetryClock, Func<IStateTopology, IStateTopology>? WrapTopology)? InventoryScanOverride { get; init; }
 
+    /// <summary>Reads a server's clock for the skew check in place of its topology's, in tests.</summary>
+    internal Func<System.Net.EndPoint, CancellationToken, Task<ClockReading?>>? ClockRead { get; init; }
+
     internal Action<Task>? SnapshotPollScheduled { get; init; }
 
     internal Action<Task>? StagePollScheduled { get; init; }

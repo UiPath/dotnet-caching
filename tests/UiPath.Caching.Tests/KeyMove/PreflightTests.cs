@@ -97,4 +97,68 @@ public class PreflightTests(RedisContainerFixture fixture)
         result.Ok.Should().BeTrue(string.Join(", ", result.Failures.Select(f => f.Detail)));
         seen.Distinct().Should().HaveCount(3);
     }
+
+    [Fact]
+    public async Task A_master_whose_clock_is_past_the_bound_blocks_the_start_and_one_at_the_bound_does_not()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = TimeSpan.FromSeconds(2) });
+        kit.Topology.Clock = _ => new ClockReading(TimeSpan.FromSeconds(-1.9), TimeSpan.FromSeconds(0.1));
+        (await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None)).Ok.Should().BeTrue();
+
+        kit.Topology.Clock = _ => new ClockReading(TimeSpan.FromSeconds(-1.9), TimeSpan.FromSeconds(0.2));
+        var result = await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("clock_skew");
+    }
+
+    [Fact]
+    public async Task A_clock_that_cannot_be_read_blocks_the_start()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
+        kit.Topology.Clock = _ => throw new TimeoutException("no TIME");
+
+        var result = await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("clock_skew");
+    }
+
+    [Fact]
+    public async Task A_clock_that_gives_no_usable_reading_blocks_the_start()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
+        kit.Topology.Clock = _ => null;
+
+        var result = await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("clock_skew");
+    }
+
+    [Fact]
+    public async Task A_clock_read_that_never_comes_back_fails_the_start_within_the_read_timeout()
+    {
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = TimeSpan.FromSeconds(2), ClockSkewCheckInterval = TimeSpan.FromSeconds(10) };
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, options);
+        kit.Topology.ClockRead = (_, token) => new TaskCompletionSource<ClockReading?>().Task.WaitAsync(token);
+        var time = new ManualTimeProvider();
+        var check = new PreflightChecker(kit.Topology, options, time).CheckAsync(evictionApproved: false, TestContext.Current.CancellationToken);
+
+        await time.WhenTimerScheduledAsync();
+        time.Advance(options.ClockSkewReadTimeout);
+
+        var result = await check.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        var failure = result.Failures.Should().ContainSingle().Subject;
+        failure.Code.Should().Be("clock_skew");
+        failure.Detail.Should().Contain("not read within");
+    }
+
+    [Fact]
+    public async Task A_check_that_is_turned_off_reads_no_clock()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = Timeout.InfiniteTimeSpan });
+        kit.Topology.Clock = _ => throw new InvalidOperationException("the clock must not be read");
+
+        var result = await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None);
+
+        result.Ok.Should().BeTrue();
+    }
 }

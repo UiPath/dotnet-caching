@@ -10,8 +10,11 @@ internal sealed class MultiplexerTopology(
     Version? serverVersion,
     int? expectedReplicasPerMaster = null,
     Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connect = null,
-    TimeSpan? barrierWait = null) : IStateTopology
+    TimeSpan? barrierWait = null,
+    TimeProvider? time = null) : IStateTopology
 {
+    private readonly PendingReads _clockReads = new();
+
     public async Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken)
     {
         var servers = application.GetServers().Where(s => s.IsConnected).ToArray();
@@ -50,6 +53,9 @@ internal sealed class MultiplexerTopology(
         }
     }
 
+    // Null when the local clock stepped during the read; a call that meets a read of this master still out joins it and gets its reading.
+    public Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) =>
+        _clockReads.StartOrJoin(master, () => MeasureClockAsync(master)).WaitAsync(cancellationToken);
     public async Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken)
     {
         var options = ConfigurationOptions.Parse(application.Configuration);
@@ -93,5 +99,15 @@ internal sealed class MultiplexerTopology(
         var response = await master.ExecuteAsync("ROLE").ConfigureAwait(false);
         var role = (RedisResult[]?)response ?? [];
         return role.Length > 2 && (string?)role[0] == "master" ? ((RedisResult[]?)role[2])?.Length ?? 0 : 0;
+    }
+
+    private async Task<ClockReading?> MeasureClockAsync(EndPoint master)
+    {
+        var clock = time ?? TimeProvider.System;
+        var before = clock.GetUtcNow();
+        var started = clock.GetTimestamp();
+        var server = await application.GetServer(master).TimeAsync().ConfigureAwait(false);
+        var elapsed = clock.GetElapsedTime(started);
+        return ClockReading.Measure(before, clock.GetUtcNow(), elapsed, new DateTimeOffset(DateTime.SpecifyKind(server, DateTimeKind.Utc)));
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -19,6 +20,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     public static readonly TimeSpan MoverPassPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50);
 
+    // The fake clock runs ahead of the server's, as these tests advance it by minutes; a test of the skew check passes a real bound.
+    private static readonly TimeSpan NoSkewCheck = Timeout.InfiniteTimeSpan;
+
     private readonly ConnectionMultiplexer _redis;
     private readonly string _name = $"move{Guid.NewGuid():N}";
     private readonly DateTimeOffset _dryRunAt;
@@ -38,6 +42,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         CopiedSoak = TimeSpan.Zero,
     };
     private readonly KeyMoveStateOptions _stateOptions;
+    private readonly Func<EndPoint, CancellationToken, Task<ClockReading?>>? _clockRead;
     private readonly RegisteredKeySpace _space;
     private readonly RedisRouterMoveClaim _claim;
     private readonly SwitchableMoveRate _rate = new();
@@ -48,7 +53,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead)
     {
         _redis = redis;
         Clock = clock;
@@ -57,6 +62,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         _inventoryRetryClock = new ManualTimeProvider(clock.GetUtcNow());
         _dryRunAt = clock.GetUtcNow();
         _legacy = new LegacySource(redis, _name);
+        _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
         {
             ExpectedReplicasPerMaster = cluster ? null : 1,
@@ -65,6 +71,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             SlowPollInterval = Poll,
             ReplicaLagMax = Poll * 2,
             UpkeepInterval = Timeout.InfiniteTimeSpan,
+            ClockSkewBound = clockSkewBound,
+            ClockSkewCheckInterval = clockSkewInterval,
         };
         Names = new MoveKeyNames(string.Empty, Prefix, cluster);
         var version = redis.GetServers().Where(server => !server.IsReplica).Min(server => server.Version)!;
@@ -98,6 +106,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public ObservedClock Clock { get; }
 
+    public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
+
     public ObservedClock MoverClock { get; }
 
     public ObservedClock RateClock { get; }
@@ -130,7 +140,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -163,7 +173,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead);
         try
         {
             await host.StartRouterAsync(redisOptions.ToString(), wrapInventoryTopology);
@@ -511,6 +521,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         (await NativeKeysAsync()).Should().BeEquivalentTo(ledger.Where(entry => entry.Value is not null).Select(entry => Native(entry.Key)));
     }
 
+    public Task StopNodeAsync() => Node.StopAsync();
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -602,6 +614,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             Driver = _driverOptions,
             Alert = _alerts.Enqueue,
             InventoryScanOverride = (_inventoryRetryClock, wrapInventoryTopology),
+            ClockRead = _clockRead,
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
