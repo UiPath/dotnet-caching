@@ -101,9 +101,13 @@ internal sealed partial class KeyMoveClient<T>
                 missing = [.. missing.Where((_, i) => !failed.Contains(i))];
             }
 
+            // A windowed frame takes no PTTL of the batch: it is read again, value and TTL together.
             var hits = Enumerable.Range(0, missing.Count).Where(i => !values[i].IsNull).ToArray();
-            var lives = await ReadBatchLifetimesAsync(data, missing, hits, replica, cancellationToken).ConfigureAwait(false);
-            var still = RecordBatchHits(missing, values, hits.Zip(lives).ToDictionary(p => p.First, p => p.Second), result);
+            var framed = hits.Where(i => KeyMoveFrameRead.Needed((byte[]?)values[i])).ToArray();
+            var plain = hits.Except(framed).ToArray();
+            var lives = await ReadBatchLifetimesAsync(data, missing, plain, replica, cancellationToken).ConfigureAwait(false);
+            var again = await ReadFramesAgainAsync(data, missing, framed, cancellationToken).ConfigureAwait(false);
+            var still = RecordBatchHits(missing, values, plain.Zip(lives).ToDictionary(p => p.First, p => p.Second), again, result);
             missing = still;
         }
 
@@ -129,12 +133,45 @@ internal sealed partial class KeyMoveClient<T>
         })).ConfigureAwait(false);
     }
 
-    private List<string> RecordBatchHits(List<string> missing, RedisValue[] values, Dictionary<int, long?> life, Dictionary<string, PathRead<T>> result)
+    // One transaction per key, all sent together after their own schedule point; a read that fails makes its key unavailable.
+    private async Task<Dictionary<int, KeyMoveSnap>> ReadFramesAgainAsync(KeyMoveData data, List<string> missing, int[] framed, CancellationToken cancellationToken)
+    {
+        if (framed.Length == 0)
+        {
+            return [];
+        }
+
+        await At(SchedulePointStep.ReadFrameAgain).ConfigureAwait(false);
+        var snaps = await Task.WhenAll(framed.Select(async i =>
+        {
+            try
+            {
+                return await KeyMoveFrameRead.AtomicSnapAsync(data.Db, Key(Standard(missing[i])), _p.Clock).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                return KeyMoveSnap.Of(ReadOutcome.Unavailable);
+            }
+        })).ConfigureAwait(false);
+        return framed.Zip(snaps).ToDictionary(p => p.First, p => p.Second);
+    }
+
+    private List<string> RecordBatchHits(List<string> missing, RedisValue[] values, Dictionary<int, long?> life, Dictionary<int, KeyMoveSnap> again, Dictionary<string, PathRead<T>> result)
     {
         var still = new List<string>();
         for (var i = 0; i < missing.Count; i++)
         {
-            var read = BatchHit(values[i], values[i].IsNull ? -2 : life[i]);
+            PathRead<T> read;
+            if (again.TryGetValue(i, out var snap))
+            {
+                read = Interpret(snap, _p.Standard, authoritativeNull: true);
+            }
+            else
+            {
+                var remaining = values[i].IsNull ? -2 : life[i];
+                read = BatchHit(values[i], remaining);
+            }
+
             if (read.FallsThrough)
             {
                 still.Add(missing[i]);

@@ -101,6 +101,8 @@ UiPath.Caching.Redis.FormatSweepReport.DefaultOrEmpty.init -> void
 UiPath.Caching.Redis.FormatSweepReport.Failed.get -> long
 UiPath.Caching.Redis.FormatSweepReport.Failed.init -> void
 UiPath.Caching.Redis.FormatSweepReport.FormatSweepReport() -> void
+UiPath.Caching.Redis.FormatSweepReport.Framed.get -> long
+UiPath.Caching.Redis.FormatSweepReport.Framed.init -> void
 UiPath.Caching.Redis.FormatSweepReport.Held.get -> long
 UiPath.Caching.Redis.FormatSweepReport.Held.init -> void
 UiPath.Caching.Redis.FormatSweepReport.Lossy.get -> long

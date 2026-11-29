@@ -195,7 +195,7 @@ internal sealed partial class MultilayerCache
     /// </summary>
     private async ValueTask<bool> TryAddUnderLocalLockAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration)
     {
-        if (_memoryCache.TryGetValue(options.CacheKey.Name, out _))
+        if (_memoryCache.TryGetValue(options.CacheKey.Name, out var held) && Live(held))
         {
             return false;
         }

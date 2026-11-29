@@ -114,7 +114,7 @@ internal sealed partial class StaleValues : IDisposable
     /// <summary>The value kept for the key, while neither the stale age it was written under nor the caller's <paramref name="maxStaleAge"/> has passed.</summary>
     public bool TryGet<T>(string name, TimeSpan maxStaleAge, [NotNullWhen(true)] out StaleValue? value, [NotNullWhen(true)] out ICacheEntry<T?>? entry)
     {
-        if (Find(name) is { Entry: ICacheEntry<T?> typed } kept && kept.Within(_clock.GetUtcNow(), maxStaleAge))
+        if (Find(name) is { Entry: ICacheEntry<T?> typed } kept && kept.Within(_clock, maxStaleAge))
         {
             value = kept;
             entry = typed;
@@ -220,7 +220,7 @@ internal sealed partial class StaleValues : IDisposable
             return;
         }
 
-        if (reason.Value == EvictionReason.Expired)
+        if (Leaving(entry, reason.Value) == EvictionReason.Expired)
         {
             Charge(name, entry);
         }
@@ -278,8 +278,19 @@ internal sealed partial class StaleValues : IDisposable
         }
     }
 
+    /// <summary>How the entry left, for its kept value: an observed entry that left on its bound has expired, unless a peer's change fired its token, which drops the value on its own road.</summary>
+    /// <remarks>The UTC and the monotonic clock drift apart by slew, so the bound can fire a moment before the UTC deadline, and always first after a backward step.</remarks>
+    private EvictionReason Leaving(ICacheEntry entry, EvictionReason reason) =>
+        reason == EvictionReason.TokenExpired
+        && entry is ObservedEntry { Observed: var observed }
+        && !observed.Fresh(_clock.GetTimestamp())
+        && entry is ILocalEntry { TokenChanged: false }
+            ? EvictionReason.Expired
+            : reason;
+
     private void Left(string name, ICacheEntry entry, EvictionReason reason)
     {
+        reason = Leaving(entry, reason);
         // Recorded first, for a keep that has not run yet.
         _left.AddOrUpdate(entry, new StrongBox<EvictionReason>(reason));
 

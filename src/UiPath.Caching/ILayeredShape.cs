@@ -46,6 +46,9 @@ internal interface ILayeredShape<TValue, TOptions, TWrite>
     /// <summary>Writes the value to the local tier, no longer than <paramref name="maxExpiration"/>; <paramref name="policy"/> says whether a peer's write refreshes it.</summary>
     bool KeepLocal(TOptions options, TValue value, TimeSpan? maxExpiration, CachePolicy policy);
 
+    /// <summary>As <see cref="KeepLocal"/>, for a value read with its bounds: the local item is the library's observed entry, so the bounds stay with the copy.</summary>
+    bool KeepObserved(TOptions options, TValue value, ObservedLife observed, TimeSpan? maxExpiration, CachePolicy policy);
+
     /// <summary>Writes the value to the inner tier; a write that throws counts as refused, not as failed, only when <paramref name="keepRefused"/>.</summary>
     ValueTask<TWrite> WriteInnerAsync(TOptions options, TValue value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper);
 

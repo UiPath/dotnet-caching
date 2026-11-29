@@ -303,6 +303,16 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected static TimeSpan BoundedTimeout(TimeSpan timeout) =>
         timeout.TotalMilliseconds > int.MaxValue ? TimeSpan.FromMilliseconds(int.MaxValue) : timeout;
 
+    /// <summary>Whether an entry a hash lookup returned is an observed one, which the hash cache never answers from; reads no clock.</summary>
+    private protected static bool Foreign(object? entry) => entry is ObservedEntry;
+
+    /// <summary>Whether an entry a lookup returned may answer as a hit: false only for an observed entry whose freshness ended on the monotonic clock, whatever the store did meanwhile.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected bool Live(object? entry) => entry is not ObservedEntry observed || FreshNow(observed);
+
+    /// <summary>Whether an entry read from the inner tier may be kept locally: an entry without bounds only from a tier that keeps bounds.</summary>
+    private protected virtual bool Keeps(object fetched) => false;
+
     /// <summary>Notes a local hit, so a peer's write to the entry refreshes it rather than drops it while the read is recent.</summary>
     private protected void MarkRead(object? entry)
     {
@@ -697,4 +707,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
         var lst = connectionStates.OfType<IConnectionState>().ToArray();
         return lst.Length == 0 ? NullConnectionStateMonitor.Instance : new ConnectionStateMonitor(Telemetry, _multiLayerCacheOptions.ConnectionMonitorPeriod ?? TimeSpan.FromSeconds(5), _clock, lst);
     }
+
+    /// <summary>The clock read of <see cref="Live"/>, out of line so a hit on a plain entry inlines only the class test.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool FreshNow(ObservedEntry observed) => observed.Observed.Fresh(_clock.GetTimestamp());
 }

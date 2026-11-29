@@ -6,13 +6,13 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache
+internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier
 {
-    /// <summary>Value and absolute expiration in one atomic read-only call.</summary>
-    private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end return {v, redis.call('PEXPIRETIME', KEYS[1])}";
+    /// <summary>Value and absolute expiration in one atomic read-only call; also the PTTL for a value that starts with the frame header, or for every value when ARGV[1] is 1 (an anchored read).</summary>
+    private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end if ARGV[1] == '1' or string.byte(v, 1) == 14 then return {v, redis.call('PEXPIRETIME', KEYS[1]), redis.call('PTTL', KEYS[1])} end return {v, redis.call('PEXPIRETIME', KEYS[1])}";
 
-    /// <summary>Each key's value and absolute expiration, flat: a missing key answers a null value and -2.</summary>
-    private const string ReadManyWithExpirationScript = "local r = {} for i, k in ipairs(KEYS) do r[2 * i - 1] = redis.call('GET', k) r[2 * i] = redis.call('PEXPIRETIME', k) end return r";
+    /// <summary>Each key's value and absolute expiration, flat: a missing key answers a null value and -2. Then one PTTL per key when any value starts with the frame header, or when ARGV[1] is 1.</summary>
+    private const string ReadManyWithExpirationScript = "local r = {} local n = #KEYS local t = ARGV[1] == '1' for i, k in ipairs(KEYS) do local v = redis.call('GET', k) r[2 * i - 1] = v r[2 * i] = redis.call('PEXPIRETIME', k) if v and string.byte(v, 1) == 14 then t = true end end if t then for i, k in ipairs(KEYS) do r[2 * n + i] = redis.call('PTTL', k) end end return r";
 
     private readonly ISerializerProxy<byte[]> _serializer;
 

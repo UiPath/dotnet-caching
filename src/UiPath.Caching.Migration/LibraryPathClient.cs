@@ -5,6 +5,8 @@ namespace UiPath.Caching.Migration;
 internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, Func<TimeSpan> settleWithin, Func<WriteLease>? writePolicy = null, Func<CachePolicy?>? readPolicy = null) : IPathClient<T>
     where T : class
 {
+    // Asked once: a library cache that keeps no bounds may hand up an entry it built anew from a windowed frame.
+    private readonly bool _keepsBounds = FrameTiers.KeepsBounds(store);
     private ILibraryBatch<T>? _batch;
 
     public LibraryPathClient(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, TimeSpan settleWithin)
@@ -36,7 +38,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
             var read = await store.ReadSnapshotAsync<T>(CacheKey.Verbatim(redisKey(key)), readPolicy?.Invoke(), cancellationToken).ConfigureAwait(false);
             return read.Outcome switch
             {
-                SnapshotOutcome.Found when read.Entry is { } entry && (entry.Value is not null || CacheNulls) => new PathRead<T>(ReadOutcome.Found, entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration),
+                SnapshotOutcome.Found when read.Entry is { } entry && (entry.Value is not null || CacheNulls) => new PathRead<T>(ReadOutcome.Found, entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration, entry is ObservedEntry || !_keepsBounds),
                 SnapshotOutcome.Found or SnapshotOutcome.Absent => PathRead<T>.Of(ReadOutcome.Absent),
                 SnapshotOutcome.Unreadable => PathRead<T>.Of(ReadOutcome.Unreadable),
                 _ => PathRead<T>.Of(ReadOutcome.Unavailable),
@@ -172,6 +174,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
                 stored.Stored = fill.Existing;
                 stored.CachedNull = fill.Existing is null;
                 stored.StoredExpiration = fill.Expiration;
+                stored.Uncached = FrameTiers.MayHaveMet(Cache);
                 return WriteOutcome.NotSent;
             case FillOutcome.Unreadable when stored is not null:
                 stored.Lost = true;

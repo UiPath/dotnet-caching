@@ -39,11 +39,13 @@ internal sealed partial class KeyMoveClient<T>
         {
             box.Stored = held.Value;
             box.StoredExpiration = held.Expiration;
+            box.Uncached = held.Uncached;
         }
         else
         {
             box.Stored = null;
             box.StoredExpiration = null;
+            box.Uncached = false;
         }
     }
 

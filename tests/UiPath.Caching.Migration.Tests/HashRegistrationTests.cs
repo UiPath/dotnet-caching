@@ -313,6 +313,8 @@ public sealed class HashRegistrationTests : RouterTestBase
         public byte[] Encode<T>(T value, CachePolicy? policy) => throw new NotSupportedException();
 
         public (SnapshotOutcome Outcome, T? Value) Decode<T>(byte[] stored, CachePolicy? policy, bool quiet = false) => throw new NotSupportedException();
+
+        public bool TryUnframe(byte[] stored, out FrameInfo info) => throw new NotSupportedException();
     }
 
     private sealed class Hashes : IByteHashCodecCache

@@ -1,4 +1,5 @@
 using UiPath.Caching.Negotiation;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Serialization;
@@ -38,7 +39,8 @@ internal sealed class ValueMigration(FormatMigrator migrator, ValueRewriter rewr
     /// </summary>
     public bool Wants(ICacheValueSerializer target, ReadOnlySpan<byte> stored)
     {
-        if (stored.IsEmpty || stored.Length > MaxValueBytes || !Allows(target))
+        // A framed value is left as it is: a rewrite would drop its frame.
+        if (stored.IsEmpty || stored.Length > MaxValueBytes || EntryFrame.LooksFramed(stored) || !Allows(target))
         {
             return false;
         }

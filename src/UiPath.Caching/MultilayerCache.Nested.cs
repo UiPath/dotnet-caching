@@ -58,7 +58,10 @@ internal sealed partial class MultilayerCache
                     return false;
                 }
 
-                var item = o._cacheEntryFactory.Create(entry.Value, options.Expiration);
+                // A reread that came out of a frame with a window keeps its bounds in the item.
+                var item = entry is ObservedEntry observed
+                    ? CacheEntryFactory.CreateObserved(entry.Value, options.Expiration, observed.Observed)
+                    : o._cacheEntryFactory.Create(entry.Value, options.Expiration);
                 InheritRead(held.CacheEntity, item);
                 LinkRefresh(held.CacheEntity, item);
                 if (!o.MemorySet(options, entry.Value, o.LocalLifetime(policy), item, policy, read: false))

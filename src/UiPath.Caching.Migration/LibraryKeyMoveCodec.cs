@@ -33,13 +33,18 @@ internal sealed class LibraryKeyMoveCodec<T>(IByteCodecCache cache, int maxValue
     {
         try
         {
-            // Quiet: a scan over junk counts it as a move class, not as a read miss. A null is the empty value and TooLarge is the stored length over the cap, as the inventory judges by length alone. Never Expired: an envelope's own deadline is not the library's to know.
-            return cache.Decode<T>(bytes, null, quiet: true) switch
+            // A frame is split off first and the switch runs on the value inside it; TooLarge still judges the stored length.
+            var framed = cache.TryUnframe(bytes, out var frame);
+            var inner = framed ? frame.Inner : bytes;
+
+            // Quiet: a scan over junk counts it as a move class, not as a read miss. A null is the empty value and TooLarge is the stored length over the cap, as the inventory judges by length alone. Never Expired: the move judges a frame's life from its snap.
+            var decoded = cache.Decode<T>(inner, null, quiet: true) switch
             {
                 (SnapshotOutcome.Found, { } value) => bytes.Length > maxValueBytes ? new Decoded<T>(DecodeClass.TooLarge, value) : Decoded<T>.Of(value),
-                (SnapshotOutcome.Found or SnapshotOutcome.Absent, _) when bytes.Length == 0 => new Decoded<T>(DecodeClass.Null, null),
+                (SnapshotOutcome.Found or SnapshotOutcome.Absent, _) when inner.Length == 0 => new Decoded<T>(DecodeClass.Null, null),
                 _ => new Decoded<T>(DecodeClass.Unreadable, null),
             };
+            return framed ? decoded with { ExpiresAt = frame.Expiration, StaleWindow = frame.Window } : decoded;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

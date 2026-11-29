@@ -301,8 +301,22 @@ internal sealed partial class RedisCache : IFencedFillTier
         NoteWritten(redisKey);
         try
         {
-            var held = await Database.StringGetAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
-            if (held.IsNull || TombstoneValue.Is(held) || ReadStored<T, TFormat>(redisKey, held, format).Found)
+            if (BeforeUnreadableReread is { } reread)
+            {
+                await reread().ConfigureAwait(false);
+            }
+
+            // Value and TTL in one transaction, so a frame with a window, expired or not, is told from unreadable bytes.
+            var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+            await ReadOnceAsync(this, redisKey, read, atomic: true).ConfigureAwait(false);
+            var (held, expiration) = read.Value!.Value;
+            if (held.IsNull || TombstoneValue.Is(held))
+            {
+                return UnreadableReplace.Changed;
+            }
+
+            var (found, _) = ReadStored<T, TFormat>(redisKey, held, KeyLife.Late(expiration), format, out var frame);
+            if (found || frame.ReadAgain || frame.Expired)
             {
                 return UnreadableReplace.Changed;
             }

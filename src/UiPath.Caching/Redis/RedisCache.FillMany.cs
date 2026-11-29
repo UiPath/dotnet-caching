@@ -155,7 +155,11 @@ internal sealed partial class RedisCache : IFillManyTier
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
 
-            ReadFillSlotResults(entries, redisKeys, storable, groups, slots, deadline, format, results, ref ok);
+            var again = ReadFillSlotResults(entries, redisKeys, storable, groups, slots, deadline, format, results, ref ok);
+            if (again is not null)
+            {
+                ok &= await ExistingManyAgainAsync(entries, redisKeys, serialized, again, deadline, format, fence, results, token).ConfigureAwait(false);
+            }
 
             operation.Stop();
         }
@@ -185,7 +189,48 @@ internal sealed partial class RedisCache : IFillManyTier
         return results;
     }
 
-    private void ReadFillSlotResults<T, TFormat>(
+    /// <summary>Anchors the winners at the primary. A vanished winner allows one more fill attempt.</summary>
+    private async ValueTask<bool> ExistingManyAgainAsync<T, TFormat>(
+        KeyValuePair<CacheKey, T?>[] entries,
+        RedisKey[] redisKeys,
+        RedisValue[] serialized,
+        List<int> again,
+        DateTimeOffset deadline,
+        TFormat format,
+        FillFence fence,
+        FillResult<T>[] results,
+        CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        var positions = again.ToArray();
+        var (values, lives) = await ReadManyAtomicAsync(Pick(redisKeys, positions), token, onMaster: true).ConfigureAwait(false);
+        List<int>? retries = null;
+        for (var k = 0; k < positions.Length; k++)
+        {
+            var i = positions[k];
+            results[i] = ReadAnchoredFillWinner<T, TFormat>(redisKeys[i], values[k], lives[k], format, out var retry);
+            if (retry)
+            {
+                (retries ??= []).Add(i);
+            }
+        }
+
+        if (retries is not null)
+        {
+            await Task.WhenAll(retries.Select(RetryAsync)).ConfigureAwait(false);
+        }
+
+        return Array.TrueForAll(positions, i => results[i].Outcome is not (FillOutcome.Failed or FillOutcome.Unreadable));
+
+        async Task RetryAsync(int i)
+        {
+            var fill = FillAfterNxAsync<T, TFormat>(entries[i].Key, redisKeys[i], serialized[i], deadline, lost: false, format, fence, token, reread: false);
+            results[i] = (await SettleAsync(fill.AsTask()).ConfigureAwait(false)).Value;
+        }
+    }
+
+    /// <returns>The positions whose winner is a frame with a window that the late read could not judge; null when there are none.</returns>
+    private List<int>? ReadFillSlotResults<T, TFormat>(
         KeyValuePair<CacheKey, T?>[] entries,
         RedisKey[] redisKeys,
         bool[] storable,
@@ -198,6 +243,7 @@ internal sealed partial class RedisCache : IFillManyTier
         where TFormat : struct, IValueFormat
     {
         ok = true;
+        List<int>? again = null;
         for (var g = 0; g < groups.Length; g++)
         {
             for (var j = 0; j < groups[g].Length; j++)
@@ -208,17 +254,26 @@ internal sealed partial class RedisCache : IFillManyTier
                     continue;
                 }
 
+                FrameRead frame = default;
                 results[i] = slots[g]?[j] switch
                 {
                     { IsLapsed: true } => LapsedFill<T>(entries[i].Key, redisKeys[i]),
                     { IsRemoved: true } => RemovedFill<T>(entries[i].Key, redisKeys[i]),
                     { Added: true } => new FillResult<T>(FillOutcome.Added, default, deadline),
-                    { } stored => ExistingEntry<T, TFormat>(redisKeys[i], stored, format),
+                    { } stored => ExistingEntry<T, TFormat>(redisKeys[i], stored, format, out frame),
                     _ => default,
                 };
+                if (frame.ReadAgain)
+                {
+                    (again ??= []).Add(i);
+                    continue;
+                }
+
                 ok &= results[i].Outcome is not (FillOutcome.Failed or FillOutcome.Unreadable);
             }
         }
+
+        return again;
     }
 
     private FillResult<T> RemovedFill<T>(CacheKey cacheKey, RedisKey redisKey)

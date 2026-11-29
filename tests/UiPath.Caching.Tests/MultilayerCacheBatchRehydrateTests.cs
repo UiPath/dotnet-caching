@@ -751,7 +751,8 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         _changeTokenFactory.Create(Arg.Any<string>(), Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
             .Returns(_ => new TestChangeToken { ActiveChangeCallbacks = true, HasChanged = false });
         _memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions { Clock = new TimeProviderClock(_clock) }));
-        _innerCache = _fixture.Freeze<ICache>();
+        _innerCache = RedisLikeTier.For<ICache>();
+        _fixture.Inject(_innerCache);
         _fixture.Inject(AdoptionProxy.Over(_innerCache, batchBacked: true));
         _telemetry = new RecordingTelemetryProvider();
         _fixture.Inject<ICachingTelemetryProvider>(_telemetry);

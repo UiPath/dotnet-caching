@@ -28,8 +28,14 @@ internal sealed class FormatInventory(
     internal const string NoTtlReason = "no_ttl";
     internal const string HashSampledReason = "hash_sampled";
 
+    /// <summary>Every value stored in an entry frame, whatever the format inside it.</summary>
+    internal const string FrameName = "frame";
+
+    /// <summary>The frames with a stale window, counted under <see cref="FrameName"/> as well.</summary>
+    internal const string FrameWindowedName = "frame_windowed";
+
     private const string StringType = "string";
-    private const int HeadLength = 2;
+    private const int HeadLength = 3;
     private const int HashPage = 100;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -69,8 +75,21 @@ internal sealed class FormatInventory(
             return null;
         }
 
+        if (formatId == FormatIdRules.FrameId && EntryFrame.LooksFramed(head))
+        {
+            return FrameName;
+        }
+
         return formatId < 0 || !registry.TryGetByFormat(formatId, out _) ? CacheValueFormats.UnknownName : registry.NameOf(formatId);
     }
+
+    /// <summary>The formats a value is counted under: its own, and <see cref="FrameWindowedName"/> as well for a frame with a window.</summary>
+    internal static IReadOnlyCollection<string> FormatsOf(ReadOnlySpan<byte> head, ValueSerializerRegistry registry) => Classify(head, registry) switch
+    {
+        null => [],
+        FrameName when EntryFrame.LooksWindowed(head) => [FrameName, FrameWindowedName],
+        var format => [format],
+    };
 
     /// <summary>The inventory reason of a value stored in <paramref name="format"/>, one of <see cref="Classify"/>'s answers: <c>format_json</c>, <c>format_&lt;name&gt;</c> or <c>format_unknown</c>.</summary>
     internal static string FormatReason(string format) => "format_" + format;
@@ -88,7 +107,7 @@ internal sealed class FormatInventory(
     /// <summary>Every reason an inventory can give: the fixed ones, and a format reason for json, unknown and each registered format, so a reading that has gone to zero can still be told.</summary>
     internal IReadOnlyCollection<string> KnownReasons() =>
     [
-        .. new[] { EmptyReason, OversizeReason, NoTtlReason, HashSampledReason, FormatReason(CacheValueFormats.JsonName), FormatReason(CacheValueFormats.UnknownName) }
+        .. new[] { EmptyReason, OversizeReason, NoTtlReason, HashSampledReason, FormatReason(CacheValueFormats.JsonName), FormatReason(CacheValueFormats.UnknownName), FormatReason(FrameName), FormatReason(FrameWindowedName) }
             .Concat(registry.Entries.Select(static entry => FormatReason(entry.Name)))
             .Distinct(StringComparer.Ordinal),
     ];
@@ -268,7 +287,7 @@ internal sealed class FormatInventory(
         try
         {
             var head = (byte[]?)await reader.StringGetRangeAsync(key, 0, HeadLength - 1, CommandFlags.DemandMaster).ConfigureAwait(false);
-            return head is not null && Classify(head, registry) is { } format ? [format] : [];
+            return head is null ? [] : FormatsOf(head, registry);
         }
         catch (RedisServerException ex) when (ex.Message.StartsWith("WRONGTYPE", StringComparison.OrdinalIgnoreCase))
         {
@@ -291,9 +310,9 @@ internal sealed class FormatInventory(
                 }
 
                 var value = (byte[]?)entry.Value;
-                if (value is not null && Classify(value.AsSpan(0, Math.Min(value.Length, HeadLength)), registry) is { } format)
+                if (value is not null)
                 {
-                    formats.Add(format);
+                    formats.UnionWith(FormatsOf(value.AsSpan(0, Math.Min(value.Length, HeadLength)), registry));
                 }
 
                 if (++seen >= MaxHashFields)
@@ -318,10 +337,9 @@ internal sealed class FormatInventory(
             var ttlTask = reader.KeyTimeToLiveAsync(key, CommandFlags.DemandMaster);
             var head = (byte[]?)await headTask.ConfigureAwait(false);
             var ttl = await ttlTask.ConfigureAwait(false);
-            List<string> formats = [];
             List<string> reasons = [];
-            var format = head is null ? null : Classify(head, registry);
-            if (format is null)
+            var formats = head is null ? [] : FormatsOf(head, registry);
+            if (formats.Count == 0)
             {
                 // An empty string is the cached-null marker; a key that went away since the scan answers empty too, so it is told by asking for it.
                 if (!await reader.KeyExistsAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false))
@@ -333,9 +351,10 @@ internal sealed class FormatInventory(
             }
             else
             {
-                formats.Add(format);
-                reasons.Add(FormatReason(format));
-                if (format == CacheValueFormats.JsonName && await reader.StringLengthAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false) > maxValueBytes)
+                reasons.AddRange(formats.Select(FormatReason));
+
+                // Only a headerless value is oversize: the sweep leaves a frame as it is, whatever its length.
+                if (formats.Contains(CacheValueFormats.JsonName) && await reader.StringLengthAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false) > maxValueBytes)
                 {
                     reasons.Add(OversizeReason);
                 }

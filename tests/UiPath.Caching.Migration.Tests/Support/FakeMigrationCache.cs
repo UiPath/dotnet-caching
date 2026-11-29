@@ -30,10 +30,15 @@ internal sealed class FakeConnection : IConnectionState
 #pragma warning restore CS0067
 
 /// <summary>The library cache as a script: a read answers a value, a <see cref="SnapshotOutcome"/> or nothing (absent), and a write answers a <see cref="StoreOutcome"/>.</summary>
-internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigrationCache
+internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigrationCache, IFrameTier
 {
     /// <summary>Returned by <see cref="Read"/> for a key that holds a cached null.</summary>
     public static readonly object StoredNull = new();
+
+    /// <summary>The double stands for a Redis tier that has met no windowed frame and keeps bounds.</summary>
+    public bool MetWindowedFrame => false;
+
+    public bool KeepsBounds => true;
 
     public Func<CacheKey, CancellationToken, Task<object?>> Read { get; set; } = (_, _) => Task.FromResult<object?>(null);
 

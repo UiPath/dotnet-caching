@@ -15,6 +15,9 @@ internal sealed class FillBox<T>
     /// <summary>The key holds bytes the cache cannot read.</summary>
     public bool Unreadable { get; set; }
 
+    /// <summary>The stored value may have come out of a frame with a window, so the router keeps no local copy of it.</summary>
+    public bool Uncached { get; set; }
+
     /// <summary>When the stored value expires, as the winner's own read reported it; null for none.</summary>
     public DateTimeOffset? StoredExpiration { get; set; }
 }

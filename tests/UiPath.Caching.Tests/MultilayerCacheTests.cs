@@ -1592,7 +1592,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
 
         _changeTokenFactory = _fixture.Freeze<IChangeTokenFactory>();
         _memoryCache = _fixture.Freeze<IMemoryCache>();
-        _innerCache = _fixture.Freeze<ICache>();
+        _innerCache = RedisLikeTier.Freeze(_fixture);
         _logger = _fixture.Freeze<ILogger>();
         _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
         _clock = new TimeProviderClock(new ManualTimeProvider());

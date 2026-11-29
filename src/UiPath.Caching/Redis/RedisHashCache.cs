@@ -6,7 +6,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpanKeyHashCache, ISharedHashTier
+internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpanKeyHashCache, ISharedHashTier, IFrameTier
 {
     /// <summary>All fields and the absolute expiration in one atomic read-only call.</summary>
     private const string ReadWithExpirationScript = "local n = redis.call('HLEN', KEYS[1]) if n > tonumber(ARGV[1]) then return {n, redis.call('PEXPIRETIME', KEYS[1])} end return {redis.call('HGETALL', KEYS[1]), redis.call('PEXPIRETIME', KEYS[1])}";
@@ -70,6 +70,11 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     }
 
     public string Name => KnownCacheProviderNames.Redis;
+
+    /// <summary>A hash reads no frame.</summary>
+    public bool MetWindowedFrame => false;
+
+    public bool KeepsBounds => true;
 
     internal ValueSerializerRegistry ValueSerializers
     {

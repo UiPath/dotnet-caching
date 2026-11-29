@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Benchmarks;
+#if NET9_0_OR_GREATER
 
 [MemoryDiagnoser]
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
@@ -67,3 +68,4 @@ public class DistributedCacheBenchmark
     [Benchmark, BenchmarkCategory("Write")]
     public ValueTask SetSequence() => _buffered.SetAsync(Key, _sequence, _options);
 }
+#endif

@@ -1,5 +1,6 @@
 using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
@@ -147,6 +148,17 @@ public class ValueMigrationTests
 
         sut.Wants(_fast, Fast).Should().BeFalse();
         sut.Wants(_fast, [0x11, (byte)'x']).Should().BeFalse("the target's other id is the same serializer's, which picks it by size");
+    }
+
+    [Fact]
+    public void A_framed_value_is_never_offered_for_rewrite()
+    {
+        var sut = Migration();
+        var windowed = EntryFrame.Write(Json, Clock.GetUtcNow().AddMinutes(1), TimeSpan.FromHours(1), null);
+        var validators = EntryFrame.Write(Other, DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("v1", null));
+
+        sut.Wants(_fast, windowed).Should().BeFalse();
+        sut.Wants(_fast, validators).Should().BeFalse();
     }
 
     [Fact]

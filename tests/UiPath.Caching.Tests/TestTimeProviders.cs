@@ -113,6 +113,9 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
         }
     }
 
+    /// <summary>Moves the UTC clock alone, forward or back; the timestamp stays and no timer fires. <see cref="Advance"/> moves both.</summary>
+    public void StepUtc(TimeSpan by) => JumpWall(by);
+
     public override long GetTimestamp()
     {
         lock (_gate)

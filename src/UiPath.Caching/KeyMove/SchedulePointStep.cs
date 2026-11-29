@@ -30,4 +30,5 @@ internal enum SchedulePointStep : byte
     StandardWrite,
     FenceObserve,
     ReadLife,
+    ReadFrameAgain,
 }

@@ -375,7 +375,7 @@ public class FormatSweepIntegrationTests(RedisContainerFixture fixture)
         second.Single(m => m.Properties!["reason"] == "format_json").Value.Should().Be(0, "nothing is left in json, and the gauge says so");
         second.Single(m => m.Properties!["reason"] == "format_fast").Value.Should().Be(2);
         second.Select(m => m.Properties!["reason"]).Should().BeEquivalentTo(
-            "empty", "oversize", "no_ttl", "hash_sampled", "format_json", "format_unknown", "format_fast", "format_other");
+            "empty", "oversize", "no_ttl", "hash_sampled", "format_json", "format_unknown", "format_frame", "format_frame_windowed", "format_fast", "format_other");
         second.Where(m => m.Properties!["reason"] is not "format_fast").Should().OnlyContain(m => m.Value == 0);
     }
 

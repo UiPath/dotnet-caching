@@ -402,7 +402,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     }
 
     /// <summary>The inner tier of a node: a stand-in for the Redis hash cache, which proxies cannot be made to look like because its counting interface is internal.</summary>
-    internal class PeerInner : DispatchProxy, ISpanKeyHashCache, IConnectionState, ISharedHashTier
+    internal class PeerInner : DispatchProxy, ISpanKeyHashCache, IConnectionState, ISharedHashTier, IFrameTier
     {
         private volatile bool _connected = true;
         private int _reads;
@@ -452,6 +452,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         public bool HeldReadSnapshots { get; set; }
 
         /// <summary>Read only by a node that monitors its connection.</summary>
+        /// <summary>Stands for a Redis tier: it has met no windowed frame and keeps bounds.</summary>
+        public bool MetWindowedFrame => false;
+
+        public bool KeepsBounds => true;
+
         public bool IsConnected
         {
             get => _connected;
@@ -467,6 +472,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
         /// <summary>When set, a counted write does not reach the store and answers that it was not written.</summary>
         public bool Refuses { get; set; }
+
+        /// <summary>When set, hands up what it makes of each entry the store answers, as a tier that reads frames would.</summary>
+        public Func<ICacheEntry<IDictionary<string, string?>>, ICacheEntry<IDictionary<string, string?>>>? Shape { get; set; }
 
         /// <summary>When set, a counted write reaches the store and is counted, yet answers that it was not written.</summary>
         public bool ReportsUnwritten { get; set; }
@@ -566,7 +574,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         ValueTask<ICacheEntry<IDictionary<string, T?>>> ISharedHashTier.ReadForAdoptionAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
             where T : default
         {
-            var entry = ReadHold is { } hold ? ReadAfterAsync(hold, cacheKey.Name) : Task.FromResult(Store.Read(cacheKey.Name));
+            var entry = ReadHold is { } hold ? ReadAfterAsync(hold, cacheKey.Name) : Task.FromResult(ReadStore(cacheKey.Name));
             Interlocked.Increment(ref _reads);
             Broadcast.OperationSignals.Shared.Completed();
             Changes.Pulse();
@@ -586,7 +594,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                     var key = ((CacheKey)args![0]!).Name;
                     var read = ReadHold is { } hold
                         ? new ValueTask<ICacheEntry<IDictionary<string, string?>>>(ReadAfterAsync(hold, key))
-                        : new ValueTask<ICacheEntry<IDictionary<string, string?>>>(Store.Read(key));
+                        : new ValueTask<ICacheEntry<IDictionary<string, string?>>>(ReadStore(key));
                     Interlocked.Increment(ref _reads);
                     Broadcast.OperationSignals.Shared.Completed();
                     Changes.Pulse();
@@ -594,6 +602,8 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                     return read;
                 case nameof(IHashCache.SetMetadataAsync):
                     Store.SetMetadata((IDictionary<string, string?>)args![1]!);
+                    return new ValueTask<bool>(true);
+                case nameof(IHashCache.RefreshAsync):
                     return new ValueTask<bool>(true);
                 case nameof(IHashCache.ExpireTimeAsync):
                     return new ValueTask<DateTimeOffset?>(Store.Expiration());
@@ -653,11 +663,14 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             }
         }
 
+        private ICacheEntry<IDictionary<string, string?>> ReadStore(string key) =>
+            Store.Read(key) is var entry && Shape is { } shape ? shape(entry) : entry;
+
         private async Task<ICacheEntry<IDictionary<string, string?>>> ReadAfterAsync(Task hold, string key)
         {
-            var snapshot = HeldReadSnapshots ? Store.Read(key) : null;
+            var snapshot = HeldReadSnapshots ? ReadStore(key) : null;
             await hold;
-            return snapshot ?? Store.Read(key);
+            return snapshot ?? ReadStore(key);
         }
     }
 }

@@ -80,6 +80,37 @@ public abstract partial class MultilayerCacheBase
             return kept == true;
         }
 
+        /// <summary>The twin of <see cref="FillFromInnerRead"/> that only an observed entry enters: the local item is built with its bounds.</summary>
+        /// <returns>Whether the value was kept locally.</returns>
+        public bool FillObserved(TOptions options, long mark, ICacheEntry<TValue> fetched, CachePolicy policy, bool advance = false)
+        {
+            var observed = ((ObservedEntry)fetched).Observed;
+            var state = (Cache: cache, Shape: shape, Options: options, Value: shape.Present(fetched.Value), Observed: observed, Max: cache.LocalLifetime(policy), Policy: policy);
+            var kept = advance
+                ? cache._background.FillAdvancing(options.CacheKey.Name, mark, state, static s => s.Shape.KeepObserved(s.Options, s.Value, s.Observed, s.Max, s.Policy))
+                : cache._background.Fill(options.CacheKey.Name, mark, state, static s => s.Shape.KeepObserved(s.Options, s.Value, s.Observed, s.Max, s.Policy));
+            if (kept is null)
+            {
+                cache.LogInnerCopyNotKept(LoggedKey.For(cache._masker, options.CallerKey, options.CacheKey.Name, shape.EntryType));
+            }
+
+            return kept == true;
+        }
+
+        /// <summary>The one adoption decision for an entry read from the inner tier: an observed entry is kept with its bounds, any other through <see cref="FillFromInnerRead"/>, and none when the cache does not keep it.</summary>
+        /// <returns>False when no local copy is made.</returns>
+        public bool KeepFetched(TOptions options, long mark, ICacheEntry<TValue> fetched, CachePolicy policy, bool advance = false)
+        {
+            if (!cache.Keeps(fetched))
+            {
+                return false;
+            }
+
+            return fetched is ObservedEntry
+                ? FillObserved(options, mark, fetched, policy, advance)
+                : FillFromInnerRead(options, mark, shape.Present(fetched.Value), policy, advance);
+        }
+
         /// <summary>Stores and announces the value, or only keeps it locally while the inner tier is disconnected.</summary>
         public async ValueTask<bool> StoreAsync(TOptions options, TValue value, bool disconnected, CachePolicy policy)
         {
@@ -200,7 +231,7 @@ public abstract partial class MultilayerCacheBase
         {
             shape.LogFoundInner(options);
             shape.Adopt(ref options, fetched);
-            return FillFromInnerRead(options, mark, shape.Present(fetched.Value), policy);
+            return KeepFetched(options, mark, fetched, policy);
         }
 
         private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, CancellationToken ct, RehydrateOverride? shaped = null)

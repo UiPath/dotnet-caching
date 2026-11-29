@@ -162,7 +162,7 @@ internal sealed partial class MultilayerHashCache
 
         var adopted = options;
         shape.Adopt(ref adopted, stored);
-        Layered<T>().FillFromInnerRead(adopted, mark, stored.Value ?? Empty<T>(), policy);
+        Layered<T>().KeepFetched(adopted, mark, stored, policy);
         return stored;
     }
 

@@ -34,7 +34,9 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-        if (!memoryCache.TryGetValue(composed[..written], out var cached) || cached is not ICacheEntry<T> found)
+#pragma warning disable S2219 // The exact-type check avoids the shared-generic cast helper on .NET 8.
+        if (!memoryCache.TryGetValue(composed[..written], out var cached) || cached is not ICacheEntry<T> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<T>) && !Live(found)))
+#pragma warning restore S2219
         {
             return LocalProbe.Miss;
         }
@@ -87,7 +89,9 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached) || cached is not ICacheEntry<T> found)
+#pragma warning disable S2219 // The exact-type check avoids the shared-generic cast helper on .NET 8.
+        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached) || cached is not ICacheEntry<T> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<T>) && !Live(found)))
+#pragma warning restore S2219
         {
             return LocalProbe.Miss;
         }

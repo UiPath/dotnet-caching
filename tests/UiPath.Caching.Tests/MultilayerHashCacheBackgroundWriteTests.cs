@@ -597,7 +597,7 @@ public class MultilayerHashCacheBackgroundWriteTests
             _drainTimeout = options.BackgroundWriteDrainTimeout;
             Telemetry = Substitute.For<ICachingTelemetryProvider>();
             Telemetry.When(t => t.TrackEvent(Arg.Any<string>(), Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>())).Do(_ => _changed.Pulse());
-            var inner = Substitute.For<IHashCache>();
+            var inner = RedisLikeTier.For<IHashCache>();
             ValueTaskStubs.Returns(
                 inner.SetAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()),
                 call =>

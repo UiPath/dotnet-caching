@@ -59,6 +59,15 @@ internal sealed class FakeRedisConnector : IRedisConnector
         }
     }
 
+    /// <summary>Wraps the value most recently SET in a windowed frame and gives its key a TTL, for the anchored read.</summary>
+    public void FrameLastWrite(DateTimeOffset expiration, TimeSpan window, TimeSpan timeToLive)
+    {
+        var key = _store.LastSet!.Value;
+        var inner = (byte[])_store.Values[key]!;
+        _store.Values[key] = EntryFrame.Write(inner, expiration, window, validators: null);
+        _store.TimeToLives[key] = timeToLive;
+    }
+
     public void ForceReconnect()
     {
     }
@@ -72,6 +81,7 @@ internal sealed class FakeRedisStore : IDisposable
 {
     public readonly ConcurrentDictionary<RedisKey, RedisValue> Values = new();
     public readonly ConcurrentDictionary<RedisKey, HashEntry[]> Hashes = new();
+    public readonly ConcurrentDictionary<RedisKey, TimeSpan> TimeToLives = new();
     public long GetCount;
     public RedisKey? LastSet;
     private readonly BlockingCollection<(TaskCompletionSource<RedisValue> Reply, RedisValue Value)> _replies = [];
@@ -123,6 +133,21 @@ internal class FakeProxy<T> : DispatchProxy
         if (method.Name == "StringGetAsync" && args is [RedisKey key, ..])
         {
             return _store.Get(key);
+        }
+
+        if (method.Name == "KeyTimeToLiveAsync" && args is [RedisKey ttlKey, ..])
+        {
+            return Task.FromResult(_store.TimeToLives.TryGetValue(ttlKey, out var ttl) ? (TimeSpan?)ttl : null);
+        }
+
+        if (method.Name == "CreateTransaction")
+        {
+            return FakeProxy<ITransaction>.Create(_store);
+        }
+
+        if (method.Name == "ExecuteAsync" && typeof(T) == typeof(ITransaction))
+        {
+            return Task.FromResult(true);
         }
 
         if (method.Name == "HashGetAllAsync" && args is [RedisKey hashKey, ..])

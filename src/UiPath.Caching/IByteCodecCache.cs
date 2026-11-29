@@ -11,4 +11,7 @@ internal interface IByteCodecCache
 
     /// <summary>What <c>ReadSnapshotAsync</c> makes of <paramref name="stored"/>; unreadable bytes are an outcome, and only a null argument or an uncacheable <typeparamref name="T"/> throws. It queues no rewrite, and <paramref name="quiet"/> also logs and counts nothing.</summary>
     (SnapshotOutcome Outcome, T? Value) Decode<T>(byte[] stored, CachePolicy? policy, bool quiet = false);
+
+    /// <summary>Splits a frame off stored bytes; false when they are not a frame.</summary>
+    bool TryUnframe(byte[] stored, out FrameInfo info);
 }

@@ -72,6 +72,9 @@ internal sealed partial class MultilayerCache
 
         public bool KeepLocal(CacheEntryOptions options, T? value, TimeSpan? maxExpiration, CachePolicy policy) => cache.MemorySet(options, value, maxExpiration, null, policy, read: true);
 
+        public bool KeepObserved(CacheEntryOptions options, T? value, ObservedLife observed, TimeSpan? maxExpiration, CachePolicy policy) =>
+            cache.MemorySet(options, value, maxExpiration, CacheEntryFactory.CreateObserved(value, options.Expiration, observed, options.Metadata as EntryValidators), policy, read: true);
+
         public bool KeepWhileDisconnected(CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, CachePolicy policy) =>
             cache.MemorySet(options, value, maxExpiration, entry, read: true, failSafe: policy);
 

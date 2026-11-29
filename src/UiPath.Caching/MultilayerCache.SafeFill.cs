@@ -137,7 +137,7 @@ internal sealed partial class MultilayerCache
             case FillOutcome.Existed:
                 var deadline = filled.Expiration ?? s.Options.Expiration;
                 var adopted = _cacheEntryFactory.Create<T?>(filled.Existing, deadline);
-                if (filled.Expiration is not null && deadline > _clock.GetUtcNow())
+                if (filled.Expiration is not null && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame)
                 {
                     KeepIfIntact(keeper, s, s.Options with { Expiration = deadline }, filled.Existing, adopted, ConnectedLifetime(s.Policy));
                 }
@@ -364,7 +364,8 @@ internal sealed partial class MultilayerCache
     private void SwapForStored<T>(CacheEntryOptions options, CachePolicy policy, ICacheEntry<T?> kept, FillResult<T> filled)
     {
         var name = options.CacheKey.Name;
-        if (filled.Expiration is not { } deadline || deadline <= _clock.GetUtcNow())
+        // Once the tier may have met a windowed frame, the stored value's deadline may be one no bound comes with: the generated value only goes.
+        if (filled.Expiration is not { } deadline || deadline <= _clock.GetUtcNow() || _innerTier.MayHaveMetWindowedFrame)
         {
             ApplyLocal(name, (Cache: this, Name: name, Kept: kept), static s => s.Cache.IsLocalEntry(s.Name, s.Kept) && s.Cache.RemoveHeld(s.Name));
             return;

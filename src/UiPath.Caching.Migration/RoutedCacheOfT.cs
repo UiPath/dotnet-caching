@@ -379,8 +379,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IRouterClear,
             return fill.CachedNull;
         }
 
-        // Keep the winner only under the original fill mark.
-        KeepStored(local, mark, stored, fill.StoredExpiration);
+        // Keep the winner only under the original fill mark, and never one that may have come out of a windowed frame.
+        if (!fill.Uncached)
+        {
+            KeepStored(local, mark, stored, fill.StoredExpiration);
+        }
+
         winner = stored;
         return true;
     }

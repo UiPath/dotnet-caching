@@ -91,7 +91,8 @@ internal sealed partial class MultilayerCache
             case FillOutcome.Added:
                 Layered<T>().FillFromInnerRead(options, mark, value, policy);
                 break;
-            case FillOutcome.Existed when filled.Expiration is { } deadline && deadline > _clock.GetUtcNow():
+            // Asked after the answer arrived: once the tier may have met a windowed frame, the deadline may be one no bound comes with.
+            case FillOutcome.Existed when filled.Expiration is { } deadline && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame:
                 Layered<T>().FillFromInnerRead(options with { Expiration = deadline }, mark, filled.Existing, policy);
                 break;
             case FillOutcome.Existed:
@@ -153,7 +154,7 @@ internal sealed partial class MultilayerCache
             case ChangeOutcome.Filled:
                 Layered<T>().FillFromInnerRead(options, mark, value, policy);
                 break;
-            case ChangeOutcome.Unchanged when changed.Expiration is { } deadline && deadline > _clock.GetUtcNow():
+            case ChangeOutcome.Unchanged when changed.Expiration is { } deadline && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame:
                 Layered<T>().FillFromInnerRead(options with { Expiration = deadline }, mark, changed.Current, policy);
                 break;
             case ChangeOutcome.Replaced:
@@ -197,7 +198,7 @@ internal sealed partial class MultilayerCache
     }
 
     private ICacheEntry<T?>? HeldLocally<T>(string name) =>
-        _memoryCache.TryGetValue(name, out ICacheEntry<T?>? held) && held!.Found ? held : null;
+        _memoryCache.TryGetValue(name, out ICacheEntry<T?>? held) && held!.Found && Live(held) ? held : null;
 
     /// <summary>The held entry as of its local deadline, which is when this tier evicts it.</summary>
     private ICacheEntry<T?>? LocalSnapshot<T>(string name)
@@ -230,7 +231,13 @@ internal sealed partial class MultilayerCache
             return new(FillOutcome.Added, default);
         }
 
-        return HeldLocally<T>(name) is { } existing ? new(FillOutcome.Existed, existing.Value) : default;
+        if (HeldLocally<T>(name) is not { } existing)
+        {
+            return default;
+        }
+
+        LatchObserved(existing);
+        return new(FillOutcome.Existed, existing.Value);
     }
 
     private async ValueTask<ChangeResult<T>> ChangeLocallyAsync<T>(CacheEntryOptions options, T? value, IEqualityComparer<T> comparer, CachePolicy policy)
@@ -244,6 +251,7 @@ internal sealed partial class MultilayerCache
             // The comparer never runs in the key's turn: a slow one would stall every key of the stripe.
             if (seen is not null && ChangeComparison.AreEqual(comparer, seen.Value, value))
             {
+                LatchObserved(seen);
                 return new(ChangeOutcome.Unchanged, seen.Value);
             }
 
@@ -272,6 +280,15 @@ internal sealed partial class MultilayerCache
         }
 
         return default;
+    }
+
+    /// <summary>An answer from an observed entry tells whoever asks this cache from then on that it may have met a windowed frame.</summary>
+    private void LatchObserved(object answered)
+    {
+        if (answered is ObservedEntry && !_answeredObserved)
+        {
+            _answeredObserved = true;
+        }
     }
 
     private bool TryStoreLocalChange<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?>? seen, bool last, LocalChange change)

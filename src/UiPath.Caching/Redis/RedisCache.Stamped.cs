@@ -34,9 +34,11 @@ internal sealed partial class RedisCache : IStampedTier
 
         try
         {
+            // A frame holds the value as its inner bytes.
+            ReadOnlyMemory<byte> held = TryReadFrame(expected, out var frame) ? frame.Inner : expected;
             if (IsDefault(value))
             {
-                return expected == RedisValue.EmptyString;
+                return held.IsEmpty;
             }
 
             var format = FormatFor(policy, forWrite: true, alsoReads: true);
@@ -45,7 +47,6 @@ internal sealed partial class RedisCache : IStampedTier
                 : SerializeValue(value, format);
             using (payload)
             {
-                ReadOnlyMemory<byte> held = expected;
                 ReadOnlyMemory<byte> candidate = serialized;
                 return held.Span.SequenceEqual(candidate.Span);
             }

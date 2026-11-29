@@ -1468,7 +1468,8 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
         _topicKeyStrategy.GetTopicKey<string>().Returns(_topicKey);
         _changeTokenFactory = _fixture.Freeze<IChangeTokenFactory>();
         _memoryCache = _fixture.Freeze<IMemoryCache>();
-        _innerCache = _fixture.Freeze<IHashCache>();
+        _innerCache = RedisLikeTier.For<IHashCache>();
+        _fixture.Inject(_innerCache);
         _clock = new TimeProviderClock(new ManualTimeProvider());
         _fixture.Inject<TimeProvider>(new SystemClockTimeProvider(_clock));
 

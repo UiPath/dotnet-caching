@@ -282,7 +282,8 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The fill when its plain NX lost, or when scripts are on and the script decides: the stored value is the answer.</summary>
-    private async ValueTask<FillResult<T>> FillAfterNxAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, DateTimeOffset deadline, bool lost, TFormat format, FillFence fence, CancellationToken token)
+    /// <param name="reread">False once a fresh frame was read again: a second one fails the fill.</param>
+    private async ValueTask<FillResult<T>> FillAfterNxAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, DateTimeOffset deadline, bool lost, TFormat format, FillFence fence, CancellationToken token, bool reread = true)
         where TFormat : struct, IValueFormat
     {
         var raw = await _write.ExecuteAsync(static (s, token) => FillAfterAsync(s.Self, s.Key, s.Serialized, s.Deadline, s.Lost, s.Fence, token),
@@ -307,16 +308,69 @@ internal sealed partial class RedisCache
             return default;
         }
 
-        return stored.Added ? new(FillOutcome.Added, default, deadline) : ExistingEntry<T, TFormat>(redisKey, stored, format);
+        if (stored.Added)
+        {
+            return new(FillOutcome.Added, default, deadline);
+        }
+
+        var existing = ExistingEntry<T, TFormat>(redisKey, stored, format, out var frame);
+        if (!frame.ReadAgain)
+        {
+            return existing;
+        }
+
+        return reread ? await ExistingAgainAsync<T, TFormat>(cacheKey, redisKey, serialized, deadline, format, fence, token).ConfigureAwait(false) : default;
     }
 
-    /// <summary>A stored value as a read sees it; one its serializer throws on is logged and unreadable.</summary>
-    private (bool Found, T? Value) ReadStored<T, TFormat>(RedisKey redisKey, RedisValue stored, TFormat format)
+    /// <summary>A fill that met a fresh frame with a window on a late read: the winner again through the anchored read, whose answer alone is the fill's. A key gone by then is a lost race, and the fill tries once more.</summary>
+    private async ValueTask<FillResult<T>> ExistingAgainAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
+        var (value, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
+        var result = ReadAnchoredFillWinner<T, TFormat>(redisKey, value, life, format, out var retry);
+        return retry
+            ? await FillAfterNxAsync<T, TFormat>(cacheKey, redisKey, serialized, deadline, lost: false, format, fence, token, reread: false).ConfigureAwait(false)
+            : result;
+    }
+
+    private FillResult<T> ReadAnchoredFillWinner<T, TFormat>(RedisKey redisKey, RedisValue value, KeyLife life, TFormat format, out bool retry)
+        where TFormat : struct, IValueFormat
+    {
+        retry = false;
+        if (!life.IsAnchored)
+        {
+            return default;
+        }
+
+        var (found, deserialized) = ReadStored<T, TFormat>(redisKey, value, life, format, out var frame);
+        if (found)
+        {
+            return new(FillOutcome.Existed, deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue);
+        }
+
+        if (frame.Expired)
+        {
+            // Nothing is stored and nothing is repaired over an expired frame.
+            return default;
+        }
+
+        if (IsAlive(value, life) && !TombstoneValue.Is(value))
+        {
+            return new(FillOutcome.Unreadable, default);
+        }
+
+        retry = true;
+        return default;
+    }
+
+    /// <summary>A stored value as a read sees it, judged by <paramref name="life"/>; one its serializer throws on is logged and unreadable.</summary>
+    private (bool Found, T? Value) ReadStored<T, TFormat>(RedisKey redisKey, RedisValue stored, KeyLife life, TFormat format, out FrameRead frame)
+        where TFormat : struct, IValueFormat
+    {
+        frame = default;
         try
         {
-            var (found, deserialized, _) = InterpretReadResult<T, TFormat>(redisKey, stored, format);
+            var (found, deserialized, _) = InterpretReadResult<T, TFormat>(redisKey, stored, life, format, out _, out frame);
             return (found, deserialized);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
@@ -326,11 +380,17 @@ internal sealed partial class RedisCache
         }
     }
 
-    private FillResult<T> ExistingEntry<T, TFormat>(RedisKey redisKey, FillRaw stored, TFormat format)
+    /// <summary>The fill's answer from a winner that a late read found. A frame with a window it met is read again (<see cref="FrameRead.ReadAgain"/>), or is expired, which stores nothing.</summary>
+    private FillResult<T> ExistingEntry<T, TFormat>(RedisKey redisKey, FillRaw stored, TFormat format, out FrameRead frame)
         where TFormat : struct, IValueFormat
     {
-        var (found, deserialized) = ReadStored<T, TFormat>(redisKey, stored.Value, format);
-        return found ? new(FillOutcome.Existed, deserialized, stored.Expiration) : new(FillOutcome.Unreadable, default);
+        var (found, deserialized) = ReadStored<T, TFormat>(redisKey, stored.Value, KeyLife.Late(stored.Expiration), format, out frame);
+        if (found)
+        {
+            return new(FillOutcome.Existed, deserialized, frame.LogicalExpiration ?? stored.Expiration);
+        }
+
+        return frame.ReadAgain || frame.Expired ? default : new(FillOutcome.Unreadable, default);
     }
 
     private async ValueTask<ChangeResult<T>> SetIfChangedInternalAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset deadline, TFormat format, CancellationToken token)
@@ -431,9 +491,23 @@ internal sealed partial class RedisCache
             return (ChangeStep.Stopped, default);
         }
 
-        if (UnchangedAgainst(redisKey, snapshot, value, comparer, format, run) is { } unchanged)
+        var unchanged = UnchangedAgainst(redisKey, snapshot, KeyLife.Late(snapshot.Expiration), value, comparer, format, run, out var frame);
+        if (frame.ReadAgain)
         {
-            return (ChangeStep.Settled, unchanged);
+            // A late read never accepts a frame with a window: the attempt goes on with the anchored read alone, its value, its bytes and its deadline.
+            var (again, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
+            if (!life.IsAnchored)
+            {
+                return (ChangeStep.Stopped, default);
+            }
+
+            snapshot = (again, DateTimeOffset.MaxValue);
+            unchanged = UnchangedAgainst(redisKey, snapshot, life, value, comparer, format, run, out _);
+        }
+
+        if (unchanged is { } same)
+        {
+            return (ChangeStep.Settled, same);
         }
 
         // An unreadable stored value is replaced like a different one, which is the only way it ever heals.
@@ -467,15 +541,17 @@ internal sealed partial class RedisCache
         return (ChangeStep.Settled, new ChangeResult<T>(snapshot.Value.IsNull || (_tombstoneGrace is not null && TombstoneValue.Is(snapshot.Value)) ? ChangeOutcome.Filled : ChangeOutcome.Replaced, value, deadline));
     }
 
-    private ChangeResult<T>? UnchangedAgainst<T, TFormat>(RedisKey redisKey, (RedisValue Value, DateTimeOffset Expiration) snapshot, T? value, IEqualityComparer<T> comparer, TFormat format, ChangeRun run)
+    /// <summary>The unchanged answer, or null for a write. An expired frame counts as absent and the comparer is not called; a frame the read cannot judge answers nothing yet (<see cref="FrameRead.ReadAgain"/>).</summary>
+    private ChangeResult<T>? UnchangedAgainst<T, TFormat>(RedisKey redisKey, (RedisValue Value, DateTimeOffset Expiration) snapshot, KeyLife life, T? value, IEqualityComparer<T> comparer, TFormat format, ChangeRun run, out FrameRead frame)
         where TFormat : struct, IValueFormat
     {
+        frame = default;
         if (snapshot.Value.IsNull)
         {
             return null;
         }
 
-        var (found, deserialized) = ReadStored<T, TFormat>(redisKey, snapshot.Value, format);
+        var (found, deserialized) = ReadStored<T, TFormat>(redisKey, snapshot.Value, life, format, out frame);
         if (!found)
         {
             return null;
@@ -484,7 +560,7 @@ internal sealed partial class RedisCache
         run.Comparing = true;
         var equal = ChangeComparison.AreEqual(comparer, deserialized, value);
         run.Comparing = false;
-        return equal ? new ChangeResult<T>(ChangeOutcome.Unchanged, deserialized, snapshot.Expiration) : null;
+        return equal ? new ChangeResult<T>(ChangeOutcome.Unchanged, deserialized, frame.LogicalExpiration ?? snapshot.Expiration) : null;
     }
 
     private async ValueTask<bool?> StoreIfAbsentAsync(RedisKey key, RedisValue serialized, TimeSpan remaining) =>
