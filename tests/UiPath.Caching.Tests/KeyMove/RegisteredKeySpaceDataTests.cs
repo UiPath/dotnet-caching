@@ -30,12 +30,12 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
         var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
-        var wide = Cache(tag, "a", kit.Group) with { NativePattern = $"{tag}:n:*", OwnsNative = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) };
+        var wide = Cache(tag, "a", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) };
         var narrow = Cache(tag, "b", kit.Group);
         var (data, _, made) = await Prepare(kit, new RegisteredKeySpace([wide, narrow], tag + ":n:"), [$"{tag}:n:a:k1", $"{tag}:n:b:k2", $"{tag}:n:b:k3"]);
         try
         {
-            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the b keys match both patterns and are counted once");
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the b keys match both patterns and are counted once");
         }
         finally
         {
@@ -49,17 +49,17 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
         var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
         var both = $"{tag}:n:x:shared";
-        var a = Cache(tag, "a", kit.Group) with { NativePattern = $"{tag}:n:*", OwnsNative = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) || k == both };
-        var b = Cache(tag, "b", kit.Group) with { NativePattern = $"{tag}:n:*", OwnsNative = k => k.StartsWith($"{tag}:n:b:", StringComparison.Ordinal) || k == both };
+        var a = Cache(tag, "a", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) || k == both };
+        var b = Cache(tag, "b", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:b:", StringComparison.Ordinal) || k == both };
         var alerts = new List<KeyMoveAlert>();
         var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([a, b], tag + ":n:"), [$"{tag}:n:a:k1", $"{tag}:n:b:k2", both], alerts.Add);
         try
         {
-            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the shared key counts as present");
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(3, "the shared key counts as present");
             var found = (await inventory.RunAsync(kit.Group, CancellationToken.None))!;
             found.Ambiguous.Should().Be(0, "the inventory scans the in-place side, where the key does not exist");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
-            var act = () => data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
+            var act = () => data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
             await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*shared*a and b*");
 
@@ -108,28 +108,28 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
         var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
-        var nativeShared = $"{tag}:n:x:shared";
-        var legacyShared = $"{tag}:l:x:shared";
+        var standardShared = $"{tag}:n:x:shared";
+        var inPlaceShared = $"{tag}:l:x:shared";
         KeyMoveCache Claimant(string name) => Cache(tag, name, kit.Group) with
         {
-            NativePattern = $"{tag}:n:*",
+            StandardPattern = $"{tag}:n:*",
             InPlacePattern = $"{tag}:l:*",
-            OwnsNative = k => k.StartsWith($"{tag}:n:{name}:", StringComparison.Ordinal) || k == nativeShared,
-            OwnsInPlace = k => k.StartsWith($"{tag}:l:{name}:", StringComparison.Ordinal) || k == legacyShared,
+            OwnsStandard = k => k.StartsWith($"{tag}:n:{name}:", StringComparison.Ordinal) || k == standardShared,
+            OwnsInPlace = k => k.StartsWith($"{tag}:l:{name}:", StringComparison.Ordinal) || k == inPlaceShared,
         };
         var alerts = new List<KeyMoveAlert>();
 
         // Cache c is registered but not in the state's managed set (a and b).
-        var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([Claimant("a"), Claimant("c")], tag + ":n:"), [$"{tag}:n:a:k1", nativeShared, legacyShared, $"{tag}:n:c:only-unmanaged"], alerts.Add);
+        var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([Claimant("a"), Claimant("c")], tag + ":n:"), [$"{tag}:n:a:k1", standardShared, inPlaceShared, $"{tag}:n:c:only-unmanaged"], alerts.Add);
         try
         {
-            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's own key and the shared one; c's own key is not ours");
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's own key and the shared one; c's own key is not ours");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
-            var act = () => data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
+            var act = () => data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
             await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*shared*a and c*");
 
-            (await kit.Db.KeyExistsAsync(nativeShared)).Should().BeTrue("a key the unmanaged cache also claims is left in place");
+            (await kit.Db.KeyExistsAsync(standardShared)).Should().BeTrue("a key the unmanaged cache also claims is left in place");
             (await kit.Db.KeyExistsAsync($"{tag}:n:c:only-unmanaged")).Should().BeTrue("an unmanaged cache's own key is never touched");
             (await kit.Db.KeyExistsAsync($"{tag}:n:a:k1")).Should().BeFalse();
             var found = (await inventory.RunAsync(kit.Group, CancellationToken.None))!;
@@ -150,22 +150,22 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
         var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
         var broad = Cache(tag, "a", kit.Group) with
         {
-            NativePattern = $"{tag}:n:*",
+            StandardPattern = $"{tag}:n:*",
             InPlacePattern = $"{tag}:l:*",
-            OwnsNative = k => k.StartsWith($"{tag}:n:", StringComparison.Ordinal),
+            OwnsStandard = k => k.StartsWith($"{tag}:n:", StringComparison.Ordinal),
             OwnsInPlace = k => k.StartsWith($"{tag}:l:", StringComparison.Ordinal),
         };
         var foreign = Cache(tag, "other-b", "another-group");
         var own = $"{tag}:n:a:k1";
         var theirs = $"{tag}:n:other-b:k2";
-        var theirsLegacy = $"{tag}:l:other-b:k3";
+        var theirsInPlace = $"{tag}:l:other-b:k3";
         var alerts = new List<KeyMoveAlert>();
-        var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([broad, foreign], tag + ":n:"), [own, theirs, theirsLegacy, $"{tag}:l:a:k4"], alerts.Add);
+        var (data, inventory, made) = await Prepare(kit, new RegisteredKeySpace([broad, foreign], tag + ":n:"), [own, theirs, theirsInPlace, $"{tag}:l:a:k4"], alerts.Add);
         try
         {
-            (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's key and the one the other group's cache also owns");
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "a's key and the one the other group's cache also owns");
             var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
-            var act = () => data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
+            var act = () => data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
             await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*other-b*");
 
@@ -239,20 +239,20 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
 
     private static async Task AssertManagedPurgeAsync(StateKit kit, string tag, string prefix, GroupDataOps data, KeyInventory inventory)
     {
-        (await data.InspectNativeAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "the stripped key reaches the predicate; c is not managed and the unprefixed key is not found");
+        (await data.InspectStandardAsync(kit.Group, CancellationToken.None)).Owned.Should().Be(2, "the stripped key reaches the predicate; c is not managed and the unprefixed key is not found");
         var found = (await inventory.RunAsync(kit.Group, CancellationToken.None))!;
         found.Residue.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 1, ["b"] = 1 });
         found.Movable.Should().Be(2);
 
         var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
-        await data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
+        await data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
 
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:n:a:k1")).Should().BeFalse();
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:n:b:k2")).Should().BeFalse();
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:n:c:k3")).Should().BeTrue();
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:l:a:k4")).Should().BeTrue();
         (await kit.Db.KeyExistsAsync($"{tag}:n:a:bare")).Should().Be(prefix.Length > 0);
-        await data.PurgeLegacyAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
+        await data.PurgeInPlaceAsync(kit.Group, new DataGuard(state.Id, null), CancellationToken.None);
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:l:b:k5")).Should().BeFalse();
         (await kit.Db.KeyExistsAsync(prefix + $"{tag}:l:c:k6")).Should().BeTrue();
     }

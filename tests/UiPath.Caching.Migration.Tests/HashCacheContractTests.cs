@@ -36,7 +36,7 @@ public sealed class HashCacheContractTests : RouterTestBase
         var subset = await node.Surface.GetAsync("k", ["a", "c", "missing"], Ct);
 
         subset.Keys.Should().BeEquivalentTo("a", "c", "missing");
-        subset["missing"].Should().BeNull("a field asked for that is not there is answered as null, as the native read does");
+        subset["missing"].Should().BeNull("a field asked for that is not there is answered as null, as the standard read does");
         target.LastFields.Should().Equal("a", "c", "missing");
         (await node.Surface.GetItemAsync("k", "b", Ct))!.Name.Should().Be("2");
         target.LastFields.Should().Equal("b");

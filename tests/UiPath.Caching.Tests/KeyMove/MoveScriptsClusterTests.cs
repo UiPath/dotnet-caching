@@ -87,22 +87,22 @@ public class MoveScriptsClusterTests
 
     [Theory]
     [MemberData(nameof(Cases))]
-    public async Task Forward_promotion_captures_and_publishes_with_the_fence_of_the_tagged_native_key(bool useScripts, string library, string prefix)
+    public async Task Forward_promotion_captures_and_publishes_with_the_fence_of_the_tagged_standard_key(bool useScripts, string library, string prefix)
     {
         await using var cluster = await ClusterAsync(prefix, library, useScripts);
 
         for (var i = 0; i < 100; i++)
         {
-            var native = $"s:{{cache:k{i}:{RunTag}}}";
-            var ctl = cluster.Control(native);
+            var standard = $"s:{{cache:k{i}:{RunTag}}}";
+            var ctl = cluster.Control(standard);
             await cluster.Scripts.ControlSyncAsync(ctl, MoveTestEnvironment.Record(1, Id, (Cid, "n1")));
-            var keys = new FencedKeys(cluster.Track(cluster.Names.ForwardFence(native)), cluster.Track(native), ctl);
+            var keys = new FencedKeys(cluster.Track(cluster.Names.ForwardFence(standard)), cluster.Track(standard), ctl);
 
             var capture = await cluster.Scripts.CaptureAsync(keys, Id, Cid, "t0", 30_000);
-            capture.Captured.Should().BeTrue(native);
+            capture.Captured.Should().BeTrue(standard);
             var publication = new Publication(capture.Token!, capture.Gate!, Cid, "t1", 60_000, -1, -1, true);
 
-            (await cluster.Scripts.PublishAsync(keys, Id, "v", publication)).Should().Be(MoveScripts.Published, native);
+            (await cluster.Scripts.PublishAsync(keys, Id, "v", publication)).Should().Be(MoveScripts.Published, standard);
         }
     }
 

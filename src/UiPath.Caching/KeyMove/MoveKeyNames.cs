@@ -80,14 +80,14 @@ internal sealed class MoveKeyNames
     /// <summary>The slot of the physical key.</summary>
     public int SlotOf(string logicalKey) => HashSlot.Of(ConnectorPrefix, logicalKey);
 
-    /// <summary>G(K): the forward fence, in the native key's slot.</summary>
-    public RedisKey ForwardFence(string nativeKey) => SameSlot(nativeKey, Keyspace + ":" + nativeKey);
+    /// <summary>G(K): the forward fence, in the standard key's slot.</summary>
+    public RedisKey ForwardFence(string standardKey) => SameSlot(standardKey, Keyspace + ":" + standardKey);
 
     /// <summary>GL(K): the reverse fence, in the in-place key's slot.</summary>
     public RedisKey ReverseFence(string inPlaceKey) => InSlotOf(inPlaceKey, "l:" + ShortHash(inPlaceKey));
 
-    /// <summary>The staging key of a forward hash promotion, in the native key's slot.</summary>
-    public RedisKey ForwardStaging(string nativeKey, string nonce) => SameSlot(nativeKey, nativeKey + ":stg:" + nonce);
+    /// <summary>The staging key of a forward hash promotion, in the standard key's slot.</summary>
+    public RedisKey ForwardStaging(string standardKey, string nonce) => SameSlot(standardKey, standardKey + ":stg:" + nonce);
 
     /// <summary>The staging key of a reverse hash promotion, in the in-place key's slot.</summary>
     public RedisKey ReverseStaging(string inPlaceKey, string nonce) => InSlotOf(inPlaceKey, "s:" + nonce);
@@ -145,7 +145,7 @@ internal sealed class MoveKeyNames
         return $"{LibraryPrefix}{Keyspace}:{{{group}}}:clrlock:{cacheId}";
     }
 
-    /// <summary>The field of the supersession marker of an in-place key in the control record of its native key's slot: <c>sm:</c> and the key's physical text.</summary>
+    /// <summary>The field of the supersession marker of an in-place key in the control record of its standard key's slot: <c>sm:</c> and the key's physical text.</summary>
     public string MarkerField(string inPlaceKey) => "sm:" + ConnectorPrefix + inPlaceKey;
 
     /// <summary>The control record of <paramref name="group"/> in the slot of <paramref name="dataKey"/>.</summary>

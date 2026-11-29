@@ -183,13 +183,13 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task X3_deletes_a_junk_native_key_then_counts_again_and_waits_while_one_remains()
+    public async Task X3_deletes_a_junk_standard_key_then_counts_again_and_waits_while_one_remains()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
         await kit.StepUntilAsync("S1");
         kit.Data.PurgeWorks = false;
-        kit.Data.Native = 4;
+        kit.Data.Standard = 4;
 
         for (var n = 0; n < 4; n++)
         {
@@ -198,15 +198,15 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
 
         (await kit.StateAsync()).State.Should().Be("S1");
         kit.Data.Calls.Should().Contain("purge_n");
-        kit.Alerts.Should().Contain(("stage_pending", "native_keys_remain"));
+        kit.Alerts.Should().Contain(("stage_pending", "standard_keys_remain"));
 
         kit.Data.PurgeWorks = true;
         await kit.StepUntilAsync("S3");
-        kit.Data.Native.Should().Be(0);
+        kit.Data.Standard.Should().Be(0);
     }
 
     [Fact]
-    public async Task Foreign_native_keys_hold_the_transition_without_triggering_purge()
+    public async Task Foreign_standard_keys_hold_the_transition_without_triggering_purge()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
@@ -219,7 +219,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         }
 
         (await kit.StateAsync()).State.Should().Be("S1");
-        kit.Alerts.Should().Contain(("stage_pending", "native_keys_remain"));
+        kit.Alerts.Should().Contain(("stage_pending", "standard_keys_remain"));
         kit.Data.Calls.Should().NotContain("purge_n");
 
         kit.Data.Blocked = false;
@@ -300,11 +300,11 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task X1_is_refused_while_a_native_key_exists_and_the_leader_never_deletes_it_by_itself()
+    public async Task X1_is_refused_while_a_standard_key_exists_and_the_leader_never_deletes_it_by_itself()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
-        kit.Data.Native = 2;
+        kit.Data.Standard = 2;
 
         for (var n = 0; n < 3; n++)
         {
@@ -312,7 +312,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         }
 
         (await kit.StateAsync()).State.Should().Be("S0");
-        kit.Alerts.Should().Contain(("start_blocked", "start.native_empty:native_keys:2"));
+        kit.Alerts.Should().Contain(("start_blocked", "start.standard_empty:standard_keys:2"));
         kit.Data.Calls.Should().NotContain("purge_n");
     }
 

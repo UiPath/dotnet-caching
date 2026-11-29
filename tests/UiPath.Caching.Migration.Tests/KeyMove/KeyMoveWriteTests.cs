@@ -35,7 +35,7 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
     [Theory]
     [InlineData("S1", false)]
     [InlineData("S5", true)]
-    public async Task Forward_writes_without_a_fence_commit_with_untagged_native_keys(string state, bool swept)
+    public async Task Forward_writes_without_a_fence_commit_with_untagged_standard_keys(string state, bool swept)
     {
         await using var kit = await KeyMoveKit.CreateAsync(
             fixture,
@@ -141,7 +141,7 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(false, false)]
-    public async Task S5_deletes_the_source_copy_until_the_sweep_is_known_and_always_writes_N_natively(bool swept, bool scripts)
+    public async Task S5_deletes_the_source_copy_until_the_sweep_is_known_and_always_writes_N_in_the_standard_format(bool swept, bool scripts)
     {
         await using var kit = await KeyMoveKit.CreateAsync(fixture, scripts);
         await kit.PrepareAsync("k");
@@ -150,13 +150,13 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", new Item("v1"), kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(10)), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        kit.Schedule.Steps.Should().Equal(swept ? [SchedulePointStep.NativeWrite] : [SchedulePointStep.SourceDelete, SchedulePointStep.NativeWrite]);
+        kit.Schedule.Steps.Should().Equal(swept ? [SchedulePointStep.StandardWrite] : [SchedulePointStep.SourceDelete, SchedulePointStep.StandardWrite]);
         (await kit.GetAsync(kit.N("k"))).Should().Be("v1");
         (await kit.ExistsAsync(kit.L("k"))).Should().Be(swept);
         kit.Schedule.Reset();
         (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        kit.Schedule.Steps.Should().Equal(swept ? [SchedulePointStep.NativeWrite] : [SchedulePointStep.SourceDelete, SchedulePointStep.NativeWrite]);
+        kit.Schedule.Steps.Should().Equal(swept ? [SchedulePointStep.StandardWrite] : [SchedulePointStep.SourceDelete, SchedulePointStep.StandardWrite]);
     }
 
     [Fact]
@@ -253,8 +253,8 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", new Item("v1"), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        // Under S3 the first SRCDEL was refused; the unit ran again as an S5 write, which is a native write of N.
-        kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.NativeWrite);
+        // Under S3 the first SRCDEL was refused; the unit ran again as an S5 write, which is a standard write of N.
+        kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.StandardWrite);
         (await kit.GetAsync(kit.N("k"))).Should().Be("v1");
         (await kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
     }

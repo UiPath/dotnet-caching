@@ -18,10 +18,10 @@ internal sealed partial class KeyMoveClient<T>
         {
             var step = plan.Mode switch
             {
-                KeyMoveMode.Preparing => await ReadLegacyOnlyAsync(key, plan, cancellationToken).ConfigureAwait(false),
+                KeyMoveMode.Preparing => await ReadInPlaceOnlyAsync(key, plan, cancellationToken).ConfigureAwait(false),
                 KeyMoveMode.Copying => await PromoteAsync(key, plan, cancellationToken).ConfigureAwait(false),
                 KeyMoveMode.Done => await ReadUnionAsync(key, withSource: false, cancellationToken).ConfigureAwait(false),
-                KeyMoveMode.Switching => await ReadLegacyOnlyAsync(key, plan, cancellationToken).ConfigureAwait(false),
+                KeyMoveMode.Switching => await ReadInPlaceOnlyAsync(key, plan, cancellationToken).ConfigureAwait(false),
                 _ when KeyMovePlanning.PromotesReverse(plan) => await ReadReverseAsync(key, plan, cancellationToken).ConfigureAwait(false),
                 _ => await ReadUnionAsync(key, withSource: true, cancellationToken).ConfigureAwait(false),
             };
@@ -47,7 +47,7 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // preparing and switching read only L before promotion starts. On a NoOrigin miss, check the identity before returning because promotion may have moved the key.
-    private async ValueTask<ReadStep<T>> ReadLegacyOnlyAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<ReadStep<T>> ReadInPlaceOnlyAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var snap = await SourceSnapAsync(key, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
         var read = Interpret(snap, Source.Codec);
@@ -80,16 +80,16 @@ internal sealed partial class KeyMoveClient<T>
     // In copying-back, read N on the master, serve a hit, then promote it to L in the same unit. A miss reads L without re-reading: reverse promoters publish L before deleting N.
     private async ValueTask<ReadStep<T>> ReadReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
-        var native = Interpret(await SnapAsync(Native(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
-        if (native.Kind == ReadOutcome.Found)
+        var standard = Interpret(await SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        if (standard.Kind == ReadOutcome.Found)
         {
             await PromoteReverseAsync(key, plan, cancellationToken).ConfigureAwait(false);
-            return ReadStep<T>.Of(native);
+            return ReadStep<T>.Of(standard);
         }
 
-        if (!native.FallsThrough)
+        if (!standard.FallsThrough)
         {
-            return ReadStep<T>.Of(native);
+            return ReadStep<T>.Of(standard);
         }
 
         // No negative hint here: a miss does no promotion work for a hint to save, and a hint would skip the read of an L that a reverse writer has just set.
@@ -131,14 +131,14 @@ internal sealed partial class KeyMoveClient<T>
     // N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.
     private async ValueTask<ReadStep<T>> ReadUnionAsync(string key, bool withSource, CancellationToken cancellationToken)
     {
-        var n = Native(key);
-        var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+        var n = Standard(key);
+        var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
         if (!first.FallsThrough)
         {
             return ReadStep<T>.Of(first);
         }
 
-        var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+        var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
         if (!master.FallsThrough || !withSource)
         {
             return ReadStep<T>.Of(master);
@@ -150,6 +150,6 @@ internal sealed partial class KeyMoveClient<T>
             return ReadStep<T>.Of(source);
         }
 
-        return ReadStep<T>.Of(Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true));
+        return ReadStep<T>.Of(Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true));
     }
 }

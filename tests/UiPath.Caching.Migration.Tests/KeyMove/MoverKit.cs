@@ -14,14 +14,14 @@ internal sealed class MoverKit : IAsyncDisposable
     private readonly string _nTail;
     private readonly Dictionary<MoverHost, (MoverOptions Options, ObservedClock Poll)> _hosts = [];
 
-    private MoverKit(KeyMoveKit kit, bool twoOwners, bool hashCache, bool noOrigin, TimeSpan? groupMin, TimeSpan? cacheMin, string? excluded, ISupersessionHandler? supersession, Func<MoverKit, IMoveSide<Item>>? source, ISchedulePoint? schedule, KeyMoveOptions? moveOptions, IKeyMoveCodec<Item>? nativeCodec, TimeSpan? maxSourceTtl)
+    private MoverKit(KeyMoveKit kit, bool twoOwners, bool hashCache, bool noOrigin, TimeSpan? groupMin, TimeSpan? cacheMin, string? excluded, ISupersessionHandler? supersession, Func<MoverKit, IMoveSide<Item>>? source, ISchedulePoint? schedule, KeyMoveOptions? moveOptions, IKeyMoveCodec<Item>? standardCodec, TimeSpan? maxSourceTtl)
     {
         Kit = kit;
         _lPrefix = kit.L(string.Empty);
 
-        // A native key is a head, the caller key and a tail, which a cluster's tag needs.
-        var native = kit.N("\u0001").Split('\u0001');
-        (_nHead, _nTail) = (native[0], native[1]);
+        // A standard key is a head, the caller key and a tail, which a cluster's tag needs.
+        var standard = kit.N("\u0001").Split('\u0001');
+        (_nHead, _nTail) = (standard[0], standard[1]);
         var caches = new List<KeyMoveCache> { Cache(kit.Cid, noOrigin, cacheMin, maxSourceTtl, twoOwners ? k => k.StartsWith('a') || k.StartsWith('s') : null) };
         if (twoOwners)
         {
@@ -34,7 +34,7 @@ internal sealed class MoverKit : IAsyncDisposable
         }
 
         Space = new RegisteredKeySpace(caches, _nHead, null, excluded is null ? null : [excluded], groupMin is { } g ? new Dictionary<string, TimeSpan> { [kit.Group] = g } : null);
-        var parts = new KeyMoveClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, ItemCodec.Instance, nativeCodec ?? ItemCodec.Instance, kit.Plain, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
+        var parts = new KeyMoveClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, ItemCodec.Instance, standardCodec ?? ItemCodec.Instance, kit.Plain, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
         {
             Options = moveOptions ?? new KeyMoveOptions(),
             Source = source?.Invoke(this),
@@ -72,14 +72,14 @@ internal sealed class MoverKit : IAsyncDisposable
         ISchedulePoint? schedule = null,
         TimeProvider? clock = null,
         KeyMoveOptions? moveOptions = null,
-        IKeyMoveCodec<Item>? nativeCodec = null,
+        IKeyMoveCodec<Item>? standardCodec = null,
         bool useScripts = true,
         TimeSpan? maxSourceTtl = null)
     {
         var kit = await KeyMoveKit.CreateAsync(fixture, useScripts: useScripts, noOrigin: noOrigin, cluster: cluster, interceptDb: interceptDb, database: database, clock: clock);
         try
         {
-            var made = new MoverKit(kit, twoOwners, hashCache, noOrigin, groupMin, cacheMin, excluded?.Replace("{U}", kit.Unique, StringComparison.Ordinal), supersession, source, schedule, moveOptions, nativeCodec, maxSourceTtl);
+            var made = new MoverKit(kit, twoOwners, hashCache, noOrigin, groupMin, cacheMin, excluded?.Replace("{U}", kit.Unique, StringComparison.Ordinal), supersession, source, schedule, moveOptions, standardCodec, maxSourceTtl);
             return made;
         }
         catch
@@ -113,7 +113,7 @@ internal sealed class MoverKit : IAsyncDisposable
     public Task SeedAsync(params string[] keys) => SeedAsync(keys.ToDictionary(k => k, k => ("v-" + k, (TimeSpan?)null)));
 
     /// <summary>Values by key in N; the keys get control records, then the group goes to S3(rev).</summary>
-    public async Task SeedNativeAsync(IReadOnlyDictionary<string, (string Value, TimeSpan? Ttl)> keys)
+    public async Task SeedStandardAsync(IReadOnlyDictionary<string, (string Value, TimeSpan? Ttl)> keys)
     {
         await Kit.PrepareAsync([.. keys.Keys]);
         await Kit.SetStateAsync("S3", direction: "rev");
@@ -252,7 +252,7 @@ internal sealed class MoverKit : IAsyncDisposable
         static string? Parse(string key, string prefix) => key.StartsWith(prefix, StringComparison.Ordinal) ? Rest(key[prefix.Length..]) : null;
 
         // A key that starts with "weird:" reads as the caller key "weird", which does not map back to it.
-        string? ParseNative(string key) => key.StartsWith(_nHead, StringComparison.Ordinal) && key.EndsWith(_nTail, StringComparison.Ordinal) && key.Length >= _nHead.Length + _nTail.Length ? Rest(key[_nHead.Length..^_nTail.Length]) : null;
+        string? ParseStandard(string key) => key.StartsWith(_nHead, StringComparison.Ordinal) && key.EndsWith(_nTail, StringComparison.Ordinal) && key.Length >= _nHead.Length + _nTail.Length ? Rest(key[_nHead.Length..^_nTail.Length]) : null;
 
         static string Rest(string rest) => rest.StartsWith("weird:", StringComparison.Ordinal) ? "weird" : rest;
         return new KeyMoveCache(
@@ -267,9 +267,9 @@ internal sealed class MoverKit : IAsyncDisposable
             k => Parse(k, _lPrefix),
             _nHead + "*" + _nTail,
             Kit.N,
-            ParseNative,
+            ParseStandard,
             owns is null ? null : k => k.StartsWith(_lPrefix, StringComparison.Ordinal) && owns(k[_lPrefix.Length..]),
-            owns is null ? null : k => ParseNative(k) is { } caller && owns(caller),
+            owns is null ? null : k => ParseStandard(k) is { } caller && owns(caller),
             min,
             hash ? KeyMoveKind.Hash : KeyMoveKind.String);
     }

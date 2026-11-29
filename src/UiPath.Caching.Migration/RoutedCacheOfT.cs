@@ -250,15 +250,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IRouterClear,
             return plain;
         }
 
-        if (_registration.KeyMove is not null && library.Binder?.NativeKeyWithParts(_registration.Name) is { } nativeKey)
+        if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
         {
-            binding = binding with { NativeKey = nativeKey };
+            binding = binding with { StandardKey = standardKey };
         }
 
         // The inventory judges the cache's values by the binding in force, whichever way it came.
         library.Binder?.Register(_registration.Name, binding);
 
-        var parts = new KeyMoveClientParts<T>(_registration.Group, _registration.Name, binding.NoOrigin, binding.InPlaceKey, binding.NativeKey, binding.InPlace, binding.Native, plain, plane, _core.Clock, library.LibrarySettleWithin) { Options = binding.Options };
+        var parts = new KeyMoveClientParts<T>(_registration.Group, _registration.Name, binding.NoOrigin, binding.InPlaceKey, binding.StandardKey, binding.InPlace, binding.Standard, plain, plane, _core.Clock, library.LibrarySettleWithin) { Options = binding.Options };
         var client = new KeyMoveClient<T>(parts);
 
         // The mover helps a marked key the way the client does.

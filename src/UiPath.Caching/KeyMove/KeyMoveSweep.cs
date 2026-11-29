@@ -2,9 +2,9 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>The sweep of N for one cache: every native key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>
+/// <summary>The sweep of N for one cache: every standard key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>
 /// <remarks>
-/// The scan covers the cache's own native patterns and, for the fences, the same patterns behind the <c>mg:</c> keyspace, through the connector prefix as
+/// The scan covers the cache's own standard patterns and, for the fences, the same patterns behind the <c>mg:</c> keyspace, through the connector prefix as
 /// <see cref="MasterScanner"/> applies it. A key is unlinked only when the key space says this cache alone owns it (the data key a fence or staging key was made for),
 /// so a cache whose name shares a prefix, a cache the app uses directly and a key of the move itself are never touched.
 /// The reverse fences and staging keys name an in-place key by hash, so no per-cache pattern reaches them; they are short-lived and every publish through them is refused while the gate is closed.
@@ -21,10 +21,10 @@ internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, 
     /// <param name="lockLost">Asked before every batch is unlinked: a Clear whose lock has lapsed may have had its gates reopened, so no further key is deleted.</param>
     public async Task<long> SweepAsync(string group, string cacheId, Func<bool> lockLost, CancellationToken cancellationToken)
     {
-        var data = space.PatternsOf(group, cacheId, MoveSide.Native);
+        var data = space.PatternsOf(group, cacheId, MoveSide.Standard);
         if (data.Count == 0)
         {
-            throw new InvalidOperationException($"The cache '{cacheId}' has no native key pattern in the group '{group}', so its keys cannot be swept.");
+            throw new InvalidOperationException($"The cache '{cacheId}' has no standard key pattern in the group '{group}', so its keys cannot be swept.");
         }
 
         var patterns = new List<string>(data);
@@ -77,7 +77,7 @@ internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, 
             subject = staged;
         }
 
-        var owners = space.OwnersOf(group, MoveSide.Native, subject);
+        var owners = space.OwnersOf(group, MoveSide.Standard, subject);
         if (owners.Count > 1 && owners.Contains(cacheId))
         {
             throw new AmbiguousKeyException($"The key '{key}' is owned by {string.Join(" and ", owners)}, so the Clear of '{cacheId}' cannot tell whose it is.");

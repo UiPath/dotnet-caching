@@ -305,7 +305,7 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
     [InlineData(false, false)]
     public async Task A_refresh_whose_deadline_passes_before_its_command_runs_leaves_no_persistent_hash_and_no_marker(bool scripts, bool cacheNulls)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, nativeNulls: cacheNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, standardNulls: cacheNulls);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
         await kit.SetAsync(kit.N("k"), Original, TimeSpan.FromMinutes(5));
@@ -348,7 +348,7 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task In_S5_a_refresh_is_a_native_extension_of_N_with_no_fence()
+    public async Task In_S5_a_refresh_is_a_standard_extension_of_N_with_no_fence()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");

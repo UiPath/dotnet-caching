@@ -101,7 +101,7 @@ public sealed class KeyMoveFillTests(RedisFixture fixture)
         (await kit.Client.FillAsync("k", new Item("late"), null, box, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
         box.Stored!.Name.Should().Be("fill");
-        kit.Schedule.Steps.Should().Equal(SchedulePointStep.NativeWrite, SchedulePointStep.NativeWrite, SchedulePointStep.ReadDestinationOnMaster);
+        kit.Schedule.Steps.Should().Equal(SchedulePointStep.StandardWrite, SchedulePointStep.StandardWrite, SchedulePointStep.ReadDestinationOnMaster);
     }
 
     [Fact]

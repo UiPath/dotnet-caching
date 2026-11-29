@@ -86,18 +86,18 @@ public sealed class MovePlacementTests
     }
 
     [Fact]
-    public void The_forward_fence_sits_in_the_native_keys_slot_on_the_dst()
+    public void The_forward_fence_sits_in_the_standard_keys_slot_on_the_dst()
     {
         var kit = new Kit("{tag}:", srcCluster: true, dstCluster: true);
 
         var fence = kit.Placement.ForwardFence("data:{k1}:x");
 
         HashSlot.Of(fence.ToString()).Should().Be(HashSlot.Of("data:{k1}:x"));
-        kit.Placement.Invoking(p => p.ForwardFence("plain-key")).Should().Throw<ArgumentException>("an untagged native key has no slot a fence could share");
+        kit.Placement.Invoking(p => p.ForwardFence("plain-key")).Should().Throw<ArgumentException>("an untagged standard key has no slot a fence could share");
     }
 
     [Fact]
-    public void A_fence_named_with_the_src_prefix_would_leave_the_native_keys_slot_on_the_dst()
+    public void A_fence_named_with_the_src_prefix_would_leave_the_standard_keys_slot_on_the_dst()
     {
         // Negative control: with the Src's tagged prefix the name passes the check, since the prefix decides both slots, but on the unprefixed Dst the fence is elsewhere.
         var swapped = new MoveKeyNames("{tag}:", Library, cluster: true);
@@ -110,7 +110,7 @@ public sealed class MovePlacementTests
     }
 
     [Fact]
-    public void The_reverse_fence_sits_in_the_legacy_keys_slot_on_the_src_with_the_prefix()
+    public void The_reverse_fence_sits_in_the_in_place_keys_slot_on_the_src_with_the_prefix()
     {
         var kit = new Kit("{tag}:", srcCluster: true, dstCluster: true);
 

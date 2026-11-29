@@ -50,12 +50,12 @@ public sealed class InstanceGroupRulesTests
 
         await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
 
-        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionNativeFirst && r.Writes == WriteRule.FailClosed && r.WithdrawAcks);
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.WithdrawAcks);
     }
 
     [Theory]
     [InlineData(0, true, "Follow", "Follow")]
-    [InlineData(1, true, "UnionNativeFirst", "FailClosed")]
+    [InlineData(1, true, "UnionStandardFirst", "FailClosed")]
     public async Task A_newer_src_sample_with_dur_one_is_adopted_for_np_zero_and_closed_for_np_one(int np, bool durable, string reads, string writes)
     {
         var monitor = await MonitorAtAsync(State("S0", 5, nPop: 0, direction: "none"));

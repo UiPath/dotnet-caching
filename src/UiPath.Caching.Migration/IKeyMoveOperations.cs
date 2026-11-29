@@ -39,7 +39,7 @@ public interface IKeyMoveOperations
 
     /// <summary>Runs the dry run of the group and stores its report, which the start of a move needs.</summary>
     /// <param name="group">The group.</param>
-    /// <param name="reverse">Counts the native keys for a step back instead; the start of a move does not take that report.</param>
+    /// <param name="reverse">Counts the standard keys for a step back instead; the start of a move does not take that report.</param>
     /// <param name="cancellationToken">Cancels the scan.</param>
     /// <exception cref="InvalidOperationException">The router's library has not started, or the group has no state.</exception>
     Task<KeyMoveDryRun> RunDryRunAsync(string group, bool reverse = false, CancellationToken cancellationToken = default);

@@ -31,7 +31,7 @@ internal interface IGroupFacts
     /// <summary>Whether a move claim is wired for the group; Start is refused while a group that takes one has none.</summary>
     bool ClaimWired(string group);
 
-    /// <summary>The estimate includes native keys, fences, and control records.</summary>
+    /// <summary>The estimate includes standard keys, fences, and control records.</summary>
     bool MemoryFits(string group, string reportId, long estimatedBytes, double headroom);
 
     /// <summary>The app attests that the code that reads and writes the group's in-place keys is still deployed, so a step back past Close stays possible for a release.</summary>

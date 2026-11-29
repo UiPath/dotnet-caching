@@ -7,11 +7,11 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null) : IGroupKeySpace
 {
     internal const string UnownedKey = "unowned_source_key";
-    internal const string UnparseableNativeKey = "unparseable_native_key";
-    internal const string UnversionedNativeKey = "unversioned_native_key";
+    internal const string UnparseableStandardKey = "unparseable_standard_key";
+    internal const string UnversionedStandardKey = "unversioned_standard_key";
 
     private readonly ConcurrentDictionary<string, byte> _alerted = new(StringComparer.Ordinal);
-    private readonly IGrouping<object?, KeyMoveCache>[] _formats = [.. caches.GroupBy(c => c.NativeBinding?.Identity)];
+    private readonly IGrouping<object?, KeyMoveCache>[] _formats = [.. caches.GroupBy(c => c.StandardBinding?.Identity)];
 
     public IReadOnlyList<string> Patterns(string group, MoveSide side) =>
         [.. caches.Where(c => c.Group == group).Select(c => c.PatternOf(side)).Distinct(StringComparer.Ordinal)];
@@ -23,18 +23,18 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide)
     {
-        var versioned = caches.Where(c => c.HasNativeParts && c.Group == group && cacheIds.Contains(c.Name));
+        var versioned = caches.Where(c => c.HasStandardParts && c.Group == group && cacheIds.Contains(c.Name));
         return source == scanSide
-            ? [.. versioned.Select(c => c.NativeBinding?.UnversionedPrefix).OfType<string>().Select(p => MasterScanner.EscapeGlob(p) + "*").Distinct(StringComparer.Ordinal)]
+            ? [.. versioned.Select(c => c.StandardBinding?.UnversionedPrefix).OfType<string>().Select(p => MasterScanner.EscapeGlob(p) + "*").Distinct(StringComparer.Ordinal)]
             : [.. versioned.Select(c => c.PatternOf(scanSide)).Distinct(StringComparer.Ordinal)];
     }
 
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) =>
         Names(FindMatches(group, side, key, kind).Owners);
 
-    public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false)
+    public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false)
     {
-        var matches = FindMatches(group, side, key, kind, includeUnversionedNative);
+        var matches = FindMatches(group, side, key, kind, includeUnversionedStandard);
         return new KeyInspection(Names(matches.Owners), matches.Blockers, matches.Owners is [var owner] ? ttl => Map(group, side, key, owner, ttl) : null);
     }
 
@@ -66,7 +66,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private static string[] Names(List<Claim> matches) => [.. matches.Select(c => c.Cache.Name).Order(StringComparer.Ordinal)];
 
-    private static (string? Caller, object? Parts) Read(NativeKeyBinding? binding, string key)
+    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key)
     {
         try
         {
@@ -78,12 +78,12 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private static Match TryMatch(KeyMoveCache cache, MoveSide side, string key, (string? Caller, object? Parts) parsed, bool underLibrary, bool includeUnversionedNative)
+    private static Match TryMatch(KeyMoveCache cache, MoveSide side, string key, (string? Caller, object? Parts) parsed, bool underLibrary, bool includeUnversionedStandard)
     {
         try
         {
-            return side == MoveSide.Native && cache.NativeBinding is { } binding
-                ? MatchNative(cache, binding, key, parsed, includeUnversionedNative)
+            return side == MoveSide.Standard && cache.StandardBinding is { } binding
+                ? MatchStandard(cache, binding, key, parsed, includeUnversionedStandard)
                 : MatchUnbound(cache, side, key, underLibrary);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -92,82 +92,82 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private static Match MatchNative(KeyMoveCache cache, NativeKeyBinding binding, string key, (string? Caller, object? Parts) parsed, bool includeUnversionedNative)
+    private static Match MatchStandard(KeyMoveCache cache, StandardKeyBinding binding, string key, (string? Caller, object? Parts) parsed, bool includeUnversionedStandard)
     {
         if (parsed is not ({ } caller, { } parts))
         {
-            return UnreadableNative(binding, key, includeUnversionedNative);
+            return UnreadableStandard(binding, key, includeUnversionedStandard);
         }
 
         if (Equals(binding.Parts, parts))
         {
-            if (cache.OwnsNative?.Invoke(key) != false)
+            if (cache.OwnsStandard?.Invoke(key) != false)
             {
                 return new Match(new Claim(cache, caller, Parsed: true));
             }
 
-            return new Match(Blocker: cache.HasNativeParts ? UnownedKey : null);
+            return new Match(Blocker: cache.HasStandardParts ? UnownedKey : null);
         }
 
         // Only another version of this very layout vetoes other claims: a key that differs in any other part belongs to a sibling cache, and the cache's predicate must accept the caller in its own layout.
         var foreignVersion = binding.IsOtherVersion(parts)
-            && (cache.OwnsNative is null || cache.OwnsNative(cache.FormatNative(caller)));
+            && (cache.OwnsStandard is null || cache.OwnsStandard(cache.FormatStandard(caller)));
         return new Match(Blocker: UnownedKey, ForeignVersion: foreignVersion);
     }
 
-    private static Match UnreadableNative(NativeKeyBinding binding, string key, bool includeUnversionedNative)
+    private static Match UnreadableStandard(StandardKeyBinding binding, string key, bool includeUnversionedStandard)
     {
         if (binding.IsInKeyspace(key))
         {
-            return new Match(Blocker: UnparseableNativeKey);
+            return new Match(Blocker: UnparseableStandardKey);
         }
 
-        return includeUnversionedNative && binding.UnversionedPrefix is { } prefix && key.StartsWith(prefix, StringComparison.Ordinal)
-            ? new Match(Blocker: UnversionedNativeKey)
+        return includeUnversionedStandard && binding.UnversionedPrefix is { } prefix && key.StartsWith(prefix, StringComparison.Ordinal)
+            ? new Match(Blocker: UnversionedStandardKey)
             : default;
     }
 
     private static Match MatchUnbound(KeyMoveCache cache, MoveSide side, string key, bool underLibrary)
     {
-        var owns = side == MoveSide.Native ? cache.OwnsNative : cache.OwnsInPlace;
+        var owns = side == MoveSide.Standard ? cache.OwnsStandard : cache.OwnsInPlace;
         if (underLibrary && owns is null)
         {
-            return UnownedLegacy(cache, side, key);
+            return UnownedInPlace(cache, side, key);
         }
 
         if (owns is not null && !owns(key))
         {
-            return UnownedLegacy(cache, side, key);
+            return UnownedInPlace(cache, side, key);
         }
 
-        if (!cache.HasNativeParts && owns is not null)
+        if (!cache.HasStandardParts && owns is not null)
         {
             return new Match(new Claim(cache, null, Parsed: false));
         }
 
         var caller = cache.Parse(side, key);
-        if (caller is null || (cache.HasNativeParts && cache.Format(side, caller) != key))
+        if (caller is null || (cache.HasStandardParts && cache.Format(side, caller) != key))
         {
-            return UnownedLegacy(cache, side, key);
+            return UnownedInPlace(cache, side, key);
         }
 
         return new Match(new Claim(cache, caller, Parsed: true));
     }
 
-    private static Match UnownedLegacy(KeyMoveCache cache, MoveSide side, string key) =>
-        side == MoveSide.Legacy && cache.HasNativeParts && GlobPatterns.Matches(cache.InPlacePattern, key)
+    private static Match UnownedInPlace(KeyMoveCache cache, MoveSide side, string key) =>
+        side == MoveSide.InPlace && cache.HasStandardParts && GlobPatterns.Matches(cache.InPlacePattern, key)
             ? new Match(Blocker: UnownedKey)
             : default;
 
-    private static void CollectMatches(Matches matches, string group, MoveSide side, string key, KeyMoveKind? kind, bool underLibrary, bool includeUnversionedNative, IGrouping<object?, KeyMoveCache> format)
+    private static void CollectMatches(Matches matches, string group, MoveSide side, string key, KeyMoveKind? kind, bool underLibrary, bool includeUnversionedStandard, IGrouping<object?, KeyMoveCache> format)
     {
-        var parsed = side == MoveSide.Native ? Read(format.First().NativeBinding, key) : default;
+        var parsed = side == MoveSide.Standard ? Read(format.First().StandardBinding, key) : default;
         foreach (var cache in format)
         {
             var sameKind = kind is null || cache.Kind == kind;
             if (sameKind || parsed.Parts is not null)
             {
-                var match = TryMatch(cache, side, key, parsed, underLibrary, includeUnversionedNative);
+                var match = TryMatch(cache, side, key, parsed, underLibrary, includeUnversionedStandard);
                 matches.Add(group, cache, match, sameKind);
             }
         }
@@ -185,7 +185,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private Matches FindMatches(string group, MoveSide side, string key, KeyMoveKind? kind, bool includeUnversionedNative = false)
+    private Matches FindMatches(string group, MoveSide side, string key, KeyMoveKind? kind, bool includeUnversionedStandard = false)
     {
         var matches = new Matches();
         if (!IsInKeySpace(side, key))
@@ -193,10 +193,10 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             return matches;
         }
 
-        var underLibrary = side == MoveSide.Legacy && key.StartsWith(libraryPrefix, StringComparison.Ordinal);
+        var underLibrary = side == MoveSide.InPlace && key.StartsWith(libraryPrefix, StringComparison.Ordinal);
         foreach (var format in _formats)
         {
-            CollectMatches(matches, group, side, key, kind, underLibrary, includeUnversionedNative, format);
+            CollectMatches(matches, group, side, key, kind, underLibrary, includeUnversionedStandard, format);
         }
 
         matches.Resolve(group);
@@ -209,9 +209,9 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         try
         {
             var caller = owner.CallerFor(side, key);
-            var roundTrips = (side == MoveSide.Legacy && cache.HasNativeParts) || RoundTrips(cache, side, key, caller);
-            var valid = (!cache.HasNativeParts || roundTrips) && DestinationIsOwned(group, side, key, cache, caller);
-            var shortLived = side == MoveSide.Legacy && !cache.NoOrigin && timeToLive is { } life && life < MoveMinTtl(group, cache.Name);
+            var roundTrips = (side == MoveSide.InPlace && cache.HasStandardParts) || RoundTrips(cache, side, key, caller);
+            var valid = (!cache.HasStandardParts || roundTrips) && DestinationIsOwned(group, side, key, cache, caller);
+            var shortLived = side == MoveSide.InPlace && !cache.NoOrigin && timeToLive is { } life && life < MoveMinTtl(group, cache.Name);
             return new KeyMapping(caller, valid, roundTrips && valid && !shortLived);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -224,10 +224,10 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     {
         if (caller is null)
         {
-            return !cache.HasNativeParts;
+            return !cache.HasStandardParts;
         }
 
-        var other = side == MoveSide.Legacy ? MoveSide.Native : MoveSide.Legacy;
+        var other = side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
         var owned = false;
         try
         {
@@ -259,7 +259,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private bool IsInKeySpace(MoveSide side, string key) =>
         !ReservedKeys.IsReserved(libraryPrefix, key) && !IsExcluded(key)
-        && (side != MoveSide.Native || key.StartsWith(libraryPrefix, StringComparison.Ordinal));
+        && (side != MoveSide.Standard || key.StartsWith(libraryPrefix, StringComparison.Ordinal));
 
     private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false);
 

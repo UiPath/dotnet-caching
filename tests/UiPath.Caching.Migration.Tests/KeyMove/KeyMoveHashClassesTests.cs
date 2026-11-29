@@ -25,18 +25,18 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         var classes = new KeyMoveValueClasses();
         classes.AddHash("a", Binding(new ItemHashCodec(), new ItemHashCodec(otherCachesNulls, true), noOrigin));
 
-        classes.IsDroppable("a", MoveSide.Legacy, length).Should().Be(expected);
+        classes.IsDroppable("a", MoveSide.InPlace, length).Should().Be(expected);
     }
 
     [Fact]
-    public void The_native_side_is_judged_by_the_in_place_codecs_nulls_and_a_cache_with_no_binding_is_never_droppable()
+    public void The_standard_side_is_judged_by_the_in_place_codecs_nulls_and_a_cache_with_no_binding_is_never_droppable()
     {
         var classes = new KeyMoveValueClasses();
         classes.AddHash("a", Binding(new ItemHashCodec(true), new ItemHashCodec(false, true), false));
 
-        classes.IsDroppable("a", MoveSide.Native, 0).Should().BeFalse("L caches nulls, so an empty hash in N moves back");
-        classes.IsDroppable("a", MoveSide.Native, Cap + 1).Should().BeTrue();
-        classes.IsDroppable("other", MoveSide.Legacy, Cap + 1).Should().BeFalse();
+        classes.IsDroppable("a", MoveSide.Standard, 0).Should().BeFalse("L caches nulls, so an empty hash in N moves back");
+        classes.IsDroppable("a", MoveSide.Standard, Cap + 1).Should().BeTrue();
+        classes.IsDroppable("other", MoveSide.InPlace, Cap + 1).Should().BeFalse();
     }
 
     [Fact]
@@ -46,8 +46,8 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         classes.Add("s", new KeyMoveBinding<Item>(ItemCodec.Instance, ItemCodec.Instance, k => k, k => k, false));
         classes.AddHash("h", Binding(new ItemHashCodec(), new ItemHashCodec(false, true), false));
 
-        classes.IsDroppable("s", MoveSide.Legacy, Cap + 1).Should().BeFalse("a string of five bytes is no large value");
-        classes.IsDroppable("h", MoveSide.Legacy, Cap + 1).Should().BeTrue();
+        classes.IsDroppable("s", MoveSide.InPlace, Cap + 1).Should().BeFalse("a string of five bytes is no large value");
+        classes.IsDroppable("h", MoveSide.InPlace, Cap + 1).Should().BeTrue();
     }
 
     [Fact]
@@ -62,11 +62,11 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
 
         bound.MaxHashFields.Should().Be(6);
         defaulted.MaxHashFields.Should().Be(9);
-        classes.IsDroppable("items", MoveSide.Legacy, 9).Should().BeFalse("the last binding is the one the inventory judges by");
-        classes.IsDroppable("items", MoveSide.Legacy, 10).Should().BeTrue();
+        classes.IsDroppable("items", MoveSide.InPlace, 9).Should().BeFalse("the last binding is the one the inventory judges by");
+        classes.IsDroppable("items", MoveSide.InPlace, 10).Should().BeTrue();
         binder.BindHash<Item>("items", 6);
-        classes.IsDroppable("items", MoveSide.Legacy, 7).Should().BeTrue();
-        classes.IsDroppable("items", MoveSide.Legacy, 6).Should().BeFalse();
+        classes.IsDroppable("items", MoveSide.InPlace, 7).Should().BeTrue();
+        classes.IsDroppable("items", MoveSide.InPlace, 6).Should().BeFalse();
     }
 
     [Fact]
@@ -110,12 +110,12 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
             await kit.Client.ReadAsync(key, null, Ct);
 
             var removed = !await kit.Kit.ExistsAsync(kit.L(key)) && !await kit.Kit.ExistsAsync(kit.N(key));
-            classes.IsDroppable(kit.Kit.Cid, MoveSide.Legacy, length).Should().Be(removed, $"a hash of {length} fields");
+            classes.IsDroppable(kit.Kit.Cid, MoveSide.InPlace, length).Should().Be(removed, $"a hash of {length} fields");
         }
     }
 
-    private static KeyMoveHashBinding<Item> Binding(IKeyMoveHashCodec<Item> inPlace, IKeyMoveHashCodec<Item> native, bool noOrigin) =>
-        new(inPlace, native, k => k, k => k, noOrigin, Cap);
+    private static KeyMoveHashBinding<Item> Binding(IKeyMoveHashCodec<Item> inPlace, IKeyMoveHashCodec<Item> standard, bool noOrigin) =>
+        new(inPlace, standard, k => k, k => k, noOrigin, Cap);
 
     private static KeyMoveCacheRegistration Registration(string name, KeyMoveKind kind) => new()
     {
@@ -124,7 +124,7 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         Kind = kind,
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
     };
 
     private sealed class Stage : IMigrationStageSource

@@ -47,7 +47,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         var deadline = kit.Kit.Time.GetUtcNow().AddMinutes(1);
         kit.Kit.Schedule.Hook = (step, _) =>
         {
-            if (step == SchedulePointStep.NativeWrite)
+            if (step == SchedulePointStep.StandardWrite)
             {
                 kit.Kit.Time.Advance(TimeSpan.FromMinutes(2));
             }
@@ -642,7 +642,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
     [InlineData(KeyMoveStates.Copied, "rev", "copied-back")]
     public async Task Metadata_is_refused_where_the_hash_is_kept_in_the_in_place_format_and_written_to_N_elsewhere(string state, string direction, string stageName)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: true);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: direction, nPop: state is KeyMoveStates.Preparing or KeyMoveStates.Switching ? 0 : 1);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };

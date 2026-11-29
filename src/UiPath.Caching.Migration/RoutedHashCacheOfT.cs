@@ -122,9 +122,9 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IRouterCl
             return plain;
         }
 
-        if (_registration.KeyMove is not null && library.Binder?.NativeKeyWithParts(_registration.Name) is { } nativeKey)
+        if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
         {
-            binding = binding with { NativeKey = nativeKey };
+            binding = binding with { StandardKey = standardKey };
         }
 
         // The inventory judges the cache's hashes by the binding in force, whichever way it came.

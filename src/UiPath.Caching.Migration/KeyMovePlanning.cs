@@ -60,7 +60,7 @@ internal static class KeyMovePlanning
 
     private static KeyMoveMode ReadMode(IKeyMovePlane plane, string group, string cacheId, GroupRules rules)
     {
-        if (rules.Reads == ReadRule.UnionNativeFirst)
+        if (rules.Reads == ReadRule.UnionStandardFirst)
         {
             return KeyMoveMode.Union;
         }

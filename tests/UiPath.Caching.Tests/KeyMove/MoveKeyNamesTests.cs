@@ -25,20 +25,20 @@ public class MoveKeyNamesTests
 
     [Theory]
     [MemberData(nameof(Prefixes))]
-    public void Forward_names_share_the_slot_of_a_tagged_native_key(string prefix)
+    public void Forward_names_share_the_slot_of_a_tagged_standard_key(string prefix)
     {
         var names = new MoveKeyNames(prefix, "", cluster: true);
         for (var i = 0; i < 100; i++)
         {
-            var native = $"app:s:{{cache:k{i}}}";
+            var standard = $"app:s:{{cache:k{i}}}";
 
-            names.SlotOf(names.ForwardFence(native).ToString()).Should().Be(names.SlotOf(native));
-            names.SlotOf(names.ForwardStaging(native, "n0nce").ToString()).Should().Be(names.SlotOf(native));
+            names.SlotOf(names.ForwardFence(standard).ToString()).Should().Be(names.SlotOf(standard));
+            names.SlotOf(names.ForwardStaging(standard, "n0nce").ToString()).Should().Be(names.SlotOf(standard));
         }
     }
 
     [Fact]
-    public void Forward_fence_of_an_untagged_native_key_throws_under_an_untagged_prefix()
+    public void Forward_fence_of_an_untagged_standard_key_throws_under_an_untagged_prefix()
     {
         var names = new MoveKeyNames("app:", "", cluster: true);
 
@@ -50,7 +50,7 @@ public class MoveKeyNamesTests
     }
 
     [Fact]
-    public void Forward_fence_of_an_untagged_native_key_is_fine_under_a_tagged_prefix()
+    public void Forward_fence_of_an_untagged_standard_key_is_fine_under_a_tagged_prefix()
     {
         var names = new MoveKeyNames("{shard}:", "", cluster: true);
 
@@ -127,7 +127,7 @@ public class MoveKeyNamesTests
 
     [Theory]
     [MemberData(nameof(Prefixes))]
-    public void The_library_prefix_starts_every_name_that_carries_no_native_key(string prefix)
+    public void The_library_prefix_starts_every_name_that_carries_no_standard_key(string prefix)
     {
         foreach (var cluster in new[] { true, false })
         {
@@ -159,10 +159,10 @@ public class MoveKeyNamesTests
     public void The_forward_names_do_not_get_the_library_prefix(string prefix)
     {
         var names = new MoveKeyNames(prefix, "lib:", cluster: true);
-        var native = "app:s:{cache:k1}";
+        var standard = "app:s:{cache:k1}";
 
-        names.ForwardFence(native).ToString().Should().NotStartWith("lib:");
-        names.ForwardStaging(native, "n0nce").ToString().Should().NotStartWith("lib:");
+        names.ForwardFence(standard).ToString().Should().NotStartWith("lib:");
+        names.ForwardStaging(standard, "n0nce").ToString().Should().NotStartWith("lib:");
     }
 
     [Theory]

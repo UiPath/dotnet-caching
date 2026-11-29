@@ -90,7 +90,7 @@ public class StepPlannerReverseTests
         var plan = await DecideAsync(Input((CopiedBack with { Claim = "tok", Residue = new Dictionary<string, long> { ["a"] = 1 } }).Approved(ApprovalKinds.Release)));
 
         Takes(plan, "X10", "S0", "none", 0);
-        plan.Spec!.Should().Match<TransitionSpec>(s => s.Pre == PreStep.SweepNative && s.ReleaseClaim && s.WayBack);
+        plan.Spec!.Should().Match<TransitionSpec>(s => s.Pre == PreStep.SweepStandard && s.ReleaseClaim && s.WayBack);
         KeyMoveStates.NameOf(plan.Spec.State, plan.Spec.Direction).Should().Be("off");
     }
 

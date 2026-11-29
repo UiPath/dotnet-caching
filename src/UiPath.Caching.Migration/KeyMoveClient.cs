@@ -30,12 +30,12 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count(RetrySuperseded));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
-        _helper = new SupersessionHelper(() => _p.Plane.Data, parts.InPlaceKey, parts.NativeKey, parts.Group, parts.CacheId);
+        _helper = new SupersessionHelper(() => _p.Plane.Data, parts.InPlaceKey, parts.StandardKey, parts.Group, parts.CacheId);
         _promotion = new KeyPromotion<T>(parts, _source, _helper);
 
-        // The same side class reaches N with the native key and codec, the source of a reverse promotion.
-        var native = new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.NativeKey, parts.Native, parts.Mappable, parts.Clock);
-        _reversePromotion = new KeyPromotion<T>(parts, native, reverse: true);
+        // The same side class reaches N with the standard key and codec, the source of a reverse promotion.
+        var standard = new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.StandardKey, parts.Standard, parts.Mappable, parts.Clock);
+        _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true);
     }
 
     public TimeSpan? SettleWithin => _p.SettleWithin();
@@ -86,7 +86,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
     private static RedisKey Key(string text) => text;
 
-    private string Native(string key) => _p.NativeKey(key);
+    private string Standard(string key) => _p.StandardKey(key);
 
     private RedisKey ControlOf(KeyMoveData data, string dataKey) => data.Names.ControlFor(_p.Group, dataKey);
 

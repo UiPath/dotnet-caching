@@ -20,7 +20,7 @@ internal sealed partial class KeyMoveClient<T>
     private static SchedulePointStep FillPoint(KeyMoveMode mode) => mode switch
     {
         KeyMoveMode.Preparing or KeyMoveMode.Switching => SchedulePointStep.SourceSet,
-        KeyMoveMode.Done => SchedulePointStep.NativeWrite,
+        KeyMoveMode.Done => SchedulePointStep.StandardWrite,
         _ => SchedulePointStep.Fill,
     };
 
@@ -107,7 +107,7 @@ internal sealed partial class KeyMoveClient<T>
             return (WriteOutcome.NotSent, false);
         }
 
-        var n = Native(key);
+        var n = Standard(key);
         if (EncodeFill(value, mode, out var lease) is not { } bytes)
         {
             return (WriteOutcome.NotSent, false);
@@ -138,7 +138,7 @@ internal sealed partial class KeyMoveClient<T>
             // The losing fill returns the winner's value under the original fill mark.
             var held = onL
                 ? Interpret(await SourceSnapAsync(key, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), Source.Codec)
-                : Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Native, authoritativeNull: true);
+                : Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
             KeepFillWinner(winner, held);
         }
 
@@ -153,7 +153,7 @@ internal sealed partial class KeyMoveClient<T>
         lease = default;
         try
         {
-            return FillsInPlace(mode) ? Source.Codec.Encode(value, out lease) : _p.Native.Encode(value);
+            return FillsInPlace(mode) ? Source.Codec.Encode(value, out lease) : _p.Standard.Encode(value);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {

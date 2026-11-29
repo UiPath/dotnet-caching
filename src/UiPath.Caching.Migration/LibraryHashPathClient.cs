@@ -165,7 +165,7 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
         }
     }
 
-    // A field that cannot be read fails the whole snapshot; the fields asked for may still be readable on their own, as the native read of them is.
+    // A field that cannot be read fails the whole snapshot; the fields asked for may still be readable on their own, as the standard read of them is.
     private async ValueTask<HashRead<T>> SelectedOnlyAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
         if (fields is not { Length: > 0 } || Cache is not { } cache)

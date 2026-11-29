@@ -26,7 +26,7 @@ public static class KeyMoveApprovalKinds
     /// <summary>Closes before the soak has passed, or with keys counted as written after the switch.</summary>
     public const string CloseForce = ApprovalKinds.CloseForce;
 
-    /// <summary>Ends a step back: acknowledges the native residue, which is then swept.</summary>
+    /// <summary>Ends a step back: acknowledges the standard residue, which is then swept.</summary>
     public const string Release = ApprovalKinds.Release;
 
     /// <summary>Steps back although a node does not meet the gates of the step back.</summary>

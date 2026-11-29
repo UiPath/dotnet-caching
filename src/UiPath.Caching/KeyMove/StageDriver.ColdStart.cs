@@ -73,15 +73,15 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        await services.Data.PurgeNativeAsync(group, guard, cancellationToken).ConfigureAwait(false);
+        await services.Data.PurgeStandardAsync(group, guard, cancellationToken).ConfigureAwait(false);
 
-        // Recheck the lease before purging legacy keys.
-        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } legacyGuard)
+        // Recheck the lease before purging in-place keys.
+        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } inPlaceGuard)
         {
             return null;
         }
 
-        await services.Data.PurgeLegacyAsync(group, legacyGuard, cancellationToken).ConfigureAwait(false);
+        await services.Data.PurgeInPlaceAsync(group, inPlaceGuard, cancellationToken).ConfigureAwait(false);
         return await FinishPurgeAsync(group, state, marker, cancellationToken).ConfigureAwait(false);
     }
 }

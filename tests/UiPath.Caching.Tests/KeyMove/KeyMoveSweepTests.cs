@@ -32,23 +32,23 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         var space = new RegisteredKeySpace([ordersOnly, sibling, nested], library);
         var mine = new List<string>();
         var others = new List<string>();
-        var hash = Native("ord", shardKeys, "a-hash");
+        var hash = Standard("ord", shardKeys, "a-hash");
         foreach (var n in Enumerable.Range(0, 40))
         {
-            var key = Native("ord", shardKeys, "k" + n);
+            var key = Standard("ord", shardKeys, "k" + n);
             await kit.Db.StringSetAsync(connectorPrefix + key, "v");
             mine.Add(key);
         }
 
         await kit.Db.HashSetAsync(connectorPrefix + hash, [new HashEntry("f1", "1"), new HashEntry("f2", "2")]);
         mine.Add(hash);
-        foreach (var other in new[] { Native("ordx", shardKeys, "k1"), Native("ord:eu", shardKeys, "k1"), Native("orders2", shardKeys, "k1") })
+        foreach (var other in new[] { Standard("ordx", shardKeys, "k1"), Standard("ord:eu", shardKeys, "k1"), Standard("orders2", shardKeys, "k1") })
         {
             await kit.Db.StringSetAsync(connectorPrefix + other, "v");
             others.Add(other);
         }
 
-        var bare = Native("ord", shardKeys, "bare");
+        var bare = Standard("ord", shardKeys, "bare");
         if (connectorPrefix.Length > 0)
         {
             await kit.Db.StringSetAsync(bare, "v");
@@ -83,8 +83,8 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
         var library = _app + ":";
         var space = new RegisteredKeySpace([Cache("orders", "ord", false, library), Cache("sibling", "ordx", false, library)], library);
-        var mine = Native("ord", false, "k1");
-        var other = Native("ordx", false, "k1");
+        var mine = Standard("ord", false, "k1");
+        var other = Standard("ordx", false, "k1");
         var made = new List<RedisKey>
         {
             mine,
@@ -182,19 +182,19 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         {
             foreach (var name in keyNames)
             {
-                var own = Native(cache.Name, shardKeys, name);
-                GlobPatterns.Matches(cache.NativePattern, own).Should().BeTrue($"{own} is a key of {cache.Name}, pattern {cache.NativePattern}");
-                cache.ParseNative(own).Should().NotBeNull();
+                var own = Standard(cache.Name, shardKeys, name);
+                GlobPatterns.Matches(cache.StandardPattern, own).Should().BeTrue($"{own} is a key of {cache.Name}, pattern {cache.StandardPattern}");
+                cache.ParseStandard(own).Should().NotBeNull();
                 foreach (var other in caches.Where(c => c != cache))
                 {
-                    var foreign = Native(other.Name, shardKeys, name);
-                    GlobPatterns.Matches(cache.NativePattern, foreign).Should().BeFalse($"{foreign} is a key of {other.Name}, not of {cache.Name} (pattern {cache.NativePattern})");
-                    cache.ParseNative(foreign).Should().BeNull();
+                    var foreign = Standard(other.Name, shardKeys, name);
+                    GlobPatterns.Matches(cache.StandardPattern, foreign).Should().BeFalse($"{foreign} is a key of {other.Name}, not of {cache.Name} (pattern {cache.StandardPattern})");
+                    cache.ParseStandard(foreign).Should().BeNull();
                 }
 
                 foreach (var key in direct)
                 {
-                    GlobPatterns.Matches(cache.NativePattern, key).Should().BeFalse($"the direct key {key}");
+                    GlobPatterns.Matches(cache.StandardPattern, key).Should().BeFalse($"the direct key {key}");
                 }
             }
         }
@@ -215,7 +215,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
                 stop.Cancel();
             }
         });
-        var keys = Enumerable.Range(0, 30).Select(n => Native("ord", false, "k" + n)).ToArray();
+        var keys = Enumerable.Range(0, 30).Select(n => Standard("ord", false, "k" + n)).ToArray();
         await kit.Db.StringSetAsync([.. keys.Select(k => new KeyValuePair<RedisKey, RedisValue>(k, "v"))]);
 
         try
@@ -257,7 +257,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         var first = Cache("orders", "ord", false, library);
         var second = Cache("again", "ord", false, library);
         var space = new RegisteredKeySpace([first, second], library);
-        var key = Native("ord", false, "k1");
+        var key = Standard("ord", false, "k1");
         await kit.Db.StringSetAsync(key, "v");
 
         try
@@ -359,7 +359,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         return options;
     }
 
-    private string Native(string differentiator, bool shardKeys, string name)
+    private string Standard(string differentiator, bool shardKeys, string name)
     {
         return Format(Strategies.Create(Options(shardKeys), differentiator), name);
     }
@@ -379,7 +379,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
             k => library + "l:" + name + ":" + k,
             k => k[(library.Length + 2 + name.Length + 1)..],
             MasterScanner.EscapeGlob(prefix) + "*",
-            k => Native(differentiator, shardKeys, k),
+            k => Standard(differentiator, shardKeys, k),
             k => k.StartsWith(prefix, StringComparison.Ordinal) ? k[prefix.Length..] : null,
             null,
             owns);
@@ -391,10 +391,10 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => inner.PatternsOf(group, cacheId, side);
 
-        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false)
+        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false)
         {
             onOwnersAsked();
-            return inner.Inspect(group, side, key, kind, includeUnversionedNative);
+            return inner.Inspect(group, side, key, kind, includeUnversionedStandard);
         }
 
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)

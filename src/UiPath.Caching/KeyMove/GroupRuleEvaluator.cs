@@ -61,21 +61,21 @@ internal static partial class GroupRuleEvaluator
 
         if (view.Conflict is { } conflict)
         {
-            return new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, view.LastKnown, null, false, true, [conflict]);
+            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, view.LastKnown, null, false, true, [conflict]);
         }
 
         if (view.Answer == StateAnswer.Absent)
         {
             var keeps = view.LastKnown?.State is Off or Done;
-            return new GroupRules(true, keeps ? ReadRule.Follow : ReadRule.UnionNativeFirst, keeps ? WriteRule.Follow : WriteRule.FailClosed, view.LastKnown, null, false, true, ["state_missing"]);
+            return new GroupRules(true, keeps ? ReadRule.Follow : ReadRule.UnionStandardFirst, keeps ? WriteRule.Follow : WriteRule.FailClosed, view.LastKnown, null, false, true, ["state_missing"]);
         }
 
         if (view.State is { Durable: false })
         {
             var left = options.TransitionWait - (view.DurZeroFor ?? TimeSpan.Zero);
             return left > TimeSpan.Zero
-                ? new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.WaitThenFailClosed, view.LastKnown, left, false, true, [])
-                : new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, view.LastKnown, null, false, true, []);
+                ? new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.WaitThenFailClosed, view.LastKnown, left, false, true, [])
+                : new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, view.LastKnown, null, false, true, []);
         }
 
         return new GroupRules(true, ReadRule.Follow, WriteRule.Follow, view.LastKnown, null, false, true, []);
@@ -89,10 +89,10 @@ internal static partial class GroupRuleEvaluator
         // A done group keeps serving: its terminal record counts as an answer. Writers in done delete the source copy until the sweep is confirmed done.
         if (view.LastKnown is null && view.Sample is { State: Done, Durable: true } sample)
         {
-            return new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.Follow, new ActedState(sample.State, sample.Direction, sample.Ep, sample.Id, 1, false), null, false, ready, []);
+            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.Follow, new ActedState(sample.State, sample.Direction, sample.Ep, sample.Id, 1, false), null, false, ready, []);
         }
 
-        return new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, view.LastKnown, null, false, ready, alerts);
+        return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, view.LastKnown, null, false, ready, alerts);
     }
 
     private static GroupRules Stale(GroupView view)
@@ -100,7 +100,7 @@ internal static partial class GroupRuleEvaluator
         var stage = view.LastKnown?.State ?? view.State?.State;
         if (view.Registration.Listed && stage != Done)
         {
-            return new GroupRules(true, stage == Off ? ReadRule.Follow : ReadRule.UnionNativeFirst, WriteRule.FailClosed, view.LastKnown, null, true, true, ["snapshot_stale"]);
+            return new GroupRules(true, stage == Off ? ReadRule.Follow : ReadRule.UnionStandardFirst, WriteRule.FailClosed, view.LastKnown, null, true, true, ["snapshot_stale"]);
         }
 
         return new GroupRules(true, ReadRule.Follow, WriteRule.Follow, view.LastKnown, null, false, true, ["snapshot_stale"]);

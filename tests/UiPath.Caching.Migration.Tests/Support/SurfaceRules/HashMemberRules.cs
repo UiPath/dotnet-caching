@@ -5,7 +5,7 @@ internal static class HashMemberRules
 {
     private const string SetNote = "A routed write with the write forms of the state: a replace of the key, or a merge of the fields with the hash option; true when it committed; metadata is refused on the source and never falls back to it.";
 
-    private const string RefreshNote = "The library renews where the hash lives; the options form replaces the metadata and null clears it; a key move state acknowledges only a renewal that lands on its native side; the source has none.";
+    private const string RefreshNote = "The library renews where the hash lives; the options form replaces the metadata and null clears it; a key move state acknowledges only a renewal that lands on its standard side; the source has none.";
 
     private const string GetOrAddNote = "A routed read, then the generator under single flight, then a whole-hash fill that never clobbers a newer hash; an empty hash is stored nowhere.";
 

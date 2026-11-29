@@ -4,11 +4,11 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="InPlacePattern">Glob that covers every in-place key of the cache.</param>
 /// <param name="FormatInPlace">the caller key to the in-place key.</param>
 /// <param name="ParseInPlace">the in-place key to the caller key, or null when the key is not one of the cache.</param>
-/// <param name="NativePattern">Glob that covers every native key of the cache.</param>
-/// <param name="FormatNative">Maps the caller key to the native key.</param>
-/// <param name="ParseNative">Maps the native key to the caller key or returns null if the cache does not own it.</param>
+/// <param name="StandardPattern">Glob that covers every standard key of the cache.</param>
+/// <param name="FormatStandard">Maps the caller key to the standard key.</param>
+/// <param name="ParseStandard">Maps the standard key to the caller key or returns null if the cache does not own it.</param>
 /// <param name="OwnsInPlace">The ownership predicate for in-place keys; null accepts a key that <paramref name="ParseInPlace"/> reads.</param>
-/// <param name="OwnsNative">The ownership predicate for native keys; null accepts a key that <paramref name="ParseNative"/> reads.</param>
+/// <param name="OwnsStandard">The ownership predicate for standard keys; null accepts a key that <paramref name="ParseStandard"/> reads.</param>
 /// <param name="MoveMinTtl">The cache's own minimum remaining life for the mover; null follows the group's, which defaults to <see cref="IGroupKeySpace.DefaultMoveMinTtl"/>.</param>
 /// <param name="Kind">What the cache stores under each key.</param>
 internal sealed record KeyMoveCache(
@@ -21,21 +21,21 @@ internal sealed record KeyMoveCache(
     string InPlacePattern,
     Func<string, string> FormatInPlace,
     Func<string, string?> ParseInPlace,
-    string NativePattern,
-    Func<string, string> FormatNative,
-    Func<string, string?> ParseNative,
+    string StandardPattern,
+    Func<string, string> FormatStandard,
+    Func<string, string?> ParseStandard,
     Func<string, bool>? OwnsInPlace = null,
-    Func<string, bool>? OwnsNative = null,
+    Func<string, bool>? OwnsStandard = null,
     TimeSpan? MoveMinTtl = null,
     KeyMoveKind Kind = KeyMoveKind.String)
 {
-    public NativeKeyBinding? NativeBinding { get; init; }
+    public StandardKeyBinding? StandardBinding { get; init; }
 
-    public bool HasNativeParts { get; init; }
+    public bool HasStandardParts { get; init; }
 
-    public string PatternOf(MoveSide side) => side == MoveSide.Native ? NativePattern : InPlacePattern;
+    public string PatternOf(MoveSide side) => side == MoveSide.Standard ? StandardPattern : InPlacePattern;
 
-    public string? Parse(MoveSide side, string key) => side == MoveSide.Native ? ParseNative(key) : ParseInPlace(key);
+    public string? Parse(MoveSide side, string key) => side == MoveSide.Standard ? ParseStandard(key) : ParseInPlace(key);
 
-    public string Format(MoveSide side, string caller) => side == MoveSide.Native ? FormatNative(caller) : FormatInPlace(caller);
+    public string Format(MoveSide side, string caller) => side == MoveSide.Standard ? FormatStandard(caller) : FormatInPlace(caller);
 }

@@ -23,13 +23,13 @@ public sealed class HeaderFreeEnvelopeTests
     [Fact]
     public void The_envelope_is_wrapped_once_and_reads_and_writes_through()
     {
-        var wrapped = HeaderFreeEnvelope.Wrap(new LegacyEnvelopeProxy());
+        var wrapped = HeaderFreeEnvelope.Wrap(new InPlaceEnvelopeProxy());
 
         wrapped.Should().BeAssignableTo<IHeaderFreeSerializerProxy>();
         wrapped.Should().NotBeAssignableTo<IMemorySerializerProxy>("the envelope has no memory path to keep");
         HeaderFreeEnvelope.Wrap(wrapped).Should().BeSameAs(wrapped);
         var bytes = wrapped.Serialize(new List<long> { 1, 2 });
-        bytes.Should().Equal(new LegacyEnvelopeProxy().Serialize(new List<long> { 1, 2 }));
+        bytes.Should().Equal(new InPlaceEnvelopeProxy().Serialize(new List<long> { 1, 2 }));
         wrapped.Deserialize<List<long>>(bytes).Should().Equal(1, 2);
         wrapped.Serialize(null).Should().BeNull();
     }
@@ -70,7 +70,7 @@ public sealed class HeaderFreeEnvelopeTests
     {
         var stack = new ServiceCollection();
 
-        RouterServiceCollectionExtensions.AddEnvelope(stack, new LegacyEnvelopeProxy());
+        RouterServiceCollectionExtensions.AddEnvelope(stack, new InPlaceEnvelopeProxy());
 
         using var provider = stack.BuildServiceProvider();
         provider.GetRequiredService<ISerializerProxy<byte[]>>().Should().BeOfType<HeaderFreeEnvelope>();

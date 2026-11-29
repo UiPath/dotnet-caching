@@ -37,7 +37,7 @@ internal static class LibrarySettleBound
         try
         {
             var options = ConfigurationOptions.Parse(configuration);
-#pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
+#pragma warning disable SER010 // Server-standard maintenance notifications are for evaluation purposes only
             var relaxed = options.MaintenanceRelaxedTimeout;
 #pragma warning restore SER010
             var longest = Math.Max(options.AsyncTimeout, options.SyncTimeout);

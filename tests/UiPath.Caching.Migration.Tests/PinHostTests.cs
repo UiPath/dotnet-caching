@@ -277,7 +277,7 @@ public sealed class PinHostTests
                 router
                     .Add(new RouterCacheRegistration<Item> { Name = "items", Group = group, Source = source, RedisKey = key => key })
                     .UseLibraryWhen(_ => true)
-                    .UseEnvelope(new LegacyEnvelopeProxy());
+                    .UseEnvelope(new InPlaceEnvelopeProxy());
                 configure(router);
             });
         return services.BuildServiceProvider();

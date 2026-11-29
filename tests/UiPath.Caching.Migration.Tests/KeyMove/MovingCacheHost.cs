@@ -29,7 +29,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private readonly ConcurrentDictionary<string, DateTime> _expirations = new();
     private readonly object _utcSync = new();
-    private readonly LegacySource _legacy;
+    private readonly InPlaceSource _in_place;
     private readonly KeyMoveValueClasses _values = new();
     private readonly RegisteredGroupFacts _facts;
     private readonly StageDriverOptions _driverOptions = new()
@@ -61,7 +61,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         RateClock = new ObservedClock(MoverClock.Manual);
         _inventoryRetryClock = new ManualTimeProvider(clock.GetUtcNow());
         _dryRunAt = clock.GetUtcNow();
-        _legacy = new LegacySource(redis, _name);
+        _in_place = new InPlaceSource(redis, _name);
         _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
         {
@@ -85,12 +85,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             false,
             acceptRefill,
             null,
-            Legacy("*"),
-            Legacy,
-            key => Parse(key, Legacy(string.Empty)),
-            Native("*"),
-            Native,
-            key => key.EndsWith('}') ? Parse(key[..^1], Prefix + "native:{") : null);
+            InPlace("*"),
+            InPlace,
+            key => Parse(key, InPlace(string.Empty)),
+            Standard("*"),
+            Standard,
+            key => key.EndsWith('}') ? Parse(key[..^1], Prefix + "standard:{") : null);
         _space = new RegisteredKeySpace([cache], Prefix);
         Registration = cache;
         _facts = new RegisteredGroupFacts(
@@ -200,17 +200,17 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }
     }
 
-    public string Legacy(string key) => _legacy.RedisKey(key);
+    public string InPlace(string key) => _in_place.RedisKey(key);
 
-    public string Native(string key) => Prefix + "native:{" + key + "}";
+    public string Standard(string key) => Prefix + "standard:{" + key + "}";
 
     public async Task SeedAsync(string key, List<long> value, DateTimeOffset? deadline = null)
     {
         var expiry = deadline is { } at ? new Expiration(at.UtcDateTime) : Expiration.Default;
-        Assert.True(await Db.StringSetAsync(Legacy(key), LegacyEnvelope.Write(value), expiry).WaitAsync(Ct));
+        Assert.True(await Db.StringSetAsync(InPlace(key), InPlaceEnvelope.Write(value), expiry).WaitAsync(Ct));
         if (deadline is not null)
         {
-            _expirations[key] = (await Db.KeyExpireTimeAsync(Legacy(key)).WaitAsync(Ct))!.Value;
+            _expirations[key] = (await Db.KeyExpireTimeAsync(InPlace(key)).WaitAsync(Ct))!.Value;
         }
         else
         {
@@ -227,7 +227,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var retryClock = new ManualTimeProvider(Clock.GetUtcNow());
         var inventory = await CompleteInventoryAsync(Inventory(retryClock, inventoryTopology).RunAsync(Group, Ct), retryClock);
         var estimate = 1024L * inventory!.Movable;
-        var dryRun = new DryRunStamp(_dryRunAt, estimate, "legacy keys scanned");
+        var dryRun = new DryRunStamp(_dryRunAt, estimate, "in-place keys scanned");
         await Scripts.FieldsAsync(Names.State(Group), state.Id, [(StateFields.DryRun, dryRun.Encode())], []).WaitAsync(Ct);
         await ApproveAsync(ApprovalKinds.Start);
     }
@@ -282,7 +282,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     {
         await ApplyStateAsync();
         Node.Monitor.CurrentState(Group).Should().Match<StateRecord>(state => !state.Durable && state.Id == id);
-        MoveClient.PlanFor(write: false).Rules.Reads.Should().Be(ReadRule.UnionNativeFirst);
+        MoveClient.PlanFor(write: false).Rules.Reads.Should().Be(ReadRule.UnionStandardFirst);
     }
 
     public async Task WaitForMoverPassAsync(string direction = "fwd")
@@ -376,7 +376,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             _stateOptions.StaleAfter(Poll),
             _facts,
             approved => new PreflightChecker(Topology, _stateOptions).CheckAsync(approved, Ct),
-            () => Runtime.Data.InspectNativeAsync(Group, Ct),
+            () => Runtime.Data.InspectStandardAsync(Group, Ct),
             () => mover.DrainAsync(Group, state, Ct),
             () => mover.ResidueInventoryAsync(Group, Ct),
             () => throw new InvalidOperationException("This test only interrupts forward transitions."));
@@ -433,9 +433,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         return Task.WhenAll(rate.HealthObservation, rate.HealthCancellation).WaitAsync(Ct);
     }
 
-    public async Task<string[]> LegacyKeysAsync() => await KeysAsync(Legacy("*"));
+    public async Task<string[]> InPlaceKeysAsync() => await KeysAsync(InPlace("*"));
 
-    public async Task<string[]> NativeKeysAsync() => await KeysAsync(Prefix + "native:*");
+    public async Task<string[]> StandardKeysAsync() => await KeysAsync(Prefix + "standard:*");
 
     public Task AssertValueAsync(string key, List<long>? expected) => AssertValueCoreAsync(key, expected, Ct);
 
@@ -473,8 +473,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             : await Cache.SetAsync(CacheKey.Verbatim(key), value, token);
         if (acknowledged && deadline is not null)
         {
-            _expirations[key] = (await Db.KeyExpireTimeAsync(Native(key)).WaitAsync(token)
-                ?? await Db.KeyExpireTimeAsync(Legacy(key)).WaitAsync(token))!.Value;
+            _expirations[key] = (await Db.KeyExpireTimeAsync(Standard(key)).WaitAsync(token)
+                ?? await Db.KeyExpireTimeAsync(InPlace(key)).WaitAsync(token))!.Value;
         }
         else if (acknowledged)
         {
@@ -487,25 +487,25 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     public async Task WriteAsync(string key, List<long> value) =>
         Assert.True(await SetAsync(key, value, null, Ct), $"The write for {key} was refused.");
 
-    public async Task AssertNativeBytesMatchLibraryWriteAsync(string key, List<long> value, DateTimeOffset deadline)
+    public async Task AssertStandardBytesMatchLibraryWriteAsync(string key, List<long> value, DateTimeOffset deadline)
     {
         var reference = Prefix + "reference:" + key;
         var expires = await ClientDeadlineAsync(deadline);
         Assert.True(await Library.SetAsync(CacheKey.Verbatim(reference), value, expires, policy: null, token: Ct));
         var bytesWrittenByLibrary = (byte[]?)(await Db.StringGetAsync(reference, CommandFlags.DemandMaster).WaitAsync(Ct));
-        var bytesAfterMove = (byte[]?)(await Db.StringGetAsync(Native(key), CommandFlags.DemandMaster).WaitAsync(Ct));
+        var bytesAfterMove = (byte[]?)(await Db.StringGetAsync(Standard(key), CommandFlags.DemandMaster).WaitAsync(Ct));
         Assert.NotNull(bytesWrittenByLibrary);
         Assert.Equal(bytesWrittenByLibrary, bytesAfterMove);
-        var movedExpiry = await Db.KeyExpireTimeAsync(Native(key), CommandFlags.DemandMaster).WaitAsync(Ct);
+        var movedExpiry = await Db.KeyExpireTimeAsync(Standard(key), CommandFlags.DemandMaster).WaitAsync(Ct);
         // Promotion subtracts the capture-to-snapshot time from the lifetime, so it may expire earlier but never later.
         movedExpiry.Should().NotBeNull().And.BeOnOrBefore(_expirations[key], $"moving {key} must not extend its lifetime");
     }
 
-    public async Task AssertNativeLedgerAsync(IReadOnlyDictionary<string, List<long>?> ledger)
+    public async Task AssertStandardLedgerAsync(IReadOnlyDictionary<string, List<long>?> ledger)
     {
         foreach (var (key, value) in ledger)
         {
-            var bytes = (byte[]?)(await Db.StringGetAsync(Native(key), CommandFlags.DemandMaster).WaitAsync(Ct));
+            var bytes = (byte[]?)(await Db.StringGetAsync(Standard(key), CommandFlags.DemandMaster).WaitAsync(Ct));
             if (value is null)
             {
                 Assert.Null(bytes);
@@ -513,12 +513,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             else
             {
                 Assert.NotNull(bytes);
-                var (_, nativeValue) = ((IByteCodecCache)Library).Decode<List<long>>(bytes, null);
-                nativeValue.Should().Equal(value, $"Redis N must contain the last acknowledged value for {key}");
+                var (_, standardValue) = ((IByteCodecCache)Library).Decode<List<long>>(bytes, null);
+                standardValue.Should().Equal(value, $"Redis N must contain the last acknowledged value for {key}");
             }
         }
 
-        (await NativeKeysAsync()).Should().BeEquivalentTo(ledger.Where(entry => entry.Value is not null).Select(entry => Native(entry.Key)));
+        (await StandardKeysAsync()).Should().BeEquivalentTo(ledger.Where(entry => entry.Value is not null).Select(entry => Standard(entry.Key)));
     }
 
     public Task StopNodeAsync() => Node.StopAsync();
@@ -642,10 +642,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder
                 .UseLibraryWhen(_ => true)
                 .UsePinWhen(_ => true)
-                .UseEnvelope(new LegacyEnvelopeProxy())
+                .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseSourceConnection(() => adverts)
                 .UseKeyMoveSetup(state)
-                .Add(new RouterCacheRegistration<List<long>> { Name = CacheId, Group = Group, Source = _legacy, RedisKey = Legacy });
+                .Add(new RouterCacheRegistration<List<long>> { Name = CacheId, Group = Group, Source = _in_place, RedisKey = InPlace });
             },
             "RouterCaching");
         _services = services.BuildServiceProvider();

@@ -27,7 +27,7 @@ internal enum SchedulePointStep : byte
     ControlSync,
     ControlCommit,
     ControlCheck,
-    NativeWrite,
+    StandardWrite,
     FenceObserve,
     ReadLife,
 }

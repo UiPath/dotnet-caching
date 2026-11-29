@@ -197,24 +197,24 @@ internal sealed partial class StageDriver
     // The inventory and the sweep that come before a transition; false when the step must wait. A purge runs only while the state still holds the identity it was decided under and this node still holds the lease.
     private async Task<bool> PrepareAsync(string group, StateRecord state, TransitionSpec spec, CancellationToken cancellationToken)
     {
-        if (spec.Pre == PreStep.SweepNative)
+        if (spec.Pre == PreStep.SweepStandard)
         {
             if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } sweep)
             {
                 return false;
             }
 
-            await services.Data.PurgeNativeAsync(group, sweep, cancellationToken).ConfigureAwait(false);
+            await services.Data.PurgeStandardAsync(group, sweep, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        if (spec.Pre != PreStep.NativeInventory)
+        if (spec.Pre != PreStep.StandardInventory)
         {
             return true;
         }
 
-        // The native side should be empty here. Purge owned residue and check again before advancing.
-        var (owned, blocked) = await services.Data.InspectNativeAsync(group, cancellationToken).ConfigureAwait(false);
+        // The standard side should be empty here. Purge owned residue and check again before advancing.
+        var (owned, blocked) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
         if (owned > 0)
         {
             if (await GuardAsync(group, state.Id) is not { } guard)
@@ -222,13 +222,13 @@ internal sealed partial class StageDriver
                 return false;
             }
 
-            await services.Data.PurgeNativeAsync(group, guard, cancellationToken).ConfigureAwait(false);
-            (owned, blocked) = await services.Data.InspectNativeAsync(group, cancellationToken).ConfigureAwait(false);
+            await services.Data.PurgeStandardAsync(group, guard, cancellationToken).ConfigureAwait(false);
+            (owned, blocked) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
         }
 
         if (owned > 0 || blocked)
         {
-            Notify(group, "stage_pending", "native_keys_remain");
+            Notify(group, "stage_pending", "standard_keys_remain");
             return false;
         }
 

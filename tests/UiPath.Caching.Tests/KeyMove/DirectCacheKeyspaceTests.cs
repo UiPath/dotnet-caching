@@ -42,21 +42,21 @@ public sealed class DirectCacheKeyspaceTests(RedisContainerFixture fixture) : ID
         var inventory = new KeyInventory(scanner, space, kit.Store, kit.Db, string.Empty, kit.Time);
         var init = await kit.InitAsync("a");
         (await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(init), StateKit.TargetFrom(init, "S1", "fwd", 0), null, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
-        var movingNative = $"{library}n:a:k1";
-        var movingLegacy = $"{_app}:legacy:k2";
-        await kit.Db.StringSetAsync(movingNative, "v");
-        await kit.Db.StringSetAsync(movingLegacy, "v");
+        var movingStandard = $"{library}n:a:k1";
+        var movingInPlace = $"{_app}:in-place:k2";
+        await kit.Db.StringSetAsync(movingStandard, "v");
+        await kit.Db.StringSetAsync(movingInPlace, "v");
         try
         {
-            (await data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2, "the moving cache's two keys; its broad predicate also accepts the direct ones, which only the exclusion keeps out");
+            (await data.InspectStandardAsync(kit.Group, Ct)).Owned.Should().Be(2, "the moving cache's two keys; its broad predicate also accepts the direct ones, which only the exclusion keeps out");
             var state = (await kit.Store.ReadAsync(kit.Group, Ct))!;
-            await data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), Ct);
-            await data.PurgeLegacyAsync(kit.Group, new DataGuard(state.Id, null), Ct);
+            await data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), Ct);
+            await data.PurgeInPlaceAsync(kit.Group, new DataGuard(state.Id, null), Ct);
             await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
             var found = (await inventory.RunAsync(kit.Group, Ct))!;
 
-            (await kit.Db.KeyExistsAsync(movingNative)).Should().BeFalse("the moving cache's own key is purged");
-            (await kit.Db.KeyExistsAsync(movingLegacy)).Should().BeFalse();
+            (await kit.Db.KeyExistsAsync(movingStandard)).Should().BeFalse("the moving cache's own key is purged");
+            (await kit.Db.KeyExistsAsync(movingInPlace)).Should().BeFalse();
             await AssertDirectKeysIntactAsync(kit, found, directKeys);
 
             (await kit.Db.KeyExistsAsync(hashKey)).Should().BeTrue();
@@ -78,7 +78,7 @@ public sealed class DirectCacheKeyspaceTests(RedisContainerFixture fixture) : ID
         var library = _app + ":";
         var space = new RegisteredKeySpace([Routed(library, kit.Group)], library);
 
-        var owners = space.OwnersOf(kit.Group, MoveSide.Native, (await Redis(kit).ToArrayAsync(_app))[0]);
+        var owners = space.OwnersOf(kit.Group, MoveSide.Standard, (await Redis(kit).ToArrayAsync(_app))[0]);
 
         owners.Should().Equal(["a"], "the greedy predicate takes any key under the prefix, which only the exclusion prevents");
         await kit.Db.KeyDeleteAsync([.. (await Redis(kit).ToArrayAsync(_app)).Select(k => (RedisKey)k)]);

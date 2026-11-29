@@ -60,7 +60,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
     [Fact]
     public async Task A_fill_the_codec_cannot_encode_is_not_sent_and_leaves_no_staging_key()
     {
-        await using var kit = await StagedAsync(native: new FaultyEncoder());
+        await using var kit = await StagedAsync(standard: new FaultyEncoder());
 
         (await kit.Client.FillAsync("k", Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
@@ -398,9 +398,9 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         return found;
     }
 
-    private async Task<KeyMoveHashKit> StagedAsync(Func<IDatabase, IDatabase>? interceptDb = null, IKeyMoveHashCodec<Item>? native = null, TimeProvider? clock = null, KeyMoveOptions? options = null)
+    private async Task<KeyMoveHashKit> StagedAsync(Func<IDatabase, IDatabase>? interceptDb = null, IKeyMoveHashCodec<Item>? standard = null, TimeProvider? clock = null, KeyMoveOptions? options = null)
     {
-        var kit = await KeyMoveHashKit.CreateAsync(fixture, options: options, native: native, clock: clock, interceptDb: interceptDb);
+        var kit = await KeyMoveHashKit.CreateAsync(fixture, options: options, standard: standard, clock: clock, interceptDb: interceptDb);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
         await kit.SetAsync(kit.L("k"), Original);

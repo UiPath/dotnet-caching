@@ -59,10 +59,10 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_hash_is_promotable_up_to_the_field_cap_and_too_large_above_it_without_being_read(int fields, string expected)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var native = Binding(cacheNulls: false).Native;
+        var standard = Binding(cacheNulls: false).Standard;
         var stored = await StoredAsync(Codec(false), Fields(fields));
 
-        var decoded = native.DecodeFields(stored);
+        var decoded = standard.DecodeFields(stored);
 
         decoded.Class.ToString().Should().Be(expected);
         decoded.Length.Should().Be(fields);
@@ -73,14 +73,14 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     public async Task An_unreadable_hash_above_the_field_cap_is_too_large_like_a_readable_one_and_at_the_cap_it_is_unreadable()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var native = Binding(cacheNulls: false).Native;
+        var standard = Binding(cacheNulls: false).Standard;
         var cache = Codec(false);
         var atCap = (await StoredAsync(cache, Fields(FieldCap - 1))).Append(new("bad", [0x1E, 1, 2, 3])).ToArray();
         var aboveCap = atCap.Append(new("worse", [0x1E, 1, 2, 3])).ToArray();
 
-        native.DecodeFields(atCap).Class.Should().Be(DecodeClass.Unreadable);
-        native.DecodeFields(aboveCap).Class.Should().Be(DecodeClass.TooLarge, "the inventory judges by length alone, and the read agrees");
-        native.DecodeFields(aboveCap).Length.Should().Be(FieldCap + 1);
+        standard.DecodeFields(atCap).Class.Should().Be(DecodeClass.Unreadable);
+        standard.DecodeFields(aboveCap).Class.Should().Be(DecodeClass.TooLarge, "the inventory judges by length alone, and the read agrees");
+        standard.DecodeFields(aboveCap).Length.Should().Be(FieldCap + 1);
     }
 
     [Theory]
@@ -92,9 +92,9 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var stored = await StoredAsync(Codec(false), Fields(3));
         var bytes = stored.Sum(e => (long)Encoding.UTF8.GetByteCount(e.Key) + e.Value.Length);
-        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxValueBytes = (int)bytes - overBy }, inPlaceHash: Codec(false), nativeHash: Codec(false));
+        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxValueBytes = (int)bytes - overBy }, inPlaceHash: Codec(false), standardHash: Codec(false));
 
-        var decoded = binder.BindHash<HashItem>("items")!.Native.DecodeFields(stored);
+        var decoded = binder.BindHash<HashItem>("items")!.Standard.DecodeFields(stored);
 
         decoded.Class.ToString().Should().Be(expected);
         decoded.Bytes.Should().Be(bytes);
@@ -107,12 +107,12 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_hash_with_no_user_field_is_a_cached_null_whether_it_is_the_empty_marker_or_only_a_count(bool marker)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var native = Binding(cacheNulls: true).Native;
+        var standard = Binding(cacheNulls: true).Standard;
         IReadOnlyCollection<KeyValuePair<string, byte[]>> stored = marker
             ? [new("_metadata_", [])]
             : [new("_version_", "7"u8.ToArray())];
 
-        var decoded = native.DecodeFields(stored);
+        var decoded = standard.DecodeFields(stored);
 
         decoded.Class.Should().Be(DecodeClass.Null);
         decoded.Fields.Should().BeEmpty();
@@ -120,7 +120,7 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task The_native_side_stores_what_the_applications_hash_cache_stores_and_the_in_place_side_of_the_envelope_stores_user_fields_only()
+    public async Task The_standard_side_stores_what_the_applications_hash_cache_stores_and_the_in_place_side_of_the_envelope_stores_user_fields_only()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var binding = Binding(cacheNulls: true);
@@ -131,21 +131,21 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
         await cache.SetAsync(key, fields, new HashCacheEntryOptions(TimeToLive: Life, Metadata: metadata), null, Ct);
         var stored = (await Db.HashGetAllAsync(Find(key))).ToDictionary(e => ((string?)e.Name)!, e => ((byte[]?)e.Value)!);
 
-        var native = binding.Native.EncodeFields(fields, metadata).ToDictionary(e => e.Key, e => e.Value);
+        var standard = binding.Standard.EncodeFields(fields, metadata).ToDictionary(e => e.Key, e => e.Value);
         var inPlace = binding.InPlace.EncodeFields(fields, metadata);
 
-        native.Keys.Should().BeEquivalentTo(stored.Keys);
+        standard.Keys.Should().BeEquivalentTo(stored.Keys);
         foreach (var (field, bytes) in stored)
         {
-            native[field].Should().Equal(bytes, field);
+            standard[field].Should().Equal(bytes, field);
         }
 
         inPlace.Select(e => e.Key).Should().Equal(["a", "b"], "the older client's hashes hold no metadata");
         binding.InPlace.EncodeFields(new Dictionary<string, HashItem?>(), null).Should().BeEmpty("nor is the empty marker");
-        binding.Native.EncodeFields(new Dictionary<string, HashItem?>(), null).Should().ContainSingle().Which.Key.Should().Be("_metadata_");
+        binding.Standard.EncodeFields(new Dictionary<string, HashItem?>(), null).Should().ContainSingle().Which.Key.Should().Be("_metadata_");
         binding.InPlace.CachesNulls.Should().BeTrue();
         binding.InPlace.CarriesMetadata.Should().BeFalse();
-        binding.Native.CarriesMetadata.Should().BeTrue();
+        binding.Standard.CarriesMetadata.Should().BeTrue();
     }
 
     // The capability of L comes from the configuration the router's library path is built from: with the older client's envelope L is that client's format, which reads no system field; a move between library formats has no envelope.
@@ -161,13 +161,13 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
             router.UseEnvelope(new SystemJsonByteSerializerProxy());
         }
 
-        var binding = new KeyMoveBinder(Strings(), Strings(), [Cache()], inPlaceHash: Codec(false), nativeHash: Codec(false), inPlaceKeepsSystemFields: router.InPlaceKeepsSystemFields).BindHash<HashItem>("items")!;
+        var binding = new KeyMoveBinder(Strings(), Strings(), [Cache()], inPlaceHash: Codec(false), standardHash: Codec(false), inPlaceKeepsSystemFields: router.InPlaceKeepsSystemFields).BindHash<HashItem>("items")!;
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
         var fields = new Dictionary<string, HashItem?> { ["a"] = new("1") };
 
         binding.InPlace.CarriesMetadata.Should().Be(!withEnvelope);
         binding.InPlace.EncodeFields(fields, metadata).Select(e => e.Key).Should().BeEquivalentTo(withEnvelope ? EnvelopeKeys : PlainKeys);
-        binding.Native.CarriesMetadata.Should().BeTrue();
+        binding.Standard.CarriesMetadata.Should().BeTrue();
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     public void The_binder_binds_a_hash_cache_with_the_cap_of_its_registration_or_of_the_options()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxHashFields = 7 }, inPlaceHash: Codec(false), nativeHash: Codec(false));
+        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxHashFields = 7 }, inPlaceHash: Codec(false), standardHash: Codec(false));
 
         binder.BindHash<HashItem>("items")!.MaxHashFields.Should().Be(7);
         binder.BindHash<HashItem>("items", 12)!.MaxHashFields.Should().Be(12);
@@ -230,7 +230,7 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
 
     private KeyMoveHashBinding<HashItem> Binding(bool cacheNulls)
     {
-        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxHashFields = FieldCap }, inPlaceHash: Codec(cacheNulls), nativeHash: Codec(cacheNulls));
+        var binder = new KeyMoveBinder(Strings(), Strings(), [Cache()], new KeyMoveOptions { MaxHashFields = FieldCap }, inPlaceHash: Codec(cacheNulls), standardHash: Codec(cacheNulls));
         return binder.BindHash<HashItem>("items")!;
     }
 

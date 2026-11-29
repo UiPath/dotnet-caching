@@ -18,6 +18,6 @@ public enum KeyMoveStage
     /// <summary>The mover found no remaining keys to move, and reads still check the source for counted residue.</summary>
     Copied,
 
-    /// <summary>The forward move is final, the group uses native keys only, and leftover in-place keys are swept.</summary>
+    /// <summary>The forward move is final, the group uses standard keys only, and leftover in-place keys are swept.</summary>
     Done,
 }

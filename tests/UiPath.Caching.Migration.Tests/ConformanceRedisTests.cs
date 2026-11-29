@@ -48,7 +48,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_source_that_matches_the_library_conforms()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        await using var provider = Provider(new LegacyEnvelopeProxy());
+        await using var provider = Provider(new InPlaceEnvelopeProxy());
 
         var report = await RouterConformance.CheckAsync(provider, _cacheName, Samples, Ct);
 
@@ -99,7 +99,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task TryAdd_on_the_library_path_creates_once_with_the_source_bytes_and_deadline()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        await using var provider = Provider(new LegacyEnvelopeProxy());
+        await using var provider = Provider(new InPlaceEnvelopeProxy());
         var router = provider.GetRequiredService<IRouter>();
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
 
@@ -112,7 +112,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
             (await cache.TryAddAsync("t", [9], TimeSpan.FromMinutes(10), Ct)).Should().BeFalse();
 
             var db = _redis!.GetDatabase();
-            ((byte[]?)await db.StringGetAsync(key)).Should().Equal(LegacyEnvelope.Write(new List<long> { 1, 2 }));
+            ((byte[]?)await db.StringGetAsync(key)).Should().Equal(InPlaceEnvelope.Write(new List<long> { 1, 2 }));
             (await db.KeyTimeToLiveAsync(key)).Should().BeCloseTo(TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(30));
         }
         finally
@@ -134,7 +134,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var provider = Provider(
-            new LegacyEnvelopeProxy(),
+            new InPlaceEnvelopeProxy(),
             after: services => services.AddKeyedSingleton<ICacheFactory>(RouterServiceCollectionExtensions.StackName, new NullCacheFactory()));
 
         var report = await RouterConformance.CheckAsync(provider, _cacheName, Samples.Take(1), Ct);
@@ -148,7 +148,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_stored_null_on_the_library_path_is_a_hit_only_with_CacheNulls(bool cacheNulls)
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        await using var provider = Provider(new LegacyEnvelopeProxy(), cacheNulls);
+        await using var provider = Provider(new InPlaceEnvelopeProxy(), cacheNulls);
         var router = provider.GetRequiredService<IRouter>();
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
 
@@ -185,8 +185,8 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
         }).Build();
-        var legacy = new LegacySource(_redis!, _cacheName);
-        source ??= legacy;
+        var inPlace = new InPlaceSource(_redis!, _cacheName);
+        source ??= inPlace;
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(_clock);
         services.AddCaching(configuration, builder => builder.AddRedisConnection());
         services.AddCachingRouter(configuration, router =>
@@ -197,7 +197,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
                 router.UseEnvelope(envelope);
             }
 
-            router.Add(new RouterCacheRegistration<List<long>> { Name = _cacheName, Group = "cfg", Source = source, RedisKey = legacy.RedisKey, CacheNulls = cacheNulls });
+            router.Add(new RouterCacheRegistration<List<long>> { Name = _cacheName, Group = "cfg", Source = source, RedisKey = inPlace.RedisKey, CacheNulls = cacheNulls });
         });
         after?.Invoke(services);
         var provider = services.BuildServiceProvider();
@@ -208,7 +208,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     /// <summary>A source that keeps the value as the library's own JSON, as a move between library formats has it.</summary>
     private sealed class JsonSource(IConnectionMultiplexer redis, string cacheName) : ISourceCache<List<long>>
     {
-        private readonly LegacySource _inner = new(redis, cacheName);
+        private readonly InPlaceSource _inner = new(redis, cacheName);
 
         public async ValueTask<SourceRead<List<long>>> GetAsync(string key, CancellationToken cancellationToken)
         {
@@ -218,7 +218,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         public async ValueTask<WriteResult> SetAsync(string key, List<long> value, CacheExpiry expiry, CancellationToken cancellationToken)
         {
-            await LegacySource.WriteAsync(redis.GetDatabase(), _inner.RedisKey(key), JsonSerializer.SerializeToUtf8Bytes(value), expiry.Deadline, When.Always).ConfigureAwait(false);
+            await InPlaceSource.WriteAsync(redis.GetDatabase(), _inner.RedisKey(key), JsonSerializer.SerializeToUtf8Bytes(value), expiry.Deadline, When.Always).ConfigureAwait(false);
             return WriteOutcome.Committed;
         }
 
@@ -232,9 +232,9 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     /// <summary>Writes one byte more than the source's envelope, as a library default leaking into the envelope would.</summary>
     private sealed class DriftingEnvelope : ISerializerProxy<byte[]>
     {
-        public byte[]? Serialize(object? value) => value is null ? null : [.. LegacyEnvelope.Write(value), (byte)'x'];
+        public byte[]? Serialize(object? value) => value is null ? null : [.. InPlaceEnvelope.Write(value), (byte)'x'];
 
-        public T? Deserialize<T>(byte[]? value) => LegacyEnvelope.Read<T>(value);
+        public T? Deserialize<T>(byte[]? value) => InPlaceEnvelope.Read<T>(value);
 
         public bool TryDeserialize<T>(string? value, out T? result)
         {

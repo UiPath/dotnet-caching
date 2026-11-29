@@ -19,8 +19,8 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         kit.Kit.Time.Advance(TimeSpan.FromDays(1));
         await SetAckedAsync(kit);
-        await kit.SetAsync(MoveSide.Legacy, "a", "k1");
-        await kit.SetAsync(MoveSide.Legacy, "c", "outside");
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
+        await kit.SetAsync(MoveSide.InPlace, "c", "outside");
         await SetOwnersAsync(kit, "outside-pair", "c", "d");
         await SetOwnersAsync(kit, "unmapped");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
@@ -52,14 +52,14 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         kit.Kit.Time.Advance(TimeSpan.FromDays(1));
         kit.Space.MaxTtl["a"] = TimeSpan.FromMinutes(10);
         await SetAckedAsync(kit);
-        await kit.SetAsync(MoveSide.Legacy, "a", "long", TimeSpan.FromHours(1));
+        await kit.SetAsync(MoveSide.InPlace, "a", "long", TimeSpan.FromHours(1));
         await SetOwnersAsync(kit, "k2");
         using var gauges = new GaugeReader(kit.Group);
 
         await kit.Inventory.RunAsync(kit.Group, Ct);
         var first = gauges.Read();
         await SetOwnersAsync(kit, "k3");
-        await kit.SetAsync(MoveSide.Legacy, "a", "long2", TimeSpan.FromHours(2));
+        await kit.SetAsync(MoveSide.InPlace, "a", "long2", TimeSpan.FromHours(2));
         await kit.Inventory.RunAsync(kit.Group, Ct);
         var second = gauges.Read();
         var state = await kit.StateAsync();
@@ -81,7 +81,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         kit.Kit.Time.Advance(TimeSpan.FromDays(1));
         kit.Space.MaxTtl["a"] = TimeSpan.FromMinutes(10);
         await SetAckedAsync(kit);
-        await Task.WhenAll(Enumerable.Range(0, batchSize + 1).Select(i => kit.SetAsync(MoveSide.Legacy, "a", $"k{i}")));
+        await Task.WhenAll(Enumerable.Range(0, batchSize + 1).Select(i => kit.SetAsync(MoveSide.InPlace, "a", $"k{i}")));
         var scanned = 0;
         kit.Space.OnOwnerOf = _ =>
         {
@@ -103,7 +103,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
 
     private static async Task SetOwnersAsync(DataOpsKit kit, string name, params string[] owners)
     {
-        var key = await kit.SetAsync(MoveSide.Legacy, "c", name);
+        var key = await kit.SetAsync(MoveSide.InPlace, "c", name);
         kit.Space.OwnersByKey[key] = owners;
     }
 

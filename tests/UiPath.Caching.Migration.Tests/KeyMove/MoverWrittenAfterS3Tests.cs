@@ -114,7 +114,7 @@ public sealed class MoverWrittenAfterS3Tests(RedisFixture fixture)
         var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         await using var kit = await MoverKit.CreateAsync(fixture, clock: time, maxSourceTtl: TimeSpan.FromMinutes(10));
         using var counted = new Counted(kit.Kit.Group);
-        await kit.SeedNativeAsync(new Dictionary<string, (string Value, TimeSpan? Ttl)> { ["long"] = ("v", TimeSpan.FromHours(1)) });
+        await kit.SeedStandardAsync(new Dictionary<string, (string Value, TimeSpan? Ttl)> { ["long"] = ("v", TimeSpan.FromHours(1)) });
         var s3At = time.GetUtcNow().ToUnixTimeMilliseconds();
 
         await FinishPassAsync(kit.Host(state: () => kit.State(direction: "rev", s3At: s3At)), time);

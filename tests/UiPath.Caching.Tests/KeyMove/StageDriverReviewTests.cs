@@ -36,7 +36,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         var (lease, key) = await LeaseAsync(kit);
         await kit.PrepareAsync();
         var preparing = await kit.StepUntilAsync("S1");
-        kit.Data.Native = 4;
+        kit.Data.Standard = 4;
         kit.Fence = new LeaseFence(key, "stale");
 
         for (var n = 0; n < 3; n++)
@@ -60,7 +60,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
         var preparing = await kit.StepUntilAsync("S1");
-        kit.Data.Native = 4;
+        kit.Data.Standard = 4;
         kit.Data.AfterFirstCount = async () => await kit.Kit.Scripts.TransitAsync(kit.Kit.StateKey, StateKit.Expecting(preparing), StateKit.TargetFrom(preparing, "S3", "fwd", 1));
 
         await kit.StepAsync();
@@ -119,7 +119,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task The_X11_legacy_purge_checks_the_guard_again_so_a_lease_taken_over_during_the_native_purge_stops_it()
+    public async Task The_X11_in_place_purge_checks_the_guard_again_so_a_lease_taken_over_during_the_standard_purge_stops_it()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         kit.Facts.AcceptRefill = true;
@@ -135,7 +135,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
         await kit.StepUntilAsync("S0", "none");
         kit.Fleet.All(n => n.Recycles = true);
-        kit.Data.AfterNativePurge = async () =>
+        kit.Data.AfterStandardPurge = async () =>
         {
             await kit.Kit.Db.KeyDeleteAsync(key);
             await new LeaderLease(kit.Kit.Scripts, key, kit.Kit.Options, kit.Kit.Time).TryHoldAsync();

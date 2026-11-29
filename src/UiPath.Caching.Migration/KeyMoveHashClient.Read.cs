@@ -44,9 +44,9 @@ internal sealed partial class KeyMoveHashClient<T>
         {
             string[] sides = PlanFor(write: false).Mode switch
             {
-                KeyMoveMode.Done => [Native(key)],
+                KeyMoveMode.Done => [Standard(key)],
                 KeyMoveMode.Preparing or KeyMoveMode.Switching => [InPlace(key)],
-                _ => [Native(key), InPlace(key), Native(key)],
+                _ => [Standard(key), InPlace(key), Standard(key)],
             };
             foreach (var side in sides)
             {
@@ -84,7 +84,7 @@ internal sealed partial class KeyMoveHashClient<T>
             run++;
             var step = plan.Mode switch
             {
-                KeyMoveMode.Preparing or KeyMoveMode.Switching => await ReadLegacyOnlyAsync(key, plan, fields, cancellationToken).ConfigureAwait(false),
+                KeyMoveMode.Preparing or KeyMoveMode.Switching => await ReadInPlaceOnlyAsync(key, plan, fields, cancellationToken).ConfigureAwait(false),
                 KeyMoveMode.Copying => await PromoteReadAsync(key, fields, cancellationToken).ConfigureAwait(false),
                 KeyMoveMode.Done => await _reads.ReadUnionAsync(key, withSource: false, fields, cancellationToken).ConfigureAwait(false),
                 _ when KeyMovePlanning.PromotesReverse(plan) => await ReadReverseAsync(key, fields, cancellationToken).ConfigureAwait(false),
@@ -118,16 +118,16 @@ internal sealed partial class KeyMoveHashClient<T>
     // A reverse promoter publishes L before deleting N, so an N miss only needs one read of L and sets no hint.
     private async ValueTask<HashReadStep<T>> ReadReverseAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
-        var snap = await _reads.SnapAsync(Native(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
-        var native = HashReads<T>.Interpret(snap, _p.Native, authoritativeNull: true, fields: fields);
-        if (native.Kind == ReadOutcome.Found && !native.Uncached && !_p.NoOrigin)
+        var snap = await _reads.SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        var standard = HashReads<T>.Interpret(snap, _p.Standard, authoritativeNull: true, fields: fields);
+        if (standard.Kind == ReadOutcome.Found && !standard.Uncached && !_p.NoOrigin)
         {
             _ = await _reversePromotion.PromoteAsync(key, HashPromotionFlavour.Ensure, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!native.FallsThrough)
+        if (!standard.FallsThrough)
         {
-            return HashReadStep<T>.Of(native);
+            return HashReadStep<T>.Of(standard);
         }
 
         var inPlace = await _reads.SnapAsync(InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
@@ -135,7 +135,7 @@ internal sealed partial class KeyMoveHashClient<T>
     }
 
     // preparing and switching read only L before promotion starts. A NoOrigin miss reads the identity first because promotion may have moved the key.
-    private async ValueTask<HashReadStep<T>> ReadLegacyOnlyAsync(string key, KeyMovePlan plan, string[]? fields, CancellationToken cancellationToken)
+    private async ValueTask<HashReadStep<T>> ReadInPlaceOnlyAsync(string key, KeyMovePlan plan, string[]? fields, CancellationToken cancellationToken)
     {
         var snap = await _reads.SnapAsync(InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
         var read = HashReads<T>.Interpret(snap, _p.InPlace, fields: fields);

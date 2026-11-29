@@ -28,7 +28,7 @@ internal static partial class GroupRuleEvaluator
         if (view.Sample is { } sample && (last is null || sample.Ep > last.Ep))
         {
             return sample.Conflicting
-                ? new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, last, null, false, true, ["identity_conflict", KeyMoveGateIds.DstUnreachable])
+                ? new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, last, null, false, true, ["identity_conflict", KeyMoveGateIds.DstUnreachable])
                 : NewerIdentity(view, sample, last, options);
         }
 
@@ -68,14 +68,14 @@ internal static partial class GroupRuleEvaluator
         // A done group keeps serving, as when the state is unknown.
         if (last is null && sample is { State: Done, Durable: true })
         {
-            return new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.Follow, new ActedState(sample.State, sample.Direction, sample.Ep, sample.Id, 1, false), null, false, true, [KeyMoveGateIds.DstUnreachable]);
+            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.Follow, new ActedState(sample.State, sample.Direction, sample.Ep, sample.Id, 1, false), null, false, true, [KeyMoveGateIds.DstUnreachable]);
         }
 
-        return new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, last, null, false, true, [KeyMoveGateIds.DstUnreachable]);
+        return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, last, null, false, true, [KeyMoveGateIds.DstUnreachable]);
     }
 
     // Nothing newer is known: the last known rules. Only a state that already holds data on the Dst (nPop 1) fails done, and a done one keeps serving.
     private static GroupRules KeepLastKnown(ActedState last) => last.NPop == 0 || last.State == Done
         ? new GroupRules(true, ReadRule.Follow, WriteRule.Follow, last, null, false, true, [KeyMoveGateIds.DstUnreachable])
-        : new GroupRules(true, ReadRule.UnionNativeFirst, WriteRule.FailClosed, last, null, true, true, [KeyMoveGateIds.DstUnreachable]);
+        : new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, last, null, true, true, [KeyMoveGateIds.DstUnreachable]);
 }

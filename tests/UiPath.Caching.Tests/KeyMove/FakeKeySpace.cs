@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Tests.KeyMove;
 
 // Keys are "<side prefix><cache>:<name>" unless a test overrides their ownership.
-internal sealed class FakeKeySpace(string nativePrefix, string legacyPrefix) : IGroupKeySpace
+internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) : IGroupKeySpace
 {
     public Func<string, bool> Movable { get; set; } = key => key.Contains(":mv", StringComparison.Ordinal);
 
@@ -19,13 +19,13 @@ internal sealed class FakeKeySpace(string nativePrefix, string legacyPrefix) : I
     // Runs on every ownership question, which a scan asks once per key it finds.
     public Action<string>? OnOwnerOf { get; set; }
 
-    public string PrefixOf(MoveSide side) => side == MoveSide.Native ? nativePrefix : legacyPrefix;
+    public string PrefixOf(MoveSide side) => side == MoveSide.Standard ? standardPrefix : inPlacePrefix;
 
     public IReadOnlyList<string> Patterns(string group, MoveSide side) => [PrefixOf(side) + "*"];
 
     public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [$"{PrefixOf(side)}{cacheId}:*"];
 
-    public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false) =>
+    public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false) =>
         new(OwnersOf(group, side, key, kind), [], _ => new KeyMapping(null, InvalidDestination?.Invoke(key) != true, Movable(key)));
 
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)

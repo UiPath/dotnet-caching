@@ -60,15 +60,15 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         var deadline = provider.GetRequiredService<TimeProvider>().ToDateTimeOffset(Lifetime);
 
         (await batch.SetAsync([new("one", [1]), new("two", [2])], deadline, Ct)).Should().BeTrue();
-        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("one"))).Should().Equal(LegacyEnvelope.Write(new List<long> { 1 }));
-        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("two"))).Should().Equal(LegacyEnvelope.Write(new List<long> { 2 }));
+        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("one"))).Should().Equal(InPlaceEnvelope.Write(new List<long> { 1 }));
+        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("two"))).Should().Equal(InPlaceEnvelope.Write(new List<long> { 2 }));
         (await Db.KeyTimeToLiveAsync(RedisKeyOf("two"))).Should().BeCloseTo(Lifetime, TimeSpan.FromSeconds(15));
         (await batch.GetAsync(["one", "missing", "two"], Ct)).Select(pair => pair.Value).Should().BeEquivalentTo(new List<long>?[] { [1], null, [2] }, options => options.WithStrictOrdering());
 
         KeyValuePair<string, int>[] entries = [new("one", 7), new("three", 3)];
         var values = await batch.GetOrAddAsync(entries, Generate, CacheExpiry.After(Lifetime), Ct);
         values.Should().BeEquivalentTo(new KeyValuePair<int, List<long>?>[] { new(7, [1]), new(3, [3]) });
-        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("three"))).Should().Equal(LegacyEnvelope.Write(new List<long> { 3 }));
+        ((byte[]?)await Db.StringGetAsync(RedisKeyOf("three"))).Should().Equal(InPlaceEnvelope.Write(new List<long> { 3 }));
         (await Db.KeyTimeToLiveAsync(RedisKeyOf("three"))).Should().BeCloseTo(Lifetime, TimeSpan.FromSeconds(15));
         (await batch.RemoveAsync(["one", "two", "three"], Ct)).Should().BeTrue();
         (await Db.KeyExistsAsync([RedisKeyOf("one"), RedisKeyOf("two"), RedisKeyOf("three")])).Should().Be(0);
@@ -92,7 +92,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         await cache.SetAsync(CacheKey.Verbatim("Mixed:Key 1"), value, Lifetime, Ct);
 
         var viaSource = (byte[]?)await Db.StringGetAsync(RedisKeyOf("Mixed:Key 1"));
-        viaSource.Should().Equal(LegacyEnvelope.Write(value));
+        viaSource.Should().Equal(InPlaceEnvelope.Write(value));
         library = true;
         (await cache.GetAsync(CacheKey.Verbatim("Mixed:Key 1"), Ct)).Should().Equal(value);
 
@@ -237,7 +237,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
             ["Caching:Broadcast:RedisPubSub:Enabled"] = pubSub ? "true" : "false",
             ["Caching:Broadcast:RedisStreams:Enabled"] = pubSub ? "false" : "true",
         }).AddInMemoryCollection(RedisTopicSignals.SubscribeAtOnce).AddInMemoryCollection(extra ?? []).Build();
-        var source = new LegacySource(_redis!, _cacheName);
+        var source = new InPlaceSource(_redis!, _cacheName);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new SignalingTimeProvider(_serverTime));
         RedisTopicSignals.Add(services, "router:lists", streams: !pubSub);
         services.AddCaching(configuration, builder => builder.AddRedisConnection());
@@ -256,7 +256,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
                         DefaultExpiry = Lifetime,
                     })
                     .UseLibraryWhen(_ => useLibrary())
-                    .UseEnvelope(new LegacyEnvelopeProxy());
+                    .UseEnvelope(new InPlaceEnvelopeProxy());
                 if (serializers)
                 {
                     // A registered format is what makes the stack's negotiation validate its section.

@@ -9,7 +9,7 @@ internal readonly record struct MoveScan(string Pattern, KeyMoveKind Kind)
 {
     public string RedisType => Kind == KeyMoveKind.Hash ? "hash" : "string";
 
-    public static IReadOnlyList<MoveScan> For(IGroupKeySpace space, string group, MoveSide side = MoveSide.Legacy)
+    public static IReadOnlyList<MoveScan> For(IGroupKeySpace space, string group, MoveSide side = MoveSide.InPlace)
     {
         var scans = new List<MoveScan>();
         foreach (var pattern in space.Patterns(group, side))

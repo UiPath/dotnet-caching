@@ -40,9 +40,9 @@ internal static partial class StepPlanner
             failures.Add(server);
         }
 
-        if (failures.Count == 0 && await StartGates.NativeEmptyAsync(i).ConfigureAwait(false) is { } native)
+        if (failures.Count == 0 && await StartGates.StandardEmptyAsync(i).ConfigureAwait(false) is { } standard)
         {
-            failures.Add(native);
+            failures.Add(standard);
         }
 
         if (failures.Count > 0)
@@ -90,7 +90,7 @@ internal static partial class StepPlanner
 
         return noOrigin
             ? new StepPlan(StepKind.Transit, new TransitionSpec("X2", KeyMoveStates.Switching, "fwd", 0))
-            : new StepPlan(StepKind.Transit, new TransitionSpec("X3", KeyMoveStates.Copying, "fwd", 1, Pre: PreStep.NativeInventory));
+            : new StepPlan(StepKind.Transit, new TransitionSpec("X3", KeyMoveStates.Copying, "fwd", 1, Pre: PreStep.StandardInventory));
     }
 
     private static async Task<StepPlan> FromFreezeAsync(StepInput i, StepSide side)
@@ -120,7 +120,7 @@ internal static partial class StepPlanner
             return StepPlan.Wait(ReplicaUnhealthy, preflight.Reason);
         }
 
-        return new StepPlan(StepKind.Transit, new TransitionSpec("X3", KeyMoveStates.Copying, "fwd", 1, Pre: PreStep.NativeInventory));
+        return new StepPlan(StepKind.Transit, new TransitionSpec("X3", KeyMoveStates.Copying, "fwd", 1, Pre: PreStep.StandardInventory));
     }
 
     private static async Task<StepPlan> FromCopyingAsync(StepInput i, StageDriverOptions options, StepSide side)

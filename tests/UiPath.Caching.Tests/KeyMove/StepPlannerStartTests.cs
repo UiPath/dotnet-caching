@@ -176,25 +176,25 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task A_native_key_blocks_the_start_with_no_override_and_the_inventory_runs_only_when_the_other_gates_hold()
+    public async Task A_standard_key_blocks_the_start_with_no_override_and_the_inventory_runs_only_when_the_other_gates_hold()
     {
-        var data = new FakeGroupData { Native = 3 };
+        var data = new FakeGroupData { Standard = 3 };
         var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start, ApprovalKinds.StartUnsettled, ApprovalKinds.StartMemory, ApprovalKinds.StartNoDryRun), data: data));
 
-        Blocked(plan, "start.native_empty");
+        Blocked(plan, "start.standard_empty");
 
-        var blockedElsewhere = new FakeGroupData { Native = 3 };
+        var blockedElsewhere = new FakeGroupData { Standard = 3 };
         await DecideAsync(Input(ReadyOff(), [Advert("n1", km: false)], data: blockedElsewhere));
         blockedElsewhere.Calls.Should().BeEmpty("a cheap gate already refused");
     }
 
     [Fact]
-    public async Task Foreign_native_keys_block_start_with_no_owned_keys()
+    public async Task Foreign_standard_keys_block_start_with_no_owned_keys()
     {
         var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start), data: new FakeGroupData { Blocked = true }));
 
-        Blocked(plan, "start.native_empty");
-        plan.AlertList.Should().Contain(new StageAlert("start_blocked", "start.native_empty:unowned_native_keys"));
+        Blocked(plan, "start.standard_empty");
+        plan.AlertList.Should().Contain(new StageAlert("start_blocked", "start.standard_empty:unowned_standard_keys"));
     }
 
     [Fact]

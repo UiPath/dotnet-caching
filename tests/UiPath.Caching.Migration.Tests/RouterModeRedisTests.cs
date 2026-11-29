@@ -192,7 +192,7 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
             ["Caching:Broadcast:RedisPubSub:Enabled"] = pubSub ? "true" : "false",
             ["Caching:Broadcast:RedisStreams:Enabled"] = pubSub ? "false" : "true",
         }).AddInMemoryCollection(RedisTopicSignals.SubscribeAtOnce).Build();
-        var source = new LegacySource(_redis!, _cacheName);
+        var source = new InPlaceSource(_redis!, _cacheName);
         var services = new ServiceCollection().AddLogging(builder =>
         {
             if (logs is not null)
@@ -217,7 +217,7 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
                         DefaultExpiry = Lifetime,
                     })
                     .UseLibraryWhen(_ => true)
-                    .UseEnvelope(new LegacyEnvelopeProxy());
+                    .UseEnvelope(new InPlaceEnvelopeProxy());
                 if (bypassFlag is not null)
                 {
                     router.UseBypassWhen(bypassFlag);

@@ -14,12 +14,12 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// The codecs UseKeyMove binds: the in-place side follows the router's library cache (UseEnvelope), the native side the application's, and a promotion with them is readable by the library.
+// The codecs UseKeyMove binds: the in-place side follows the router's library cache (UseEnvelope), the standard side the application's, and a promotion with them is readable by the library.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 {
-    // The application's key strategy writes a native key as the app name, the string keyspace and the caller key.
+    // The application's key strategy writes a standard key as the app name, the string keyspace and the caller key.
     private const string RedisFixtureReason = "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.";
     private const string Library = "kmk:";
     private const string AppPrefix = Library + RedisKeyspaces.String + ":";
@@ -108,21 +108,21 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task The_native_codec_is_the_applications_pipeline_with_its_effective_format_and_the_in_place_codec_keeps_following_the_router(bool messagePackDefault)
+    public async Task The_standard_codec_is_the_applications_pipeline_with_its_effective_format_and_the_in_place_codec_keeps_following_the_router(bool messagePackDefault)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (provider, _, client) = await HostAsync(InPlace.Envelope, messagePackDefault);
         var app = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
-        var value = new Item("native");
+        var value = new Item("standard");
 
         await app.SetAsync(CacheKey.Verbatim(AppKey("k")), value, Life, Ct);
         await WriteOnLibraryPathAsync(provider, "k", value);
 
-        var native = (byte[]?)await Db.StringGetAsync(N("k"));
-        client.Parts.Native.Encode(value).Should().Equal(native);
-        client.Parts.Native.Decode(native!).Should().Be(Decoded<Item>.Of(value));
-        client.Parts.Native.Decode([0x1E, 1, 2, 3]).Class.Should().Be(DecodeClass.Unreadable);
-        native![0].Should().Be(messagePackDefault ? (byte)MessagePackFormats.Value : (byte)'{');
+        var standard = (byte[]?)await Db.StringGetAsync(N("k"));
+        client.Parts.Standard.Encode(value).Should().Equal(standard);
+        client.Parts.Standard.Decode(standard!).Should().Be(Decoded<Item>.Of(value));
+        client.Parts.Standard.Decode([0x1E, 1, 2, 3]).Class.Should().Be(DecodeClass.Unreadable);
+        standard![0].Should().Be(messagePackDefault ? (byte)MessagePackFormats.Value : (byte)'{');
         client.Parts.InPlace.Encode(value).Should().Equal((byte[]?)await Db.StringGetAsync(L("k")), "the in-place side is the router's, not the application's");
     }
 
@@ -134,7 +134,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (provider, _, client) = await HostAsync(inPlace);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         var value = new Item("promoted");
@@ -156,7 +156,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (_, _, client) = await HostAsync(InPlace.Envelope);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         await kit.Db.StringSetAsync(kit.L("k"), "{not an envelope", Life);
@@ -172,24 +172,24 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_cached_null_on_L_moves_when_N_caches_nulls_and_is_dropped_otherwise(bool nativeCachesNulls)
+    public async Task A_cached_null_on_L_moves_when_N_caches_nulls_and_is_dropped_otherwise(bool standardCachesNulls)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var (provider, _, client) = await HostAsync(InPlace.Envelope, cacheNulls: nativeCachesNulls);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        var (provider, _, client) = await HostAsync(InPlace.Envelope, cacheNulls: standardCachesNulls);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         await kit.Db.StringSetAsync(kit.L("k"), RedisValue.EmptyString, Life);
 
         var read = await kit.Client.ReadAsync("k", Ct);
 
-        client.Parts.Native.EncodeNull().Should().Equal(nativeCachesNulls ? [] : null);
+        client.Parts.Standard.EncodeNull().Should().Equal(standardCachesNulls ? [] : null);
         client.Parts.InPlace.Decode([]).Class.Should().Be(DecodeClass.Null);
         read.Kind.Should().Be(ReadOutcome.Absent, "a cached null is a miss for the caller");
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse("moved or dropped, it is no longer on L");
-        (await kit.ExistsAsync(kit.N("k"))).Should().Be(nativeCachesNulls);
-        kit.Hints().Count.Should().Be(nativeCachesNulls ? 0 : 1, "a dropped null is a miss like any other: N is read again and the hint is set");
-        if (nativeCachesNulls)
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(standardCachesNulls);
+        kit.Hints().Count.Should().Be(standardCachesNulls ? 0 : 1, "a dropped null is a miss like any other: N is read again and the hint is set");
+        if (standardCachesNulls)
         {
             // What the library itself writes for a null, and reads back as a cached null.
             var app = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
@@ -207,11 +207,11 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     [InlineData("null", true, false)]
     [InlineData("value", true, false)]
     [InlineData("value", false, true)]
-    public async Task A_cached_null_in_N_stops_the_union_read_when_N_caches_nulls(string source, bool nativeCachesNulls, bool servesL)
+    public async Task A_cached_null_in_N_stops_the_union_read_when_N_caches_nulls(string source, bool standardCachesNulls, bool servesL)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var (_, _, client) = await HostAsync(InPlace.Envelope, cacheNulls: nativeCachesNulls);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        var (_, _, client) = await HostAsync(InPlace.Envelope, cacheNulls: standardCachesNulls);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S4");
         await kit.Db.StringSetAsync(kit.N("k"), RedisValue.EmptyString, Life);
@@ -222,7 +222,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
                 await kit.Db.StringSetAsync(kit.L("k"), RedisValue.EmptyString, Life);
                 break;
             case "value":
-                await kit.Db.StringSetAsync(kit.L("k"), LegacyEnvelope.Write(old), Life);
+                await kit.Db.StringSetAsync(kit.L("k"), InPlaceEnvelope.Write(old), Life);
                 break;
         }
 
@@ -238,10 +238,10 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (_, _, client) = await HostAsync(InPlace.Envelope, cacheNulls: true);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
-        await kit.Db.StringSetAsync(kit.L("k"), LegacyEnvelope.Write(new Item("captured")), Life);
+        await kit.Db.StringSetAsync(kit.L("k"), InPlaceEnvelope.Write(new Item("captured")), Life);
         kit.Schedule.Hook = async (step, _) =>
         {
             if (step == SchedulePointStep.Publish)
@@ -267,9 +267,9 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         var (provider, _, _) = await HostAsync(InPlace.Envelope, supplied: supplied);
         var values = ((Router)provider.GetRequiredService<IRouter>()).KeyMove!.Values!;
 
-        values.IsDroppable("items", MoveSide.Legacy, 0).Should().BeTrue("N does not cache nulls, so an empty L value is dropped");
-        values.IsDroppable("items", MoveSide.Legacy, 1).Should().BeFalse();
-        values.IsDroppable("items", MoveSide.Legacy, new KeyMoveOptions().MaxValueBytes + 1).Should().BeTrue();
+        values.IsDroppable("items", MoveSide.InPlace, 0).Should().BeTrue("N does not cache nulls, so an empty L value is dropped");
+        values.IsDroppable("items", MoveSide.InPlace, 1).Should().BeFalse();
+        values.IsDroppable("items", MoveSide.InPlace, new KeyMoveOptions().MaxValueBytes + 1).Should().BeTrue();
     }
 
     // A value above the size cap is served from L; with an origin to reload it, it is dropped, and without one it stays.
@@ -280,11 +280,11 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (_, _, client) = await HostAsync(InPlace.Envelope);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         var large = new Item(new string('x', new KeyMoveOptions().MaxValueBytes));
-        var bytes = LegacyEnvelope.Write(large);
+        var bytes = InPlaceEnvelope.Write(large);
         await kit.Db.StringSetAsync(kit.L("k"), bytes, Life);
 
         var read = await kit.Client.ReadAsync("k", Ct);
@@ -310,12 +310,12 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (_, _, client) = await HostAsync(InPlace.Envelope);
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, inPlace: client.Parts.InPlace, native: client.Parts.Native, nativePrefix: AppPrefix + AppKey(string.Empty));
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, inPlace: client.Parts.InPlace, standard: client.Parts.Standard, standardPrefix: AppPrefix + AppKey(string.Empty));
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         var length = new KeyMoveOptions().MaxValueBytes + (aboveCap ? 1 : 0);
-        var padding = length - LegacyEnvelope.Write(new Item(string.Empty)).Length;
-        var bytes = readable ? LegacyEnvelope.Write(new Item(new string('x', padding))) : Encoding.UTF8.GetBytes("{" + new string('x', length - 1));
+        var padding = length - InPlaceEnvelope.Write(new Item(string.Empty)).Length;
+        var bytes = readable ? InPlaceEnvelope.Write(new Item(new string('x', padding))) : Encoding.UTF8.GetBytes("{" + new string('x', length - 1));
         bytes.Length.Should().Be(length);
         await kit.Db.StringSetAsync(kit.L("k"), bytes, Life);
 
@@ -332,9 +332,9 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var (_, _, client) = await HostAsync(InPlace.Envelope);
         var cap = new KeyMoveOptions().MaxValueBytes;
-        var padding = cap - LegacyEnvelope.Write(new Item(string.Empty)).Length;
-        var atCap = LegacyEnvelope.Write(new Item(new string('x', padding)));
-        var over = LegacyEnvelope.Write(new Item(new string('x', padding + 1)));
+        var padding = cap - InPlaceEnvelope.Write(new Item(string.Empty)).Length;
+        var atCap = InPlaceEnvelope.Write(new Item(new string('x', padding)));
+        var over = InPlaceEnvelope.Write(new Item(new string('x', padding + 1)));
 
         atCap.Length.Should().Be(cap);
         client.Parts.InPlace.Decode(atCap).Class.Should().Be(DecodeClass.Ok);
@@ -374,12 +374,12 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         var (_, _, supplied) = await HostAsync(InPlace.Envelope, supplied: true);
 
         bound.Parts.InPlace.Should().BeOfType<LibraryKeyMoveCodec<Item>>();
-        bound.Parts.Native.Should().BeOfType<LibraryKeyMoveCodec<Item>>();
+        bound.Parts.Standard.Should().BeOfType<LibraryKeyMoveCodec<Item>>();
         bound.Parts.NoOrigin.Should().BeFalse();
         bound.Parts.InPlaceKey("k").Should().Be(L("k"));
-        bound.Parts.NativeKey("k").Should().Be(N("k"));
+        bound.Parts.StandardKey("k").Should().Be(N("k"));
         supplied.Parts.InPlace.Should().BeSameAs(ItemCodec.Instance);
-        supplied.Parts.Native.Should().BeSameAs(ItemCodec.Instance);
+        supplied.Parts.Standard.Should().BeSameAs(ItemCodec.Instance);
     }
 
     [Fact]
@@ -400,11 +400,11 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 
         var stamp = DryRunStamp.TryParse((await Db.HashGetAsync(StateKey, StateFields.DryRun)).ToString());
         stamp.Should().NotBeNull();
-        stamp.EstimatedBytes.Should().Be(report.EstimatedNativeBytes).And.BeGreaterThan(0);
+        stamp.EstimatedBytes.Should().Be(report.EstimatedStandardBytes).And.BeGreaterThan(0);
         stamp.Summary.Should().Be(report.Summary()).And.Contain("movable=3");
         stamp.At.Should().BeOnOrAfter(DateTimeOffset.FromUnixTimeMilliseconds(started.ToUnixTimeMilliseconds())).And.BeOnOrBefore(ended);
         var stored = await Db.HashGetAllAsync(ReportKey);
-        stored.Select(e => e.Name.ToString()).Should().Contain(["units", "scanned", "estimated_native_bytes", "items:movable", "items:size:0", "items:sampled"]);
+        stored.Select(e => e.Name.ToString()).Should().Contain(["units", "scanned", "estimated_standard_bytes", "items:movable", "items:size:0", "items:sampled"]);
         stored.Single(e => e.Name == "items:movable").Value.ToString().Should().Be("3");
         (await Db.KeyTimeToLiveAsync(ReportKey)).Should().BeCloseTo(new StageDriverOptions().DryRunMaxAge, TimeSpan.FromMinutes(1));
 
@@ -414,7 +414,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         reverse.Caches["items"].Movable.Should().Be(1);
         var reverseFields = (await Db.HashGetAllAsync(ReportKey + ":rev")).ToDictionary(e => e.Name.ToString(), e => e.Value.ToString());
         reverseFields.Should().Contain("items:movable", "1");
-        reverseFields.Should().NotContainKeys("estimated_native_bytes", "estimated_duration_ms");
+        reverseFields.Should().NotContainKeys("estimated_standard_bytes", "estimated_duration_ms");
         (await Db.HashGetAsync(StateKey, StateFields.DryRun)).ToString().Should().Be(stamp.Encode());
     }
 
@@ -550,10 +550,10 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         await Db.StringSetAsync(L("k1"), OldClientBytes(InPlace.Envelope, new Item("k1")), TimeSpan.FromDays(1));
         var report = await operations.RunDryRunAsync(Group, cancellationToken: Ct);
         report.Scanned.Should().BeGreaterThanOrEqualTo(1);
-        report.EstimatedNativeBytes.Should().BeGreaterThan(0);
+        report.EstimatedStandardBytes.Should().BeGreaterThan(0);
         report.Caches["items"].Counts[DryRunClasses.Movable].Should().Be(1);
         report.Caches["items"].SizeBuckets.Should().HaveCount(KeyMoveDryRunCache.SizeBucketLimits.Count + 1).And.Contain(1);
-        (await operations.RunDryRunAsync(Group, reverse: true, Ct)).Caches.Should().NotContainKey("items", "no native key is there to count");
+        (await operations.RunDryRunAsync(Group, reverse: true, Ct)).Caches.Should().NotContainKey("items", "no standard key is there to count");
         // The hold kept the group from starting while it was dry run; the resume lets it go on.
         (await operations.ResumeAsync(Group, Ct)).Should().BeTrue();
         (await operations.GetStatusAsync(Group, Ct))!.OperatorHold.Should().BeNull();
@@ -564,14 +564,14 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     // Without an envelope the router's library keeps its own format, the library's JSON.
     private static byte[] OldClientBytes(InPlace inPlace, Item value) => inPlace switch
     {
-        InPlace.Envelope => LegacyEnvelope.Write(value),
+        InPlace.Envelope => InPlaceEnvelope.Write(value),
         InPlace.MessagePack => MessagePackInPlaceProxy.Write(value),
         _ => JsonSerializer.SerializeToUtf8Bytes(value),
     };
 
     private static RouterBuilder WithEnvelope(RouterBuilder router, InPlace inPlace) => inPlace switch
     {
-        InPlace.Envelope => router.UseEnvelope(new LegacyEnvelopeProxy()),
+        InPlace.Envelope => router.UseEnvelope(new InPlaceEnvelopeProxy()),
         InPlace.MessagePack => router.UseEnvelope(new MessagePackInPlaceProxy()),
         _ => router,
     };
@@ -655,17 +655,17 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
             services.AddSingleton(rate);
         }
 
-        var nativePrefix = N(string.Empty);
+        var standardPrefix = N(string.Empty);
         var moveRegistration = new KeyMoveCacheRegistration
         {
             Name = registration.Name,
             Group = Group,
             InPlacePattern = $"{InPlacePrefix}*",
             ParseInPlaceKey = key => key.StartsWith(InPlacePrefix, StringComparison.Ordinal) ? key[InPlacePrefix.Length..] : null,
-            NativeKeyFormat = new DelegateNativeKeyFormat(
-                $"{nativePrefix}*",
+            StandardKeyFormat = new DelegateStandardKeyFormat(
+                $"{standardPrefix}*",
                 N,
-                key => key.StartsWith(nativePrefix, StringComparison.Ordinal) ? key[nativePrefix.Length..] : null),
+                key => key.StartsWith(standardPrefix, StringComparison.Ordinal) ? key[standardPrefix.Length..] : null),
         };
         configureServices?.Invoke(services);
         services.AddCachingRouter(

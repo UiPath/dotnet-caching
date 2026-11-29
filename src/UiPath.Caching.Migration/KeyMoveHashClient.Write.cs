@@ -90,7 +90,7 @@ internal sealed partial class KeyMoveHashClient<T>
         HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked => SchedulePointStep.HashWrite,
         HashWriteStep.BumpDel => SchedulePointStep.Bump,
         HashWriteStep.DstFieldsDel => SchedulePointStep.HashDelete,
-        _ => SchedulePointStep.NativeWrite,
+        _ => SchedulePointStep.StandardWrite,
     };
 
     // A first step that failed changed nothing, unless an earlier attempt of this write applied its marked set.
@@ -103,9 +103,9 @@ internal sealed partial class KeyMoveHashClient<T>
     {
         var last = kind switch
         {
-            HashWriteKind.Delete => HashWriteStep.NativeDel,
-            HashWriteKind.DeleteFields => HashWriteStep.NativeFieldsDel,
-            _ => HashWriteStep.NativeWrite,
+            HashWriteKind.Delete => HashWriteStep.StandardDel,
+            HashWriteKind.DeleteFields => HashWriteStep.StandardFieldsDel,
+            _ => HashWriteStep.StandardWrite,
         };
 
         // A merge that left its L copy would be served by a union reader after N expires, so it deletes the whole key of L like a replace.
@@ -309,7 +309,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         // A write that stores no key is a delete of the key, and a merge of nothing changes nothing.
-        if ((run.InPlaceEntries?.Length == 0 || run.NativeEntries?.Length == 0) && run.Kind != HashWriteKind.Delete)
+        if ((run.InPlaceEntries?.Length == 0 || run.StandardEntries?.Length == 0) && run.Kind != HashWriteKind.Delete)
         {
             return EmptyWrite(run);
         }
@@ -323,21 +323,21 @@ internal sealed partial class KeyMoveHashClient<T>
     private bool TryEncodeWrite(WriteRun run)
     {
         run.InPlaceEntries = null;
-        run.NativeEntries = null;
+        run.StandardEntries = null;
         try
         {
             if (run.Kind is HashWriteKind.Replace or HashWriteKind.Merge)
             {
                 var inPlaceMetadata = _p.InPlace.CarriesMetadata ? run.Options.Metadata : null;
                 var writesSource = run.Steps.Contains(HashWriteStep.SrcWrite);
-                var writesTarget = run.Steps.Contains(HashWriteStep.DstWrite) || run.Steps.Contains(HashWriteStep.DstWriteMarked) || run.Steps.Contains(HashWriteStep.NativeWrite);
+                var writesTarget = run.Steps.Contains(HashWriteStep.DstWrite) || run.Steps.Contains(HashWriteStep.DstWriteMarked) || run.Steps.Contains(HashWriteStep.StandardWrite);
 
                 // Forward, Src is L and the target N; reverse, Src is N and the target L.
                 var reverse = KeyMovePlanning.IsReverseWrite(run.Plan.Mode);
                 var writesL = reverse ? writesTarget : writesSource;
                 var writesN = reverse ? writesSource : writesTarget;
                 run.InPlaceEntries = writesL ? EntriesOf(_p.InPlace.EncodeFields(run.Fields!, inPlaceMetadata, out run.FormatLease)) : null;
-                run.NativeEntries = writesN ? EntriesOf(_p.Native.EncodeFields(run.Fields!, run.Options.Metadata)) : null;
+                run.StandardEntries = writesN ? EntriesOf(_p.Standard.EncodeFields(run.Fields!, run.Options.Metadata)) : null;
             }
 
             return true;
@@ -380,7 +380,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         using var unit = admitted ?? throw Unavailable();
-        var form = new Form(run.KeyName, run.Steps, run.InPlaceEntries, run.NativeEntries, run.Kind, run.ExpireAt, run.Names, unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = KeyMovePlanning.IsReverseWrite(run.Plan.Mode), First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
+        var form = new Form(run.KeyName, run.Steps, run.InPlaceEntries, run.StandardEntries, run.Kind, run.ExpireAt, run.Names, unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = KeyMovePlanning.IsReverseWrite(run.Plan.Mode), First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
         var (ranResult, rerun) = await RunStepsAsync(form, unit, cancellationToken).ConfigureAwait(false);
         if (!rerun)
         {
@@ -423,7 +423,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> ProbeSourceAsync(string key, HashWriteKind kind, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
-        var present = await _reads.ExistsAsync(reverse ? Native(key) : InPlace(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+        var present = await _reads.ExistsAsync(reverse ? Standard(key) : InPlace(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (present is null)
         {
             return (WriteOutcome.NotSent, false, false);
@@ -548,7 +548,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return;
         }
 
-        var control = ControlOf(data, Native(form.KeyName));
+        var control = ControlOf(data, Standard(form.KeyName));
         var field = data.Names.MarkerField(InPlace(form.KeyName));
         if (Unmarks.Saturated)
         {
@@ -618,7 +618,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return expired;
         }
 
-        var n = Native(form.KeyName);
+        var n = Standard(form.KeyName);
         if (step == HashWriteStep.DstWriteMarked)
         {
             return await SendMarkedAsync(data, form, n, cancellationToken).ConfigureAwait(false);
@@ -647,7 +647,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return retry ? new StepSent(MoveScripts.Superseded) : StepSent.NotSent;
         }
 
-        return retry && step is HashWriteStep.SrcWrite or HashWriteStep.DstWrite or HashWriteStep.NativeWrite or HashWriteStep.DstWriteMarked
+        return retry && step is HashWriteStep.SrcWrite or HashWriteStep.DstWrite or HashWriteStep.StandardWrite or HashWriteStep.DstWriteMarked
             ? new StepSent(MoveScripts.Superseded)
             : null;
     }
@@ -655,7 +655,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<long> StepScriptAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
     {
         var l = InPlace(form.KeyName);
-        var n = Native(form.KeyName);
+        var n = Standard(form.KeyName);
         var fence = new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs);
         var conditional = retry ? new FenceRetry(form.Observed) : (FenceRetry?)null;
         return step switch
@@ -663,12 +663,12 @@ internal sealed partial class KeyMoveHashClient<T>
             HashWriteStep.SrcDel => await data.Scripts.SourceDeleteAsync(Key(l), ControlOf(data, l), form.Id).ConfigureAwait(false),
             HashWriteStep.SrcWrite => await data.Scripts.HashWriteAsync(Key(l), ControlOf(data, l), form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt)).ConfigureAwait(false),
             HashWriteStep.SrcFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(l), ControlOf(data, l), form.Id, form.Fields()).ConfigureAwait(false),
-            HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Native!), fence, conditional).ConfigureAwait(false),
+            HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), fence, conditional).ConfigureAwait(false),
             HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed, fence, conditional).ConfigureAwait(false),
             HashWriteStep.BumpDel when retry => await data.Scripts.BumpIfFenceAsync(Fenced(data, n), form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Delete, markerField: _p.NoOrigin ? data.Names.MarkerField(l) : null).ConfigureAwait(false),
             HashWriteStep.BumpDel => await data.Scripts.BumpAsync(Fenced(data, n), form.Id, form.Nonce, FenceTtlMs, BumpOperation.Delete, markerField: _p.NoOrigin ? data.Names.MarkerField(l) : null).ConfigureAwait(false),
-            HashWriteStep.NativeWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Native!)).ConfigureAwait(false),
-            HashWriteStep.NativeFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
+            HashWriteStep.StandardWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!)).ConfigureAwait(false),
+            HashWriteStep.StandardFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
             _ => await data.Db.KeyDeleteAsync(Key(n), Master).ConfigureAwait(false) ? 1L : 0L,
         };
     }
@@ -677,13 +677,13 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<long> ReverseStepScriptAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
     {
         var l = InPlace(form.KeyName);
-        var n = Native(form.KeyName);
+        var n = Standard(form.KeyName);
         var target = ReverseTarget(data, l);
         var fence = new FenceBump(target.Fence, form.Nonce, FenceTtlMs);
         return step switch
         {
             HashWriteStep.SrcDel => await data.Scripts.SourceDeleteAsync(Key(n), ControlOf(data, n), form.Id).ConfigureAwait(false),
-            HashWriteStep.SrcWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Native!)).ConfigureAwait(false),
+            HashWriteStep.SrcWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!)).ConfigureAwait(false),
             HashWriteStep.SrcFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
             HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(l), ControlOf(data, l), form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt), fence, retry ? new FenceRetry(form.Observed) : null).ConfigureAwait(false),
             HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(l), ControlOf(data, l), form.Id, form.Fields(), fence: fence, retry: retry ? new FenceRetry(form.Observed) : null).ConfigureAwait(false),
@@ -702,7 +702,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var deadline = now + _options.CommandTimeout;
         try
         {
-            var reply = await data.Scripts.HashWriteMarkedAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Native!), new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs), data.Names.MarkerField(InPlace(form.KeyName)), form.First, deadline.ToUnixTimeMilliseconds()).ConfigureAwait(false);
+            var reply = await data.Scripts.HashWriteMarkedAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs), data.Names.MarkerField(InPlace(form.KeyName)), form.First, deadline.ToUnixTimeMilliseconds()).ConfigureAwait(false);
             return new StepSent(reply.Committed ? 1 : reply.Code, null, reply.Marker);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -724,7 +724,7 @@ internal sealed partial class KeyMoveHashClient<T>
         await At(SchedulePointStep.FenceObserve).ConfigureAwait(false);
         try
         {
-            var fence = form.Reverse ? data.Names.ReverseFence(InPlace(form.KeyName)) : data.Names.ForwardFence(Native(form.KeyName));
+            var fence = form.Reverse ? data.Names.ReverseFence(InPlace(form.KeyName)) : data.Names.ForwardFence(Standard(form.KeyName));
             form.Observed = await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
@@ -778,10 +778,10 @@ internal sealed partial class KeyMoveHashClient<T>
 
         public HashEntry[]? InPlaceEntries { get; set; }
 
-        public HashEntry[]? NativeEntries { get; set; }
+        public HashEntry[]? StandardEntries { get; set; }
     }
 
-    private sealed record Form(string KeyName, HashWriteStep[] Steps, HashEntry[]? InPlace, HashEntry[]? Native, HashWriteKind Kind, long ExpireAt, string[]? Names, string Id, string Nonce, DateTimeOffset? Deadline, long Seed)
+    private sealed record Form(string KeyName, HashWriteStep[] Steps, HashEntry[]? InPlace, HashEntry[]? Standard, HashWriteKind Kind, long ExpireAt, string[]? Names, string Id, string Nonce, DateTimeOffset? Deadline, long Seed)
     {
         public HashCacheSetOption Mode => Kind == HashWriteKind.Replace ? HashCacheSetOption.KeyReplace : HashCacheSetOption.HashReplace;
 
@@ -808,7 +808,7 @@ internal sealed partial class KeyMoveHashClient<T>
         /// <summary>The fields of a field delete, as the scripts take them.</summary>
         public IReadOnlyList<RedisValue> Fields() => [.. (Names ?? []).Select(f => (RedisValue)f)];
 
-        /// <summary>The write of the native side: it counts its writes in the field the library keeps.</summary>
+        /// <summary>The write of the standard side: it counts its writes in the field the library keeps.</summary>
         public ControlledHashWrite Counting(HashEntry[] entries) => new(entries, Mode, ExpireAt, null, KnownFieldNames.VersionKey, Seed);
     }
 }

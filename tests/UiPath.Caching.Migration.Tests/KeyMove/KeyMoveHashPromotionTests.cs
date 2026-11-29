@@ -275,12 +275,12 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
-    public async Task A_cached_empty_hash_in_N_stops_the_read_only_where_N_caches_nulls(bool nativeNulls, bool stops)
+    public async Task A_cached_empty_hash_in_N_stops_the_read_only_where_N_caches_nulls(bool standardNulls, bool stops)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: nativeNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: standardNulls);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
-        await kit.Db.HashSetAsync(kit.N("k"), nativeNulls ? [new HashEntry("_metadata_", string.Empty)] : [new HashEntry("_version_", "7")]);
+        await kit.Db.HashSetAsync(kit.N("k"), standardNulls ? [new HashEntry("_metadata_", string.Empty)] : [new HashEntry("_version_", "7")]);
         await kit.SetAsync(kit.L("k"), Original);
 
         var read = await kit.Client.ReadAsync("k", null, Ct);
@@ -304,16 +304,16 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_null_field_is_promoted_as_an_empty_value_where_N_caches_nulls_and_left_out_where_it_does_not(bool nativeNulls)
+    public async Task A_null_field_is_promoted_as_an_empty_value_where_N_caches_nulls_and_left_out_where_it_does_not(bool standardNulls)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, nativeNulls: nativeNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: standardNulls);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
         await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1", ["b"] = string.Empty });
 
         await kit.Client.ReadAsync("k", null, Ct);
 
-        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(nativeNulls ? new Dictionary<string, string> { ["a"] = "1", ["b"] = string.Empty } : new Dictionary<string, string> { ["a"] = "1" });
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(standardNulls ? new Dictionary<string, string> { ["a"] = "1", ["b"] = string.Empty } : new Dictionary<string, string> { ["a"] = "1" });
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("the compare of L used every field as read");
     }
 
@@ -445,7 +445,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
     [Fact]
     public async Task A_hash_whose_L_codec_carries_metadata_is_promoted_with_its_metadata_and_a_foreign_reserved_field_still_blocks_it()
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: new ItemHashCodec(false, true), native: new ItemHashCodec(false, true));
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: new ItemHashCodec(false, true), standard: new ItemHashCodec(false, true));
         await kit.Kit.PrepareAsync("k", "odd");
         await kit.Kit.SetStateAsync("S3");
         await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1", ["_metadata_"] = "{\"owner\":\"me\"}" }, TimeSpan.FromMinutes(5));

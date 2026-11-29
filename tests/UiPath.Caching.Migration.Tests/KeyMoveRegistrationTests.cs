@@ -81,16 +81,16 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
-    public static void The_key_map_uses_the_router_registration_for_the_in_place_side_and_the_registered_one_for_the_native_side()
+    public static void The_key_map_uses_the_router_registration_for_the_in_place_side_and_the_registered_one_for_the_standard_side()
     {
         var setup = Valid().BuildKeyMove()!;
 
-        setup.KeySpace.Patterns("g1", MoveSide.Legacy).Should().Equal("l:a:*");
-        setup.KeySpace.Patterns("g1", MoveSide.Native).Should().Equal("lib:n:a:*");
-        setup.KeySpace.OwnersOf("g1", MoveSide.Legacy, "l:a:k").Should().Equal("a");
-        setup.KeySpace.IsMovable("g1", MoveSide.Legacy, "a", "l:a:k", null).Should().BeTrue("the router's own key format round-trips");
-        setup.KeySpace.IsMovable("g1", MoveSide.Native, "a", "lib:n:a:k", null).Should().BeTrue();
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "l:a:k").Should().BeEmpty();
+        setup.KeySpace.Patterns("g1", MoveSide.InPlace).Should().Equal("l:a:*");
+        setup.KeySpace.Patterns("g1", MoveSide.Standard).Should().Equal("lib:n:a:*");
+        setup.KeySpace.OwnersOf("g1", MoveSide.InPlace, "l:a:k").Should().Equal("a");
+        setup.KeySpace.IsMovable("g1", MoveSide.InPlace, "a", "l:a:k", null).Should().BeTrue("the router's own key format round-trips");
+        setup.KeySpace.IsMovable("g1", MoveSide.Standard, "a", "lib:n:a:k", null).Should().BeTrue();
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, "l:a:k").Should().BeEmpty();
     }
 
     [Fact]
@@ -126,11 +126,11 @@ public class KeyMoveRegistrationTests
         var setup = Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p
             .UseLibraryKeyPrefix("lib:")
             .AddGroup("g1")
-            .AddCache(Cache("a", nativePattern: "lib:n:*", owns: k => k.StartsWith("lib:n:a", StringComparison.Ordinal)))
-            .AddCache(Cache("b", nativePattern: "lib:n:*", owns: k => k.StartsWith("lib:n:b", StringComparison.Ordinal)))).BuildKeyMove()!;
+            .AddCache(Cache("a", standardPattern: "lib:n:*", owns: k => k.StartsWith("lib:n:a", StringComparison.Ordinal)))
+            .AddCache(Cache("b", standardPattern: "lib:n:*", owns: k => k.StartsWith("lib:n:b", StringComparison.Ordinal)))).BuildKeyMove()!;
 
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:b:entry").Should().Equal("b");
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:b1").Should().BeEmpty();
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, "lib:n:b:entry").Should().Equal("b");
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, "lib:n:b1").Should().BeEmpty();
     }
 
     [Fact]
@@ -155,7 +155,7 @@ public class KeyMoveRegistrationTests
             configuration,
             router => router
                 .UseLibraryWhen(_ => true)
-                .UseEnvelope(new Support.LegacyEnvelopeProxy())
+                .UseEnvelope(new Support.InPlaceEnvelopeProxy())
                 .Add(Router("a", "g1"))
                 .UseKeyMove(new Stage(), p => p.AddGroup("g1").AddCache(Cache("a"))));
 
@@ -175,8 +175,8 @@ public class KeyMoveRegistrationTests
     {
         var setup = Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:s:*").ExcludeKeyspace("lib:h:*")).BuildKeyMove()!;
 
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:n:a:k").Should().Equal("a");
-        setup.KeySpace.OwnersOf("g1", MoveSide.Native, "lib:s:a:k").Should().BeEmpty();
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, "lib:n:a:k").Should().Equal("a");
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, "lib:s:a:k").Should().BeEmpty();
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public class KeyMoveRegistrationTests
     [Fact]
     public static void A_format_function_that_throws_on_a_probe_key_is_judged_at_use_time_not_refused()
     {
-        var setup = Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatNative: key => "lib:n:a:" + long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)))).BuildKeyMove();
+        var setup = Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatStandard: key => "lib:n:a:" + long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)))).BuildKeyMove();
 
         setup.Should().NotBeNull();
     }
@@ -196,7 +196,7 @@ public class KeyMoveRegistrationTests
     [Fact]
     public static void A_function_that_returns_a_key_outside_the_namespace_on_a_probe_it_takes_is_still_refused()
     {
-        var act = () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatNative: key => key == "k" ? "other:" + key : "lib:n:a:" + key))).BuildKeyMove();
+        var act = () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatStandard: key => key == "k" ? "other:" + key : "lib:n:a:" + key))).BuildKeyMove();
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*outside the application's namespace*");
     }
@@ -234,7 +234,7 @@ public class KeyMoveRegistrationTests
         Group = "g1",
         InPlacePattern = "l:a:*",
         ParseInPlaceKey = null!,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", "a"),
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "a"),
     };
 
     private static (string Rule, Func<RouterBuilder> Make, string Message)[] RefusalCases() =>
@@ -248,15 +248,15 @@ public class KeyMoveRegistrationTests
         ("group added twice", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("g1").AddCache(Cache("a"))), "added twice"),
         ("cache name with a forbidden character", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a=b"))), "cannot take part"),
         ("cache in two groups", () => Builder(Routed("a", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("g2").AddCache(Cache("a")).AddCache(Cache("a", group: "g2"))), "added twice"),
-        ("cache added twice with other patterns", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AddCache(Cache("a", nativePattern: "lib:n:other:*", owns: _ => true))), "added twice"),
-        ("native pattern outside the namespace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", nativePattern: "n:*"))), "outside the application's namespace"),
-        ("formatted native key outside the namespace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatNative: key => "n:" + key))), "outside the application's namespace"),
-        ("native pattern that can overlap an excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:n:*")), "can overlap the excluded keyspace"),
-        ("native pattern under a wider excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:*")), "can overlap the excluded keyspace"),
+        ("cache added twice with other patterns", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AddCache(Cache("a", standardPattern: "lib:n:other:*", owns: _ => true))), "added twice"),
+        ("standard pattern outside the namespace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", standardPattern: "n:*"))), "outside the application's namespace"),
+        ("formatted standard key outside the namespace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatStandard: key => "n:" + key))), "outside the application's namespace"),
+        ("standard pattern that can overlap an excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:n:*")), "can overlap the excluded keyspace"),
+        ("standard pattern under a wider excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:*")), "can overlap the excluded keyspace"),
         ("in-place pattern that can overlap an excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("l:a:k*")), "in-place pattern"),
         ("in-place pattern that is a bare wildcard", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", inPlacePattern: "*"))), "starts with a wildcard"),
         ("router cache of the group left out of AddCache", () => Builder(Routed("a", "g1"), Routed("forgotten", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with AddCache"),
-        ("pattern shared across groups without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g2")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("g2").AddCache(Cache("a", nativePattern: "lib:n:*")).AddCache(Cache("b", group: "g2", nativePattern: "lib:n:*"))), "ownership predicate"),
+        ("pattern shared across groups without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g2")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("g2").AddCache(Cache("a", standardPattern: "lib:n:*")).AddCache(Cache("b", group: "g2", standardPattern: "lib:n:*"))), "ownership predicate"),
         ("second UseKeyMove", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))).UseKeyMove(new Stage(), _ => { }), "already called"),
         ("attested twice", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestFormatSettled("g1", "e1").AttestFormatSettled("g1", "e2")), "attested twice"),
         ("evidence id with a comma", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestNodeListComplete("g1", "a,b")), "comma, a colon or whitespace"),
@@ -268,10 +268,10 @@ public class KeyMoveRegistrationTests
         ("cache not routed", () => Builder().UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with the router"),
         ("cache routed in another group", () => Builder(Routed("a", "g2")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with the router in the group 'g1'"),
         ("group without a cache", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("empty").AddCache(Cache("a"))), "has no cache"),
-        ("empty scan pattern", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", nativePattern: " "))), "scan pattern"),
+        ("empty scan pattern", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", standardPattern: " "))), "scan pattern"),
         ("source life not positive", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", ttl: TimeSpan.Zero))), "MaxSourceTtl"),
-        ("caches that share a pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", nativePattern: "lib:n:*")).AddCache(Cache("b", nativePattern: "lib:n:*"))), "ownership predicate"),
-        ("caches with versions that share a native pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Versioned("a", "2")).AddCache(Versioned("b", "3"))), "ownership predicate"),
+        ("caches that share a pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", standardPattern: "lib:n:*")).AddCache(Cache("b", standardPattern: "lib:n:*"))), "ownership predicate"),
+        ("caches with versions that share a standard pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Versioned("a", "2")).AddCache(Versioned("b", "3"))), "ownership predicate"),
     ];
 
     private static RouterBuilder Valid() => Builder(Routed("a", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")));
@@ -294,7 +294,7 @@ public class KeyMoveRegistrationTests
     private static RouterCacheRegistration<string> Router(string name, string group) =>
         new() { Name = name, Group = group, Source = new Source(), RedisKey = key => $"l:{name}:{key}" };
 
-    private static KeyMoveCacheRegistration Cache(string name, string group = "g1", bool noOrigin = false, bool refill = false, TimeSpan? ttl = null, string? inPlacePattern = null, string? nativePattern = null, Func<string, bool>? owns = null, bool atMostOnce = false, Func<string, string>? formatNative = null, TimeSpan? moveMinTtl = null) => new()
+    private static KeyMoveCacheRegistration Cache(string name, string group = "g1", bool noOrigin = false, bool refill = false, TimeSpan? ttl = null, string? inPlacePattern = null, string? standardPattern = null, Func<string, bool>? owns = null, bool atMostOnce = false, Func<string, string>? formatStandard = null, TimeSpan? moveMinTtl = null) => new()
     {
         Name = name,
         Group = group,
@@ -304,8 +304,8 @@ public class KeyMoveRegistrationTests
         InPlacePattern = inPlacePattern ?? $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
         AtMostOnce = atMostOnce,
-        NativeKeyFormat = new DelegateNativeKeyFormat(nativePattern ?? $"lib:n:{name}:*", formatNative ?? (key => $"lib:n:{name}:{key}"), key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null),
-        OwnsNativeKey = owns,
+        StandardKeyFormat = new DelegateStandardKeyFormat(standardPattern ?? $"lib:n:{name}:*", formatStandard ?? (key => $"lib:n:{name}:{key}"), key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null),
+        OwnsStandardKey = owns,
         MoveMinTtl = moveMinTtl,
     };
 
@@ -313,7 +313,7 @@ public class KeyMoveRegistrationTests
     {
         Name = name, Group = "g1", Version = () => version, InPlaceKeysHaveNoVersion = true, InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = _ => null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib", "n", "version"),
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib", "n", "version"),
     };
 
     private sealed class Stage : IMigrationStageSource

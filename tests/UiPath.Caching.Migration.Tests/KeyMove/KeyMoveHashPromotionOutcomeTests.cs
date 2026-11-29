@@ -174,9 +174,9 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task A_hash_the_native_codec_cannot_encode_is_served_uncached_and_stays_in_L()
+    public async Task A_hash_the_standard_codec_cannot_encode_is_served_uncached_and_stays_in_L()
     {
-        await using var kit = await StagedAsync(native: new FaultyCodec(encode: true));
+        await using var kit = await StagedAsync(standard: new FaultyCodec(encode: true));
 
         var read = await kit.Client.ReadAsync("k", null, Ct);
 
@@ -288,7 +288,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
     {
         await using var kit = await StagedAsync(seed: false, clock: new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var source = new Dictionary<string, string> { ["broken"] = "source value", ["good"] = "source good" };
-        var winner = new Dictionary<string, string> { ["broken"] = "junk:native", ["good"] = "native good" };
+        var winner = new Dictionary<string, string> { ["broken"] = "junk:standard", ["good"] = "standard good" };
         await kit.SetAsync(kit.L("k"), source);
         kit.Kit.Schedule.Hook = (step, _) => step == SchedulePointStep.Publish ? kit.SetAsync(kit.N("k"), winner) : Task.CompletedTask;
 
@@ -498,9 +498,9 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("nothing was published");
     }
 
-    private async Task<KeyMoveHashKit> StagedAsync(bool seed = true, Func<IDatabase, IDatabase>? interceptDb = null, IKeyMoveHashCodec<Item>? inPlace = null, IKeyMoveHashCodec<Item>? native = null, TimeProvider? clock = null, KeyMoveOptions? options = null)
+    private async Task<KeyMoveHashKit> StagedAsync(bool seed = true, Func<IDatabase, IDatabase>? interceptDb = null, IKeyMoveHashCodec<Item>? inPlace = null, IKeyMoveHashCodec<Item>? standard = null, TimeProvider? clock = null, KeyMoveOptions? options = null)
     {
-        var kit = await KeyMoveHashKit.CreateAsync(fixture, options: options, inPlace: inPlace, native: native, clock: clock, interceptDb: interceptDb);
+        var kit = await KeyMoveHashKit.CreateAsync(fixture, options: options, inPlace: inPlace, standard: standard, clock: clock, interceptDb: interceptDb);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
         if (seed)

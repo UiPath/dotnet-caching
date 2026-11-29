@@ -4,12 +4,12 @@ namespace UiPath.Caching.Migration;
 
 /// <summary>Binds each registered key move cache to a codec per side.</summary>
 /// <param name="inPlaceKeepsSystemFields">Whether the hashes of the in-place side keep the system fields of the library's format (the metadata, the write count and the empty marker). False where the in-place side is the older client's format, which reads none of them.</param>
-internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache native, IReadOnlyList<KeyMoveCache> caches, KeyMoveOptions? options = null, KeyMoveValueClasses? classes = null, IByteHashCodecCache? inPlaceHash = null, IByteHashCodecCache? nativeHash = null, bool inPlaceKeepsSystemFields = false, Func<string, WriteLease>? inPlacePolicy = null)
+internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache standard, IReadOnlyList<KeyMoveCache> caches, KeyMoveOptions? options = null, KeyMoveValueClasses? classes = null, IByteHashCodecCache? inPlaceHash = null, IByteHashCodecCache? standardHash = null, bool inPlaceKeepsSystemFields = false, Func<string, WriteLease>? inPlacePolicy = null)
 {
     private readonly KeyMoveOptions _options = options ?? new();
 
-    public Func<string, string>? NativeKeyWithParts(string name) =>
-        caches.FirstOrDefault(c => c.Name == name && c.HasNativeParts)?.FormatNative;
+    public Func<string, string>? StandardKeyWithParts(string name) =>
+        caches.FirstOrDefault(c => c.Name == name && c.HasStandardParts)?.FormatStandard;
 
     /// <summary>The binding of the cache named <paramref name="name"/>, or null when it is not a key move cache.</summary>
     public KeyMoveBinding<T>? Bind<T>(string name)
@@ -20,7 +20,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache nat
             return null;
         }
 
-        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, _options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(native, _options.MaxValueBytes), cache.FormatInPlace, cache.FormatNative, cache.NoOrigin) { Options = _options };
+        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, _options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, _options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = _options };
         Register(name, binding);
         return binding;
     }
@@ -36,9 +36,9 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache nat
             return null;
         }
 
-        if (inPlaceHash is null || nativeHash is null)
+        if (inPlaceHash is null || standardHash is null)
         {
-            throw new InvalidOperationException($"The key move cache '{name}' holds hashes: it needs the router's own Redis hash cache for the in-place format and the application's Redis hash cache for the native format, so enable the Redis cache provider for both.");
+            throw new InvalidOperationException($"The key move cache '{name}' holds hashes: it needs the router's own Redis hash cache for the in-place format and the application's Redis hash cache for the standard format, so enable the Redis cache provider for both.");
         }
 
         var fields = maxHashFields ?? _options.MaxHashFields;
@@ -50,9 +50,9 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache nat
         var binding = new KeyMoveHashBinding<T>(
             // The in-place side is the older client's format when the router was given an envelope: its readers know no system fields, so none is written to L. Only a move between library formats carries them.
             new LibraryKeyMoveHashCodec<T>(inPlaceHash, _options.MaxValueBytes, fields, systemFields: inPlaceKeepsSystemFields, policy: InPlacePolicyOf(cache.Group)),
-            new LibraryKeyMoveHashCodec<T>(nativeHash, _options.MaxValueBytes, fields, systemFields: true),
+            new LibraryKeyMoveHashCodec<T>(standardHash, _options.MaxValueBytes, fields, systemFields: true),
             cache.FormatInPlace,
-            cache.FormatNative,
+            cache.FormatStandard,
             cache.NoOrigin,
             fields) { Options = _options };
         RegisterHash(name, binding);

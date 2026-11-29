@@ -64,6 +64,6 @@ public class MoverNamesTests
         var cache = new KeyMoveCache("a", "g1", noOrigin, false, false, null, "l:a:*", k => "l:a:" + k, k => k.StartsWith("l:a:", StringComparison.Ordinal) ? k[4..] : null, "n:a:*", k => "n:a:" + k, k => k.StartsWith("n:a:", StringComparison.Ordinal) ? k[4..] : null, MoveMinTtl: zeroMinimum ? TimeSpan.Zero : TimeSpan.FromMinutes(10));
         var space = new RegisteredKeySpace([cache], "n:");
 
-        space.IsMovable("g1", MoveSide.Legacy, "a", "l:a:k", minutes is { } m ? TimeSpan.FromMinutes(m) : null).Should().Be(movable);
+        space.IsMovable("g1", MoveSide.InPlace, "a", "l:a:k", minutes is { } m ? TimeSpan.FromMinutes(m) : null).Should().Be(movable);
     }
 }

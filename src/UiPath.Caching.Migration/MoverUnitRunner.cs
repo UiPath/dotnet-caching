@@ -43,7 +43,7 @@ internal sealed class MoverUnitRunner
         _s3At = s3At;
         (_group, _unit, _moveId, _identity, _stillAllowed, _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts) = (group, unit, moveId, identity, stillAllowed, plane, space, targets, connectorPrefix, options, rate, time, alerts);
         _direction = direction;
-        _side = direction == MoverPasses.Reverse ? MoveSide.Native : MoveSide.Legacy;
+        _side = direction == MoverPasses.Reverse ? MoveSide.Standard : MoveSide.InPlace;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -562,7 +562,7 @@ internal sealed class MoverUnitRunner
     }
 
     private ValueTask<MoveResult> MoveOneAsync(IMoveTarget target, string caller, string cacheId, IMoveOwnership ownership, Action<string> observeWrite, CancellationToken cancellationToken) =>
-        _side == MoveSide.Native
+        _side == MoveSide.Standard
             ? target.MoveBackAsync(caller, _identity, ownership, cancellationToken)
             : target.MoveAsync(caller, _space.MoveMinTtl(_group, cacheId), _identity, ownership, ObserveSourceTtlOf(cacheId, observeWrite), cancellationToken);
 

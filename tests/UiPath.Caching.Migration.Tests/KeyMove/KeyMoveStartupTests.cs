@@ -149,7 +149,7 @@ public sealed class KeyMoveStartupTests
     {
         router
             .UseLibraryWhen(_ => true)
-            .UseEnvelope(new LegacyEnvelopeProxy())
+            .UseEnvelope(new InPlaceEnvelopeProxy())
             .UseSourceConnection(() => throw new NotSupportedException())
             .Add(new RouterCacheRegistration<Item> { Name = "items", Group = app == App.ZeroCaches ? "other" : "g", Source = new NoSource(), RedisKey = key => $"l:{key}" });
         if (app == App.NoKeyMove)
@@ -173,7 +173,7 @@ public sealed class KeyMoveStartupTests
         Group = "g",
         InPlacePattern = "l:*",
         ParseInPlaceKey = key => key.StartsWith("l:", StringComparison.Ordinal) ? key[2..] : null,
-        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "kmstart", "s"),
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "kmstart", "s"),
     };
 
     private sealed class Stage : IMigrationStageSource

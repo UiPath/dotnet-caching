@@ -117,7 +117,7 @@ Use these check IDs to identify the missing evidence when a stage is blocked or 
 | `start.km_support`, `start.pins`, `start.node_list`, `start.foreign_node` | Fresh nodes support key move, pin the group without bypassing, form a complete list, and belong to the same scope. |
 | `start.release_floor`, `start.view_stable`, `start.snapshot_freshness` | The minimum release is attested, the node views have held steady, and advertised snapshots are fresh. |
 | `start.dry_run`, `start.memory_headroom`, `start.format_settled` | The dry run is recent, the memory estimate leaves enough headroom, and the format is settled. |
-| `start.group_listed`, `start.server_preflight`, `start.cache_set`, `start.native_empty` | All nodes list the group, Redis passes preflight, the registered cache sets agree, and the masters find no owned native keys. |
+| `start.group_listed`, `start.server_preflight`, `start.cache_set`, `start.standard_empty` | All nodes list the group, Redis passes preflight, the registered cache sets agree, and the masters find no owned standard keys. |
 | `start.claim_available`, `start.binding` | Groups that require a move claim have a claim provider configured, and fresh nodes advertise support for marker binding. |
 | `close.acks`, `close.soak`, `close.canary`, `close.consent` | Every fresh node acknowledges the identity, the soak has elapsed, no canary activity occurred during it, and consent covers the stored residue. |
 | `close.node_readiness`, `close.inventory`, `close.views` | Fresh nodes can use key move without bypassing, current residue fits within the approved counts, and all views confirm the close stage. |

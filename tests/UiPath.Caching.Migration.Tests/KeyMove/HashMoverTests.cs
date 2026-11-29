@@ -351,40 +351,40 @@ public sealed class HashMoverTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task A_newer_native_hash_drains_a_different_legacy_hash()
+    public async Task A_newer_standard_hash_drains_a_different_in_place_hash()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S3");
-        var native = new Dictionary<string, string> { ["a"] = "newer" };
-        await kit.SetAsync(kit.N("k"), native);
+        var standard = new Dictionary<string, string> { ["a"] = "newer" };
+        await kit.SetAsync(kit.N("k"), standard);
 
         var result = await Target(kit).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.Should().Be(MoveResult.Drain);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
-        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(native);
+        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(standard);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_legacy_hash_changed_after_its_snapshot_survives_the_duplicate_drain(bool nativeArrivesAtPublish)
+    public async Task An_in_place_hash_changed_after_its_snapshot_survives_the_duplicate_drain(bool standardArrivesAtPublish)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S3");
-        var native = new Dictionary<string, string> { ["a"] = "newer" };
-        if (!nativeArrivesAtPublish)
+        var standard = new Dictionary<string, string> { ["a"] = "newer" };
+        if (!standardArrivesAtPublish)
         {
-            await kit.SetAsync(kit.N("k"), native);
+            await kit.SetAsync(kit.N("k"), standard);
         }
 
-        var changeAt = nativeArrivesAtPublish ? SchedulePointStep.Publish : SchedulePointStep.CompareDelete;
+        var changeAt = standardArrivesAtPublish ? SchedulePointStep.Publish : SchedulePointStep.CompareDelete;
         kit.Kit.Schedule.Hook = async (step, _) =>
         {
             if (step == changeAt)
             {
                 await kit.Db.HashSetAsync(kit.L("k"), "a", "changed");
-                await kit.SetAsync(kit.N("k"), native);
+                await kit.SetAsync(kit.N("k"), standard);
             }
         };
 
@@ -394,7 +394,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         result.Status.Should().Be(HashPromotionStatus.Changing);
         kit.Kit.Schedule.Steps.Should().Contain(SchedulePointStep.CompareDelete);
         (await kit.Db.HashGetAsync(kit.L("k"), "a")).Should().Be((RedisValue)"changed");
-        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(native);
+        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(standard);
     }
 
     [Fact]

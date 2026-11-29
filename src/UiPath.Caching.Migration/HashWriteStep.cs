@@ -24,12 +24,12 @@ internal enum HashWriteStep
     /// <summary>HDELC on the target, replacing its fence: N under G forward, L under GL in reverse.</summary>
     DstFieldsDel,
 
-    /// <summary>The native write of done: HSETC on N with no fence.</summary>
-    NativeWrite,
+    /// <summary>The standard write of done: HSETC on N with no fence.</summary>
+    StandardWrite,
 
-    /// <summary>The native <c>DEL N</c> of done.</summary>
-    NativeDel,
+    /// <summary>The standard <c>DEL N</c> of done.</summary>
+    StandardDel,
 
-    /// <summary>The native field delete of done: HDELC on N with no fence.</summary>
-    NativeFieldsDel,
+    /// <summary>The standard field delete of done: HDELC on N with no fence.</summary>
+    StandardFieldsDel,
 }

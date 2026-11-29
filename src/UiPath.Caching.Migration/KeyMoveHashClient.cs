@@ -26,7 +26,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count("retry_superseded"));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
-        _helper = new SupersessionHelper(() => _p.Plane.Data, parts.InPlaceKey, parts.NativeKey, parts.Group, parts.CacheId);
+        _helper = new SupersessionHelper(() => _p.Plane.Data, parts.InPlaceKey, parts.StandardKey, parts.Group, parts.CacheId);
         _reads = new HashReads<T>(parts);
         _promotion = new HashPromotion<T>(parts, _reads, _hints, _helper);
         _reversePromotion = new HashPromotion<T>(parts, _reads, _hints, _helper, reverse: true);
@@ -81,7 +81,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private string InPlace(string key) => _p.InPlaceKey(key);
 
-    private string Native(string key) => _p.NativeKey(key);
+    private string Standard(string key) => _p.StandardKey(key);
 
     private RedisKey ControlOf(KeyMoveData data, string dataKey) => data.Names.ControlFor(_p.Group, dataKey);
 

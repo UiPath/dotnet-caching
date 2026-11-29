@@ -58,8 +58,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(cacheNulls);
-        var (binding, nativePrefix) = await BindingAsync(app, cacheNulls);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix, nativeNulls: cacheNulls);
+        var (binding, standardPrefix) = await BindingAsync(app, cacheNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix, standardNulls: cacheNulls);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
         var fields = new Dictionary<string, Item?> { ["a"] = new("1"), ["b"] = new("2"), ["n"] = null };
@@ -77,9 +77,9 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         stored.Value["b"].Should().Be(new Item("2"));
         stored.Expiration.Should().BeCloseTo(_clock.ToDateTimeOffset(Life), TimeSpan.FromSeconds(30), "the expiry comes from the source's px");
         (await app.GetMetadataAsync<Item>(CacheKey.Verbatim(AppKey("k")), Ct)).Should().BeNull();
-        (await Db.HashGetAllAsync(nativePrefix + "k")).Select(e => e.Name.ToString()).Should().NotContain("_version_", "no version is minted by a promotion");
-        var raw = (await Db.HashGetAllAsync(nativePrefix + "k")).ToDictionary(e => e.Name.ToString(), e => ((byte[]?)e.Value)!);
-        foreach (var (field, bytes) in binding.Native.EncodeFields(new Dictionary<string, Item?>(fields.Where(f => cacheNulls || f.Value is not null)), null))
+        (await Db.HashGetAllAsync(standardPrefix + "k")).Select(e => e.Name.ToString()).Should().NotContain("_version_", "no version is minted by a promotion");
+        var raw = (await Db.HashGetAllAsync(standardPrefix + "k")).ToDictionary(e => e.Name.ToString(), e => ((byte[]?)e.Value)!);
+        foreach (var (field, bytes) in binding.Standard.EncodeFields(new Dictionary<string, Item?>(fields.Where(f => cacheNulls || f.Value is not null)), null))
         {
             raw[field].Should().Equal(bytes, field);
         }
@@ -90,8 +90,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
@@ -108,7 +108,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         var after = await app.GetCacheEntryAsync<Item>(CacheKey.Verbatim(AppKey("k")), Ct);
         after.Value!.Keys.Should().BeEquivalentTo("a", "b");
         after.Metadata.Should().ContainKey("owner", "a merge keeps the metadata the hash holds");
-        (await Db.HashGetAsync(nativePrefix + "k", "_version_")).IsNull.Should().BeFalse("the write counts, as the library's does");
+        (await Db.HashGetAsync(standardPrefix + "k", "_version_")).IsNull.Should().BeFalse("the write counts, as the library's does");
 
         var replaced = await kit.Client.SetAsync("k", new Dictionary<string, Item?> { ["z"] = new("9") }, new HashWriteOptions(HashCacheSetOption.KeyReplace, _clock.ToDateTimeOffset(Life), new Dictionary<string, string?> { ["owner"] = "you" }), Ct);
         replaced.Outcome.Should().Be(WriteOutcome.Committed);
@@ -124,21 +124,21 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     [InlineData("S4", false)]
     [InlineData("S4", true)]
     [InlineData("S5", true)]
-    public async Task Selected_hash_fields_are_read_independently_when_one_is_unreadable(string state, bool native)
+    public async Task Selected_hash_fields_are_read_independently_when_one_is_unreadable(string state, bool standard)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
         var app = Hashes(true);
-        var (binding, nativePrefix) = await BindingAsync(app, true);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix);
+        var (binding, standardPrefix) = await BindingAsync(app, true);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, nPop: 0, swept: state == "S5");
 
         var values = KeyMoveHashKit.Items(("first", "one"), ("last", "two"), ("unselected", "three"), ("empty", null));
-        var side = native ? kit.N("k") : kit.L("k");
-        var codec = native ? binding.Native : binding.InPlace;
+        var side = standard ? kit.N("k") : kit.L("k");
+        var codec = standard ? binding.Standard : binding.InPlace;
         await Db.HashSetAsync(side, CorruptHash(codec, values));
         await Db.KeyExpireAsync(side, Life);
-        await Db.HashSetAsync(nativePrefix + "plain", CorruptHash(binding.Native, values));
+        await Db.HashSetAsync(standardPrefix + "plain", CorruptHash(binding.Standard, values));
         var plainKey = CacheKey.Verbatim(AppKey("plain"));
         var expected = new Dictionary<string, Item?>
         {
@@ -158,7 +158,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         read.Expiration.Should().BeCloseTo(_clock.ToDateTimeOffset(Life), TimeSpan.FromSeconds(30));
         (await kit.Client.ReadAsync("k", ["broken", "missing"], Ct)).Kind.Should().Be(ReadOutcome.Unreadable);
         (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Unreadable);
-        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().Be(native, "a partially decoded hash is never promoted");
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().Be(standard, "a partially decoded hash is never promoted");
     }
 
     [Theory]
@@ -169,8 +169,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
         const string replacement = "\uFFFD";
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, native: binding.Native, nativePrefix: nativePrefix);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         var expected = KeyMoveHashKit.Items(("good", "value"));
@@ -179,7 +179,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
             expected[replacement] = new Item("replacement");
         }
 
-        HashEntry[] entries = [.. CorruptHash(binding.Native, expected), new(new byte[] { 0xFF }, binding.Native.EncodeFields(KeyMoveHashKit.Items(("raw", "invalid name")), null).Single().Value)];
+        HashEntry[] entries = [.. CorruptHash(binding.Standard, expected), new(new byte[] { 0xFF }, binding.Standard.EncodeFields(KeyMoveHashKit.Items(("raw", "invalid name")), null).Single().Value)];
         await Db.HashSetAsync(kit.N("k"), entries);
 
         var read = await kit.Client.ReadAsync("k", ["good", replacement, replacement], Ct);
@@ -193,11 +193,11 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, native: binding.Native, nativePrefix: nativePrefix);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
-        await Db.HashSetAsync(kit.N("k"), CorruptHash(binding.Native, KeyMoveHashKit.Items(("good", "value"))));
+        await Db.HashSetAsync(kit.N("k"), CorruptHash(binding.Standard, KeyMoveHashKit.Items(("good", "value"))));
 
         var read = await kit.Client.ReadAsync("k", ["missing", "also missing"], Ct);
 
@@ -214,8 +214,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, native: binding.Native, nativePrefix: nativePrefix);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
@@ -278,9 +278,9 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
         var path = new LibraryHashPathClient<Item>((IMigrationHashCache)app, new FakeConnection(), AppKey, TimeSpan.FromSeconds(5)) { Cache = app };
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix, plain: path);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix, plain: path);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         Dictionary<string, string?>? metadata = null;
@@ -349,9 +349,9 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(cacheNulls);
-        var (binding, nativePrefix) = await BindingAsync(app, cacheNulls);
+        var (binding, standardPrefix) = await BindingAsync(app, cacheNulls);
         IKeyMoveHashCodec<Item> inPlace = inPlaceCarries ? new LibraryKeyMoveHashCodec<Item>((IByteHashCodecCache)Hashes(cacheNulls), 4 * 1024 * 1024, 4096, systemFields: true) : binding.InPlace;
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: inPlace, native: binding.Native, nativePrefix: nativePrefix, nativeNulls: cacheNulls, inPlaceNulls: cacheNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: inPlace, standard: binding.Standard, standardPrefix: standardPrefix, standardNulls: cacheNulls, inPlaceNulls: cacheNulls);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, nPop: state == "S1" ? 0 : 1);
         var seed = new HashCacheEntryOptions(TimeToLive: Life, Metadata: new Dictionary<string, string?> { ["owner"] = "me" });
@@ -364,9 +364,9 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         var held = state == "S1" ? kit.L("k") : kit.N("k");
         if (state == "S1")
         {
-            await Db.HashSetAsync(held, await Db.HashGetAllAsync(nativePrefix + "k"));
+            await Db.HashSetAsync(held, await Db.HashGetAllAsync(standardPrefix + "k"));
             await Db.KeyExpireAsync(held, Life);
-            await Db.KeyDeleteAsync(nativePrefix + "k");
+            await Db.KeyDeleteAsync(standardPrefix + "k");
         }
 
         var deadline = _clock.ToDateTimeOffset(TimeSpan.FromHours(2));
@@ -375,10 +375,10 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
 
         refreshed.Outcome.Should().Be(WriteOutcome.Committed);
         var mine = await Db.HashGetAllAsync(held);
-        var theirs = await Db.HashGetAllAsync(nativePrefix + "twin");
+        var theirs = await Db.HashGetAllAsync(standardPrefix + "twin");
         mine.ToDictionary(e => e.Name.ToString(), e => e.Value.ToString()).Should().BeEquivalentTo(theirs.ToDictionary(e => e.Name.ToString(), e => e.Value.ToString()), "the metadata is cleared, or replaced by the empty marker, as the library's refresh does");
         mine.Select(e => e.Name.ToString()).Should().Contain(cacheNulls ? ["a", "_metadata_"] : ["a"]).And.HaveCount(cacheNulls ? 2 : 1);
-        (await Db.KeyTimeToLiveAsync(held))!.Value.Should().BeCloseTo((await Db.KeyTimeToLiveAsync(nativePrefix + "twin"))!.Value, TimeSpan.FromSeconds(5));
+        (await Db.KeyTimeToLiveAsync(held))!.Value.Should().BeCloseTo((await Db.KeyTimeToLiveAsync(standardPrefix + "twin"))!.Value, TimeSpan.FromSeconds(5));
         (await Db.KeyTimeToLiveAsync(held))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(1));
     }
 
@@ -393,18 +393,18 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
         IKeyMoveHashCodec<Item> inPlace = inPlaceCarries ? new LibraryKeyMoveHashCodec<Item>((IByteHashCodecCache)Hashes(false), 4 * 1024 * 1024, 4096, systemFields: true) : binding.InPlace;
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: inPlace, native: binding.Native, nativePrefix: nativePrefix);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: inPlace, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, nPop: state == "S1" ? 0 : 1);
         await app.SetAsync(CacheKey.Verbatim(AppKey("k")), new Dictionary<string, Item?> { ["a"] = new("1") }, new HashCacheEntryOptions(TimeToLive: Life, Metadata: new Dictionary<string, string?> { ["owner"] = "me" }), null, Ct);
         var held = state == "S1" ? kit.L("k") : kit.N("k");
         if (state == "S1")
         {
-            await Db.HashSetAsync(held, await Db.HashGetAllAsync(nativePrefix + "k"));
+            await Db.HashSetAsync(held, await Db.HashGetAllAsync(standardPrefix + "k"));
             await Db.KeyExpireAsync(held, Life);
-            await Db.KeyDeleteAsync(nativePrefix + "k");
+            await Db.KeyDeleteAsync(standardPrefix + "k");
         }
 
         var before = (await Db.HashGetAllAsync(held)).ToDictionary(e => e.Name.ToString(), e => e.Value.ToString());
@@ -424,9 +424,9 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(true);
-        var (binding, nativePrefix) = await BindingAsync(app, true);
+        var (binding, standardPrefix) = await BindingAsync(app, true);
         var foreign = new LibraryKeyMoveHashCodec<Item>((IByteHashCodecCache)Hashes(true), 4 * 1024 * 1024, 4096, systemFields: false);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: foreign, native: binding.Native, nativePrefix: nativePrefix, nativeNulls: true, inPlaceNulls: true);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, inPlace: foreign, standard: binding.Standard, standardPrefix: standardPrefix, standardNulls: true, inPlaceNulls: true);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S1", nPop: 0);
         await Db.HashSetAsync(kit.L("k"), [new HashEntry("a", "x")]);
@@ -439,15 +439,15 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         (await Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(1));
     }
 
-    // A metadata-bearing hash written in S1, promoted in S3 and read natively in S5 keeps its metadata, which the library of N reads back.
+    // A metadata-bearing hash written in S1, promoted in S3 and read in the standard format in S5 keeps its metadata, which the library of N reads back.
     [Fact]
-    public async Task A_hash_with_metadata_is_written_in_S1_promoted_in_S3_and_read_natively_in_S5_with_its_metadata()
+    public async Task A_hash_with_metadata_is_written_in_S1_promoted_in_S3_and_read_in_the_standard_format_in_S5_with_its_metadata()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(false);
-        var (binding, nativePrefix) = await BindingAsync(app, false);
+        var (binding, standardPrefix) = await BindingAsync(app, false);
         var carrying = new LibraryKeyMoveHashCodec<Item>((IByteHashCodecCache)Hashes(false), 4 * 1024 * 1024, 4096, systemFields: true);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: carrying, native: binding.Native, nativePrefix: nativePrefix);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: carrying, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S1", nPop: 0);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
@@ -457,14 +457,14 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         await kit.Kit.SetStateAsync("S3");
         var promoted = await kit.Client.ReadAsync("k", null, Ct);
         await kit.Kit.SetStateAsync("S5", swept: true);
-        var native = await kit.Client.ReadAsync("k", null, Ct);
+        var standard = await kit.Client.ReadAsync("k", null, Ct);
 
         written.Outcome.Should().Be(WriteOutcome.Committed);
         promoted.Kind.Should().Be(ReadOutcome.Found);
         promoted.Metadata.Should().ContainKey("owner");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
         (await kit.AllFieldsAsync(kit.N("k"))).Keys.Should().Contain("_metadata_", "the metadata is on N");
-        native.Metadata.Should().ContainKey("owner").WhoseValue.Should().Be("me");
+        standard.Metadata.Should().ContainKey("owner").WhoseValue.Should().Be("me");
         var entry = await app.GetCacheEntryAsync<Item>(CacheKey.Verbatim(AppKey("k")), Ct);
         entry.Metadata.Should().ContainKey("owner").WhoseValue.Should().Be("me");
         entry.Value!.Keys.Should().BeEquivalentTo("a");
@@ -478,7 +478,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(false);
-        var (_, nativePrefix) = await BindingAsync(app, false);
+        var (_, standardPrefix) = await BindingAsync(app, false);
         var router = new RouterBuilder();
         if (withEnvelope)
         {
@@ -487,8 +487,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
 
         var strings = (IByteCodecCache)Provider(false).GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var cache = new KeyMoveCache("items", "g", false, false, false, null, "p*", k => k, k => k, "n*", k => k, k => k);
-        var binding = new KeyMoveBinder(strings, strings, [cache], inPlaceHash: (IByteHashCodecCache)Hashes(false), nativeHash: (IByteHashCodecCache)app, inPlaceKeepsSystemFields: router.InPlaceKeepsSystemFields).BindHash<Item>("items")!;
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix);
+        var binding = new KeyMoveBinder(strings, strings, [cache], inPlaceHash: (IByteHashCodecCache)Hashes(false), standardHash: (IByteHashCodecCache)app, inPlaceKeepsSystemFields: router.InPlaceKeepsSystemFields).BindHash<Item>("items")!;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S1", nPop: 0);
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, null, new Dictionary<string, string?> { ["owner"] = "me" });
@@ -517,8 +517,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
         var app = Hashes(cacheNulls);
-        var (binding, nativePrefix) = await BindingAsync(app, cacheNulls);
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, native: binding.Native, nativePrefix: nativePrefix, nativeNulls: cacheNulls, inPlaceNulls: cacheNulls);
+        var (binding, standardPrefix) = await BindingAsync(app, cacheNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix, standardNulls: cacheNulls, inPlaceNulls: cacheNulls);
         await kit.Kit.PrepareAsync("k", "f", "e");
         await kit.Kit.SetStateAsync(state, nPop: 0);
         var replace = new HashWriteOptions(HashCacheSetOption.KeyReplace, _clock.ToDateTimeOffset(Life));
@@ -551,8 +551,8 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
 
     private string AppKey(string key) => AppKeyOf(_unique, key);
 
-    // The binding of the registered cache over the real caches, and the logical text of the native keys the application's cache writes.
-    private async Task<(KeyMoveHashBinding<Item> Binding, string NativePrefix)> BindingAsync(IHashCache app, bool cacheNulls)
+    // The binding of the registered cache over the real caches, and the logical text of the standard keys the application's cache writes.
+    private async Task<(KeyMoveHashBinding<Item> Binding, string StandardPrefix)> BindingAsync(IHashCache app, bool cacheNulls)
     {
         var probe = $"probe{_unique}";
         await app.SetAsync(CacheKey.Verbatim(probe), new Dictionary<string, Item?> { ["p"] = new("1") }, Life, null, Ct);
@@ -561,7 +561,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         var strings = (IByteCodecCache)Provider(false).GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var cache = new KeyMoveCache("items", "g", false, false, false, null, "p*", k => k, k => k, "n*", k => k, k => k);
         var inPlace = (IByteHashCodecCache)Hashes(cacheNulls);
-        var binder = new KeyMoveBinder(strings, strings, [cache], inPlaceHash: inPlace, nativeHash: (IByteHashCodecCache)app);
+        var binder = new KeyMoveBinder(strings, strings, [cache], inPlaceHash: inPlace, standardHash: (IByteHashCodecCache)app);
         return (binder.BindHash<Item>("items")!, prefix + _unique + ":");
     }
 

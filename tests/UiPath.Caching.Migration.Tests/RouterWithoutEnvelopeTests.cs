@@ -22,7 +22,7 @@ public sealed class RouterWithoutEnvelopeTests
     [Fact]
     public async Task A_router_with_an_envelope_keeps_it_header_free_in_its_stack()
     {
-        await using var provider = Build(router => router.UseEnvelope(new LegacyEnvelopeProxy()));
+        await using var provider = Build(router => router.UseEnvelope(new InPlaceEnvelopeProxy()));
 
         provider.GetRequiredKeyedService<ISerializerProxy<byte[]>>(RouterServiceCollectionExtensions.StackName)
             .Should().BeAssignableTo<IHeaderFreeSerializerProxy>();
@@ -32,7 +32,7 @@ public sealed class RouterWithoutEnvelopeTests
     public void The_in_place_keys_keep_the_system_fields_only_without_an_envelope()
     {
         new RouterBuilder().InPlaceKeepsSystemFields.Should().BeTrue();
-        new RouterBuilder().UseEnvelope(new LegacyEnvelopeProxy()).InPlaceKeepsSystemFields.Should().BeFalse();
+        new RouterBuilder().UseEnvelope(new InPlaceEnvelopeProxy()).InPlaceKeepsSystemFields.Should().BeFalse();
     }
 
     [Fact]
@@ -46,7 +46,7 @@ public sealed class RouterWithoutEnvelopeTests
     [Fact]
     public async Task A_channel_bridge_with_an_envelope_is_accepted()
     {
-        await using var provider = Build(router => router.UseEnvelope(new LegacyEnvelopeProxy()).UseChannelBridge(new FakeChannelBridge()));
+        await using var provider = Build(router => router.UseEnvelope(new InPlaceEnvelopeProxy()).UseChannelBridge(new FakeChannelBridge()));
 
         provider.GetService<IRouter>().Should().NotBeNull();
     }
