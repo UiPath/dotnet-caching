@@ -87,7 +87,8 @@ internal sealed partial class BroadcastCapability
     /// <exception cref="OperationCanceledException"><paramref name="token"/> was cancelled.</exception>
     public async Task<StreamsState> WaitDecidedAsync(TimeSpan timeout, CancellationToken token = default)
     {
-        if (_state == StreamsState.Unknown)
+        // The decision, not the state: the state is set before its warning is logged, the decision after.
+        if (!_decided.Task.IsCompleted)
         {
             try
             {
