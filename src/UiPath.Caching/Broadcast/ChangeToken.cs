@@ -2,7 +2,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Broadcast;
 
-public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<ICacheEvent>, IMissedEventsObserver, IPeerAwareToken, IDisposable
+public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<ICacheEvent>, IMissedEventsObserver, IPeerAwareToken, IDisposable
 {
     private readonly string _key;
     private readonly KeyMasker _masker;
@@ -103,7 +103,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
         set => _peerUpdateHandler = value;
     }
 
-    string IKeyedObserver<ICacheEvent>.Key => _key;
+    string? ITopicObserver<ICacheEvent>.Key => _key;
 
     public void OnCompleted() =>
         LogOnCompleted(Logged(), _topic);

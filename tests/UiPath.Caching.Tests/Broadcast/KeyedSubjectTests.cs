@@ -623,7 +623,7 @@ public class KeyedSubjectTests
     private static Task<T> OnDedicatedThread<T>(Func<T> function, CancellationToken token) =>
         Task.Factory.StartNew(function, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private sealed class TestKeyedObserver(string key) : IKeyedObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class TestKeyedObserver(string key) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         private int _completions;
 
@@ -671,16 +671,17 @@ public class KeyedSubjectTests
         public void OnEventsMissed(MissedEventsReason reason) => order.Add(name + "-missed");
     }
 
-    private sealed class KeyedOrderObserver(string name, List<string> order, string key) : OrderObserver(name, order), IKeyedObserver<ICacheEvent>
+    private sealed class KeyedOrderObserver(string name, List<string> order, string key) : OrderObserver(name, order), ITopicObserver<ICacheEvent>
     {
         public string Key => key;
     }
 
-    private sealed class FirstObserver(List<string> order) : OrderObserver("first", order), IFirstObserver<ICacheEvent>
+    private sealed class FirstObserver(List<string> order) : OrderObserver("first", order), ITopicObserver<ICacheEvent>
     {
+        public string? Key => null;
     }
 
-    private sealed class NoOpKeyedObserver(string key) : IKeyedObserver<ICacheEvent>
+    private sealed class NoOpKeyedObserver(string key) : ITopicObserver<ICacheEvent>
     {
         public string Key { get; } = key;
         public void OnNext(ICacheEvent value) { }
@@ -688,7 +689,7 @@ public class KeyedSubjectTests
         public void OnCompleted() { }
     }
 
-    private sealed class ThrowingKeyedObserver(string key) : IKeyedObserver<ICacheEvent>
+    private sealed class ThrowingKeyedObserver(string key) : ITopicObserver<ICacheEvent>
     {
         public string Key { get; } = key;
         public void OnNext(ICacheEvent value) => throw new InvalidOperationException("boom on next");
@@ -704,7 +705,7 @@ public class KeyedSubjectTests
         public void OnEventsMissed(MissedEventsReason reason) => throw new InvalidOperationException("boom on events missed");
     }
 
-    private sealed class DelayingKeyedObserver(string key, ManualTimeProvider clock, TimeSpan delay) : IKeyedObserver<ICacheEvent>
+    private sealed class DelayingKeyedObserver(string key, ManualTimeProvider clock, TimeSpan delay) : ITopicObserver<ICacheEvent>
     {
         public string Key { get; } = key;
         public void OnNext(ICacheEvent value) => clock.Advance(delay);

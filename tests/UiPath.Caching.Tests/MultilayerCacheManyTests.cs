@@ -667,7 +667,7 @@ public class MultilayerCacheManyTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private sealed class MissObserver : IKeyedObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class MissObserver : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         public List<MissedEventsReason> Missed { get; } = [];
 

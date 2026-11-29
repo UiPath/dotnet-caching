@@ -53,7 +53,7 @@ public sealed class FailSafeLateKeepTests
         var removal = b.Published.Single(e => e.Key == Key.Name);
 
         // The dispatch reaches the store first: its generation moves before the write reads it, with nothing kept to drop.
-        var store = a.Subscribers.Single(o => o is IFirstObserver<ICacheEvent> && o.GetType().DeclaringType == typeof(StaleValues));
+        var store = a.Subscribers.Single(o => o is ITopicObserver<ICacheEvent> { Key: null } && o.GetType().DeclaringType == typeof(StaleValues));
         peers.Deliver(store, removal);
 
         // The rest of the dispatch reaches the entry's token while the write commits, after the token subscribed.
@@ -141,7 +141,7 @@ public sealed class FailSafeLateKeepTests
         (await a.Cache.GetOrAddAsync(new CacheKey("warm"), static _ => Task.FromResult<string?>("w"), FailSafe, Ct)).Should().Be("w");
         await b.Cache.RemoveAsync<string>(Key, Ct);
         var removal = b.Published.Single(e => e.Key == Key.Name);
-        var store = a.Subscribers.Single(o => o is IFirstObserver<ICacheEvent> && o.GetType().DeclaringType == typeof(StaleValues));
+        var store = a.Subscribers.Single(o => o is ITopicObserver<ICacheEvent> { Key: null } && o.GetType().DeclaringType == typeof(StaleValues));
 
         // Between the commit and the keep the entry expires, its token is gone, and only the store hears the peer; leavings are held.
         a.EvictionGate = gate;

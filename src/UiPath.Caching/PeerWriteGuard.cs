@@ -117,7 +117,7 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
     private partial void LogWatchStillFailing(Exception ex, TopicKey topic);
 
     /// <summary>The guard's subscription to one topic.</summary>
-    private sealed class Watcher(PeerWriteGuard guard, TopicKey topic) : IFirstObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class Watcher(PeerWriteGuard guard, TopicKey topic) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         private IDisposable? _subscription;
         private int _ended;
@@ -125,6 +125,8 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
         private volatile bool _failed;
 
         public TopicKey Topic => topic;
+
+        public string? Key => null;
 
         public bool Failed => _failed;
 

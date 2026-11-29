@@ -548,8 +548,10 @@ public class FailSafePeerTests
     }
 
     /// <summary>Runs <paramref name="onEvent"/> for each event, among the observers told before the keyed ones.</summary>
-    private sealed class KeepingFirstObserver(Action onEvent) : IFirstObserver<ICacheEvent>
+    private sealed class KeepingFirstObserver(Action onEvent) : ITopicObserver<ICacheEvent>
     {
+        public string? Key => null;
+
         public void OnNext(ICacheEvent value) => onEvent();
 
         public void OnError(Exception error)
