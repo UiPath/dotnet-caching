@@ -157,3 +157,30 @@ UiPath.Caching.Broadcast.ITopic<T>.Transport.get -> string?
 *REMOVED*UiPath.Caching.Broadcast.IEventSourceMatcherProvider
 *REMOVED*UiPath.Caching.Broadcast.IEventSourceMatcherProvider.CreateSourceMatcher(System.Uri! source) -> UiPath.Caching.Broadcast.IEventSourceMatcher?
 UiPath.Caching.Broadcast.IEventFormatterProxy<T>.CreateSourceMatcher(System.Uri! source) -> UiPath.Caching.Broadcast.IEventSourceMatcher?
+UiPath.Caching.GeneratorContext<T>
+UiPath.Caching.GeneratorContext<T>.GeneratorContext() -> void
+UiPath.Caching.GeneratorContext<T>.HasPreviousValue.get -> bool
+UiPath.Caching.GeneratorContext<T>.PreviousValue.get -> T?
+UiPath.Caching.GeneratorContext<T>.ETag.get -> string?
+UiPath.Caching.GeneratorContext<T>.LastModified.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorContext<T>.NotModified(System.DateTimeOffset? expiration = null) -> UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.GeneratorContext<T>.Modified(T? value, string? etag = null, System.DateTimeOffset? lastModified = null, System.DateTimeOffset? expiration = null) -> UiPath.Caching.GeneratorResult<T>
+static UiPath.Caching.GeneratorContext<T>.WithPrevious(T? value, string? etag = null, System.DateTimeOffset? lastModified = null) -> UiPath.Caching.GeneratorContext<T>
+UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.GeneratorResult<T>.GeneratorResult() -> void
+UiPath.Caching.GeneratorResult<T>.Value.get -> T?
+UiPath.Caching.GeneratorResult<T>.Expiration.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorResult<T>.ETag.get -> string?
+UiPath.Caching.GeneratorResult<T>.LastModified.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorResult<T>.IsNotModified.get -> bool
+UiPath.Caching.GeneratorResult<T>.SkipFailSafe.get -> bool
+UiPath.Caching.GeneratorResult<T>.SkipFailSafe.init -> void
+UiPath.Caching.ICache.GetOrAddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Func<UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy! policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache.GetOrAddAsync<T, TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy! policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache<T>.GetOrAddAsync(UiPath.Caching.CacheKey cacheKey, System.Func<UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache<T>.GetOrAddAsync<TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.GeneratorResult<T>.ValidateContext(UiPath.Caching.GeneratorContext<T> context) -> UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.IConditionalRefreshCache
+UiPath.Caching.IConditionalRefreshCache.GetOrAddAsync<T, TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.IConditionalRefreshCache<T>
+UiPath.Caching.IConditionalRefreshCache<T>.GetOrAddAsync<TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<T?>

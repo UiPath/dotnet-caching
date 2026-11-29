@@ -39,7 +39,7 @@ public sealed partial class CacheEventPublisher
     {
         Dictionary<string, object?> properties = new()
         {
-            [KnownFieldNames.MetadataKey] = options.Metadata,
+            [KnownFieldNames.MetadataKey] = EventMetadata(options.Metadata),
             [KnownFieldNames.ExpirationKey] = options.Expiration,
         };
         return RaiseEventAsync(options, KnownEventTypes.CacheRefreshed, entryType, properties);
@@ -96,7 +96,7 @@ public sealed partial class CacheEventPublisher
     {
         Dictionary<string, object?> properties = new()
         {
-            [KnownFieldNames.MetadataKey] = options.Metadata,
+            [KnownFieldNames.MetadataKey] = EventMetadata(options.Metadata),
             [KnownFieldNames.ExpirationKey] = options.Expiration,
         };
         return RaiseEventAsync(options, KnownEventTypes.CacheRefreshed, entryType, properties);
@@ -117,9 +117,9 @@ public sealed partial class CacheEventPublisher
             [KnownFieldNames.PeerFieldsKey] = fields,
             [KnownFieldNames.PeerExpirationKey] = options.Expiration,
         };
-        if (options.Metadata is not null)
+        if (EventMetadata(options.Metadata) is { } metadata)
         {
-            properties[KnownFieldNames.PeerMetadataKey] = options.Metadata;
+            properties[KnownFieldNames.PeerMetadataKey] = metadata;
         }
 
         return RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType, properties);
@@ -140,6 +140,9 @@ public sealed partial class CacheEventPublisher
     internal ValueTask<bool> CacheRemovedAsync<TOptions>(TOptions options, Type? entryType)
         where TOptions : struct, ICacheEntryOptions =>
         RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType);
+
+    private static IDictionary<string, string?>? EventMetadata(IDictionary<string, string?>? metadata) =>
+        metadata is EntryValidators ? null : metadata;
 
     private ValueTask<bool> RaiseEventAsync<TOptions>(TOptions options, string eventType, Type? entryType, IDictionary<string, object?>? properties = null)
         where TOptions : ICacheEntryOptions

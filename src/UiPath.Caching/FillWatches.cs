@@ -13,8 +13,8 @@ internal sealed class FillWatches
 
     public bool Any => Volatile.Read(ref _watched) != 0;
 
-    /// <summary>Starts a watch of the key, or joins the one running; the token is what <see cref="Intact"/> takes. <paramref name="started"/> is the first fill's timestamp, 0 for none.</summary>
-    public long Begin(string key, long started = 0)
+    /// <summary>Starts or joins a key watch. With independent timing, the token carries this fill's start while sharing the key's change tracking.</summary>
+    public long Begin(string key, long started = 0, bool independentTiming = false)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
@@ -28,12 +28,20 @@ internal sealed class FillWatches
             }
 
             watch.Count++;
-            return watch.Version + shard.Epoch;
+            var version = watch.Version + shard.Epoch;
+            if (!independentTiming)
+            {
+                return version;
+            }
+
+            var token = --shard.RetrySequence;
+            (shard.Retries ??= []).Add(token, new TimedRetry(version, started));
+            return token;
         }
     }
 
     /// <summary>Another hold on the running watch of the key, which <see cref="End"/> gives back; none when the key is not watched.</summary>
-    public void Retain(string key)
+    public void Retain(string key, long token = BackgroundWrites.Untracked)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
@@ -42,15 +50,26 @@ internal sealed class FillWatches
             if (!Unsafe.IsNullRef(ref watch))
             {
                 watch.Count++;
+                ref var retry = ref FindRetry(shard, token);
+                if (!Unsafe.IsNullRef(ref retry))
+                {
+                    retry.Count++;
+                }
             }
         }
     }
 
-    public void End(string key)
+    public void End(string key, long token = BackgroundWrites.Untracked)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
         {
+            ref var retry = ref FindRetry(shard, token);
+            if (!Unsafe.IsNullRef(ref retry) && --retry.Count == 0)
+            {
+                shard.Retries!.Remove(token);
+            }
+
             ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
             if (!Unsafe.IsNullRef(ref watch) && --watch.Count == 0)
             {
@@ -66,17 +85,34 @@ internal sealed class FillWatches
         var shard = ShardOf(key);
         lock (shard.Gate)
         {
+            if (token < BackgroundWrites.Untracked)
+            {
+                ref var retry = ref FindRetry(shard, token);
+                if (Unsafe.IsNullRef(ref retry))
+                {
+                    return false;
+                }
+
+                token = retry.Version;
+            }
+
             ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
             return !Unsafe.IsNullRef(ref watch) && watch.Version + shard.Epoch == token;
         }
     }
 
-    /// <summary>The timestamp the watch of the key began at, 0 when the key is not watched or its watch was not timed.</summary>
-    public long Started(string key)
+    /// <summary>The token's independent start or the shared watch's start; 0 for an ended or untimed watch.</summary>
+    public long Started(string key, long token)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
         {
+            if (token < BackgroundWrites.Untracked)
+            {
+                ref var retry = ref FindRetry(shard, token);
+                return Unsafe.IsNullRef(ref retry) ? 0 : retry.Started;
+            }
+
             ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
             return Unsafe.IsNullRef(ref watch) ? 0 : watch.Started;
         }
@@ -117,6 +153,11 @@ internal sealed class FillWatches
         }
     }
 
+    private static ref TimedRetry FindRetry(Shard shard, long token) =>
+        ref (token < BackgroundWrites.Untracked && shard.Retries is { } retries
+            ? ref CollectionsMarshal.GetValueRefOrNullRef(retries, token)
+            : ref Unsafe.NullRef<TimedRetry>());
+
     private static Shard[] CreateShards()
     {
         var shards = new Shard[Shards];
@@ -137,6 +178,13 @@ internal sealed class FillWatches
         public long Started;
     }
 
+    private struct TimedRetry(long version, long started)
+    {
+        public readonly long Version = version;
+        public readonly long Started = started;
+        public int Count = 1;
+    }
+
     private sealed class Shard
     {
         public readonly Lock Gate = new();
@@ -145,5 +193,9 @@ internal sealed class FillWatches
         // Under Gate: the last version a watch began at, and the changes of every key at once.
         public long Sequence;
         public long Epoch;
+
+        // Negative retry tokens are separate from the shared watch versions and the untracked token.
+        public long RetrySequence = BackgroundWrites.Untracked;
+        public Dictionary<long, TimedRetry>? Retries;
     }
 }

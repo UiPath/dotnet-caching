@@ -74,7 +74,8 @@ entire acquire loop to a single attempt.
 ## Hydrating cache
 
 Refresh an entry in the background before it physically expires, so foreground callers never
-block on a miss.
+block on a miss. To let the source confirm that the existing value is unchanged, use
+[conditional refresh with `GetOrAddAsync`](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync).
 
 Enable via `CachePolicy.RehydrateEnabled: true` plus `Rehydrate: { ... }`:
 
@@ -643,7 +644,9 @@ fallback, and drops the kept value: throw for failures you want fail-safe to cov
 **Telemetry.** `cache.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`) once per
 fallback run, with a warning log; misses served during the cooldown are not counted one by one.
 `cache.fail_safe.background` (tag `outcome` = `stored`, `discarded` or `failed`) for each generator
-that finished after the soft timeout.
+that finished after the soft timeout. `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
+or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
+generator that confirmed the previous value, the value kept by fail-safe included.
 
 ## Feature decision guide
 

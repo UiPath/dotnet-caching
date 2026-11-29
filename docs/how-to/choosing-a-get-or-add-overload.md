@@ -214,6 +214,89 @@ its own name because a `GetOrAddAsync` overload taking `Func<CancellationToken, 
 every generator that only throws or returns `default` — `_ => throw new InvalidOperationException()`, common in tests —
 ambiguous against the closure overload.
 
+## Conditional refresh with `GetOrAddAsync`
+
+Use the `GetOrAddAsync` overloads that take a `GeneratorContext<T>` when the source can confirm that a value is unchanged. Calls on `ICache` must supply a `CachePolicy`.
+
+On C# 12, a parameterless anonymous method (`delegate { ... }`) passed to `GetOrAddAsync` on `ICache<T>`, or with an explicit policy on `ICache`, can now be ambiguous (CS0121), so write a lambda instead.
+
+The generator receives a `GeneratorContext<T>` and returns a `GeneratorResult<T>`. Return `context.Modified(value, etag, lastModified,
+expiration)` for a new value, or `context.NotModified(expiration)` to confirm the previous value and store it with a fresh
+expiration. A null expiration leaves the lifetime to the policy.
+
+The context's `HasPreviousValue` distinguishes a cached null from no previous value. `PreviousValue`, `ETag` and
+`LastModified` hold that value and its validators when the cache has them. **Check `ETag` for null before making a
+conditional call that uses it.** The first generation has no validators, and a previous value can be available without
+them; in either case, fetch the full value and return `Modified`. In this example, `_cache` is an `ICache<T>` for the document type.
+
+```csharp
+var document = await _cache.GetOrAddAsync(
+    $"document:{id}",
+    (Self: this, Id: id),
+    static async (s, context, ct) =>
+    {
+        if (!context.HasPreviousValue || context.ETag is null)
+        {
+            var initial = await s.Self._client.GetAsync(s.Id, ct);
+            return context.Modified(initial.Value, initial.ETag, initial.LastModified, initial.Expiration);
+        }
+
+        var response = await s.Self._client.GetAsync(s.Id, context.ETag, ct);
+        return response.IsNotModified
+            ? context.NotModified()
+            : context.Modified(response.Value, response.ETag, response.LastModified, response.Expiration);
+    },
+    ct);
+```
+
+`NotModified` preserves the previous value and both validators. It throws `InvalidOperationException` when
+`HasPreviousValue` is false. Returning a confirmation saved from another context also fails with `InvalidOperationException`.
+A source that uses modification times rather than entity tags can apply the same null check
+to `LastModified` before a conditional call.
+
+Conditional refresh works on the InMemory and InMemoryRedis providers. A custom cache can opt in with
+`IConditionalRefreshCache` or `IConditionalRefreshCache<T>`. Implement the interface explicitly, as `Cache<T>` does.
+A public `GetOrAddAsync` that implements it implicitly competes with the class's own `GetOrAddAsync` members. On
+C# 12 and 13, a `delegate { ... }` call on the class type can then bind to the new method or fail with CS0121.
+
+The sealed overloads pass the generator to the implementation unchecked. The implementation must:
+
+- Create a fresh context with `GeneratorContext<T>.WithPrevious` for each generator call, from the stored value and
+  validators. A reused context would let a confirmation saved from an earlier call pass validation.
+- Pass `default(GeneratorContext<T>)` when nothing is stored. `WithPrevious(default)` reports a previous null value,
+  so a `NotModified` answer would store a null.
+- Call `result.ValidateContext(context)` on the result, with the context of that call, outside any fail-safe catch.
+  Its `InvalidOperationException` reports a confirmation from another context, and no fallback value may replace it.
+- Keep the previous value and validators on `NotModified`. Store the new value and its validators on `Modified`.
+
+`Cache<T>` implements `IConditionalRefreshCache<T>` by handing the call to its inner `ICache`. Over an inner cache
+without `IConditionalRefreshCache`, it uses the fallback below.
+
+A cache without the capability uses the fallback. Its generator receives an empty `GeneratorContext<T>`
+and returns the full value.
+
+Choose the policy recipe that matches the behavior wanted when the source is unavailable:
+
+- **Fail-closed: refresh a live entry conditionally.** Enable `RehydrateEnabled` and configure `Rehydrate`. Once an entry passes the
+  rehydration threshold, `GetOrAddAsync` runs in the background with the live value and any validators the cache
+  has while foreground callers keep getting that value. A `NotModified` answer renews the entry. If the source stays down, calls
+  still succeed until the entry expires; a call after expiry ends in an error rather than serving the expired value.
+- **Fail-open: refresh an expired value conditionally.** Enable `FailSafeEnabled`. On the miss after expiry, the value kept by
+  fail-safe becomes the context's previous value, so the generator can refresh it conditionally. A `NotModified` answer stores it
+  afresh. If the source fails or runs past `FailSafeTimeout`, the same value is also the fallback, subject to the other
+  [fail-safe settings and limits](resilience.md#fail-safe).
+
+**Telemetry.** `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss` or `rehydrate`) once per
+`NotModified` answer: `miss` when the generator ran for a miss, `rehydrate` when it ran for a background rehydration.
+
+The conditional refresh overloads take a single `CacheKey`. They have no batch or hash form, no `Span<char>` or
+`CacheKeyHandler` interpolated-key form, and no `GetOrAddResultAsync` counterpart.
+
+- The generator receives the validators the cache stored with the entry, even if application code or a custom entry
+  factory later edits the entry's metadata dictionary.
+- With a custom `ICacheEntryFactory`, conditional refresh may store a copy of the factory's entry. `GetCacheEntryAsync` can
+  return a separate, equal entry.
+
 ## Keys
 
 - **A constant key** is built once: `private static readonly CacheKey Key = "default";`. A constant string passed on

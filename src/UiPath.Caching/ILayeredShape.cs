@@ -20,6 +20,8 @@ internal interface ILayeredShape<TValue, TOptions, TWrite>
     /// <summary>Whether a store after a generator can compare against what <see cref="ReadForAdoptionAsync"/> saw.</summary>
     bool CanStamp { get; }
 
+    IStampedTier? StampedTier { get; }
+
     /// <summary>Whether the value is nothing a caller could use: null for a plain entry, null or no fields for a hash.</summary>
     bool IsEmpty(TValue? value);
 

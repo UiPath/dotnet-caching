@@ -169,6 +169,8 @@ public class SpanKeyDefaultWriteTests
         var interpolatedForms = methods.Where(m => m.GetParameters().Any(p => p.ParameterType.GetElementType() == typeof(CacheKeyHandler))).Select(m => Shape(m, typeof(CacheKeyHandler))).ToHashSet();
 
         var missing = methods
+            // Conditional refresh is single-key and has no interpolated form.
+            .Where(m => !m.GetParameters().Any(p => IsConditionalRefreshGenerator(p.ParameterType)))
             .Where(m => m.GetParameters().Any(p => p.ParameterType == typeof(CacheKey)))
             .Select(m => Shape(m, typeof(CacheKey)))
             .Where(shape => !interpolatedForms.Contains(shape))
@@ -176,6 +178,9 @@ public class SpanKeyDefaultWriteTests
 
         missing.Should().BeEmpty();
     }
+
+    internal static bool IsConditionalRefreshGenerator(Type type) =>
+        type.GenericTypeArguments.Any(argument => argument.IsGenericType && argument.GetGenericTypeDefinition() == typeof(GeneratorContext<>));
 
     /// <summary>The member's name, generic arity and parameter types, with the key parameter written as <c>key</c>.</summary>
     private static string Shape(MethodInfo method, Type keyType) =>

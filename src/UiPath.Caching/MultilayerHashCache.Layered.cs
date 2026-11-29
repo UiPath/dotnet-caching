@@ -16,6 +16,8 @@ internal sealed partial class MultilayerHashCache
 
         public bool CanStamp => false;
 
+        public IStampedTier? StampedTier => null;
+
         public bool IsEmpty(IDictionary<string, T?>? value) => IsNullOrEmpty(value);
 
         public IDictionary<string, T?> Present(IDictionary<string, T?>? value) => value ?? Empty<T>();

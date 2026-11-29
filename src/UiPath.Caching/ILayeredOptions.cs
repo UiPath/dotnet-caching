@@ -4,6 +4,8 @@ namespace UiPath.Caching;
 internal interface ILayeredOptions<TSelf> : ICacheEntryOptions
     where TSelf : struct, ILayeredOptions<TSelf>
 {
+    new IDictionary<string, string?>? Metadata { get; set; }
+
     CancellationToken Token { get; }
 
     TSelf WithToken(CancellationToken token);

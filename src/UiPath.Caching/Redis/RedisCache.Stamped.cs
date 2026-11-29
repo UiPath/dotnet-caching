@@ -25,6 +25,37 @@ internal sealed partial class RedisCache : IStampedTier
             : WriteIfStampCoreAsync(cacheKey, redisKey, value, expiration, expected, format, token);
     }
 
+    public bool Holds<T>(object? stamp, T? value, CachePolicy? policy)
+    {
+        if (stamp is not RedisValue expected || expected.IsNull)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (IsDefault(value))
+            {
+                return expected == RedisValue.EmptyString;
+            }
+
+            var format = FormatFor(policy, forWrite: true, alsoReads: true);
+            var (serialized, payload) = format.IsDefault
+                ? SerializeValue(value, default(PlainFormat))
+                : SerializeValue(value, format);
+            using (payload)
+            {
+                ReadOnlyMemory<byte> held = expected;
+                ReadOnlyMemory<byte> candidate = serialized;
+                return held.Span.SequenceEqual(candidate.Span);
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private async ValueTask<(SnapshotRead<T> Snapshot, object? Stamp)> ReadStampedCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {

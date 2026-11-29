@@ -41,7 +41,7 @@ internal sealed class CacheMethods
             return null;
         }
 
-        var cacheTypes = new[] { "UiPath.Caching.ICache`1", "UiPath.Caching.IHashCache", "UiPath.Caching.IHashCache`1", "UiPath.Caching.ISpanKeyCache", "UiPath.Caching.ISpanKeyCache`1", "UiPath.Caching.ISpanKeyHashCache", "UiPath.Caching.ISpanKeyHashCache`1" }
+        var cacheTypes = new[] { "UiPath.Caching.ICache`1", "UiPath.Caching.IHashCache", "UiPath.Caching.IHashCache`1", "UiPath.Caching.ISpanKeyCache", "UiPath.Caching.ISpanKeyCache`1", "UiPath.Caching.ISpanKeyHashCache", "UiPath.Caching.ISpanKeyHashCache`1", "UiPath.Caching.IConditionalRefreshCache", "UiPath.Caching.IConditionalRefreshCache`1" }
             .Select(compilation.GetTypeByMetadataName)
             .Where(type => type is not null)
             .Select(type => type!)
@@ -126,7 +126,7 @@ internal sealed class CacheMethods
         return state is null ? string.Empty : others[generator].Name;
     }
 
-    /// <summary>Whether <paramref name="stateParameter"/> is an unconstrained type parameter of <paramref name="candidate"/> that <paramref name="siblingGenerator"/> takes first, before the closure generator's own types.</summary>
+    /// <summary>Matches the state parameter and generator signature, including <c>GeneratorContext&lt;T&gt;</c> and <c>GeneratorResult&lt;T&gt;</c>.</summary>
     private static bool TryMatchState(IParameterSymbol closureGenerator, IParameterSymbol stateParameter, IParameterSymbol siblingGenerator, IMethodSymbol candidate, Dictionary<ITypeParameterSymbol, ITypeSymbol> map, out ITypeParameterSymbol? state)
     {
         state = stateParameter.Type as ITypeParameterSymbol;

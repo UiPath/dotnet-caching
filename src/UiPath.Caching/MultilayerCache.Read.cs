@@ -51,7 +51,7 @@ internal sealed partial class MultilayerCache
         var probe = token.IsCancellationRequested ? LocalProbe.Unavailable : ProbeLocal<T?>(cacheKey, token, out local);
         if (probe == LocalProbe.Hit)
         {
-            return new ValueTask<ICacheEntry<T?>>(local!);
+            return new ValueTask<ICacheEntry<T?>>(EntryValidators.PublicEntry(local!));
         }
 
         if (probe == LocalProbe.Miss && !_sharedInner)
@@ -67,7 +67,7 @@ internal sealed partial class MultilayerCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         if (!token.IsCancellationRequested && TryGetLocal<T?>(cacheKey, token, out var local))
         {
-            return new ValueTask<ICacheEntry<T?>>(local);
+            return new ValueTask<ICacheEntry<T?>>(EntryValidators.PublicEntry(local));
         }
 
         return GetCacheEntryAsync<T>(new CacheKey(cacheKey), policy, token);
@@ -78,7 +78,14 @@ internal sealed partial class MultilayerCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         policy ??= _defaultPolicy;
         var options = Array.ConvertAll(cacheKeys, k => _entryBuilder.BuildEntryOptions<T>(k, default, token));
-        return await GetCacheEntriesInnerAsync<T>(options, policy, token).ConfigureAwait(false);
+        var entries = await GetCacheEntriesInnerAsync<T>(options, policy, token).ConfigureAwait(false);
+        for (var index = 0; index < entries.Length; index++)
+        {
+            var entry = entries[index];
+            entries[index] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(entry.Key, EntryValidators.PublicEntry(entry.Value));
+        }
+
+        return entries;
     }
 
     [OverloadResolutionPriority(1)]
@@ -249,7 +256,8 @@ internal sealed partial class MultilayerCache
     {
         policy ??= _defaultPolicy;
         var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token);
-        return await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        return EntryValidators.PublicEntry(entry);
     }
 
     private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> GetCacheEntriesInnerAsync<T>(CacheEntryOptions[] options, CachePolicy policy, CancellationToken token = default)

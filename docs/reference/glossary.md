@@ -76,4 +76,6 @@ Alphabetical lookup for terms used across the docs.
 
 **Two surfaces** — `ICache<T>` / `IHashCache<T>` (typed, factory) vs `ICache` / `IHashCache` (dynamic-key, power-user). See [reference/interfaces.md](interfaces.md).
 
+**Validators** — The `ETag` and `LastModified` values that identify the source version of a cached value. A conditional refresh generator returns them from `GeneratorContext<T>.Modified`; a later `GetOrAddAsync` generator receives them on its `GeneratorContext<T>` when the cache has them. See [conditional refresh](../how-to/choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync).
+
 **Version / epoch** — A hash's version counts its writes, kept in the reserved `_version_` field. The high bits are the epoch, drawn when a write makes the hash; a hash made again after a removal, expiry or eviction has a new epoch.

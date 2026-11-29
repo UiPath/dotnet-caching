@@ -98,7 +98,7 @@ internal abstract class MemoryCacheSetter(
 
                 if (memoryCacheOptions.SizeLimit.HasValue)
                 {
-                    entry.Size = size = SizeProvider.GetSize(item);
+                    entry.Size = size = SizeProvider.GetSize(EntryValidators.PublicEntry(item));
                 }
 
                 if (kept is not null)

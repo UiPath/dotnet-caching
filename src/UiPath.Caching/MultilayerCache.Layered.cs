@@ -14,7 +14,9 @@ internal sealed partial class MultilayerCache
 
         public bool CanAdopt => cache._innerCache is IMigrationCache;
 
-        public bool CanStamp => cache._innerCache is IStampedTier;
+        public bool CanStamp => StampedTier is not null;
+
+        public IStampedTier? StampedTier => cache._innerCache as IStampedTier;
 
         public bool IsEmpty(T? value) => value is null;
 

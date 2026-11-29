@@ -151,7 +151,7 @@ internal sealed partial class MultilayerCache
                 // The batch or TryAdd that held the key gave it up: it is up for taking again, after a wait that makes the caller's miss stale.
                 pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, innerMissed: false, token, out _);
             }
-            catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested) && TryGetStale<T>(options.CacheKey.Name, policy, out var current, out var kept))
+            catch (Exception ex) when (CanFallBack(ex, token) && TryGetStale<T>(options.CacheKey.Name, policy, out var current, out var kept))
             {
                 // The run's starter may not have opted in to fail-safe: this caller did, and falls back as a starter would.
                 return ServeStale(Logged(options, typeof(T)), current, kept, policy, ReasonError, ex);
@@ -216,13 +216,14 @@ internal sealed partial class MultilayerCache
     private async ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false)
     {
         // One entry for the local tier and the caller: both see the same value and deadline.
-        var entry = _cacheEntryFactory.Create<T?>(ret, cacheEntryOptions.Expiration);
+        var entry = EntryValidators.CreateEntry<T?>(_cacheEntryFactory, ret, cacheEntryOptions.Expiration, cacheEntryOptions.Metadata as EntryValidators);
 
         if (TryPrepareGeneratedStore(cacheEntryOptions, ret, policy, scope, localOnly, entry, out var store, out var innerCacheDisconnected))
         {
             if (innerCacheDisconnected)
             {
-                await StoreGeneratedForegroundAsync(store, ret, true, policy, entry).ConfigureAwait(false);
+                var written = await StoreGeneratedForegroundAsync(store, ret, true, policy, entry).ConfigureAwait(false);
+                RecordLateWrite(written);
             }
             else
             {
@@ -236,6 +237,7 @@ internal sealed partial class MultilayerCache
                 if (won && InLateStore)
                 {
                     await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
+                    RecordLateWrite(true);
                 }
             }
         }
@@ -271,7 +273,7 @@ internal sealed partial class MultilayerCache
         disconnected = GetInnerCacheDisconnected();
         if (localOnly && !disconnected)
         {
-            KeepGeneratedLocally(options, value, policy, entry);
+            RecordLateWrite(KeepGeneratedLocally(options, value, policy, entry));
             return false;
         }
 
@@ -296,15 +298,16 @@ internal sealed partial class MultilayerCache
             : Layered<T>().InternalSetAsync(store, value, disconnected, policy, keepRefused: true, entry);
 
     /// <summary>Keeps a generated value as a written one is kept, for the connected lifetime; a failure is logged and the caller still gets the value.</summary>
-    private void KeepGeneratedLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry)
+    private bool KeepGeneratedLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry)
     {
         try
         {
-            ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy));
+            return ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy));
         }
         catch (Exception ex)
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
+            return false;
         }
     }
 

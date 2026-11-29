@@ -99,6 +99,26 @@ public class CapturingGeneratorTests
             Verify.Diagnostic(0, "is the instance method group 'LoadAsync' and allocates a delegate", "pass its target as state and call it from a static lambda"));
 
     [Fact]
+    public Task A_capturing_conditional_refresh_lambda_is_reported() =>
+        Verify.FixAsync(
+            Fixture.Service("""ValueTask<Item?> Get(int id) => _untyped.GetOrAddAsync<Item>("k", {|#0:async (context, ct) => context.Modified(await LoadAsync(id, ct))|}, _policy);"""),
+            Fixture.Service("""ValueTask<Item?> Get(int id) => _untyped.GetOrAddAsync<Item, (Service Self, int Id)>("k", (Self: this, Id: id), static async (s, context, ct) => context.Modified(await s.Self.LoadAsync(s.Id, ct)), _policy);"""),
+            Verify.Diagnostic(0, "captures 'this' and 'id' and allocates a closure", PassThem));
+
+    [Theory]
+    [InlineData("""private readonly IConditionalRefreshCache _refresh = null!;""", """_refresh.GetOrAddAsync<Item, Service>("k", this, {|#0:async (self, context, ct) => context.Modified(await self.LoadAsync(id, ct))|}, _policy, token)""")]
+    [InlineData("""private readonly IConditionalRefreshCache<Item> _refresh = null!;""", """_refresh.GetOrAddAsync("k", this, {|#0:async (self, context, ct) => context.Modified(await self.LoadAsync(id, ct))|}, token)""")]
+    public Task A_capturing_generator_on_a_capability_interface_is_reported_without_a_fix(string field, string call)
+    {
+        var source = Fixture.Service($$"""
+            {{field}}
+
+            ValueTask<Item?> Get(int id, CancellationToken token) => {{call}};
+            """);
+        return Verify.FixAsync(source, source, Verify.Diagnostic(0, "captures 'id' and allocates a closure", "add it to the state and make the lambda static"));
+    }
+
+    [Fact]
     public Task Static_lambda_is_not_reported() =>
         Verify.NoDiagnosticAsync(Fixture.Service("""ValueTask<Item?> Get(CancellationToken token) => _cache.GetOrAddAsync("k", this, static (self, ct) => self.LoadAsync(ct), token);"""));
 

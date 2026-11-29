@@ -1,4 +1,3 @@
-using UiPath.Caching.Config;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
@@ -10,9 +9,6 @@ internal sealed partial class MultilayerCache
     private const string FailSafeTagOutcome = "outcome";
     private const string ReasonError = "error";
     private const string ReasonTimeout = "timeout";
-
-    // Per policy instance, so a value that skips fail-safe is written under an equal policy without it and allocates nothing after the first.
-    private static readonly ConditionalWeakTable<CachePolicy, CachePolicy> FailSafeOff = [];
 
     // The kept value a late store replaces and how long its generator had run (read at that time: the generator's watch has ended, and its fill still compares with a tombstone), in that store's flow; the count of late stores spares other writes the lookup.
     private static readonly AsyncLocal<LateStore?> LateOf = new();
@@ -52,11 +48,10 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary><paramref name="policy"/> with fail-safe off and every other field as it is.</summary>
-    private static CachePolicy WithoutFailSafe(CachePolicy policy) =>
-        policy.FailSafeEnabled != true ? policy : FailSafeOff.GetValue(policy, static p => CachePolicyMerger.Merge(new CachePolicy { FailSafeEnabled = false }, p));
-
     private static void CancelGenerator(object? source) => ((CancellationTokenSource)source!).Cancel();
+
+    private static bool CanFallBack(Exception error, CancellationToken token) =>
+        error is not InvalidGeneratorResultException && !(error is OperationCanceledException && token.IsCancellationRequested);
 
     /// <summary>A run under a fail-safe policy: as the ordinary run, with the kept value in place of a generator that failed or runs late.</summary>
     /// <param name="store">Stores a generated result, as the ordinary run of its shape does.</param>
@@ -120,7 +115,7 @@ internal sealed partial class MultilayerCache
         {
             return (await FactoryTimeout.RunAsync(state, generator, policy.FactoryTimeout, options.CacheKey, Name, Telemetry, scope.Token, clock: _clock).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (!(ex is OperationCanceledException && scope.Token.IsCancellationRequested) && TryGetStale<T>(name, policy, out var current, out var kept))
+        catch (Exception ex) when (CanFallBack(ex, scope.Token) && TryGetStale<T>(name, policy, out var current, out var kept))
         {
             return (default!, ServeStale(Logged(options, typeof(T)), current, kept, policy, ReasonError, ex));
         }
@@ -165,9 +160,9 @@ internal sealed partial class MultilayerCache
                         late = true;
 
                         // For a caller that joined the run without fail-safe; observed here, since such a caller may stop waiting for it.
-                        var answer = LateEntryAsync(generation, entryOf, options.Expiration);
+                        var finished = StartLateFinish(generation, own, options, typeof(T), policy, localOnly, replaced, _background.FillElapsed(name, scope.Fill), store);
+                        var answer = LateEntryAsync(generation, finished, entryOf, options.Expiration);
                         answer.Forget();
-                        StartLateFinish(generation, own, options, typeof(T), policy, localOnly, replaced, _background.FillElapsed(name, scope.Fill), store);
                         return (default!, ServeStale(Logged(options, typeof(T)), current, kept, policy, ReasonTimeout, null, answer));
                     }
                 }
@@ -179,7 +174,7 @@ internal sealed partial class MultilayerCache
             {
                 return (await generation.ConfigureAwait(false), null);
             }
-            catch (Exception ex) when (!(ex is OperationCanceledException && scope.Token.IsCancellationRequested) && TryGetStale<T>(name, policy, out var current, out var kept))
+            catch (Exception ex) when (CanFallBack(ex, scope.Token) && TryGetStale<T>(name, policy, out var current, out var kept))
             {
                 return (default!, ServeStale(Logged(options, typeof(T)), current, kept, policy, ReasonError, ex));
             }
@@ -198,9 +193,14 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>The late generator's own answer: the entry a run would have made of its result, an expiration the result names included.</summary>
-    private async Task<ICacheEntry<T?>> LateEntryAsync<T, TResult>(Task<TResult> generation, Func<MultilayerCache, TResult, DateTimeOffset, ICacheEntry<T?>> entryOf, DateTimeOffset expiration) =>
-        entryOf(this, await generation.ConfigureAwait(false), expiration);
+    /// <summary>A late confirmation answers a joined caller only after the guarded store accepts it.</summary>
+    private async Task<ICacheEntry<T?>?> LateEntryAsync<T, TResult>(Task<TResult> generation, Task<ICacheEntry<T?>?> finished, Func<MultilayerCache, TResult, DateTimeOffset, ICacheEntry<T?>> entryOf, DateTimeOffset expiration)
+    {
+        var result = await generation.ConfigureAwait(false);
+        return result is GeneratorResult<T> { Confirmed: not null }
+            ? await finished.ConfigureAwait(false)
+            : entryOf(this, result, expiration);
+    }
 
     /// <summary>
     /// Whether <paramref name="kept"/>, which a run fell back to, answers a caller that joined the run: false when the caller gets what the run
@@ -222,10 +222,12 @@ internal sealed partial class MultilayerCache
         return StaleOrNull?.IsCurrent(name, kept) == true ? false : null;
     }
 
-    private void StartLateFinish<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, TimeSpan? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
+    private Task<ICacheEntry<T?>?> StartLateFinish<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, TimeSpan? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
         Interlocked.Increment(ref _lateGenerations);
-        FinishLateAsync(generation, own, options.WithToken(CancellationToken.None), entryType, policy, localOnly, replaced, ran is { } elapsed ? (elapsed, _clock.GetTimestamp()) : null, store).Forget();
+        var finished = FinishLateAsync(generation, own, options.WithToken(CancellationToken.None), entryType, policy, localOnly, replaced, ran is { } elapsed ? (elapsed, _clock.GetTimestamp()) : null, store);
+        finished.Forget();
+        return finished;
     }
 
     /// <summary>From here only the cache's disposal cancels the generator, at once when it has begun.</summary>
@@ -269,7 +271,7 @@ internal sealed partial class MultilayerCache
         return won.Token;
     }
 
-    private async Task FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
+    private async Task<ICacheEntry<T?>?> FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
         var outcome = "failed";
         var shutdown = default(CancellationTokenRegistration);
@@ -278,27 +280,27 @@ internal sealed partial class MultilayerCache
             // Inside the try, so the generation is awaited and cleaned up whatever a cancellation that runs here throws.
             shutdown = CancelOnShutdown(own);
             var result = await generation.ConfigureAwait(false);
-            if (!Disposed && StillKept(options.CacheKey.Name, replaced))
-            {
-                LateStoreStarting?.Invoke();
-                // The write checks again in the key's turn; this check only spares a store that cannot be kept.
-                Interlocked.Increment(ref _lateStores);
-                LateOf.Value = new LateStore(replaced, ran);
-                try
-                {
-                    await store(this, options, result, policy, new GenerationScope(null, options.Token), localOnly).ConfigureAwait(false);
-                }
-                finally
-                {
-                    LateOf.Value = null;
-                    Interlocked.Decrement(ref _lateStores);
-                }
-
-                outcome = "stored";
-            }
-            else
+            if (Disposed || !StillKept(options.CacheKey.Name, replaced))
             {
                 outcome = "discarded";
+                return null;
+            }
+
+            // The write checks again in the key's turn.
+            LateStoreStarting?.Invoke();
+            var late = new LateStore(replaced, ran);
+            Interlocked.Increment(ref _lateStores);
+            LateOf.Value = late;
+            try
+            {
+                var entry = await store(this, options, result, policy, new GenerationScope(null, options.Token), localOnly).ConfigureAwait(false);
+                outcome = late.Written ? "stored" : "discarded";
+                return late.AcceptedConfirmation ? entry : null;
+            }
+            finally
+            {
+                LateOf.Value = null;
+                Interlocked.Decrement(ref _lateStores);
             }
         }
         catch (Exception ex) when (!Disposed)
@@ -317,6 +319,8 @@ internal sealed partial class MultilayerCache
             Interlocked.Decrement(ref _lateGenerations);
             Telemetry.TryTrackEvent(FailSafeBackgroundEvent, [new(FailSafeTagCacheName, Name), new(FailSafeTagOutcome, outcome)]);
         }
+
+        return null;
     }
 
     /// <summary>How long the generator of a late store had run by now, which a fill compares with a tombstone; null for any other write.</summary>
@@ -326,6 +330,14 @@ internal sealed partial class MultilayerCache
     /// <summary>Whether a write may go on: true unless it is a late store whose replaced value is no longer the one kept. Checked in the key's write turn.</summary>
     private bool LateStillCurrent(in CacheEntryOptions options) =>
         Volatile.Read(ref _lateStores) == 0 || LateOf.Value is not { } late || (!Disposed && StillKept(options.CacheKey.Name, late.Replaced));
+
+    private void RecordLateWrite(bool written)
+    {
+        if (Volatile.Read(ref _lateStores) != 0 && LateOf.Value is { } late)
+        {
+            late.Written = written;
+        }
+    }
 
     /// <summary>Drops the key's kept value for a generator answer the cache does not store, unless a write since the generator started kept it: a late answer drops only the value its generator replaced, any other only a value with no live entry.</summary>
     private void DropKeptForUnstored(string name)
@@ -357,5 +369,14 @@ internal sealed partial class MultilayerCache
     [LoggerMessage(Level = LogLevel.Warning, Message = "The generator of {CacheKey} that fail-safe stopped waiting for failed.")]
     private partial void LogLateGenerationFailed(Exception ex, LoggedKey cacheKey);
 
-    private readonly record struct LateStore(StaleValue Replaced, (TimeSpan Elapsed, long At)? Ran);
+    private sealed class LateStore(StaleValue replaced, (TimeSpan Elapsed, long At)? ran)
+    {
+        public StaleValue Replaced { get; } = replaced;
+
+        public (TimeSpan Elapsed, long At)? Ran { get; } = ran;
+
+        public bool Written { get; set; }
+
+        public bool AcceptedConfirmation { get; set; }
+    }
 }

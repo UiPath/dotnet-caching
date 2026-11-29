@@ -141,16 +141,17 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         RunCore(key, state, local, work, false, !fill, dropped, overtaken) ?? false;
 
     /// <summary>Starts watching the key for changes by anything but a fill; the token it returns is what <see cref="FillIntact"/> takes.</summary>
-    public long BeginFill(string key, bool timed = false) => _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0);
+    public long BeginFill(string key, bool timed = false, bool independentTiming = false) =>
+        _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0, timed && independentTiming);
 
     /// <summary>How long the watch of the key has run, for a watch begun timed and a token that was taken; null otherwise.</summary>
     public TimeSpan? FillElapsed(string key, long token) =>
-        token != Untracked && _fills.Started(key) is var started && started != 0 ? clock.GetElapsedTime(started) : null;
+        token != Untracked && _fills.Started(key, token) is var started && started != 0 ? clock.GetElapsedTime(started) : null;
 
-    public void EndFill(string key) => _fills.End(key);
+    public void EndFill(string key, long token = Untracked) => _fills.End(key, token);
 
     /// <summary>Keeps a watch running past its fill, for a write that checks it later; each retain is ended by an <see cref="EndFill"/>.</summary>
-    public void RetainFill(string key) => _fills.Retain(key);
+    public void RetainFill(string key, long token = Untracked) => _fills.Retain(key, token);
 
     /// <summary>True when nothing but a fill has changed the key since <paramref name="token"/> was taken; a token that was not taken stands for no watch.</summary>
     public bool FillIntact(string key, long token) => token == Untracked || _fills.Intact(key, token);

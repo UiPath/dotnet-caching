@@ -44,12 +44,15 @@ public class RehydrationCoordinatorTests
         sut.TryTrigger((CacheKey)"k", _clock.GetUtcNow().Add(Duration), RehydratePolicy(), TimeSpan.FromSeconds(-1), "cache", (_, _) => ValueTask.CompletedTask).Should().BeFalse();
     }
 
-    [Fact]
-    public void TryTrigger_returns_false_when_entry_is_already_expired()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryTrigger_returns_false_when_entry_is_already_expired(bool unboundedDuration)
     {
         var sut = NewCoordinator();
+        var duration = unboundedDuration ? TimeSpan.MaxValue : Duration;
 
-        var triggered = sut.TryTrigger((CacheKey)"k", _clock.GetUtcNow().AddMinutes(-5), RehydratePolicy(), Duration, "cache", (_, _) => ValueTask.CompletedTask);
+        var triggered = sut.TryTrigger((CacheKey)"k", _clock.GetUtcNow().AddMinutes(-5), RehydratePolicy(), duration, "cache", (_, _) => ValueTask.CompletedTask);
 
         triggered.Should().BeFalse();
     }

@@ -25,6 +25,8 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
 
     private sealed record CacheEntry<T> : ICacheEntry<T>, ILocalEntry
     {
+        private readonly IDictionary<string, string?>? _storedMetadata;
+
         // Not part of the entry's value: every copy of an entry equals the others.
         private Marks _marks;
 
@@ -32,14 +34,16 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         {
             Value = value;
             Expiration = expiration ?? DateTimeOffset.MaxValue;
-            Metadata = metadata;
+            _storedMetadata = metadata;
         }
 
         public T? Value { get; private set; }
 
         public DateTimeOffset Expiration { get; private set; }
 
-        public IDictionary<string, string?>? Metadata { get; private set; }
+        public IDictionary<string, string?>? Metadata => _storedMetadata is EntryValidators validators ? validators.Shown : _storedMetadata;
+
+        EntryValidators? ILocalEntry.Validators => _storedMetadata as EntryValidators;
 
         object? ICacheEntry.Value => Value;
 
@@ -91,6 +95,6 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         }
 
         public ICacheEntry NewEntry(DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null) =>
-            new CacheEntry<T>(Value, expiration, metadata);
+            new CacheEntry<T>(Value, expiration, metadata ?? (_storedMetadata as EntryValidators));
     }
 }

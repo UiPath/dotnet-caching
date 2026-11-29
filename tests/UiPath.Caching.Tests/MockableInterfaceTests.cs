@@ -54,6 +54,18 @@ public class MockableInterfaceTests
         defaults.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(typeof(ICache))]
+    [InlineData(typeof(ICache<>))]
+    public void Both_conditional_refresh_overloads_are_sealed(Type cacheType)
+    {
+        var overloads = cacheType.GetMethods()
+            .Where(method => method.Name == nameof(ICache.GetOrAddAsync)
+                && method.GetParameters().Any(parameter => SpanKeyDefaultWriteTests.IsConditionalRefreshGenerator(parameter.ParameterType)));
+
+        overloads.Should().HaveCount(2).And.OnlyContain(method => !method.IsAbstract && !method.IsVirtual);
+    }
+
     private static bool IsRefStruct(Type type) => (type.IsByRef ? type.GetElementType()! : type).IsByRefLike;
 
     private static IEnumerable<Assembly> LibraryAssemblies() =>
