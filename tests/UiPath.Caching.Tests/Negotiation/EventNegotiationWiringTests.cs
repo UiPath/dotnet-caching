@@ -157,17 +157,24 @@ public class EventNegotiationWiringTests
         viaContainer.Should().Be(baseline, "an app that registers nothing pays nothing for encoding an event");
     }
 
+    // The least of several runs: a one-off allocation on this thread (a tier-up, a pool's first rent) lands in some runs, a per-call cost lands in all of them.
     private static long Allocated(Action action)
     {
         action();
         action();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        var least = long.MaxValue;
+        for (var run = 0; run < 5; run++)
         {
-            action();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                action();
+            }
+
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        return least;
     }
 
     private static CacheEvent Event() => new()
