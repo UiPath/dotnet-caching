@@ -13,6 +13,7 @@ internal sealed class MoverLatency(TimeProvider time)
 #else
     private readonly object _gate = new();
 #endif
+    private readonly long _frequency = time.TimestampFrequency;
     private readonly (long At, TimeSpan Elapsed)[] _ring = new (long, TimeSpan)[Capacity];
     private int _next;
     private int _count;
@@ -40,12 +41,14 @@ internal sealed class MoverLatency(TimeProvider time)
     public TimeSpan? P99(TimeSpan window)
     {
         var copy = new List<TimeSpan>(_count);
+        var raw = window.TotalSeconds * _frequency;
+        var span = raw < long.MaxValue ? (long)raw : long.MaxValue;
         lock (_gate)
         {
             var now = time.GetTimestamp();
             for (var i = 0; i < _count; i++)
             {
-                if (time.GetElapsedTime(_ring[i].At, now) <= window)
+                if (now - _ring[i].At <= span)
                 {
                     copy.Add(_ring[i].Elapsed);
                 }

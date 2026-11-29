@@ -146,15 +146,9 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         _timer?.Dispose();
         if (_flushWorker is not null)
         {
-            try
-            {
-                _flushWorker.WaitAsync(_options.ProfilerFlushInterval.Multiply(10), _clock).GetAwaiter().GetResult();
-            }
-            catch (TimeoutException)
-            {
-                // The worker is left to finish on its own.
-            }
-
+#pragma warning disable RS0030 // Dispose waits in real time, so a frozen injected clock cannot hang it.
+            _flushWorker.Wait(_options.ProfilerFlushInterval.Multiply(10));
+#pragma warning restore RS0030
             _flushWorker.Dispose();
         }
         DrainAllSessions();

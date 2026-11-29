@@ -286,6 +286,18 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_dst_read_that_outlasts_the_preflight_timeout_on_the_injected_clock_fails_the_preflight()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        kit.BeforeDstHashGetAll = () => kit.Time.Advance(kit.Options.DstPreflightTimeout);
+
+        var result = await kit.Sequence.DstPreflightAsync(kit.Group, CancellationToken.None);
+
+        result.Failures.Should().Contain(f => f.Code == KeyMoveGateIds.DstPreflightTimeout);
+    }
+
+    [Fact]
     public async Task A_dst_that_passes_the_preflight_lets_the_src_write_follow()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);

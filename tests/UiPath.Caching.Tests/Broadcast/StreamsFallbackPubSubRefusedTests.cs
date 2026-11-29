@@ -327,7 +327,7 @@ public sealed class StreamsFallbackPubSubRefusedTests : IDisposable
         _clock.Advance(TimeSpan.Zero);
         while (!condition())
         {
-            await _changes.Reader.ReadAsync(Token);
+            await _changes.Reader.ReadWithinAsync(Token);
         }
         condition().Should().BeTrue();
     }

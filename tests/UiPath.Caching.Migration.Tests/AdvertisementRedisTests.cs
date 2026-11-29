@@ -185,7 +185,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
                 _clock.Advance(TimeSpan.FromSeconds(5));
             }
 
-            var router = await creating.WaitAsync(Ct);
+            var router = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
             await _writes.Reader.ReadAsync(Ct);
             var fields = (await Db.HashKeysAsync("caching:nodes")).Select(field => (string?)field);
             fields.Should().Contain(field => field != null && field.Contains(identity, StringComparison.Ordinal), "the advertisement needs nothing from the library");

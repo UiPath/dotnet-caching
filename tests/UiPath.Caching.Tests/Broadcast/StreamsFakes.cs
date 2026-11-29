@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
@@ -48,6 +49,14 @@ internal static class StreamsFakes
 
     internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null, TimeProvider? clock = null) =>
         new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? new ManualTimeProvider());
+
+    /// <summary>Waits for the decision on the capability's clock, which a fake one does not move, so a probe that never decides ends the wait at a real 30 s.</summary>
+    internal static Task<StreamsState> DecidedWithinAsync(this BroadcastCapability capability, TimeSpan wait, CancellationToken token) =>
+        capability.WaitDecidedAsync(wait, token).WaitAsync(TimeSpan.FromSeconds(30), token);
+
+    /// <summary>Reads the next signal, ending the wait at a real 30 s if none comes.</summary>
+    internal static Task<T> ReadWithinAsync<T>(this ChannelReader<T> reader, CancellationToken token) =>
+        reader.ReadAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(30), token);
 
     /// <summary>Waits for the probe to decide, moving the clock past each retry delay until it does.</summary>
     internal static async Task<StreamsState> DecidedAsync(BroadcastCapability capability, ManualTimeProvider clock, CancellationToken token)

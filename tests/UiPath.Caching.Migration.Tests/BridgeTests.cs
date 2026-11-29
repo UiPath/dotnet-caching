@@ -59,7 +59,7 @@ public sealed class BridgeTests : RouterTestBase
         var creating = Task.Run(() => Bridged(lazyLibraryAsync: token => never.Task.WaitAsync(token), startBound: bound, time: time), Ct);
         await time.WaitForTimerWhileRunningAsync(bound, creating, Ct);
         time.Advance(bound);
-        var (node, bridge) = await creating.WaitAsync(Ct);
+        var (node, bridge) = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
         await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
 
         await node.Cache.SetAsync("k", new Item("v"), default, Ct);

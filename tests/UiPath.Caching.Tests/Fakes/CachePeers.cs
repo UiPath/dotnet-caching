@@ -73,7 +73,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             RunTables.ObserveCompletions();
         }
-        await changed;
+        await changed.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         condition().Should().BeTrue();
     }
 
@@ -401,6 +401,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly ConcurrentQueue<bool> _readsOnMaster = new();
         private readonly ConcurrentQueue<int> _batchSizes = new();
         private volatile bool _connected = true;
+        private int _connectedReads;
         private int _openScopes;
         private Task? _afterNextRead;
         private int _singleReads;
@@ -488,9 +489,16 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, a single-key write reaches the store and then waits for it before it answers.</summary>
         public Task? AfterWrite { get; set; }
 
+        /// <summary>How many times the connection state was read.</summary>
+        public int ConnectedReads => Volatile.Read(ref _connectedReads);
+
         public bool IsConnected
         {
-            get => _connected;
+            get
+            {
+                Interlocked.Increment(ref _connectedReads);
+                return _connected;
+            }
             set
             {
                 _connected = value;

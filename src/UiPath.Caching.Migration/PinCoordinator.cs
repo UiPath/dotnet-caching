@@ -138,12 +138,24 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     {
         EvaluatePins();
         // Not disposed until the read ends, so a read that outlives the wait is still cut off at the bound.
-        var limit = new CancellationTokenSource(bound, clock);
+        var system = ReferenceEquals(clock, TimeProvider.System);
+#pragma warning disable RS0030 // The system clock keeps its own timer and a blocking wait: no promise or second timer per start.
+        var limit = system ? new CancellationTokenSource(bound) : new CancellationTokenSource(bound, clock);
+#pragma warning restore RS0030
         var read = Task.Run(() => RefreshAsync(limit.Token), CancellationToken.None);
         _ = read.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
-            read.WaitAsync(bound + TimeSpan.FromSeconds(1), clock, CancellationToken.None).GetAwaiter().GetResult();
+            if (system)
+            {
+#pragma warning disable RS0030 // See above.
+                read.Wait(bound + TimeSpan.FromSeconds(1), CancellationToken.None);
+#pragma warning restore RS0030
+            }
+            else
+            {
+                read.WaitAsync(bound + TimeSpan.FromSeconds(1), clock, CancellationToken.None).GetAwaiter().GetResult();
+            }
         }
         catch (TimeoutException)
         {

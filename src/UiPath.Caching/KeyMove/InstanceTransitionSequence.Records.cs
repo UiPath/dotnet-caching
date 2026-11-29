@@ -11,8 +11,15 @@ internal sealed partial class InstanceTransitionSequence
     internal async Task<PreflightResult> DstPreflightAsync(string group, CancellationToken cancellationToken)
     {
         var failures = new List<PreflightFailure>();
-        using var timeout = new CancellationTokenSource(options.DstPreflightTimeout, time);
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        var system = ReferenceEquals(time, TimeProvider.System);
+        using var timeout = system ? null : new CancellationTokenSource(options.DstPreflightTimeout, time);
+        using var bound = timeout is null ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+#pragma warning disable RS0030 // The system clock's timer is the linked source's own: no second source per preflight.
+        if (system)
+        {
+            bound.CancelAfter(options.DstPreflightTimeout);
+        }
+#pragma warning restore RS0030
         var database = conns.Barrier(RecordSide.Dst);
         try
         {

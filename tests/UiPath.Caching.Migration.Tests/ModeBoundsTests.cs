@@ -345,7 +345,7 @@ public sealed class ModeBoundsTests : RouterTestBase
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(wait);
 
-        await creating.WaitAsync(Ct);
+        await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
     }
 
     private static async Task<Exception?> Outcome(Task task)
@@ -377,6 +377,6 @@ public sealed class ModeBoundsTests : RouterTestBase
         await startup.WaitForTimerWhileRunningAsync(bound, creating, Ct);
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(bound);
-        return await creating.WaitAsync(Ct);
+        return await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
     }
 }

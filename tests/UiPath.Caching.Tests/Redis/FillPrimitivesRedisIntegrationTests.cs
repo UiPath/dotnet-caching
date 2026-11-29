@@ -231,7 +231,7 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
             .ObserveRedisSignals(_signals)
             .BuildServiceProvider();
         _nodes.Add(provider);
-        StreamsReady.Await(provider);
+        await StreamsReady.AwaitAsync(provider, _time);
         var factory = provider.GetRequiredService<ICacheFactory>();
         var redis = factory.CreateCache(KnownCacheProviderNames.Redis);
         var layered = factory.CreateCache(KnownCacheProviderNames.InMemoryRedis);

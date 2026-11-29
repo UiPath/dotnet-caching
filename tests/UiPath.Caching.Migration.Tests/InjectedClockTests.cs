@@ -104,19 +104,30 @@ public sealed class InjectedClockTests
             latency.Record(TimeSpan.FromMilliseconds(i));
         }
 
-        var before = counting.Stamps;
+        var (stamps, frequencies) = (counting.Stamps, counting.Frequencies);
         latency.P99(TimeSpan.FromMinutes(1)).Should().NotBeNull();
 
-        (counting.Stamps - before).Should().Be(1);
+        (counting.Stamps - stamps).Should().Be(1);
+        counting.Frequencies.Should().Be(frequencies, "the frequency is read once, when the latency is built");
     }
 
     private sealed class CountingTimeProvider(TimeProvider inner) : TimeProvider
     {
         private int _stamps;
+        private int _frequencies;
 
         public int Stamps => Volatile.Read(ref _stamps);
 
-        public override long TimestampFrequency => inner.TimestampFrequency;
+        public int Frequencies => Volatile.Read(ref _frequencies);
+
+        public override long TimestampFrequency
+        {
+            get
+            {
+                Interlocked.Increment(ref _frequencies);
+                return inner.TimestampFrequency;
+            }
+        }
 
         public override long GetTimestamp()
         {

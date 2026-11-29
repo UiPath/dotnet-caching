@@ -11,9 +11,13 @@ public sealed class InjectedClockTests
     {
         using var peers = new CachePeers(_clock);
 
-        peers.Add("a");
+        var node = peers.Add("a");
+        var before = node.Inner.ConnectedReads;
 
         _clock.HasTimerDueIn(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        node.Inner.ConnectedReads.Should().BeGreaterThan(before, "the poll reads the connection state when the injected clock reaches it");
     }
 
     [Fact]

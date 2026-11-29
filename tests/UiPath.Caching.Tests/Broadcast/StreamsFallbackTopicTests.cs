@@ -78,7 +78,7 @@ public class StreamsFallbackTopicTests : IDisposable
         sut.Subscribe(observer);
 
         release.SetResult(true);
-        (await _capability.WaitDecidedAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        (await _capability.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
 
         sut.OnStreams.Should().BeTrue();
         _streams.Created.Should().Be(1);
@@ -187,7 +187,7 @@ public class StreamsFallbackTopicTests : IDisposable
         sut.Subscribe(observer);
 
         _capability.Refused(StreamsFakes.UnknownCommand());
-        await _switches.Reader.ReadAsync(Token);
+        await _switches.Reader.ReadWithinAsync(Token);
         _pubSub.Subscribers.Should().HaveCount(1);
 
         observer.Missed.Should().BeEmpty("it is as a first attach: nothing came over Streams that could be lost");
@@ -436,7 +436,7 @@ public class StreamsFallbackTopicTests : IDisposable
         _streams.OnPublish = () =>
         {
             _capability.Refused(StreamsFakes.UnknownCommand());
-            _switches.Reader.ReadAsync(Token).AsTask().GetAwaiter().GetResult();
+            _switches.Reader.ReadWithinAsync(Token).GetAwaiter().GetResult();
             sut.OnStreams.Should().BeFalse();
         };
 
@@ -472,7 +472,7 @@ public class StreamsFallbackTopicTests : IDisposable
 
         sut.Dispose();
         release.SetResult(true);
-        await _capability.WaitDecidedAsync(Wait, Token);
+        await _capability.DecidedWithinAsync(Wait, Token);
         _capability.Refused(StreamsFakes.UnknownCommand());
 
         _streams.Disposed.Should().BeTrue();
@@ -568,7 +568,7 @@ public class StreamsFallbackTopicTests : IDisposable
     {
         while (!condition())
         {
-            await _switches.Reader.ReadAsync(Token);
+            await _switches.Reader.ReadWithinAsync(Token);
         }
         condition().Should().BeTrue();
     }
