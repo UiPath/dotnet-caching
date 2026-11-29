@@ -39,13 +39,15 @@ internal static class RedisSignals
         var subscriber = admin.GetSubscriber();
         var channel = RedisChannel.Literal("__keyevent@0__:expired");
         var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action<RedisChannel, RedisValue> handler = (_, value) =>
+        void OnExpired(RedisChannel _, RedisValue value)
         {
             if (value == key.ToString())
             {
                 expired.TrySetResult();
             }
-        };
+        }
+
+        Action<RedisChannel, RedisValue> handler = OnExpired;
         await subscriber.SubscribeAsync(channel, handler);
         return new ExpirySubscription(admin, server, subscriber, channel, handler, before, expired.Task);
     }

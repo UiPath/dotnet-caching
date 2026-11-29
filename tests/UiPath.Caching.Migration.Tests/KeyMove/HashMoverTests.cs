@@ -460,9 +460,9 @@ public sealed class HashMoverTests(RedisFixture fixture)
         var result = await Target(kit).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, (ttl, at) => seen.Add((ttl, at)), Ct);
 
         result.Moved.Should().BeTrue();
-        var observed = seen.Should().ContainSingle().Subject;
-        observed.At.Should().Be(Start.ToUnixTimeMilliseconds());
-        observed.Ttl.Should().BeInRange(1, (long)TimeSpan.FromMinutes(5).TotalMilliseconds);
+        var (ttl, at) = seen.Should().ContainSingle().Subject;
+        at.Should().Be(Start.ToUnixTimeMilliseconds());
+        ttl.Should().BeInRange(1, (long)TimeSpan.FromMinutes(5).TotalMilliseconds);
     }
 
     [Theory]
