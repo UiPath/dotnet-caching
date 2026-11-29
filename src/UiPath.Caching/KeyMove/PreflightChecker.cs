@@ -5,6 +5,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Checks every master before a forward transition.</summary>
 internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null)
 {
+    private const string ClockSkew = "clock_skew";
+
     /// <param name="evictionApproved">A stored <c>Approve(control_records_evictable)</c> is present.</param>
     public async Task<PreflightResult> CheckAsync(bool evictionApproved, CancellationToken cancellationToken)
     {
@@ -64,20 +66,20 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             if (await topology.ClockAsync(master, linked.Token).ConfigureAwait(false) is not { } reading)
             {
-                failures.Add(new PreflightFailure("clock_skew", $"{master}: the server clock gave no usable reading"));
+                failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock gave no usable reading"));
             }
             else if (reading.Exceeds(options.ClockSkewBound))
             {
-                failures.Add(new PreflightFailure("clock_skew", $"{master}: the server clock is {reading.Offset.TotalSeconds:0.###}s from this node's, within {reading.Uncertainty.TotalSeconds:0.###}s, past the {options.ClockSkewBound.TotalSeconds:0.###}s bound"));
+                failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock is {reading.Offset.TotalSeconds:0.###}s from this node's, within {reading.Uncertainty.TotalSeconds:0.###}s, past the {options.ClockSkewBound.TotalSeconds:0.###}s bound"));
             }
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            failures.Add(new PreflightFailure("clock_skew", $"{master}: the server clock was not read within {options.ClockSkewReadTimeout.TotalSeconds:0.###}s"));
+            failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock was not read within {options.ClockSkewReadTimeout.TotalSeconds:0.###}s"));
         }
         catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
         {
-            failures.Add(new PreflightFailure("clock_skew", $"{master}: the server clock could not be read: {ex.Message}"));
+            failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock could not be read: {ex.Message}"));
         }
     }
 

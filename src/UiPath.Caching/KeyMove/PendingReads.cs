@@ -13,7 +13,7 @@ internal sealed class PendingReads
         Observed?.Invoke(task, exception);
     };
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Dictionary<EndPoint, Task> _reads = [];
     private int _sweepAt = FirstSweepAt;
 
