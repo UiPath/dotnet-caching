@@ -18,9 +18,11 @@ internal sealed class DryRunner
     private readonly DryRunOptions _options;
     private readonly KeyMoveMoverOptions _rates;
     private readonly MoveSide _side;
+    private readonly Action<KeyMoveAlert>? _alert;
 
-    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.Legacy)
+    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.Legacy, Action<KeyMoveAlert>? alert = null)
     {
+        _alert = alert;
         _group = group ?? throw new ArgumentNullException(nameof(group));
         _plane = plane ?? throw new ArgumentNullException(nameof(plane));
         _space = space ?? throw new ArgumentNullException(nameof(space));
@@ -49,9 +51,16 @@ internal sealed class DryRunner
     {
         var data = await ConnectedDataAsync(cancellationToken).ConfigureAwait(false);
         var units = await _units.ListAsync(cancellationToken).ConfigureAwait(false);
-        var patterns = _side == MoveSide.Legacy
-            ? MoveScan.For(_space, _group).Select(scan => new ScanPattern(scan.Pattern, scan.Kind, scan.RedisType)).ToArray()
-            : _space.Patterns(_group, _side).Select(pattern => new ScanPattern(pattern, null, null)).ToArray();
+        var cacheIds = _space.CacheIds(_group);
+        var other = _side == MoveSide.Legacy ? MoveSide.Native : MoveSide.Legacy;
+        var source = KeyInventory.SourcePatterns(_space, _group, _side, cacheIds);
+        var destination = KeyInventory.DestinationPatterns(_space, _group, _side, cacheIds);
+        var patterns = new List<ScanPass> { new(source, _side, false) };
+        if (destination.Count > 0)
+        {
+            patterns.Add(new ScanPass(destination, other, true));
+        }
+
         var run = new Run();
         foreach (var unit in units)
         {
@@ -84,11 +93,14 @@ internal sealed class DryRunner
         return true;
     }
 
-    private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPattern> patterns, Run run, CancellationToken cancellationToken)
+    private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPass> passes, Run run, CancellationToken cancellationToken)
     {
-        for (var index = 0; index < patterns.Count; index++)
+        foreach (var pass in passes)
         {
-            await ScanPatternAsync(unit, server, data, patterns, index, run, cancellationToken).ConfigureAwait(false);
+            for (var index = 0; index < pass.Patterns.Count; index++)
+            {
+                await ScanPatternAsync(unit, server, data, pass, index, run, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -105,20 +117,22 @@ internal sealed class DryRunner
         }
     }
 
-    private async Task ScanPatternAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPattern> patterns, int index, Run run, CancellationToken cancellationToken)
+    private async Task ScanPatternAsync(ScanUnit unit, IServer server, KeyMoveData data, ScanPass pass, int index, Run run, CancellationToken cancellationToken)
     {
+        var patterns = pass.Patterns;
         var pattern = patterns[index];
-        var earlier = patterns.Take(index).Where(p => p.Kind == pattern.Kind && GlobPatterns.MayOverlap(p.Glob, pattern.Glob)).ToArray();
+        var earlier = patterns.Take(index).Where(p => GlobPatterns.MayOverlap(p, pattern)).ToArray();
         var cursor = "0";
         do
         {
             await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
             var reply = await ScanAsync(server, data, cursor, pattern, cancellationToken).ConfigureAwait(false);
             var keys = ReadScanReply(reply, out cursor);
-            foreach (var key in keys.Where(key => !earlier.Any(p => GlobPatterns.Matches(p.Glob, key))))
+            var fresh = keys.Where(key => !earlier.Any(p => GlobPatterns.Matches(p, key))).ToList();
+            var types = await TypesAsync(data, fresh).ConfigureAwait(false);
+            for (var n = 0; n < fresh.Count; n++)
             {
-                run.Scanned++;
-                await InventoryKeyAsync(unit, key, pattern.Kind, run, cancellationToken).ConfigureAwait(false);
+                await InventoryKeyAsync(unit, fresh[n], types[n], pass, run, cancellationToken).ConfigureAwait(false);
             }
 
             if (cursor != "0" || index + 1 < patterns.Count)
@@ -129,12 +143,13 @@ internal sealed class DryRunner
         while (cursor != "0");
     }
 
-    private Task<RedisResult> ScanAsync(IServer server, KeyMoveData data, string cursor, ScanPattern pattern, CancellationToken cancellationToken)
+    private Task<RedisType[]> TypesAsync(KeyMoveData data, List<string> keys) =>
+        Task.WhenAll(keys.Select(key => data.Db.KeyTypeAsync(_connectorPrefix + key, CommandFlags.DemandMaster)));
+
+    private Task<RedisResult> ScanAsync(IServer server, KeyMoveData data, string cursor, string pattern, CancellationToken cancellationToken)
     {
-        var glob = MasterScanner.EscapeGlob(_connectorPrefix) + pattern.Glob;
-        object[] args = pattern.RedisType is { } type
-            ? [cursor, "MATCH", glob, "COUNT", _moverOptions.ScanCount, "TYPE", type]
-            : [cursor, "MATCH", glob, "COUNT", _moverOptions.ScanCount];
+        var glob = MasterScanner.EscapeGlob(_connectorPrefix) + pattern;
+        object[] args = [cursor, "MATCH", glob, "COUNT", _moverOptions.ScanCount];
         return server.ExecuteAsync(data.Db.Database, "SCAN", args).WaitAsync(cancellationToken);
     }
 
@@ -155,17 +170,39 @@ internal sealed class DryRunner
         return keys;
     }
 
-    private async Task InventoryKeyAsync(ScanUnit unit, string key, KeyMoveKind? kind, Run run, CancellationToken cancellationToken)
+    private async Task InventoryKeyAsync(ScanUnit unit, string key, RedisType type, ScanPass pass, Run run, CancellationToken cancellationToken)
     {
         await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
-        var owners = _space.OwnersOf(_group, _side, key, kind);
-
-        if (CountUnowned(owners, run))
+        if (KeyInventory.InspectKey(_space, _group, pass.Side, key, type, !pass.BlockersOnly && KeyInventory.IncludesUnversioned(pass.Side), out var kind) is not { } inspection)
         {
             return;
         }
 
-        var cacheId = owners[0];
+        var source = !pass.BlockersOnly && kind is not null;
+        if (inspection.Blockers.Count > 0)
+        {
+            CountBlocked(inspection.Blockers, key, run);
+            if (source && inspection.Owners.Count == 0)
+            {
+                run.Scanned++;
+            }
+        }
+
+        if (!source || (inspection.Owners.Count == 0 && inspection.Blockers.Count > 0))
+        {
+            return;
+        }
+
+        run.Scanned++;
+        if (!CountUnowned(inspection.Owners, run))
+        {
+            await InventoryOwnedKeyAsync(unit, inspection, run, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private Task InventoryOwnedKeyAsync(ScanUnit unit, KeyInspection inspection, Run run, CancellationToken cancellationToken)
+    {
+        var cacheId = inspection.Owners[0];
         var inventory = run.Of(cacheId);
         if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && (_side == MoveSide.Native || !_targets.ContainsKey(cacheId)))
         {
@@ -173,22 +210,34 @@ internal sealed class DryRunner
         }
         else if (_side == MoveSide.Native)
         {
-            var movable = _space.IsMovable(_group, _side, cacheId, key, null) && _space.CallerKeyOf(_group, _side, cacheId, key) is not null;
+            var movable = inspection.Map().Movable;
             inventory.Count(movable ? DryRunClasses.Movable : DryRunClasses.Unmappable);
         }
         else
         {
-            await InventoryLegacyKeyAsync(unit, key, cacheId, inventory, cancellationToken).ConfigureAwait(false);
+            return InventoryLegacyKeyAsync(unit, inspection, cacheId, inventory, cancellationToken);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // The drain refuses to finish while such a key exists, so the report counts it against the cache it blocks and says so.
+    private void CountBlocked(IReadOnlyList<KeyBlocker> blockers, string key, Run run)
+    {
+        foreach (var blocker in blockers)
+        {
+            run.Of(blocker.Cache).Count(DryRunClasses.Blocked);
+            _alert?.Invoke(blocker.ToAlert(_group, key));
         }
     }
 
-    private async Task InventoryLegacyKeyAsync(ScanUnit unit, string key, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
+    private async Task InventoryLegacyKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
     {
         if (!_targets.TryGetValue(cacheId, out var target))
         {
             inventory.Count(DryRunClasses.NoTarget);
         }
-        else if (!_space.IsMovable(_group, MoveSide.Legacy, cacheId, key, null) || _space.CallerKeyOf(_group, MoveSide.Legacy, cacheId, key) is not { } caller)
+        else if (inspection.Map() is not { Movable: true, Caller: { } caller })
         {
             inventory.Count(DryRunClasses.Unmappable);
         }
@@ -223,7 +272,7 @@ internal sealed class DryRunner
         }
     }
 
-    private readonly record struct ScanPattern(string Glob, KeyMoveKind? Kind, string? RedisType);
+    private readonly record struct ScanPass(IReadOnlyList<string> Patterns, MoveSide Side, bool BlockersOnly);
 
     private sealed class Run
     {

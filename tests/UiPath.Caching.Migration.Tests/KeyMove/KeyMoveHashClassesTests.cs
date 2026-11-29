@@ -1,5 +1,6 @@
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -123,9 +124,7 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         Kind = kind,
         InPlacePattern = $"l:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"l:{name}:", StringComparison.Ordinal) ? key[(3 + name.Length)..] : null,
-        NativePattern = $"lib:n:{name}:*",
-        FormatNativeKey = key => $"lib:n:{name}:{key}",
-        ParseNativeKey = key => key.StartsWith($"lib:n:{name}:", StringComparison.Ordinal) ? key[$"lib:n:{name}:".Length..] : null,
+        NativeKeyFormat = new RedisNativeKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
     };
 
     private sealed class Stage : IMigrationStageSource

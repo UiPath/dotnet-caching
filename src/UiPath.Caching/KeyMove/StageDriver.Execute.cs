@@ -213,8 +213,9 @@ internal sealed partial class StageDriver
             return true;
         }
 
-        // N is empty by construction in preparing and switching. Any key there is junk: delete it with PurgeData and recount.
-        if (await services.Data.CountNativeAsync(group, cancellationToken).ConfigureAwait(false) > 0)
+        // The native side should be empty here. Purge owned residue and check again before advancing.
+        var (owned, blocked) = await services.Data.InspectNativeAsync(group, cancellationToken).ConfigureAwait(false);
+        if (owned > 0)
         {
             if (await GuardAsync(group, state.Id) is not { } guard)
             {
@@ -222,11 +223,13 @@ internal sealed partial class StageDriver
             }
 
             await services.Data.PurgeNativeAsync(group, guard, cancellationToken).ConfigureAwait(false);
-            if (await services.Data.CountNativeAsync(group, cancellationToken).ConfigureAwait(false) > 0)
-            {
-                Notify(group, "stage_pending", "native_keys_remain");
-                return false;
-            }
+            (owned, blocked) = await services.Data.InspectNativeAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (owned > 0 || blocked)
+        {
+            Notify(group, "stage_pending", "native_keys_remain");
+            return false;
         }
 
         return true;

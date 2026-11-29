@@ -8,12 +8,12 @@ namespace UiPath.Caching.Migration;
 public sealed class RouterBuilder
 {
     private static readonly SearchValues<char> ForbiddenVersionCharacters = SearchValues.Create("@+={} ");
-
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
-    private readonly Dictionary<string, (string Group, Func<string, string> InPlaceKey)> _routed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> _routed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
 
     internal IReadOnlyList<Func<RouterCore, (string Name, Type Type, object Cache)>> Registrations => _registrations;
@@ -59,7 +59,7 @@ public sealed class RouterBuilder
 
     internal KeyMoveSetup? KeyMove { get; private set; }
 
-    internal IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey)> Routed => _routed;
+    internal IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> Routed => _routed;
 
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
@@ -73,14 +73,7 @@ public sealed class RouterBuilder
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
-        // Read once: the value checked here is the one the cache's events use.
-        var version = registration.Version is { } provider
-            ? provider() ?? throw new ArgumentException($"The version provider of cache '{registration.Name}' returned null.", nameof(registration))
-            : null;
-        if (version is not null && (string.IsNullOrWhiteSpace(version) || version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) >= 0))
-        {
-            throw new ArgumentException($"The version of cache '{registration.Name}' must be non-empty and hold no '@', '+', '=', braces or spaces.", nameof(registration));
-        }
+        var version = ReadVersion(registration.Version, registration.Name, nameof(registration));
 
         if (_excluded.ContainsKey(registration.Name))
         {
@@ -92,7 +85,7 @@ public sealed class RouterBuilder
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
-        _routed[registration.Name] = (registration.Group, registration.RedisKey);
+        _routed[registration.Name] = (registration.Group, registration.RedisKey, version);
         _registrations.Add(core => (
             registration.Name,
             typeof(T),
@@ -159,13 +152,14 @@ public sealed class RouterBuilder
             throw new ArgumentException($"Cache '{registration.Name}' is listed as excluded, so it cannot also be registered.", nameof(registration));
         }
 
+        var version = ReadVersion(registration.Version, registration.Name, nameof(registration));
         if (!_names.Add(registration.Name))
         {
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
         _hashNames.Add(registration.Name);
-        _routed[registration.Name] = (registration.Group, registration.RedisKey);
+        _routed[registration.Name] = (registration.Group, registration.RedisKey, version);
         _registrations.Add(core => (registration.Name, typeof(IHashCache<T>), new RoutedHashCache<T>(core, registration)));
         return this;
     }
@@ -282,9 +276,36 @@ public sealed class RouterBuilder
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, _hashNames);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames);
         }
 
         return KeyMove;
+    }
+
+    private string? ReadVersion(Func<string>? provider, string name, string parameterName)
+    {
+        if (provider is null)
+        {
+            return null;
+        }
+
+        var version = VersionOf(provider) ?? throw new ArgumentException($"The version provider of cache '{name}' returned null.", parameterName);
+        if (string.IsNullOrWhiteSpace(version) || version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) >= 0)
+        {
+            throw new ArgumentException($"The version of cache '{name}' must be non-empty and hold no '@', '+', '=', braces or spaces.", parameterName);
+        }
+
+        return version;
+    }
+
+    private string? VersionOf(Func<string> provider)
+    {
+        if (!_versions.TryGetValue(provider, out var version))
+        {
+            version = provider();
+            _versions.Add(provider, version);
+        }
+
+        return version;
     }
 }

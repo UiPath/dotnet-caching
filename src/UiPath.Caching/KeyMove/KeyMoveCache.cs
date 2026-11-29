@@ -29,14 +29,13 @@ internal sealed record KeyMoveCache(
     TimeSpan? MoveMinTtl = null,
     KeyMoveKind Kind = KeyMoveKind.String)
 {
+    public NativeKeyBinding? NativeBinding { get; init; }
+
+    public bool HasNativeParts { get; init; }
+
     public string PatternOf(MoveSide side) => side == MoveSide.Native ? NativePattern : InPlacePattern;
 
-    public bool Owns(MoveSide side, string key) => side == MoveSide.Native
-        ? (OwnsNative ?? (k => ParseNative(k) is not null))(key)
-        : (OwnsInPlace ?? (k => ParseInPlace(k) is not null))(key);
+    public string? Parse(MoveSide side, string key) => side == MoveSide.Native ? ParseNative(key) : ParseInPlace(key);
 
-    /// <summary>The key maps to a caller key and back to itself, which is what a mover pass needs before it touches a key.</summary>
-    public bool RoundTrips(MoveSide side, string key) => side == MoveSide.Native
-        ? ParseNative(key) is { } n && FormatNative(n) == key
-        : ParseInPlace(key) is { } l && FormatInPlace(l) == key;
+    public string Format(MoveSide side, string caller) => side == MoveSide.Native ? FormatNative(caller) : FormatInPlace(caller);
 }

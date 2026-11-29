@@ -23,7 +23,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         var legacy = await kit.SetAsync(MoveSide.Legacy, "a", "k4");
         var state = await kit.StateAsync();
 
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(2);
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2);
         await kit.Data.PurgeNativeAsync(kit.Group, new DataGuard(state.Id, null), Ct);
 
         foreach (var key in owned)
@@ -33,7 +33,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
 
         (await kit.ExistsAsync(unmanaged)).Should().BeTrue("an unmanaged cache is not owned");
         (await kit.ExistsAsync(legacy)).Should().BeTrue("a native purge never touches L");
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(0);
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(0);
         (await kit.StateAsync()).State.Should().Be("S1", "PurgeData never touches the state");
         (await kit.ControlDb.HashGetAsync(kit.Kit.Names.Control(kit.Group, 0), "ep")).HasValue.Should().BeTrue("nor a control record");
     }

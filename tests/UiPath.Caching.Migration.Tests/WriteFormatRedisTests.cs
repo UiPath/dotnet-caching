@@ -437,9 +437,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
                 Group = "g",
                 InPlacePattern = inPlace + "*",
                 ParseInPlaceKey = key => key.StartsWith(inPlace, StringComparison.Ordinal) ? key[inPlace.Length..] : null,
-                NativePattern = native + "*",
-                FormatNativeKey = key => native + key,
-                ParseNativeKey = key => key.StartsWith(native, StringComparison.Ordinal) ? key[native.Length..] : null,
+                NativeKeyFormat = new DelegateNativeKeyFormat(native + "*", key => native + key, key => key.StartsWith(native, StringComparison.Ordinal) ? key[native.Length..] : null),
             }));
     }
 

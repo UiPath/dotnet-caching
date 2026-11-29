@@ -376,7 +376,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             _stateOptions.StaleAfter(Poll),
             _facts,
             approved => new PreflightChecker(Topology, _stateOptions).CheckAsync(approved, Ct),
-            () => Runtime.Data.CountNativeAsync(Group, Ct),
+            () => Runtime.Data.InspectNativeAsync(Group, Ct),
             () => mover.DrainAsync(Group, state, Ct),
             () => mover.ResidueInventoryAsync(Group, Ct),
             () => throw new InvalidOperationException("This test only interrupts forward transitions."));
