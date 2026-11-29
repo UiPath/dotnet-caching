@@ -174,6 +174,9 @@ dotnet_diagnostic.CA1056.severity = none
 # Validate arguments of public methods
 dotnet_diagnostic.CA1062.severity = none
 
+# CancellationToken parameters must come last
+dotnet_diagnostic.CA1068.severity = error
+
 # Do not pass literals as localized parameters
 dotnet_diagnostic.CA1303.severity = suggestion
 

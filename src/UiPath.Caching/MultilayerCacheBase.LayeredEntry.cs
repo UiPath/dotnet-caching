@@ -130,7 +130,7 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>A source that ends with <paramref name="ct"/> or after <paramref name="budget"/>; <paramref name="timeout"/> is the budget's own source, set only when the clock is not the system one.</summary>
-        private static CancellationTokenSource LinkReadBudget(TimeProvider clock, CancellationToken ct, TimeSpan budget, out CancellationTokenSource? timeout)
+        private static CancellationTokenSource LinkReadBudget(TimeProvider clock, TimeSpan budget, CancellationToken ct, out CancellationTokenSource? timeout)
         {
             if (ReferenceEquals(clock, TimeProvider.System))
             {
@@ -266,7 +266,7 @@ public abstract partial class MultilayerCacheBase
             var rehydrate = policy.Rehydrate!;
             var options = shape.BuildOptions(originalCacheKey, entryExpiration, ct);
             var budget = RehydrationCoordinator.AdoptReadTimeout(rehydrate, duration);
-            var read = LinkReadBudget(cache._clock, ct, budget, out var timeout);
+            var read = LinkReadBudget(cache._clock, budget, ct, out var timeout);
             using var timeoutScope = timeout;
             using var readScope = read;
             var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
