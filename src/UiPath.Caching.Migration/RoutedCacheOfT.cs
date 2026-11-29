@@ -250,6 +250,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IRouterClear,
             return plain;
         }
 
+        if (_registration.KeyMove is not null && library.Binder?.NativeKeyWithParts(_registration.Name) is { } nativeKey)
+        {
+            binding = binding with { NativeKey = nativeKey };
+        }
+
         // The inventory judges the cache's values by the binding in force, whichever way it came.
         library.Binder?.Register(_registration.Name, binding);
 

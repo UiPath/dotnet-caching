@@ -122,6 +122,11 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IRouterCl
             return plain;
         }
 
+        if (_registration.KeyMove is not null && library.Binder?.NativeKeyWithParts(_registration.Name) is { } nativeKey)
+        {
+            binding = binding with { NativeKey = nativeKey };
+        }
+
         // The inventory judges the cache's hashes by the binding in force, whichever way it came.
         library.Binder?.RegisterHash(_registration.Name, binding);
         var client = new KeyMoveHashClient<T>(KeyMoveHashClientParts<T>.From(_registration.Group, _registration.Name, binding, plain, plane, _core.Clock, library.LibrarySettleWithin));

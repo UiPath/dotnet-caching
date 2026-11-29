@@ -6,6 +6,8 @@ internal sealed class FakeGroupData : IGroupDataOps
 {
     public long Native { get; set; }
 
+    public bool Blocked { get; set; }
+
     public bool PurgeWorks { get; set; } = true;
 
     public List<string> Calls { get; } = [];
@@ -18,7 +20,7 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public List<DataGuard> Guards { get; } = [];
 
-    public async Task<long> CountNativeAsync(string group, CancellationToken cancellationToken)
+    public async Task<(long Owned, bool Blocked)> InspectNativeAsync(string group, CancellationToken cancellationToken)
     {
         Calls.Add("count");
         var found = Native;
@@ -28,7 +30,7 @@ internal sealed class FakeGroupData : IGroupDataOps
             await hook();
         }
 
-        return found;
+        return (found, Blocked);
     }
 
     public async Task PurgeNativeAsync(string group, DataGuard guard, CancellationToken cancellationToken)

@@ -24,6 +24,9 @@ public sealed class RouterHashCacheRegistration<T>
     /// <summary>The most fields a hash may have to be promoted while its keys move; null takes the key move option's default.</summary>
     public int? MaxHashFields { get; init; }
 
+    /// <summary>The cache version read once at registration and checked against the key move version.</summary>
+    public Func<string>? Version { get; init; }
+
     /// <summary>The codecs and key maps of the key move forms; without them the cache keeps the plain path whatever its group's state.</summary>
     internal KeyMoveHashBinding<T>? KeyMove { get; init; }
 }

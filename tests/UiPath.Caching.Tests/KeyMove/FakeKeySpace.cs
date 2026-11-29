@@ -25,6 +25,9 @@ internal sealed class FakeKeySpace(string nativePrefix, string legacyPrefix) : I
 
     public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [$"{PrefixOf(side)}{cacheId}:*"];
 
+    public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false) =>
+        new(OwnersOf(group, side, key, kind), [], _ => new KeyMapping(null, InvalidDestination?.Invoke(key) != true, Movable(key)));
+
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
     {
         OnOwnerOf?.Invoke(key);
@@ -58,11 +61,13 @@ internal sealed class FakeKeySpace(string nativePrefix, string legacyPrefix) : I
 
     public bool HoldsStrings(string group, MoveSide side, string pattern) => true;
 
+    public IReadOnlyList<string> CacheIds(string group) => [];
+
+    public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];
+
     public KeyMoveKind KindOf(string group, string cacheId) => Kinds.TryGetValue(cacheId, out var kind) ? kind : KeyMoveKind.String;
 
     public TimeSpan? MaxSourceTtl(string group, string cacheId) => MaxTtl.TryGetValue(cacheId, out var ttl) ? ttl : null;
-
-    public string? CallerKeyOf(string group, MoveSide side, string cacheId, string key) => null;
 
     public TimeSpan MoveMinTtl(string group, string cacheId) => IGroupKeySpace.DefaultMoveMinTtl;
 }

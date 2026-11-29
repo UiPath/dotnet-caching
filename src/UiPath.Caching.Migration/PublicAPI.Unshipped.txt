@@ -180,8 +180,6 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.AcceptRefill.get -> bool
 UiPath.Caching.Migration.KeyMoveCacheRegistration.AcceptRefill.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.AtMostOnce.get -> bool
 UiPath.Caching.Migration.KeyMoveCacheRegistration.AtMostOnce.init -> void
-UiPath.Caching.Migration.KeyMoveCacheRegistration.FormatNativeKey.get -> System.Func<string!, string!>!
-UiPath.Caching.Migration.KeyMoveCacheRegistration.FormatNativeKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Group.get -> string!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Group.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.InPlacePattern.get -> string!
@@ -190,8 +188,6 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.MaxSourceTtl.get -> System.Tim
 UiPath.Caching.Migration.KeyMoveCacheRegistration.MaxSourceTtl.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Name.get -> string!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Name.init -> void
-UiPath.Caching.Migration.KeyMoveCacheRegistration.NativePattern.get -> string!
-UiPath.Caching.Migration.KeyMoveCacheRegistration.NativePattern.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.NoOrigin.get -> bool
 UiPath.Caching.Migration.KeyMoveCacheRegistration.NoOrigin.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsInPlaceKey.get -> System.Func<string!, bool>?
@@ -200,8 +196,6 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsNativeKey.get -> System.Fu
 UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsNativeKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.get -> System.Func<string!, string?>!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.init -> void
-UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseNativeKey.get -> System.Func<string!, string?>!
-UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseNativeKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.KeyMoveCacheRegistration() -> void
 UiPath.Caching.Migration.RouterBuilder.UseKeyMove(UiPath.Caching.KeyMove.IMigrationStageSource! stageSource, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.AttestFormatSettled(string! group, string! evidenceId) -> UiPath.Caching.Migration.KeyMoveBuilder!
@@ -337,3 +331,40 @@ static UiPath.Caching.Migration.KeyMoveDryRunCache.operator !=(UiPath.Caching.Mi
 static UiPath.Caching.Migration.KeyMoveDryRunCache.operator ==(UiPath.Caching.Migration.KeyMoveDryRunCache? left, UiPath.Caching.Migration.KeyMoveDryRunCache? right) -> bool
 static UiPath.Caching.Migration.KeyMoveStatus.operator !=(UiPath.Caching.Migration.KeyMoveStatus? left, UiPath.Caching.Migration.KeyMoveStatus? right) -> bool
 static UiPath.Caching.Migration.KeyMoveStatus.operator ==(UiPath.Caching.Migration.KeyMoveStatus? left, UiPath.Caching.Migration.KeyMoveStatus? right) -> bool
+UiPath.Caching.Migration.INativeKeyFormat
+UiPath.Caching.Migration.INativeKeyFormat.Format(string! key, UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.INativeKeyFormat.IsInKeyspace(string! nativeKey) -> bool
+UiPath.Caching.Migration.INativeKeyFormat.Parts.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.Migration.INativeKeyFormat.Pattern(UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.INativeKeyFormat.TryParse(string! nativeKey, out string! key, out UiPath.Caching.Migration.NativeKeyParts parts) -> bool
+UiPath.Caching.Migration.KeyMoveCacheRegistration.NativeKeyFormat.get -> UiPath.Caching.Migration.INativeKeyFormat!
+UiPath.Caching.Migration.KeyMoveCacheRegistration.NativeKeyFormat.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Parts.get -> UiPath.Caching.Migration.NativeKeyParts
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Parts.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.SampleKey.get -> string?
+UiPath.Caching.Migration.KeyMoveCacheRegistration.SampleKey.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.InPlaceKeysHaveNoVersion.get -> bool
+UiPath.Caching.Migration.KeyMoveCacheRegistration.InPlaceKeysHaveNoVersion.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Version.get -> System.Func<string!>?
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Version.init -> void
+UiPath.Caching.Migration.NativeKeyParts
+UiPath.Caching.Migration.NativeKeyParts.Equals(UiPath.Caching.Migration.NativeKeyParts other) -> bool
+UiPath.Caching.Migration.NativeKeyParts.NativeKeyParts() -> void
+UiPath.Caching.Migration.NativeKeyParts.NativeKeyParts(System.Collections.Generic.IReadOnlyList<string!>! names, params string?[]! values) -> void
+UiPath.Caching.Migration.NativeKeyParts.TryGet(string! name, out string? value) -> bool
+UiPath.Caching.Migration.NativeKeyParts.this[int index].get -> string?
+UiPath.Caching.Migration.NativeKeyParts.this[string! name].get -> string?
+UiPath.Caching.Migration.RedisNativeKeyFormat
+UiPath.Caching.Migration.RedisNativeKeyFormat.Format(string! key, UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.RedisNativeKeyFormat.IsInKeyspace(string! nativeKey) -> bool
+UiPath.Caching.Migration.RedisNativeKeyFormat.Parts.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.Migration.RedisNativeKeyFormat.Pattern(UiPath.Caching.Migration.NativeKeyParts parts) -> string!
+UiPath.Caching.Migration.RedisNativeKeyFormat.RedisNativeKeyFormat(UiPath.Caching.Redis.RedisKeyFormat! format, string! app, string! keyspace, params string![]! parts) -> void
+UiPath.Caching.Migration.RedisNativeKeyFormat.TryParse(string! nativeKey, out string! key, out UiPath.Caching.Migration.NativeKeyParts parts) -> bool
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.get -> System.Func<string!>?
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.init -> void
+override UiPath.Caching.Migration.NativeKeyParts.Equals(object? obj) -> bool
+override UiPath.Caching.Migration.NativeKeyParts.GetHashCode() -> int
+static UiPath.Caching.Migration.NativeKeyParts.None.get -> UiPath.Caching.Migration.NativeKeyParts
+static UiPath.Caching.Migration.NativeKeyParts.operator !=(UiPath.Caching.Migration.NativeKeyParts left, UiPath.Caching.Migration.NativeKeyParts right) -> bool
+static UiPath.Caching.Migration.NativeKeyParts.operator ==(UiPath.Caching.Migration.NativeKeyParts left, UiPath.Caching.Migration.NativeKeyParts right) -> bool

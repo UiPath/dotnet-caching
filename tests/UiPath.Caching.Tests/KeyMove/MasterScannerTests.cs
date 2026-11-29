@@ -18,7 +18,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
         kit.Kit.Topology.Layout = (real, _) => new ClusterLayout([new MasterLayout(real.Masters[0].Endpoint, [new SlotRange(0, 100)], 0)]);
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*101 of 16384*");
     }
@@ -30,7 +30,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "a", "k1");
         kit.Kit.Topology.Layout = (_, _) => new ClusterLayout([new MasterLayout(new DnsEndPoint("down.invalid", 6379), [new SlotRange(0, HashSlot.Count - 1)], 0)]);
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*not connected*");
     }
@@ -43,7 +43,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "b", "k2");
         kit.Kit.Topology.Layout = (real, n) => n == 2 ? Moved(real) : real;
 
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(2, "the counts of the first attempt are dropped with it");
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(2, "the counts of the first attempt are dropped with it");
         (await kit.Inventory.RunAsync(kit.Group, Ct))!.Residue.Values.Sum().Should().Be(0, "the inventory scans the legacy side");
     }
 
@@ -53,7 +53,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
         kit.Kit.Topology.Layout = (real, n) => n % 2 == 0 ? Moved(real) : real;
 
-        var act = () => kit.Data.CountNativeAsync(kit.Group, Ct);
+        var act = () => kit.Data.InspectNativeAsync(kit.Group, Ct);
 
         await act.Should().ThrowAsync<RedisException>().WithMessage("*kept changing*");
     }
@@ -65,7 +65,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Native, "a", "k1");
         kit.Kit.Topology.Layout = (real, n) => n == 1 ? real.WithUnsettled([5]) : real;
 
-        (await kit.Data.CountNativeAsync(kit.Group, Ct)).Should().Be(1);
+        (await kit.Data.InspectNativeAsync(kit.Group, Ct)).Owned.Should().Be(1);
     }
 
     [Fact]
@@ -100,38 +100,36 @@ public class MasterScannerTests(RedisContainerFixture fixture)
     [InlineData("a*", "b*", false)]
     [InlineData("*", "b*", true)]
     [InlineData("n:a:k", "n:a:j", false)]
+    [InlineData("app:~*~cache:*", "app:cache:*", false)]
+    [InlineData("app:~2~*~cache:*", "app:cache:*", false)]
+    [InlineData("app:~*~cache:*", "app:~1~*~cache:*", true)]
     public void Two_patterns_can_overlap_unless_their_literal_heads_differ(string first, string second, bool overlap) =>
         GlobPatterns.MayOverlap(first, second).Should().Be(overlap);
 
     [Fact]
-    public async Task Disjoint_patterns_remember_no_key_and_overlapping_ones_fail_past_the_cap_with_an_alert()
+    public async Task A_key_that_several_patterns_match_is_returned_once_and_disjoint_patterns_lose_none()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
-        var alerts = new List<KeyMoveAlert>();
-        var scanner = new MasterScanner(() => kit.Kit.Mux.GetServers(), kit.Kit.Topology, 0, string.Empty, kit.Kit.Time, TimeSpan.Zero, maxDeduplicated: 2, alert: alerts.Add);
-        var a1 = await kit.SetAsync(MoveSide.Native, "a", "k1");
+        var scanner = new MasterScanner(() => kit.Kit.Mux.GetServers(), kit.Kit.Topology, 0, string.Empty, kit.Kit.Time, TimeSpan.Zero);
+        await kit.SetAsync(MoveSide.Native, "a", "k1");
         await kit.SetAsync(MoveSide.Native, "a", "k2");
         await kit.SetAsync(MoveSide.Native, "a", "k3");
         await kit.SetAsync(MoveSide.Native, "b", "k4");
         var native = kit.Space.PrefixOf(MoveSide.Native);
 
-        async Task<int> Count(IAsyncEnumerable<string> keys)
+        async Task<List<string>> Collect(IAsyncEnumerable<string> keys)
         {
-            var n = 0;
+            var found = new List<string>();
             await foreach (var key in keys)
             {
-                n++;
+                found.Add(key);
             }
 
-            return n;
+            return found;
         }
 
-        (await scanner.RunAsync([native + "a:*", native + "b:*"], Count, Ct)).Should().Be(4, "disjoint patterns keep no set, so the cap of 2 does not bite");
-        var act = () => scanner.RunAsync([native + "*", native + "a:*"], Count, Ct);
-
-        await act.Should().ThrowAsync<RedisException>().WithMessage("*more than 2*");
-        alerts.Should().ContainSingle(a => a.Code == "scan_dedupe_cap");
-        _ = a1;
+        (await scanner.RunAsync([native + "a:*", native + "b:*"], Collect, Ct)).Should().HaveCount(4);
+        (await scanner.RunAsync([native + "*", native + "a:*", native + "*:k1"], Collect, Ct)).Should().HaveCount(4).And.OnlyHaveUniqueItems();
     }
 
     private static ClusterLayout Moved(ClusterLayout real) => new(

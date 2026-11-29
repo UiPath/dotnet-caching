@@ -39,11 +39,16 @@ internal static class StartGates
         return preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
     }
 
-    /// <summary>A start refuses existing owned native keys even with forced consent.</summary>
+    /// <summary>A start requires an empty native keyspace for the managed caches.</summary>
     public static async Task<GateFailure?> NativeEmptyAsync(StepInput i)
     {
-        var found = await i.NativeCount().ConfigureAwait(false);
-        return found == 0 ? null : new GateFailure(KeyMoveGateIds.StartNativeEmpty, $"native_keys:{found}");
+        var (owned, blocked) = await i.NativeInventory().ConfigureAwait(false);
+        if (blocked)
+        {
+            return new GateFailure(KeyMoveGateIds.StartNativeEmpty, "unowned_native_keys");
+        }
+
+        return owned == 0 ? null : new GateFailure(KeyMoveGateIds.StartNativeEmpty, $"native_keys:{owned}");
     }
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)

@@ -4,8 +4,8 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>SCAN on every master through the server API, which does not apply the connector prefix: the pattern starts with it and each result has it stripped.</summary>
-/// <remarks>Keys that overlapping patterns match are returned once, up to a bound. A scan needs every slot owned by a connected master and no change of ownership while it ran, otherwise it is repeated, and it fails when that never settles.</remarks>
-internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTopology topology, int database, string connectorPrefix, TimeProvider time, TimeSpan retryDelay, int pageSize = 500, int attempts = 3, int maxDeduplicated = 1_000_000, Action<KeyMoveAlert>? alert = null)
+/// <remarks>A key that several patterns match is returned once, under the first of them. A scan needs every slot owned by a connected master and no change of ownership while it ran, otherwise it is repeated, and it fails when that never settles.</remarks>
+internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTopology topology, int database, string connectorPrefix, TimeProvider time, TimeSpan retryDelay, int pageSize = 500, int attempts = 3)
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
@@ -58,6 +58,9 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         return escaped.ToString();
     }
 
+    private static int[][] EarlierOverlaps(IReadOnlyList<string> patterns) =>
+        [.. patterns.Select((pattern, i) => Enumerable.Range(0, i).Where(j => GlobPatterns.MayOverlap(patterns[j], pattern)).ToArray())];
+
     // Every slot must have a master, and each master a connected server: a shard that is down is an unavailable owner, never an empty one.
     private IReadOnlyList<IServer> OwnersOf(ClusterLayout layout)
     {
@@ -73,15 +76,15 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
 
     private async IAsyncEnumerable<string> KeysAsync(IReadOnlyList<IServer> masters, IReadOnlyList<string> patterns, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        // Keys are remembered only when two patterns can match the same key, and only up to a bound: past it the scan fails rather than exhausting memory.
-        var seen = GlobPatterns.AnyMayOverlap(patterns) ? new HashSet<string>(StringComparer.Ordinal) : null;
+        // A key is returned under the first pattern that matches it, so no set of seen keys is held; only patterns that can overlap an earlier one pay for the check.
+        var earlier = EarlierOverlaps(patterns);
         foreach (var server in masters)
         {
-            foreach (var pattern in patterns)
+            for (var i = 0; i < patterns.Count; i++)
             {
-                await foreach (var key in server.KeysAsync(database, EscapeGlob(connectorPrefix) + pattern, pageSize, 0, 0, Master).WithCancellation(cancellationToken).ConfigureAwait(false))
+                await foreach (var key in server.KeysAsync(database, EscapeGlob(connectorPrefix) + patterns[i], pageSize, 0, 0, Master).WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
-                    if (AcceptKey(key, seen) is { } logical)
+                    if (AcceptKey(key, patterns, earlier[i]) is { } logical)
                     {
                         yield return logical;
                     }
@@ -90,7 +93,7 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         }
     }
 
-    private string? AcceptKey(RedisKey key, HashSet<string>? seen)
+    private string? AcceptKey(RedisKey key, IReadOnlyList<string> patterns, int[] earlier)
     {
         var text = (string?)key;
         if (text is null || !text.StartsWith(connectorPrefix, StringComparison.Ordinal))
@@ -99,17 +102,6 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         }
 
         var logical = text[connectorPrefix.Length..];
-        if (seen is not null && !seen.Add(logical))
-        {
-            return null;
-        }
-
-        if (seen is { Count: var held } && held > maxDeduplicated)
-        {
-            alert?.Invoke(new KeyMoveAlert(string.Empty, "scan_dedupe_cap", $"{maxDeduplicated} keys"));
-            throw new RedisException($"Overlapping scan patterns matched more than {maxDeduplicated} keys, which is more than the scan can tell apart; the patterns must be made disjoint.");
-        }
-
-        return logical;
+        return earlier.Any(j => GlobPatterns.Matches(patterns[j], logical)) ? null : logical;
     }
 }

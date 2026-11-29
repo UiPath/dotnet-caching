@@ -28,21 +28,64 @@ public class ThrottledAlertsTests
     [Fact]
     public async Task Concurrent_units_raise_one_missing_target_alert_per_cache_in_each_period()
     {
-        var cancellationToken = TestContext.Current.CancellationToken;
-        using var simultaneous = new Barrier(2);
-        var clock = new ConcurrentClock(simultaneous, cancellationToken);
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
         var period = TimeSpan.FromSeconds(1);
         var seen = 0;
-        var throttle = new ThrottledAlerts(_ => Interlocked.Increment(ref seen), clock, period);
+        var throttle = new ThrottledAlerts(Deliver, time, period);
         var alert = new KeyMoveAlert("group", "mover_no_target", "cache");
         throttle.Raise(alert);
-        clock.Timestamp = period.Ticks;
+        time.Advance(period);
 
-        await Task.WhenAll(RaiseFromUnit(), RaiseFromUnit());
+        var first = Task.Run(() => throttle.Raise(alert), TestContext.Current.CancellationToken);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            throttle.Raise(alert);
+        }
+        finally
+        {
+            release.Set();
+        }
 
+        await first;
+        throttle.Raise(alert);
         seen.Should().Be(2);
 
-        Task RaiseFromUnit() => Task.Factory.StartNew(() => throttle.Raise(alert), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        void Deliver(KeyMoveAlert _)
+        {
+            if (Interlocked.Increment(ref seen) == 2)
+            {
+                entered.SetResult();
+                release.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            }
+        }
+    }
+
+    [Fact]
+    public void Alerts_that_repeat_per_key_pass_once_per_scope_with_the_count_left_out_and_build_the_detail_only_when_sent()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var seen = new List<string>();
+        var built = 0;
+        var throttle = new ThrottledAlerts(a => seen.Add(a.Detail), time, TimeSpan.FromSeconds(2));
+
+        KeyMoveAlert Scoped(string scope, string key) => new("g1", "blocked", scope, () =>
+        {
+            built++;
+            return $"key {key}";
+        });
+
+        throttle.Raise(Scoped("cache-a", "k1"));
+        throttle.Raise(Scoped("cache-a", "k2"));
+        throttle.Raise(Scoped("cache-a", "k3"));
+        throttle.Raise(Scoped("cache-b", "k4"));
+        time.Advance(TimeSpan.FromSeconds(2));
+        throttle.Raise(Scoped("cache-a", "k5"));
+
+        seen.Should().Equal("key k1", "key k4", "key k5 2 more since the last alert.");
+        built.Should().Be(3, "a suppressed alert never builds its detail");
     }
 
     [Fact]
@@ -53,32 +96,31 @@ public class ThrottledAlertsTests
         var act = () => throttle.Raise(Alert("k"));
 
         act.Should().NotThrow();
-        var sent = (ConcurrentDictionary<string, long>)typeof(ThrottledAlerts)
+        var sent = (ConcurrentDictionary<(string Group, string Code, string Detail), long>)typeof(ThrottledAlerts)
             .GetField("_sent", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(throttle)!;
         sent.Should().BeEmpty();
     }
 
-    private static KeyMoveAlert Alert(string detail) => new("g1", "ambiguous_ownership", detail);
-
-    private sealed class ConcurrentClock(Barrier simultaneous, CancellationToken cancellationToken) : TimeProvider
+    [Fact]
+    public void A_failed_delivery_does_not_start_the_throttle_window()
     {
-        private int _reads;
+        var calls = 0;
+        var throttle = new ThrottledAlerts(Deliver, new ManualTimeProvider(DateTimeOffset.UnixEpoch), TimeSpan.FromMinutes(1));
 
-        public long Timestamp { get; set; }
+        var alert = Alert("key");
+        Assert.Throws<InvalidOperationException>(() => throttle.Raise(alert));
+        throttle.Raise(alert);
+        throttle.Raise(alert);
+        calls.Should().Be(2);
 
-        public override long TimestampFrequency
+        void Deliver(KeyMoveAlert _)
         {
-            get
+            if (++calls == 1)
             {
-                if (Interlocked.Increment(ref _reads) <= 2)
-                {
-                    simultaneous.SignalAndWait(cancellationToken);
-                }
-
-                return TimeSpan.TicksPerSecond;
+                throw new InvalidOperationException();
             }
         }
-
-        public override long GetTimestamp() => Timestamp;
     }
+
+    private static KeyMoveAlert Alert(string detail) => new("g1", "ambiguous_ownership", detail);
 }

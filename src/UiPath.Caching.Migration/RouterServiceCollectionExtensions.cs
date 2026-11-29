@@ -396,10 +396,11 @@ public static class RouterServiceCollectionExtensions
         var rate = root.GetRequiredService<IMoveRate>();
         var time = root.GetRequiredService<TimeProvider>();
         var rates = root.GetRequiredService<IOptionsMonitor<KeyMoveMoverOptions>>();
+        var alerts = new ThrottledAlerts(setup.Alert, time, setup.State.PollInterval);
         return new DryRunService(
             setup,
             node,
-            (group, side) => new DryRunner(group, plane, setup.KeySpace, movers.Of(group), units, prefix, rate, time, moverOptions, rates: rates.CurrentValue, side: side),
+            (group, side) => new DryRunner(group, plane, setup.KeySpace, movers.Of(group), units, prefix, rate, time, moverOptions, rates: rates.CurrentValue, side: side, alert: alerts.Raise),
             time);
     }
 

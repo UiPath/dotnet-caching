@@ -147,7 +147,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
             approved => services.Preflight.CheckAsync(approved, cancellationToken),
-            () => services.Data.CountNativeAsync(group, cancellationToken),
+            () => services.Data.InspectNativeAsync(group, cancellationToken),
             drain,
             inventory,
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)));

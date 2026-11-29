@@ -189,6 +189,15 @@ public class StepPlannerStartTests
     }
 
     [Fact]
+    public async Task Foreign_native_keys_block_start_with_no_owned_keys()
+    {
+        var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start), data: new FakeGroupData { Blocked = true }));
+
+        Blocked(plan, "start.native_empty");
+        plan.AlertList.Should().Contain(new StageAlert("start_blocked", "start.native_empty:unowned_native_keys"));
+    }
+
+    [Fact]
     public async Task A_hold_pauses_the_start_and_a_stored_consent_is_void_once_the_state_has_another_identity()
     {
         var held = ReadyOff() with { HoldOp = "wait" };

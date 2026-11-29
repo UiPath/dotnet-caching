@@ -221,9 +221,9 @@ internal sealed class KeyMoveNode
         var sequence = new TransitionSequence(topology, names, state, _time, Report);
         var records = new ControlRecordReader(control, names);
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
-        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay, alert: _setup.Alert);
+        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay);
         var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
-            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay, alert: _setup.Alert)
+            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay)
             : scanner;
         return new Wiring(
             database.Multiplexer,

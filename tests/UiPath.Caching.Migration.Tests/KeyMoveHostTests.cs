@@ -527,6 +527,9 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [];
 
+        public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedNative = false) =>
+            new(OwnersOf(group, side, key, kind), []);
+
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];
 
         public bool HasValidDestination(string group, MoveSide side, string cacheId, string key) => true;
@@ -537,11 +540,13 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public bool HoldsStrings(string group, MoveSide side, string pattern) => true;
 
+        public IReadOnlyList<string> CacheIds(string group) => [];
+
+        public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];
+
         public KeyMoveKind KindOf(string group, string cacheId) => KeyMoveKind.String;
 
         public TimeSpan? MaxSourceTtl(string group, string cacheId) => null;
-
-        public string? CallerKeyOf(string group, MoveSide side, string cacheId, string key) => null;
 
         public TimeSpan MoveMinTtl(string group, string cacheId) => IGroupKeySpace.DefaultMoveMinTtl;
     }

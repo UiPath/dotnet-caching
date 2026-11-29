@@ -206,6 +206,27 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task Foreign_native_keys_hold_the_transition_without_triggering_purge()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Blocked = true;
+
+        for (var step = 0; step < 4; step++)
+        {
+            await kit.StepAsync();
+        }
+
+        (await kit.StateAsync()).State.Should().Be("S1");
+        kit.Alerts.Should().Contain(("stage_pending", "native_keys_remain"));
+        kit.Data.Calls.Should().NotContain("purge_n");
+
+        kit.Data.Blocked = false;
+        await kit.StepUntilAsync("S3");
+    }
+
+    [Fact]
     public async Task The_library_never_advances_without_the_flag_and_a_pod_without_a_view_blocks_the_start()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

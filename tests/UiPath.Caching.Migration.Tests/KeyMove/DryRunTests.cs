@@ -266,7 +266,7 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task Only_a_value_that_was_read_and_decoded_counts_and_an_empty_value_has_a_bucket()
+    public async Task Only_a_value_that_was_read_and_decoded_counts_an_empty_value_has_a_bucket_and_a_gone_key_is_skipped()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
         await kit.Db.StringSetAsync(kit.Kit.L("empty"), "");
@@ -279,7 +279,7 @@ public sealed class DryRunTests(RedisFixture fixture)
 
         var cache = (await Runner(kit, units: units).RunAsync(Ct)).Caches[kit.Kit.Cid];
 
-        cache.Counts.Should().ContainKey(DryRunClasses.Absent).WhoseValue.Should().Be(1);
+        cache.Counts.Should().NotContainKey(DryRunClasses.Absent, "a key that is gone when its type is read is not inventoried, as in the drain");
         cache.Decoded.Should().Be(1);
         cache.Sizes.Should().Equal(1, 0, 0, 0, 0);
     }
