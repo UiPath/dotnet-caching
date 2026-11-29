@@ -8,7 +8,7 @@ internal sealed class AdmissionRecordingClaim(
     IAdmissionBaselines baselines,
     Func<CancellationToken, Task<ClaimRecord>> readSrcClaim,
     Action<string, string, string>? alert = null,
-    IAcquisitionGuard? guard = null) : IInstanceClaimSteps
+    IAcquisitionTokens? guard = null) : IInstanceClaimSteps
 {
     // The default members of IMoveClaim are forwarded, not inherited: a decorator that left them out would give every acquisition a new token that is stored nowhere and let a marker pass unguarded.
     public Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken) => inner.AcquireTokenAsync(group, fence, cancellationToken);

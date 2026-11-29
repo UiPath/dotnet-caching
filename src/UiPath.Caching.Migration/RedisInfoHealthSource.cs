@@ -8,6 +8,9 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
 {
     private readonly LastGoodOptions _options = LastGoodOptions.Over(monitor);
 
+    public async ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken) =>
+        (await watch.ReadAsync(cancellationToken).ConfigureAwait(false)).MemoryPause;
+
     public async ValueTask<KeyMoveHealth> GetHealthAsync(CancellationToken cancellationToken)
     {
         var o = _options.CurrentValue;

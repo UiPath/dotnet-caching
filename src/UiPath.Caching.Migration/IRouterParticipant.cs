@@ -39,6 +39,8 @@ internal interface IRouterParticipant
     /// <summary>Clears this node's copies of the cache and announces a cache-level invalidation, for what a bounded stop could not settle.</summary>
     Task InvalidateAsync();
 
+    ValueTask ClearAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Takes the library parts without using them yet.</summary>
     IAttachment Prepare(LibraryParts library);
 }

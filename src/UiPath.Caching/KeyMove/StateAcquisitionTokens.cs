@@ -3,7 +3,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // TRANSIT clears the token and uncertainty fields together when it binds the claim.
-internal sealed class StateAcquisitionTokens(MoveScripts scripts, IDatabase dst, Func<string, RedisKey> stateKey) : IAcquisitionTokens, IAcquisitionGuard
+internal sealed class StateAcquisitionTokens(MoveScripts scripts, IDatabase dst, Func<string, RedisKey> stateKey) : IAcquisitionTokens
 {
     public async Task<AcquisitionHold> HoldsAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         await scripts.AcquisitionAsync(stateKey(group), token, fence).WaitAsync(cancellationToken).ConfigureAwait(false) switch

@@ -118,7 +118,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var primary = primaryMissing ? Without(PrimaryText, "master_repl_offset") : PrimaryText;
         var replica = replicaMissing ? Without(UpReplicaText(100), ReplicaOffsetField) : UpReplicaText(100);
         rig.Read = () => [NodeInfo.Parse("u", false, primary), NodeInfo.Parse("u", true, replica, "r1")];
-        var rate = new AimdMoveRate(rig.Health, rig.Watch, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
+        var rate = new AimdMoveRate(rig.Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
 
         (await rate.PauseReasonAsync("u", Ct)).Should().Be(RedPause, "a lag that cannot be judged is not green");
     }
@@ -155,7 +155,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
     public async Task A_reading_that_throws_reads_red_through_the_rate_and_never_green()
     {
         var rig = new Rig { Read = () => throw new FormatException("INFO of u has no used_memory.") };
-        var rate = new AimdMoveRate(rig.Health, rig.Watch, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
+        var rate = new AimdMoveRate(rig.Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
 
         (await rate.PauseReasonAsync("u", Ct)).Should().Be(RedPause);
     }
@@ -164,7 +164,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
     public async Task A_failed_read_is_kept_for_the_interval_so_INFO_runs_once_even_when_it_fails()
     {
         var rig = new Rig { Read = () => throw new FormatException("INFO of u has no used_memory.") };
-        var rate = new AimdMoveRate(rig.Health, rig.Watch, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
+        var rate = new AimdMoveRate(rig.Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
 
         for (var i = 0; i < 5; i++)
         {
@@ -202,7 +202,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var units = new MultiplexerScanUnits(() => plain);
         var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
         var watch = RedisInfoWatch.Over(units, options, new ManualTimeProvider(Start));
-        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(new ManualTimeProvider(Start)), options), watch, options, new ManualTimeProvider(Start));
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(new ManualTimeProvider(Start)), options), options, new ManualTimeProvider(Start));
 
         var read = async () => await watch.ReadAsync(Ct);
 

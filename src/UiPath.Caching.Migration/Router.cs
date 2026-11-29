@@ -64,7 +64,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
             throw new KeyNotFoundException($"No cache named '{cacheName}' is registered with the router.");
         }
 
-        await ((IRouterClear)entry.Cache).ClearAsync(cancellationToken).ConfigureAwait(false);
+        await ((IRouterParticipant)entry.Cache).ClearAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public Task EnterBypassAsync(CancellationToken cancellationToken = default)

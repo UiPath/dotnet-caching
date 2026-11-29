@@ -131,11 +131,11 @@ public sealed class MoveRateTests
     public async Task Memory_that_cannot_be_read_pauses_the_mover_and_never_lets_it_run_blind()
     {
         var rig = new Rig();
-        rig.Memory.Throw = true;
+        rig.Health.MemoryThrows = true;
 
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red");
 
-        rig.Memory.Throw = false;
+        rig.Health.MemoryThrows = false;
         rig.Time.Advance(TimeSpan.FromSeconds(10));
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
     }
@@ -267,11 +267,11 @@ public sealed class MoveRateTests
     public async Task A_memory_rule_pauses_with_its_own_reason_and_lifts_with_it_whatever_the_health_says(string reason)
     {
         var rig = new Rig();
-        rig.Memory.Reason = reason;
+        rig.Health.PauseReason = reason;
 
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(reason);
 
-        rig.Memory.Reason = null;
+        rig.Health.PauseReason = null;
         rig.Time.Advance(TimeSpan.FromSeconds(10));
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
     }
@@ -281,7 +281,7 @@ public sealed class MoveRateTests
     {
         var rig = new Rig();
         await rig.Rate.PauseReasonAsync("u1", Ct);
-        rig.Memory.Reason = "memory_ceiling";
+        rig.Health.PauseReason = "memory_ceiling";
 
         for (var i = 0; i < 8; i++)
         {
@@ -382,7 +382,7 @@ public sealed class MoveRateTests
     {
         var good = new KeyMoveMoverOptions { StartKeysPerSecond = 10, MaxKeysPerSecond = 10 };
         var monitor = new FlakyOptions(good);
-        var rate = new AimdMoveRate(new FakeHealth(), null, monitor, new ManualTimeProvider(Noon));
+        var rate = new AimdMoveRate(new FakeHealth(), monitor, new ManualTimeProvider(Noon));
         await rate.PauseReasonAsync("u1", Ct);
 
         monitor.Invalid = true;
@@ -807,12 +807,12 @@ public sealed class MoveRateTests
     {
         var rig = new Rig(o => o.Windows = [new MoveWindow { Start = TimeSpan.FromHours(22), End = TimeSpan.FromHours(6) }]);
         rig.Health.State = KeyMoveHealthState.Red;
-        rig.Memory.Reason = EvictionPause;
+        rig.Health.PauseReason = EvictionPause;
 
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(SchedulePause);
 
         rig.Time.Advance(TimeSpan.FromHours(11));
-        rig.Memory.Reason = EvictionPause;
+        rig.Health.PauseReason = EvictionPause;
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(EvictionPause);
     }
 
@@ -853,7 +853,7 @@ public sealed class MoveRateTests
             Options = new KeyMoveMoverOptions();
             configure?.Invoke(Options);
             Latency = new MoverLatency(Time);
-            Rate = new AimdMoveRate(Health, Memory, new StaticOptionsMonitor<KeyMoveMoverOptions>(Options), Time, Latency);
+            Rate = new AimdMoveRate(Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(Options), Time, Latency);
         }
 
         public ManualTimeProvider Time { get; }
@@ -861,8 +861,6 @@ public sealed class MoveRateTests
         public KeyMoveMoverOptions Options { get; }
 
         public FakeHealth Health { get; } = new();
-
-        public FakeMemory Memory { get; } = new();
 
         public MoverLatency Latency { get; }
 
@@ -887,7 +885,14 @@ public sealed class MoveRateTests
 
         public Func<CancellationToken, Task<KeyMoveHealth>>? Async { get; set; }
 
+        public string? PauseReason { get; set; }
+
+        public bool MemoryThrows { get; set; }
+
         public int Reads { get; private set; }
+
+        public ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken) =>
+            MemoryThrows ? throw new InvalidOperationException("INFO refused.") : ValueTask.FromResult(PauseReason);
 
         public async ValueTask<KeyMoveHealth> GetHealthAsync(CancellationToken cancellationToken)
         {
@@ -904,16 +909,6 @@ public sealed class MoveRateTests
 
             return Next is { } next ? next() : new KeyMoveHealth(State, State.ToString());
         }
-    }
-
-    internal sealed class FakeMemory : IMoverMemory
-    {
-        public string? Reason { get; set; }
-
-        public bool Throw { get; set; }
-
-        public ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken) =>
-            Throw ? throw new InvalidOperationException("INFO refused.") : ValueTask.FromResult(Reason);
     }
 
     // An options monitor whose reading throws as a reload that fails validation does.

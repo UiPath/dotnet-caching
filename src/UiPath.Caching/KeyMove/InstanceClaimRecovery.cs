@@ -16,7 +16,7 @@ internal sealed class InstanceClaimRecovery(
     string app = "",
     IAcquisitionTokens? tokens = null,
     IGenerationSource? generations = null,
-    IAcquisitionGuard? guard = null,
+    IAcquisitionTokens? guard = null,
     Func<string, LeaseFence?>? fence = null)
 {
     private const string ClaimOrphan = "claim_orphan";

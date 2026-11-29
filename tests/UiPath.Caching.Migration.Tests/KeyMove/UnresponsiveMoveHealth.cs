@@ -12,6 +12,8 @@ internal sealed class UnresponsiveMoveHealth : IKeyMoveHealthSource
 
     public void Recover() => _answer.TrySetResult(new KeyMoveHealth(KeyMoveHealthState.Green, "healthy"));
 
+    public ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
+
     public ValueTask<KeyMoveHealth> GetHealthAsync(CancellationToken cancellationToken)
     {
         _called.TrySetResult();

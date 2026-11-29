@@ -23,7 +23,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         var keys = Enumerable.Range(0, 20).Select(i => $"k{i}").ToArray();
         await kit.SeedAsync(keys);
         var health = new MoveRateTests.FakeHealth { State = KeyMoveHealthState.Red };
-        var host = kit.Host(rate: Fast(kit.Kit.Time, health, new MoveRateTests.FakeMemory()));
+        var host = kit.Host(rate: Fast(kit.Kit.Time, health));
         host.Start();
         try
         {
@@ -54,8 +54,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
         await kit.SeedAsync(Enumerable.Range(0, 20).Select(i => $"k{i}").ToArray());
-        var memory = new MoveRateTests.FakeMemory { Reason = reason };
-        var host = kit.Host(rate: Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), memory));
+        var health = new MoveRateTests.FakeHealth { PauseReason = reason };
+        var host = kit.Host(rate: Fast(kit.Kit.Time, health));
         host.Start();
         try
         {
@@ -63,7 +63,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
             (await kit.Db.HashLengthAsync(kit.Kit.Names.Progress(kit.Kit.Group))).Should().Be(0);
 
-            memory.Reason = null;
+            health.PauseReason = null;
             kit.Kit.Time.Advance(pause);
             await kit.WaitForPassAsync(host);
         }
@@ -97,7 +97,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
                 return null;
             },
         };
-        var rate = Fast(kit.Kit.Time, health, new MoveRateTests.FakeMemory());
+        var rate = Fast(kit.Kit.Time, health);
         var host = kit.Host(rate: rate, wrap: _ => counting);
         var unit = (await kit.UnitIdsAsync()).Single();
         host.Start();
@@ -136,7 +136,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await using var kit = await MoverKit.CreateAsync(fixture, interceptDb: db => PublishFaultingDatabase.Over(db, out fault));
         await kit.SeedAsync(Enumerable.Range(0, 10).Select(i => $"k{i}").ToArray());
         fault!.Fail(Oom(), 1);
-        var rate = Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), new MoveRateTests.FakeMemory(), o => o.OomBackoff = TimeSpan.FromMilliseconds(300));
+        var rate = Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), o => o.OomBackoff = TimeSpan.FromMilliseconds(300));
         var host = kit.Host(rate: rate);
         var started = kit.Kit.Clock.GetTimestamp();
         host.Start();
@@ -166,7 +166,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await using var kit = await MoverKit.CreateAsync(fixture, interceptDb: db => PublishFaultingDatabase.Over(db, out fault));
         await kit.SeedAsync(Enumerable.Range(0, 10).Select(i => $"k{i}").ToArray());
         fault!.Fail(Oom(), 2);
-        var host = kit.Host(rate: Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), new MoveRateTests.FakeMemory(), o => o.OomBackoff = TimeSpan.FromMilliseconds(100)));
+        var host = kit.Host(rate: Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), o => o.OomBackoff = TimeSpan.FromMilliseconds(100)));
 
         await RunBatchAsync(kit, host, OomSkipField);
 
@@ -183,7 +183,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await kit.SeedAsync(Enumerable.Range(0, 10).Select(i => $"k{i}").ToArray());
         fault!.Fail(new TimeoutException("Timeout performing EVAL"), 1);
         var latency = new MoverLatency(kit.Kit.Clock);
-        var rate = new AimdMoveRate(new MoveRateTests.FakeHealth(), null, Quiet(), kit.Kit.Time.Manual, latency);
+        var rate = new AimdMoveRate(new MoveRateTests.FakeHealth(), Quiet(), kit.Kit.Time.Manual, latency);
         var host = kit.Host(rate: rate);
 
         await RunBatchAsync(kit, host, "skipped:timeout");
@@ -234,7 +234,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         listener.Start();
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 3, 4, 12, 0, 0, TimeSpan.Zero));
         var health = new MoveRateTests.FakeHealth { State = KeyMoveHealthState.Amber };
-        var rate = new AimdMoveRate(health, null, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), time);
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), time);
         await rate.PauseReasonAsync("u1", Ct);
         health.State = KeyMoveHealthState.Red;
         time.Advance(TimeSpan.FromSeconds(10));
@@ -418,7 +418,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         });
         var latency = new MoverLatency(kit.Kit.Clock);
         var watch = new RedisInfoWatch(_ => Task.FromResult<IReadOnlyList<NodeInfo>>([new NodeInfo("u1", false, 1024, 0, "allkeys-lru", 0, 1, 100, null)]), options, kit.Kit.Time.Manual);
-        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, latency, options), watch, options, kit.Kit.Time.Manual, latency);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, latency, options), options, kit.Kit.Time.Manual, latency);
         var unit = (await kit.UnitIdsAsync()).Single();
         var host = kit.Host(rate: rate);
         var started = kit.Kit.Clock.GetTimestamp();
@@ -533,7 +533,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await second.SeedAsync(big);
 
         // 400 KB in all at 200 KB a second under one cap take 2 s; two caps, one for each runner, would take 1 s.
-        var shared = Fast(first.Kit.Time, new MoveRateTests.FakeHealth(), new MoveRateTests.FakeMemory(), o => o.GlobalBytesPerSecond = 200_000);
+        var shared = Fast(first.Kit.Time, new MoveRateTests.FakeHealth(), o => o.GlobalBytesPerSecond = 200_000);
         var hostA = first.Host(rate: new NamedRate(shared, "first"));
         var hostB = second.Host(rate: new NamedRate(shared, "second"));
         var started = first.Kit.Clock.GetTimestamp();
@@ -642,7 +642,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await second.SeedAsync(Enumerable.Range(0, 15).Select(i => $"k{i}").ToArray());
 
         // 30 keys at 50 a second under one cap take 0.6 s; two caps of 50, one for each host, would take 0.3 s.
-        var shared = Fast(first.Kit.Time, new MoveRateTests.FakeHealth(), new MoveRateTests.FakeMemory(), o => o.GlobalKeysPerSecond = 50);
+        var shared = Fast(first.Kit.Time, new MoveRateTests.FakeHealth(), o => o.GlobalKeysPerSecond = 50);
         var hostA = first.Host(rate: new NamedRate(shared, "first"));
         var hostB = second.Host(rate: new NamedRate(shared, "second"));
         var started = first.Kit.Clock.GetTimestamp();
@@ -732,8 +732,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         return new StaticOptionsMonitor<KeyMoveMoverOptions>(options);
     }
 
-    private static AimdMoveRate Fast(ObservedClock clock, IKeyMoveHealthSource health, IMoverMemory memory, Action<KeyMoveMoverOptions>? configure = null) =>
-        new(health, memory, Quiet(configure), clock.Manual);
+    private static AimdMoveRate Fast(ObservedClock clock, IKeyMoveHealthSource health, Action<KeyMoveMoverOptions>? configure = null) =>
+        new(health, Quiet(configure), clock.Manual);
 
     private sealed class NamedRate(IMoveRate inner, string name) : IMoveRate
     {

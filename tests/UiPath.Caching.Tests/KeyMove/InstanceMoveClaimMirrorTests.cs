@@ -613,5 +613,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         }
 
         public Task<bool> ClearAsync(string group, LeaseFence? fence, CancellationToken cancellationToken) => inner.ClearAsync(group, fence, cancellationToken);
+
+        public Task<AcquisitionHold> HoldsAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => inner.HoldsAsync(group, token, fence, cancellationToken);
     }
 }
