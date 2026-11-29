@@ -1,4 +1,4 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="Code"><c>replica_unhealthy</c>, <c>replicas_unknown</c>, <c>wait_unavailable</c>, <c>scripts_unsupported</c>, <c>eviction_policy</c> or <c>eviction_policy_unknown</c>.</param>
+/// <param name="Code"><c>replica_unhealthy</c>, <c>replicas_unknown</c>, <c>wait_unavailable</c>, <c>scripts_unsupported</c>, <c>clock_skew</c>, <c>eviction_policy</c> or <c>eviction_policy_unknown</c>.</param>
 internal sealed record PreflightFailure(string Code, string Detail);

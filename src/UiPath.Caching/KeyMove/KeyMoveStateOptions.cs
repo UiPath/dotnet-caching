@@ -2,6 +2,10 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed class KeyMoveStateOptions
 {
+    internal static readonly TimeSpan DefaultClockSkewBound = TimeSpan.FromSeconds(2);
+
+    internal static readonly TimeSpan DefaultClockSkewCheckInterval = TimeSpan.FromSeconds(30);
+
     private readonly int _stateWaitReplicas = 1;
 
     /// <summary>1 to wait for a replica at every barrier, 0 for none; the server barrier waits for exactly one replica, so no other count is accepted.</summary>
@@ -45,6 +49,12 @@ internal sealed class KeyMoveStateOptions
     /// <summary>How long a replica may lag behind its primary; the drain check takes its confirming primary inventory only this long after the mover's passes were seen to be clean.</summary>
     public TimeSpan ReplicaLagMax { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>How far a server's clock may be from this node's, uncertainty of the reading included, before the check alerts and a start is refused; it never blocks writes, and skew past the bound can only add extra markers. <see cref="Timeout.InfiniteTimeSpan"/> turns the check off.</summary>
+    public TimeSpan ClockSkewBound { get; init; } = DefaultClockSkewBound;
+
+    /// <summary>How often the skew check reads the clock of every connected server, 30 s when null; it only alerts.</summary>
+    public TimeSpan? ClockSkewCheckInterval { get; init; }
+
     public TimeSpan LeaseTtl { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan LeaseRenewInterval { get; init; } = TimeSpan.FromSeconds(10);
@@ -72,6 +82,13 @@ internal sealed class KeyMoveStateOptions
 
     /// <summary>The operator states in configuration that the eviction policy is <c>noeviction</c> or a <c>volatile-*</c> one.</summary>
     public bool EvictionPolicyAttested { get; init; }
+
+    public bool ClockSkewChecked => ClockSkewBound != Timeout.InfiniteTimeSpan;
+
+    public TimeSpan ClockSkewInterval => ClockSkewCheckInterval ?? DefaultClockSkewCheckInterval;
+
+    /// <summary>Each read of a server's clock gives up after this.</summary>
+    public TimeSpan ClockSkewReadTimeout => ClockSkewInterval / 2;
 
     /// <summary>The age beyond which a snapshot is stale: <see cref="MaxSnapshotAge"/>, or three polls when that is longer.</summary>
     public TimeSpan StaleAfter(TimeSpan pollInterval) => TimeSpan.FromTicks(Math.Max(MaxSnapshotAge.Ticks, pollInterval.Ticks * 3));

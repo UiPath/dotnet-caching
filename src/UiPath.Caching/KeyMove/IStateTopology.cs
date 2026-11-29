@@ -11,4 +11,7 @@ internal interface IStateTopology
     Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken);
 
     Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken);
+
+    /// <summary>The master's clock against this node's; null where the topology cannot read it.</summary>
+    Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) => Task.FromResult<ClockReading?>(null);
 }

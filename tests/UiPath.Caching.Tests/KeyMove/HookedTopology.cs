@@ -34,6 +34,12 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // What a master reports (replicas, eviction policy); null asks the real server.
     public Func<EndPoint, MasterProbe?>? Probe { get; set; }
 
+    // What a master's clock reads against this node's (a hook that throws fails the read); null asks the real server.
+    public Func<EndPoint, ClockReading?>? Clock { get; set; }
+
+    // The same as a task that may never finish, given the token of the wait; Clock is asked first.
+    public Func<EndPoint, CancellationToken, Task<ClockReading?>>? ClockRead { get; set; }
+
     // Runs before every WAIT of a barrier, given the master and its real server (a test can kill the connection or promote a replica here); the WAIT then goes on as usual.
     public Func<EndPoint, IServer, Task>? BeforeWait { get; set; }
 
@@ -70,6 +76,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
 
     public async Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken) =>
         Probe?.Invoke(master) ?? await inner.ProbeAsync(master, cancellationToken);
+
+    public async Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) =>
+        Clock is { } hook ? hook(master) : ClockRead is { } read ? await read(master, cancellationToken) : await inner.ClockAsync(master, cancellationToken);
 
     public async Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken)
     {

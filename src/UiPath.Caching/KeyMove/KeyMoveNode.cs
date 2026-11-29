@@ -20,6 +20,7 @@ internal sealed class KeyMoveNode
     private readonly StageFlagPoller _poller;
     private readonly BarrierLedger _ledger;
     private readonly ThrottledAlerts _ambiguity;
+    private readonly ClockSkewCheck? _skew;
     private readonly ConcurrentDictionary<string, long> _recycled = new(StringComparer.Ordinal);
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
@@ -38,6 +39,9 @@ internal sealed class KeyMoveNode
         _setup = setup ?? throw new ArgumentNullException(nameof(setup));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _ledger = new BarrierLedger(setup.State, time);
+        _skew = setup.State.ClockSkewChecked
+            ? new ClockSkewCheck(setup.State.ClockSkewBound, setup.State.ClockSkewReadTimeout, time, (code, detail) => setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, code, detail)))
+            : null;
         _ambiguity = new ThrottledAlerts(setup.Alert, time, setup.State.PollInterval);
         _monitor = new GroupStateMonitor(_reader, setup.State, time, (group, code) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, string.Empty)))
         {
@@ -132,6 +136,11 @@ internal sealed class KeyMoveNode
             Task.Run(() => RunLeasesAsync(token), CancellationToken.None),
             Task.Run(() => RunRewireAsync(names, token), CancellationToken.None),
         };
+        if (_skew is not null)
+        {
+            loops.Add(Task.Run(() => RunClockSkewAsync(_skew, token), CancellationToken.None));
+        }
+
         if (adverts is not null)
         {
             StartDriver(wiring, names, token);
@@ -205,7 +214,7 @@ internal sealed class KeyMoveNode
         var names = new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);
         var stateScripts = new MoveScripts(database, true, version);
         var controlScripts = new MoveScripts(control, true, version);
-        var topology = new MultiplexerTopology(database.Multiplexer, prefix, true, version, state.ExpectedReplicasPerMaster, barrierWait: state.BarrierWait);
+        var topology = new MultiplexerTopology(database.Multiplexer, prefix, true, version, state.ExpectedReplicasPerMaster, barrierWait: state.BarrierWait, time: _time);
         var sampler = new ControlSampler(control, names, topology);
         var store = new StateStore(database, names, stateScripts, sampler, _time);
         void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
@@ -248,7 +257,7 @@ internal sealed class KeyMoveNode
                 wiring.StateScripts,
                 wiring.Names,
                 wiring.Sequence,
-                new PreflightChecker(wiring.Topology, _setup.State),
+                new PreflightChecker(wiring.Topology, _setup.State, _time),
                 _ledger,
                 _adverts!,
                 _setup.Facts,
@@ -324,6 +333,32 @@ internal sealed class KeyMoveNode
         // Set last, so a restart that failed is tried again: the connection still differs from the one wired.
         _wiring = wiring;
         Runtime = RuntimeOf(wiring);
+    }
+
+    // Its own loop, so a slow server delays this check and nothing else.
+    private async Task RunClockSkewAsync(ClockSkewCheck skew, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // A fixed cadence: a round that runs long does not push the next one back.
+            using var timer = new PeriodicTimer(_setup.State.ClockSkewInterval, _time);
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                try
+                {
+                    var wiring = _wiring!;
+                    await skew.RunAsync(ClockSkewCheck.Connected(wiring.Mux.GetServers()), _setup.ClockRead ?? wiring.Topology.ClockAsync, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    skew.Fail($"the clocks could not be checked: {ex.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The node is stopping.
+        }
     }
 
     // Read the flag every 2 s from preparing through copied, and for listed groups waiting in off or unknown. Read done or unlisted groups every minute.

@@ -35,6 +35,15 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
         }
     }
 
+    /// <summary>How many timers that repeat every <paramref name="period"/> are still waiting to fire; a disposed timer is not.</summary>
+    public int PeriodicTimerCount(TimeSpan period)
+    {
+        lock (_gate)
+        {
+            return _timers.Count(t => t.Period == period);
+        }
+    }
+
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
@@ -95,6 +104,8 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
         private TimeSpan _period;
 
         public TimeSpan Due { get; private set; } = TimeSpan.MaxValue;
+
+        public TimeSpan Period => _period;
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
