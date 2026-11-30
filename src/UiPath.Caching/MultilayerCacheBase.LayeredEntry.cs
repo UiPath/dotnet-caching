@@ -275,8 +275,9 @@ public abstract partial class MultilayerCacheBase
                     (Cache: cache, Name: name, Topic: options.TopicKey, Miss: miss, Epoch: epoch, Change: change, Policy: policy),
                     static s => s.Cache.AdoptStale(s.Name, s.Topic, s.Miss, s.Epoch, s.Change, s.Policy));
 
-                // A change heard while the read ran wins over the copy for every caller that shares the read, a caller that joined after it included.
-                if (cache.ChangedSince(name, options.TopicKey, epoch, change))
+                // A change of the key heard while the read ran wins over the copy for every caller that shares the read, a caller that joined after it
+                // included. Lost events only end what the node keeps: the copy was confirmed on the master.
+                if (cache.KeepChange(name) != change)
                 {
                     return miss.Miss;
                 }

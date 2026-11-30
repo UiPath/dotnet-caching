@@ -19,6 +19,7 @@ namespace UiPath.Caching.Tests.Redis;
 public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixture) : IAsyncDisposable
 {
     private const string Served = "cache.fail_safe.served";
+    private const string StaleReadEvent = "cache.fail_safe.stale_read";
     private const string Ignored = "ignores FailSafeAllowStaleReads";
     private static readonly TimeSpan Life = TimeSpan.FromSeconds(10);
     private static readonly CachePolicy FailSafe = FrameWriteRig.Windowed(distributed: Life);
@@ -60,8 +61,9 @@ public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixtu
 
         (await b.Cache.GetAsync<string>(key, StaleReads, Ct)).Should().Be("old");
 
-        _telemetry.Events.Should().ContainSingle(e => e.Name == Served)
-            .Which.Properties.Should().Contain("reason", "read").And.Contain("source", "redis");
+        _telemetry.Events.Should().NotContain(e => e.Name == Served, "a fallback's event keeps its meaning");
+        _telemetry.Events.Should().ContainSingle(e => e.Name == StaleReadEvent)
+            .Which.Properties.Should().Contain("source", "redis");
     }
 
     [Fact]
@@ -347,6 +349,38 @@ public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixtu
     }
 
     [Fact]
+    public async Task A_subscription_gap_during_a_shared_read_still_serves_the_confirmed_copy()
+    {
+        var (_, b, key) = await WrittenAsync();
+        Expire();
+        var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.Node.Redis.AfterAnchoredRead = () =>
+        {
+            b.Node.Redis.AfterAnchoredRead = null;
+            _rig.HoldExecReply = async reply =>
+            {
+                var result = await reply;
+                replied.SetResult();
+                await release.Task;
+                return result;
+            };
+            return Task.CompletedTask;
+        };
+
+        // The gap drops what the node keeps, but the copy was confirmed on the master and no change of the key was heard.
+        var reader = b.Cache.GetCacheEntryAsync<string>(key, StaleReads, Ct).AsTask();
+        await replied.Task;
+        b.Subject.Invalidate(MissedEventsReason.SubscriptionGap);
+        await CachePeers.BackgroundSettled(b.Cache);
+        release.SetResult();
+
+        var entry = await reader;
+        entry.IsStale.Should().BeTrue();
+        entry.Value.Should().Be("old");
+    }
+
+    [Fact]
     public async Task A_read_in_flight_keeps_the_policy_it_started_with()
     {
         var (_, b, key) = await WrittenAsync();
@@ -443,6 +477,37 @@ public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixtu
 
         log.Should().NotContain(c => c.Command == "EXEC" && c.Flags.HasFlag(CommandFlags.DemandMaster), "no confirm read");
         _warnings.Messages.Count(m => m.Contains(Ignored, StringComparison.Ordinal)).Should().Be(1, "one warning for both read forms together");
+    }
+
+    [Fact]
+    public async Task A_policy_that_turned_fail_safe_off_reads_without_a_warning()
+    {
+        var (_, b, key) = await WrittenAsync();
+        Expire();
+        var off = new CachePolicy { FailSafeEnabled = false, FailSafeDistributedEnabled = true, FailSafeAllowStaleReads = true, DistributedExpiration = Life };
+
+        (await b.Cache.GetAsync<string>(key, off, Ct)).Should().BeNull();
+        (await b.Cache.GetCacheEntryAsync<string>(key, off, Ct)).Found.Should().BeFalse();
+        _warnings.Messages.Should().NotContain(m => m.Contains(Ignored, StringComparison.Ordinal));
+
+        var distributedOff = new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true, DistributedExpiration = Life };
+        (await b.Cache.GetAsync<string>(key, distributedOff, Ct)).Should().BeNull();
+        _warnings.Messages.Count(m => m.Contains(Ignored, StringComparison.Ordinal)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_expired_copy_that_is_not_served_reaches_the_caller_as_a_plain_miss(bool option)
+    {
+        var (_, b, key) = await WrittenAsync();
+        Expire();
+        var policy = option ? Reads(TimeSpan.FromMilliseconds(500)) : FailSafe;
+
+        var entry = await b.Cache.GetCacheEntryAsync<string>(key, policy, Ct);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IStaleMiss>("the copy stays inside the cache");
     }
 
     [Fact]

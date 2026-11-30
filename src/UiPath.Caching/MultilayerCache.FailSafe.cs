@@ -37,6 +37,8 @@ internal sealed partial class MultilayerCache
             return;
         }
 
+        Volatile.Read(ref _staleReads)?.Flush();
+
         try
         {
             // After the cache reads as disposed, so a generator this ends is discarded and not logged as failed.

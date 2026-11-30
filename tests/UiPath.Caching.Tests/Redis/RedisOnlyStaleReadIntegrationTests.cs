@@ -78,8 +78,9 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
 
         (await node.Cache.GetAsync<string>(_key, null, Ct)).Should().Be("old");
 
-        var record = telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.served").Subject;
-        record.Properties.Should().Contain("reason", "read").And.Contain("source", "redis");
+        telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served", "a fallback's event keeps its meaning");
+        var record = telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.stale_read").Subject;
+        record.Properties.Should().Contain("source", "redis");
         record.Metrics.Should().Contain("count", 1);
     }
 
@@ -116,7 +117,7 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         await AssertMissAsync(node, policy);
 
         logs.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains(nameof(CachePolicy.FailSafeAllowStaleReads), StringComparison.Ordinal))
-            .Should().Be(metadata && failSafe ? 0 : 1);
+            .Should().Be(metadata ? 0 : 1, "a policy that turned fail-safe off is not warned about");
     }
 
     [Fact]
@@ -132,7 +133,7 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         entry.Found.Should().BeTrue();
         entry.IsStale.Should().BeFalse();
         entry.Value.Should().Be("live");
-        telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.stale_read");
     }
 
     [Theory]
@@ -444,6 +445,35 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         (await ReadValueAsync(node, entryRead, DistributedOnly)).Should().BeNull();
 
         Commands().Should().Equal(Transaction);
+    }
+
+    [Fact]
+    public async Task An_expired_copy_that_is_not_served_reaches_the_caller_as_a_plain_miss()
+    {
+        var node = await _rig.NodeAsync();
+        await StoreAsync(node, "old", Now - Past);
+
+        var entry = await node.Cache.GetCacheEntryAsync<string>(_key, NewPolicy(maxAge: TimeSpan.FromMilliseconds(1)), Ct);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IStaleMiss>("the copy stays inside the cache");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_policy_that_turned_fail_safe_off_reads_without_a_warning(bool entryRead)
+    {
+        var logs = new RecordedLogger();
+        var node = await _rig.NodeAsync(logs: new LogProvider(logs));
+        await StoreAsync(node, "old", Now - Past);
+        int Warnings() => logs.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains(nameof(CachePolicy.FailSafeAllowStaleReads), StringComparison.Ordinal));
+
+        (await ReadValueAsync(node, entryRead, NewPolicy(failSafe: false))).Should().BeNull();
+        Warnings().Should().Be(0, "the option does nothing once fail-safe is turned off");
+
+        (await ReadValueAsync(node, entryRead, NewPolicy(distributed: false))).Should().BeNull();
+        Warnings().Should().Be(1);
     }
 
     [Theory]

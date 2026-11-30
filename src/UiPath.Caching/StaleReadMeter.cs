@@ -4,9 +4,10 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching;
 
 /// <summary>Counts the stale values plain reads returned, and reports them at most once per source and interval: a plain read has no cooldown to limit its events.</summary>
+/// <remarks>Its own event, so <c>cache.fail_safe.served</c> keeps one event per fallback.</remarks>
 internal sealed partial class StaleReadMeter(string cacheName, ICachingTelemetryProvider telemetry, TimeProvider clock, ILogger logger)
 {
-    private const string ServedEvent = "cache.fail_safe.served";
+    private const string StaleReadEvent = "cache.fail_safe.stale_read";
 
     private readonly ConcurrentDictionary<string, Counter> _sources = new(StringComparer.Ordinal);
     private readonly ILogger _logger = logger;
@@ -24,8 +25,25 @@ internal sealed partial class StaleReadMeter(string cacheName, ICachingTelemetry
             return;
         }
 
-        var count = Interlocked.Exchange(ref counter.Pending, 0);
-        telemetry.TryTrackEvent(ServedEvent, [new("cache.name", cacheName), new("reason", "read"), new("source", source)], [new("count", count)]);
+        Report(source, Interlocked.Exchange(ref counter.Pending, 0));
+    }
+
+    /// <summary>Reports each source's count that no later read has reported yet; the cache calls it as it is disposed.</summary>
+    public void Flush()
+    {
+        foreach (var (source, counter) in _sources)
+        {
+            var count = Interlocked.Exchange(ref counter.Pending, 0);
+            if (count > 0)
+            {
+                Report(source, count);
+            }
+        }
+    }
+
+    private void Report(string source, long count)
+    {
+        telemetry.TryTrackEvent(StaleReadEvent, [new("cache.name", cacheName), new("source", source)], [new("count", count)]);
         LogStaleReads(cacheName, count, source);
     }
 

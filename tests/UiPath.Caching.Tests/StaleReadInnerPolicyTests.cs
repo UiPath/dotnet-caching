@@ -5,7 +5,7 @@ namespace UiPath.Caching.Tests;
 
 #pragma warning disable CA1859 // the cache is typed as the interface on purpose, so each read binds as a caller's does
 
-/// <summary>The layered cache reads its inner tier's single-key entries without the stale read option, and passes the caller's policy to every other inner call.</summary>
+/// <summary>The layered cache reads its inner tier's single-key plain entries without the stale read option, and passes the caller's policy to every other inner call, the stale copy read included.</summary>
 [Collection(AllocationCollection.Name)]
 public class StaleReadInnerPolicyTests
 {
@@ -14,6 +14,10 @@ public class StaleReadInnerPolicyTests
 
     /// <summary>The fewest bytes a layered <c>GetCacheEntryAsync</c> that misses both tiers allocates over the fake inner tier. The same test measured the same bytes on net8.0 and net10.0 on the base without the option.</summary>
     private const long PlainEntryReadMissBytes = 352;
+
+    private const int Rounds = 200;
+
+    private const string PlainEntryRead = nameof(ICache.GetCacheEntryAsync);
 
     private static readonly string[] EntryReads = [nameof(ICache.GetCacheEntryAsync), nameof(IStaleCopyTier.GetCacheEntryOrStaleAsync)];
 
@@ -63,7 +67,7 @@ public class StaleReadInnerPolicyTests
     [InlineData(EntryCall.GetOrAddResult)]
     [InlineData(EntryCall.ConditionalRefresh)]
     [InlineData(EntryCall.PeerRefresh)]
-    public async Task The_two_inner_entry_reads_never_carry_the_option(EntryCall call)
+    public async Task The_inner_entry_reads_never_answer_an_expired_value_as_found(EntryCall call)
     {
         using var peers = new CachePeers(_clock) { StaleCopies = true };
         var a = peers.Add("a");
@@ -84,13 +88,15 @@ public class StaleReadInnerPolicyTests
             await RunAsync(b.Cache, call, key);
         }
 
-        var reads = b.Inner.Policies.Where(p => EntryReads.Contains(p.Call)).Select(p => p.Policy).ToList();
+        var reads = b.Inner.Policies.Where(p => EntryReads.Contains(p.Call)).ToList();
         reads.Should().NotBeEmpty();
-        reads.Should().AllSatisfy(policy =>
+        reads.Where(p => p.Call == PlainEntryRead).Select(p => p.Policy).Should().AllSatisfy(policy =>
         {
             policy!.FailSafeAllowStaleReads.Should().NotBe(true);
             DifferingFields(policy, StaleReads).Should().Equal(nameof(CachePolicy.FailSafeAllowStaleReads));
         });
+        reads.Where(p => p.Call != PlainEntryRead).Select(p => p.Policy).Should().AllSatisfy(policy =>
+            policy.Should().BeSameAs(StaleReads, "the stale copy read never answers an expired value as found, so it keeps the caller's policy"));
     }
 
     [Theory]
@@ -191,6 +197,20 @@ public class StaleReadInnerPolicyTests
         measured.Should().Be((PlainReadMissBytes, PlainEntryReadMissBytes));
     }
 
+    [Fact]
+    public void A_read_under_a_new_policy_with_the_option_allocates_what_a_reused_policy_does()
+    {
+        using var peers = new CachePeers(_clock) { StaleCopies = true };
+        var node = peers.Add("a");
+        ICache cache = node.Cache;
+        var fresh = Enumerable.Range(0, Rounds).Select(_ => NewStaleReads()).ToArray();
+        var reused = NewStaleReads();
+
+        var perCall = (FewestBytes((key, round) => Complete(cache.GetAsync<string>(key, fresh[round], Ct))), FewestBytes((key, _) => Complete(cache.GetAsync<string>(key, reused, Ct))));
+
+        perCall.Item1.Should().Be(perCall.Item2, "a policy built for the call costs the read nothing more");
+    }
+
     private static async Task RunAsync(ICache cache, EntryCall call, CacheKey key)
     {
         static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("v");
@@ -260,15 +280,27 @@ public class StaleReadInnerPolicyTests
 
     private static T Complete<T>(ValueTask<T> pending) => pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
 
+    private static CachePolicy NewStaleReads() => new()
+    {
+        FailSafeEnabled = true,
+        FailSafeDistributedEnabled = true,
+        FailSafeAllowStaleReads = true,
+        FailSafeMaxStaleAge = TimeSpan.FromHours(1),
+        LocalExpiration = TimeSpan.FromMinutes(10),
+    };
+
     /// <summary>The fewest bytes one read of a key neither tier holds allocates, over two hundred keys.</summary>
-    private static long FewestBytes(Action<CacheKey> read)
+    private static long FewestBytes(Action<CacheKey> read) => FewestBytes((key, _) => read(key));
+
+    /// <summary>As <see cref="FewestBytes(Action{CacheKey})"/>, with the round passed to the read.</summary>
+    private static long FewestBytes(Action<CacheKey, int> read)
     {
         var fewest = long.MaxValue;
-        for (var round = 0; round < 200; round++)
+        for (var round = 0; round < Rounds; round++)
         {
             CacheKey key = $"m:{round:D3}";
             var before = GC.GetAllocatedBytesForCurrentThread();
-            read(key);
+            read(key, round);
             fewest = Math.Min(fewest, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 

@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests;
 /// <summary>Stale reads are counted, and at most one event per source and interval reports how many were served.</summary>
 public class StaleReadMeterTests
 {
-    private const string Served = "cache.fail_safe.served";
+    private const string Served = "cache.fail_safe.stale_read";
 
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly RecordingTelemetryProvider _telemetry = new();
@@ -16,12 +16,13 @@ public class StaleReadMeterTests
     public StaleReadMeterTests() => _meter = new StaleReadMeter("orders", _telemetry, _clock, _logger);
 
     [Fact]
-    public void The_first_stale_read_tracks_one_event_with_reason_read_and_its_source()
+    public void The_first_stale_read_tracks_one_stale_read_event_with_its_source()
     {
         _meter.Served("local");
 
-        var served = _telemetry.Events.Should().ContainSingle(e => e.Name == Served).Which;
-        served.Properties.Should().Contain("cache.name", "orders").And.Contain("reason", "read").And.Contain("source", "local");
+        var served = _telemetry.Events.Should().ContainSingle().Which;
+        served.Name.Should().Be(Served, "the fallback event keeps one event per fallback");
+        served.Properties.Should().Contain("cache.name", "orders").And.Contain("source", "local");
         served.Metrics.Should().Contain("count", 1);
         _logger.Informations.Should().ContainSingle().Which.Should().Contain("orders").And.Contain("local");
     }
@@ -65,6 +66,22 @@ public class StaleReadMeterTests
 
         var events = _telemetry.Events.Where(e => e.Name == Served).Select(e => (Source: e.Properties!["source"], Count: e.Metrics!["count"])).ToList();
         events.Should().Equal(("local", 1d), ("redis", 1d), ("redis", 2d));
+    }
+
+    [Fact]
+    public void Flushing_sends_the_count_still_pending_for_each_source()
+    {
+        _meter.Served("local");
+        _meter.Served("local");
+        _meter.Served("redis");
+        _meter.Served("redis");
+        _meter.Served("redis");
+
+        _meter.Flush();
+        _meter.Flush();
+
+        var events = _telemetry.Events.Where(e => e.Name == Served).Select(e => (Source: e.Properties!["source"], Count: e.Metrics!["count"])).ToList();
+        events.Should().BeEquivalentTo([("local", 1d), ("redis", 1d), ("local", 1d), ("redis", 2d)], "a second flush has nothing left to send");
     }
 
     [Fact]
