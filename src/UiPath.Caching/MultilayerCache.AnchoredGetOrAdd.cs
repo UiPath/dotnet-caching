@@ -303,13 +303,7 @@ internal sealed partial class MultilayerCache
             cacheEntryOptions.Expiration = expiration;
             if (WriteAnchor.Validate(_clock, expiration, out anchor) is null)
             {
-                // As a value that is stored: a generator every caller left answers for nobody, and a newer run may have kept its own value.
-                if (!scope.IsAbandoned)
-                {
-                    DropKeptForUnstored(cacheEntryOptions.CacheKey.Name);
-                }
-
-                return new(_cacheEntryFactory.Create<T?>(generated.Value, expiration));
+                return ServeElapsedGenerated(cacheEntryOptions, generated.Value, scope);
             }
         }
 

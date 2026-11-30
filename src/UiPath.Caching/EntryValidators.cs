@@ -53,6 +53,9 @@ internal class EntryValidators : IDictionary<string, string?>
     public static EntryValidators? From(string? etag, DateTimeOffset? lastModified, TimeSpan? lifetime = null) =>
         etag is null && lastModified is null && lifetime is null ? null : new EntryValidators(etag, lastModified, lifetime);
 
+    public static EntryValidators? Adopted(IDictionary<string, string?>? fetched, TimeSpan remaining) =>
+        Of(fetched) is { Count: > 0 } validators ? validators.WithLifetime(remaining) : null;
+
     public static EntryValidators? OfEntry(ICacheEntry entry) =>
         entry is ILocalEntry { Validators: { } validators } ? validators : Of(entry.Metadata);
 
@@ -172,7 +175,7 @@ internal class EntryValidators : IDictionary<string, string?>
     public void Clear() => throw new NotSupportedException();
 
     /// <summary>Validators that hold <paramref name="lifetime"/> and show <paramref name="shown"/>, the metadata the factory gave its entry.</summary>
-    private static EntryValidators Keeping(IDictionary<string, string?>? shown, TimeSpan lifetime) => shown switch
+    internal static EntryValidators Keeping(IDictionary<string, string?>? shown, TimeSpan lifetime) => shown switch
     {
         null => new EntryValidators(null, null, lifetime),
         EntryValidators validators => validators.WithLifetime(lifetime),

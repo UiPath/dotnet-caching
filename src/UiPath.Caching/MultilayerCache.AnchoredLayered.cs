@@ -58,7 +58,7 @@ internal sealed partial class MultilayerCache
                     options.CacheKey.Name,
                     (Cache: cache, Shape: Plain, Options: options, Value: value, Policy: policy, Seen: seen),
                     null,
-                    static (s, _) => ((IAnchoredTier)s.Cache._innerCache).WriteIfStampAsync<T?>(s.Options.CacheKey, s.Value, s.Options.Expiration, s.Options.Anchor, s.Policy, s.Seen, s.Options.Token),
+                    static (s, _) => s.Cache.WriteInnerStampedAsync(s.Options.Options, s.Value, s.Policy, s.Seen, s.Options.Anchor),
                     static (s, written, keeper) =>
                     {
                         if (written == StampedWrite.Won)
@@ -81,7 +81,12 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        public void Adopt(ref AnchoredOptions options, ICacheEntry<T?> fetched) => options = options.WithExpiration(fetched.Expiration);
+        public void Adopt(ref AnchoredOptions options, ICacheEntry<T?> fetched)
+        {
+            var adopted = options.Options;
+            Plain.Adopt(ref adopted, fetched);
+            options = new AnchoredOptions(adopted, options.Anchor);
+        }
 
         public void LogFoundInner(AnchoredOptions options) => Plain.LogFoundInner(options.Options);
 
@@ -113,7 +118,7 @@ internal sealed partial class MultilayerCache
                     return false;
                 }
 
-                return await ((IAnchoredTier)cache._innerCache).SetAsync<T?>(options.CacheKey, value, options.Expiration, options.Anchor, policy, options.Token).ConfigureAwait(false);
+                return await cache.SetInnerValueAsync(options.Options, value, policy, options.Anchor).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
             {

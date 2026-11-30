@@ -57,13 +57,13 @@ internal sealed partial class RedisCache : IStampedTier
     }
 
     /// <summary>The stamped write with the anchor of its deadline; a caller without one has its instant anchored here when a frame is written.</summary>
-    internal ValueTask<StampedWrite> WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, WriteAnchor anchor, CancellationToken token)
+    internal ValueTask<StampedWrite> WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, WriteAnchor anchor, CancellationToken token, EntryValidators? validators = null)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         var format = FormatFor(policy, forWrite: true, alsoReads: true);
         var expected = stamp is RedisValue seen ? seen : RedisValue.Null;
-        var frame = FrameFor(policy);
+        var frame = FrameFor(policy, validators);
         if (!frame.IsNone)
         {
             // Both branches of the stamped write take the one anchor of the deadline; a step back that already happened is the boundary.

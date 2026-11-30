@@ -227,12 +227,12 @@ internal sealed partial class RedisCache
 
     private FillFence NewFence(TimeSpan generatorElapsed) => _tombstoneGrace is null ? default : new FillFence(generatorElapsed, Clock.GetTimestamp(), true);
 
-    private ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset deadline, CachePolicy? policy, FillFence fence, CancellationToken token, WriteAnchor anchor = default)
+    private ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset deadline, CachePolicy? policy, FillFence fence, CancellationToken token, WriteAnchor anchor = default, EntryValidators? validators = null)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         var format = FormatFor(policy, forWrite: true, alsoReads: true);
-        var frame = FrameFor(policy);
+        var frame = FrameFor(policy, validators);
         if (!frame.IsNone)
         {
             frame = frame with { Anchor = anchor };

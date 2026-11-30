@@ -238,9 +238,7 @@ internal sealed partial class MultilayerCache
             }
 
             LogFoundInnerCacheCopy(LoggedComposed(key, typeof(T)));
-            var option = cacheEntriesToFetch[i];
-            option.Expiration = entry.Expiration;
-            Layered<T>().KeepFetched(option, marks?[i] ?? 0, entry, policy);
+            KeepInnerRead(cacheEntriesToFetch[i], marks?[i] ?? 0, entry, policy);
         }
 
         return results.ToArray();
@@ -349,9 +347,7 @@ internal sealed partial class MultilayerCache
             }
 
             LogFoundInnerCacheCopy(LoggedComposed(key, typeof(T)));
-            var option = cacheEntriesToFetch[j];
-            option.Expiration = entry.Expiration;
-            Layered<T>().KeepFetched(option, marks?[j] ?? 0, entry, policy);
+            KeepInnerRead(cacheEntriesToFetch[j], marks?[j] ?? 0, entry, policy);
         }
 
         return results;

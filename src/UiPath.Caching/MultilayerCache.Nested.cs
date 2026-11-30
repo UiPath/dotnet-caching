@@ -44,8 +44,8 @@ internal sealed partial class MultilayerCache
                 CacheKey = held.CacheKey,
                 CallerKey = held.CallerKey,
                 TopicKey = held.TopicKey,
-                Expiration = entry.Expiration,
             };
+            owner.AdoptInnerRead(ref options, entry);
             var name = held.CacheKey.Name;
             var policy = held.Refresh!.Value.Policy;
             object? kept = null;
@@ -59,9 +59,10 @@ internal sealed partial class MultilayerCache
                 }
 
                 // A reread that came out of a frame with a window keeps its bounds in the item.
+                var validators = options.Metadata as EntryValidators;
                 var item = entry is ObservedEntry observed
-                    ? CacheEntryFactory.CreateObserved(entry.Value, options.Expiration, observed.Observed)
-                    : o._cacheEntryFactory.Create(entry.Value, options.Expiration);
+                    ? CacheEntryFactory.CreateObserved(entry.Value, options.Expiration, observed.Observed, validators)
+                    : EntryValidators.CreateEntry(o._cacheEntryFactory, entry.Value, options.Expiration, validators);
                 InheritRead(held.CacheEntity, item);
                 LinkRefresh(held.CacheEntity, item);
                 if (!o.MemorySet(options, entry.Value, o.LocalLifetime(policy), item, policy, read: false))
