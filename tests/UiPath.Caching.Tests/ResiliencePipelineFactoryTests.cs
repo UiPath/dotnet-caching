@@ -200,6 +200,28 @@ public class ResiliencePipelineFactoryTest(ITestContextAccessor testContextAcces
         logMessages.Should().Contain(log => log.Contains("OnHalfOpened"));
     }
 
+    [Fact]
+    public async Task By_default_the_breaker_opens_on_the_200th_call_and_stays_open_for_10_seconds()
+    {
+        _resiliencePoliciesOptions.RetryCount = 0;
+        var fail = new Func<CancellationToken, ValueTask<bool>>(_ => throw new InvalidOperationException());
+        var succeed = new Func<CancellationToken, ValueTask<bool>>(_ => new ValueTask<bool>(true));
+        var pipeline = _fixture.Create<ResiliencePipelineFactory>().Create("read", false);
+        var token = testContextAccessor.Current.CancellationToken;
+
+        for (var i = 0; i < 200; i++)
+        {
+            var call = async () => await pipeline.ExecuteAsync(fail, token);
+            await call.Should().ThrowAsync<InvalidOperationException>($"call {i + 1} runs while the breaker is closed");
+        }
+
+        (await pipeline.ExecuteAsync(succeed, token)).Should().BeFalse("the 200th failure opens the breaker");
+        _clock.Advance(TimeSpan.FromSeconds(10) - TimeSpan.FromMilliseconds(1));
+        (await pipeline.ExecuteAsync(succeed, token)).Should().BeFalse("the breaker stays open for 10 s");
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        (await pipeline.ExecuteAsync(succeed, token)).Should().BeTrue("the test call after 10 s closes the breaker");
+    }
+
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
