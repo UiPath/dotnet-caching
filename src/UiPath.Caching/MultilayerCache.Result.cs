@@ -141,16 +141,9 @@ internal sealed partial class MultilayerCache
     private ValueTask<CacheResult<T>> GetOrAddResultInternalAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset? expiration, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, generator, policy, effectiveDuration, rehydrateJitter, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
-                return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
         }
 
         return expiration is null && TakesAnchor
@@ -161,21 +154,9 @@ internal sealed partial class MultilayerCache
     private ValueTask<CacheResult<T>> GetOrAddResultInternalAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset? expiration, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, state, generator, policy, effectiveDuration, rehydrateJitter, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                var layered = Layered<T>();
-                if (layered.ShouldRehydrate(local.Value, policy, effectiveDuration))
-                {
-                    layered.TriggerRehydrate(cacheKey, local.Expiration, Bind(state, generator), policy, effectiveDuration, rehydrateJitter);
-                }
-
-                return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
         }
 
         return expiration is null && TakesAnchor

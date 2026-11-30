@@ -10,16 +10,9 @@ internal sealed partial class MultilayerCache
     {
         // Not async, as the path of today: the miss path's delegates capture these parameters, and an async method would build that closure on a hit too.
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, generator, policy, effectiveDuration, null, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, null);
-                return new ValueTask<T?>(local.Value);
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<T?>(local.Value);
         }
 
         return GetOrAddCoreAnchoredAsync(cacheKey, generator, expiration, anchor, effectiveDuration, null, policy, seen, localMissed, token);
@@ -27,23 +20,10 @@ internal sealed partial class MultilayerCache
 
     private ValueTask<T?> GetOrAddInternalAnchoredAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan effectiveDuration, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
-        // Binds the state to a delegate only where one is needed, so a hit builds no closure.
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, state, generator, policy, effectiveDuration, null, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                var layered = Layered<T>();
-                if (layered.ShouldRehydrate(local.Value, policy, effectiveDuration))
-                {
-                    layered.TriggerRehydrate(cacheKey, local.Expiration, Bind(state, generator), policy, effectiveDuration, null);
-                }
-
-                return new ValueTask<T?>(local.Value);
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<T?>(local.Value);
         }
 
         return GetOrAddCoreAnchoredAsync(cacheKey, Bind(state, generator), expiration, anchor, effectiveDuration, null, policy, seen, localMissed, token);
@@ -109,16 +89,9 @@ internal sealed partial class MultilayerCache
     private ValueTask<CacheResult<T>> GetOrAddResultInternalAnchoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan effectiveDuration, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, generator, policy, effectiveDuration, null, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, null);
-                return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
         }
 
         return GetOrAddResultCoreAnchoredAsync(cacheKey, generator, expiration, anchor, effectiveDuration, null, policy, seen, localMissed, token);
@@ -127,21 +100,9 @@ internal sealed partial class MultilayerCache
     private ValueTask<CacheResult<T>> GetOrAddResultInternalAnchoredAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan effectiveDuration, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !token.IsCancellationRequested)
+        if (TryServeLocal(cacheKey, state, generator, policy, effectiveDuration, null, ref localMissed, token, out var local))
         {
-            var probe = ProbeLocal<T?>(cacheKey, token, out var local);
-            if (probe == LocalProbe.Hit && local!.Found)
-            {
-                var layered = Layered<T>();
-                if (layered.ShouldRehydrate(local.Value, policy, effectiveDuration))
-                {
-                    layered.TriggerRehydrate(cacheKey, local.Expiration, Bind(state, generator), policy, effectiveDuration, null);
-                }
-
-                return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
-            }
-
-            localMissed = probe == LocalProbe.Miss;
+            return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
         }
 
         return GetOrAddResultCoreAnchoredAsync(cacheKey, Bind(state, generator), expiration, anchor, effectiveDuration, null, policy, seen, localMissed, token);
