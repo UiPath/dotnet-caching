@@ -29,12 +29,8 @@ internal sealed class InFlight<TKey, TResult>
     }
 
     /// <summary>As <see cref="RunAsync{TState}(TKey, TState, Func{TState, IInFlightRun, ValueTask{TResult}}, CancellationToken)"/>, for work that ends the run itself (see <see cref="IInFlightEnd{TResult}"/>): the caller that started it then awaits the work's own task, with no task of the run between, and <paramref name="started"/> tells it so.</summary>
-    public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started)
-    {
-        token.ThrowIfCancellationRequested();
-        var flight = Join(key, state, work, token.CanBeCanceled, workEnds: true, out started);
-        return Wait(flight, started, token);
-    }
+    public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started) =>
+        StartOrJoinAsync(key, state, work, token, out started, out _);
 
     /// <summary>As <see cref="StartOrJoinAsync{TState}(TKey, TState, Func{TState, IInFlightEnd{TResult}, ValueTask{TResult}}, CancellationToken, out bool)"/>, also handing back the run, so a caller can read what the work recorded on it once the task completes.</summary>
     public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started, out IInFlightRun run)
