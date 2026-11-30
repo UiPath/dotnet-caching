@@ -725,42 +725,49 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
     [Fact]
     public async Task A_stream_removed_after_a_subscribe_but_before_the_first_read_invalidates_the_subject()
     {
-        var subscribed = false;
         var reads = 0;
-        var readsSinceSubscribed = 0;
-        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var successfulRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thirdRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _database.StreamReadGroupAsync((RedisKey)"stream", "group", "consumer", ">", 1)
-            .ReturnsForAnyArgs(_ =>
-            {
-                Interlocked.Increment(ref reads);
-                firstRead.TrySetResult();
-                if (!Volatile.Read(ref subscribed) || Interlocked.Increment(ref readsSinceSubscribed) == 1)
-                {
-                    return Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"));
-                }
-                successfulRead.TrySetResult();
-                if (Volatile.Read(ref readsSinceSubscribed) >= 3)
-                {
-                    thirdRead.TrySetResult();
-                }
-                return Task.FromResult(Array.Empty<StreamEntry>());
-            });
+            .ReturnsForAnyArgs(_ => ReadAsync());
         _database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>())
             .ThrowsAsyncForAnyArgs(new RedisServerException(RedisErrorKind.None, CommandFlags.None, TestErrors.ConsumerGroupNameExists));
         _redisStreamsTopicOptions.PollInterval = TimeSpan.FromMilliseconds(20);
         _redisStreamsTopicOptions.NotifyEnabled = false;
 
         using var subscription = Sut.Subscribe(_observer);
-        await firstRead.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
-        Volatile.Write(ref subscribed, true);
+        joined.SetResult();
         await successfulRead.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
         await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(_redisStreamsTopicOptions.PollInterval));
         _clock.Advance(_redisStreamsTopicOptions.PollInterval);
         await thirdRead.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
 
         _subject.Received(1).Invalidate(MissedEventsReason.Lost);
+
+        // The reader starts with the topic. Its first read finds no group yet and is held until the subscriber has joined,
+        // so the second is issued after the subscribe and finds the stream removed.
+        async Task<StreamEntry[]> ReadAsync()
+        {
+            var read = Interlocked.Increment(ref reads);
+            if (read == 1)
+            {
+                await joined.Task;
+            }
+
+            if (read <= 2)
+            {
+                throw new RedisException("NOGROUP No such key or consumer group");
+            }
+
+            successfulRead.TrySetResult();
+            if (read >= 4)
+            {
+                thirdRead.TrySetResult();
+            }
+
+            return [];
+        }
     }
 
     [Theory]

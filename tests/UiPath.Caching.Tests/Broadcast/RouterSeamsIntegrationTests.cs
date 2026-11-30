@@ -114,6 +114,9 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         var state = State(topic);
         await ReadyAsync(node, topic);
         state.IsSubscribed.Should().BeTrue();
+        var read = ReadsOf(node, topic);
+        // Parked before the stream changes, so each read below starts after the change it is checked against.
+        await read();
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var database = redis.GetDatabase();
         var stream = await StreamKeyAsync(redis);
@@ -122,15 +125,15 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         await database.KeyDeleteAsync(stream);
         await database.StringSetAsync(stream, "blocked");
 
-        await ReadAsync(node, KnownTopicNames.RedisStreams);
+        await read();
         state.IsSubscribed.Should().BeFalse("the next read finds the group gone and fails");
-        await ReadAsync(node, KnownTopicNames.RedisStreams);
+        await read();
         state.IsSubscribed.Should().BeFalse("group creation stays blocked while the key holds a string");
 
         await database.KeyDeleteAsync(stream);
 
-        await ReadAsync(node, KnownTopicNames.RedisStreams);
-        await ReadAsync(node, KnownTopicNames.RedisStreams);
+        await read();
+        await read();
         state.IsSubscribed.Should().BeTrue("the reader makes the group again once it can");
         (await GroupsAsync()).Should().NotBeEmpty();
     }
@@ -201,6 +204,22 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
     {
         await node.SubscriptionConnectedAsync();
         await BroadcastNodeSignals.ReadyAsync(topic, Clock(node), due);
+    }
+
+    /// <summary>
+    /// One read of the topic's reader per call: the clock ends the wait it is in, at most the longest backoff, and the next wait
+    /// it begins ends the read. A new timer of the node is no sign of it: a late reconfigure of the client starts one of its own.
+    /// </summary>
+    private static Func<Task> ReadsOf(ServiceProvider node, ITopic<ICacheEvent> topic)
+    {
+        var clock = Clock(node);
+        var waiter = ObservedFetchWaiter.Attach((RedisStreamsTopic<ICacheEvent>)BroadcastNodeSignals.Inner(topic)!);
+        return async () =>
+        {
+            var parked = waiter.NextIdleAsync();
+            clock.Advance(StreamConstants.MaxErrorBackoff);
+            await parked;
+        };
     }
 
     private static async Task ReadAsync(ServiceProvider node, string transport)
