@@ -12,7 +12,7 @@ internal sealed partial class MultilayerCache : IAnchoredTier
 
     ValueTask<bool> IAnchoredTier.SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        SetCoreAnchoredAsync(keyValues, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
+        SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, new AnchoredInnerWriter(anchor), token);
 
     ValueTask<bool> IAnchoredTier.TryAddAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>

@@ -9,7 +9,7 @@ internal sealed partial class MultilayerCache
     private async ValueTask<bool> SetCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        var (cacheEntryOptions, anchor) = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, handed, token);
+        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
         if (value is null && !_multiLayerCacheOptions.CacheNullValues)
         {
             return await RemoveAsync<T>(cacheEntryOptions).ConfigureAwait(false);
@@ -18,13 +18,13 @@ internal sealed partial class MultilayerCache
         LogReplacingCachedKey(Logged(cacheEntryOptions, typeof(T)));
         var innerCacheDisconnected = GetInnerCacheDisconnected();
         var layered = AnchoredLayered<T>();
-        var options = new AnchoredOptions(cacheEntryOptions, anchor);
+        var options = new AnchoredOptions(cacheEntryOptions, handed);
         if (innerCacheDisconnected)
         {
             return await layered.InternalSetAsync(options, value, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
-        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackgroundAnchored(cacheEntryOptions, anchor, value, policy) is { } detached)
+        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackgroundAnchored(cacheEntryOptions, handed, value, policy) is { } detached)
         {
             return detached;
         }
@@ -32,49 +32,6 @@ internal sealed partial class MultilayerCache
         // Written before the event, so a node it wakes reads the new value.
         var (written, kept, _) = await layered.SetInnerAsync(options, value, innerCacheDisconnected, policy, keepRefused: false).ConfigureAwait(false);
         return written && await layered.PublishSetAsync(options).ConfigureAwait(false) && kept;
-    }
-
-    private async ValueTask<bool> SetCoreAnchoredAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy policy, CancellationToken token)
-    {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        var removeEntries = new List<CacheEntryOptions>();
-        var setEntries = new List<CacheEntryValue<T>>();
-        foreach (var keyValue in keyValues)
-        {
-            if (keyValue.Value is null && !_multiLayerCacheOptions.CacheNullValues)
-            {
-                removeEntries.Add(_entryBuilder.BuildEntryOptions<T>(keyValue.Key, token: token));
-            }
-            else
-            {
-                setEntries.Add(new (_entryBuilder.BuildEntryOptions<T>(keyValue.Key, expiration, anchor, token).Options, keyValue.Value));
-            }
-        }
-
-        if (removeEntries.Count > 0)
-        {
-            var result = await RemoveAsync<T>(removeEntries.ToArray(), token).ConfigureAwait(false);
-            if (!result)
-            {
-                return false;
-            }
-        }
-
-        var innerCacheDisconnected = GetInnerCacheDisconnected();
-        var (written, kept) = await SetInnerCoreAsync(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerWriter(anchor), token).ConfigureAwait(false);
-        if (innerCacheDisconnected)
-        {
-            if (kept && _logger.IsEnabled(LogLevel.Trace))
-            {
-                LogSettingLocalOnlyForCacheKeys(Logged(setEntries.Select(o => o.CacheEntry).ToArray(), typeof(T)));
-            }
-            return kept;
-        }
-
-        // Announced even when the write reports failure: across Redis Cluster slots it can have written some keys, and a peer
-        // that drops an unchanged copy only reads it again.
-        var published = await PublishSetsAsync(setEntries).ConfigureAwait(false);
-        return written && published && kept;
     }
 
     /// <summary>The inner write, the promotion and the event follow detached, as <see cref="SetInBackground{T}"/> does, with the anchor handed to the tier.</summary>
@@ -107,8 +64,8 @@ internal sealed partial class MultilayerCache
         try
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
-            var (options, anchor) = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, handed, token);
-            return TryAddCheckedAsync(options, value, policy, new AnchoredInnerWriter(anchor));
+            var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
+            return TryAddCheckedAsync(options, value, policy, new AnchoredInnerWriter(handed));
         }
         catch (Exception ex)
         {
@@ -154,7 +111,7 @@ internal sealed partial class MultilayerCache
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
             var (deadline, anchor) = GetExpirationAnchored(expiration);
-            var (options, _) = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, anchor, token);
+            var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, token);
             if (value is null && !_multiLayerCacheOptions.CacheNullValues)
             {
                 await RemoveRecordedAsync<T>(options, sink).ConfigureAwait(false);

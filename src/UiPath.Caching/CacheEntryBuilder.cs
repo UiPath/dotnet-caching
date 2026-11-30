@@ -41,8 +41,4 @@ internal sealed class CacheEntryBuilder
             Expiration = _clock.ToDateTimeOffset(expiration),
         };
     }
-
-    /// <summary><see cref="BuildEntryOptions{T}(CacheKey, DateTimeOffset?, CancellationToken)"/> for a deadline that already has its anchor: the options and that anchor, unchanged. It takes no anchor and reads no clock.</summary>
-    public (CacheEntryOptions Options, WriteAnchor Anchor) BuildEntryOptions<T>(CacheKey cacheKey, DateTimeOffset expiration, WriteAnchor anchor, CancellationToken token) =>
-        (BuildEntryOptions<T>(cacheKey, expiration, token), anchor);
 }

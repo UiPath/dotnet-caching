@@ -72,7 +72,7 @@ internal sealed partial class MultilayerCache
     private async ValueTask<ICacheEntry<T?>> GetOrAddAnchoredConditionalRefreshMissAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CachePolicy policy, long seen, CancellationToken token)
     {
         var (deadline, anchor) = GetExpirationAnchored(policy);
-        var (options, _) = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, anchor, token);
+        var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, token);
         if (TryGetCooling<T>(options.CacheKey.Name, policy, out var cooling))
         {
             return cooling;

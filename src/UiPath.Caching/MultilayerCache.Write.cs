@@ -51,10 +51,10 @@ internal sealed partial class MultilayerCache
         if (TakesAnchor)
         {
             var (deadline, anchor) = GetExpirationAnchored(policy);
-            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy, token);
+            return SetCoreAsync(keyValues, deadline, policy, new AnchoredInnerWriter(anchor), token);
         }
 
-        return SetCoreAsync(keyValues, GetExpiration(policy), policy, token);
+        return SetCoreAsync(keyValues, GetExpiration(policy), policy, default(PlainInnerWriter), token);
     }
 
     public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
@@ -62,10 +62,10 @@ internal sealed partial class MultilayerCache
         if (TakesAnchor)
         {
             var (deadline, anchor) = GetExpirationAnchored(expiration);
-            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+            return SetCoreAsync(keyValues, deadline, policy ?? _defaultPolicy, new AnchoredInnerWriter(anchor), token);
         }
 
-        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, default(PlainInnerWriter), token);
     }
 
     public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
@@ -73,10 +73,10 @@ internal sealed partial class MultilayerCache
         if (TakesAnchor)
         {
             var (deadline, anchor) = GetExpirationAnchored(expiration);
-            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+            return SetCoreAsync(keyValues, deadline, policy ?? _defaultPolicy, new AnchoredInnerWriter(anchor), token);
         }
 
-        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, default(PlainInnerWriter), token);
     }
 
     /// <summary>
@@ -347,7 +347,8 @@ internal sealed partial class MultilayerCache
         return written && await Layered<T>().PublishSetAsync(cacheEntryOptions).ConfigureAwait(false) && kept;
     }
 
-    private async ValueTask<bool> SetCoreAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    private async ValueTask<bool> SetCoreAsync<T, TWriter>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy policy, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var removeEntries = new List<CacheEntryOptions>();
@@ -374,7 +375,7 @@ internal sealed partial class MultilayerCache
         }
 
         var innerCacheDisconnected = GetInnerCacheDisconnected();
-        var (written, kept) = await SetInnerAsync<T>(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, token).ConfigureAwait(false);
+        var (written, kept) = await SetInnerCoreAsync(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, call, token).ConfigureAwait(false);
         if (innerCacheDisconnected)
         {
             if (kept && _logger.IsEnabled(LogLevel.Trace))
