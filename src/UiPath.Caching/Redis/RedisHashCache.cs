@@ -76,6 +76,8 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     public bool KeepsBounds => true;
 
+    public TimeProvider? ObservedClock => null;
+
     internal ValueSerializerRegistry ValueSerializers
     {
         get => _valueSerializers;

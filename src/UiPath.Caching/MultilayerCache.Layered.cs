@@ -4,7 +4,7 @@ internal sealed partial class MultilayerCache
 {
     private ValueTask<bool> SetInnerValueAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteAnchor? anchor = null)
     {
-        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatorWriteTier validated)
         {
             return validated.SetAsync<T?>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, policy, options.Token);
         }
@@ -16,7 +16,7 @@ internal sealed partial class MultilayerCache
 
     private ValueTask<StampedWrite> WriteInnerStampedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, object? stamp, WriteAnchor? anchor = null)
     {
-        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatorWriteTier validated)
         {
             return validated.WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, policy, stamp, options.Token);
         }
@@ -144,7 +144,7 @@ internal sealed partial class MultilayerCache
 
         public bool KeepLocal(CacheEntryOptions options, T? value, TimeSpan? maxExpiration, CachePolicy policy) => cache.MemorySet(options, value, maxExpiration, null, policy, read: true);
 
-        public bool KeepObserved(CacheEntryOptions options, T? value, ObservedLife observed, TimeSpan? maxExpiration, CachePolicy policy) =>
+        public bool KeepObserved(CacheEntryOptions options, T? value, ObservedBounds observed, TimeSpan? maxExpiration, CachePolicy policy) =>
             cache.MemorySet(options, value, maxExpiration, CacheEntryFactory.CreateObserved(value, options.Expiration, observed, options.Metadata as EntryValidators), policy, read: true);
 
         public bool KeepWhileDisconnected(CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, CachePolicy policy) =>

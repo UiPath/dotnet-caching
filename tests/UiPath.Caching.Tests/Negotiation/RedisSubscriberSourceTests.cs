@@ -48,7 +48,7 @@ public class RedisSubscriberSourceTests
     public async Task With_one_server_down_the_view_fails_and_binary_events_are_not_enabled()
     {
         Wire(Server("a", true, count: 1), Server("b", connected: false));
-        var negotiator = new FormatNegotiator([], new FormatNegotiationOptions { UpgradeHold = TimeSpan.Zero }, Clock, events: new DesiredEvents(["02"]));
+        var negotiator = new FormatNegotiator([], new FormatNegotiationOptions { UpgradeHold = TimeSpan.Zero }, Clock, eventTokens: ["02"]);
         var sut = new FormatNegotiationService(new FormatNegotiation
         {
             Negotiator = negotiator,

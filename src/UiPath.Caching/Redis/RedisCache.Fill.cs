@@ -47,7 +47,7 @@ internal sealed partial class RedisCache
 
     /// <summary>The attempts after a plain NX lost: one read of the winner, then whole attempts if it was gone again.</summary>
     private static async ValueTask<FillRaw?> FillAfterAsync<TDeadline>(RedisCache self, RedisKey key, RedisValue serialized, TDeadline until, bool lost, FillFence fence, CancellationToken token)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var read = lost;
         for (var attempt = 0; attempt < FillAttempts; attempt++)
@@ -79,7 +79,7 @@ internal sealed partial class RedisCache
     }
 
     private static ValueTask<FillRaw?> SettleHeldAsync<TDeadline>(RedisCache self, RedisKey key, FillRaw held, RedisValue serialized, TDeadline until)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         if (held.IsTombstone)
         {
@@ -131,7 +131,7 @@ internal sealed partial class RedisCache
 
     /// <summary>Null when the tombstone changed since it was read, for another attempt.</summary>
     private static async ValueTask<FillRaw?> SettleTombstoneAsync<TDeadline>(RedisCache self, RedisKey key, FillRaw held, RedisValue serialized, TDeadline until)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         if (held.IsRemoved)
         {
@@ -149,11 +149,11 @@ internal sealed partial class RedisCache
 
     /// <summary>The expired frame a winner read found is absent: the fill replaces exactly its bytes by compare-and-set, on the deadline and the anchor of the fill. Null when the key changed since it was read, for another attempt.</summary>
     private static ValueTask<FillRaw?> SettleExpiredFrameAsync<TDeadline>(RedisCache self, RedisKey key, FillRaw held, RedisValue serialized, TDeadline until)
-        where TDeadline : struct, IFillDeadline =>
+        where TDeadline : struct, IWriteDeadline =>
         ReplaceHeldAsync(self, key, held, serialized, until);
 
     private static async ValueTask<FillRaw?> ReplaceHeldAsync<TDeadline>(RedisCache self, RedisKey key, FillRaw held, RedisValue serialized, TDeadline until)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         if (self.BeforeTombstoneSwap is { } hook)
         {
@@ -178,7 +178,7 @@ internal sealed partial class RedisCache
         TryReadFrame(stored, out var entry) && !self.JudgeFrame(entry, KeyLife.Late(expiration), out var frame) && frame.Expired;
 
     private static async ValueTask<FillRaw?> FillOnceAsync<TDeadline>(RedisCache self, RedisKey key, RedisValue serialized, TDeadline until, FillFence fence)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         if (until.Send(self, serialized) is not { } send)
         {
@@ -270,13 +270,13 @@ internal sealed partial class RedisCache
     private ValueTask<FillResult<T>> TryFillInternalAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
-            ? FillInternalAsync(cacheKey, redisKey, value, new PlainSend(deadline), format, fence, token)
-            : FillInternalAsync(cacheKey, redisKey, value, new AnchoredSend(deadline, format.Frame.Anchor), format, fence, token);
+            ? FillInternalAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, fence, token)
+            : FillInternalAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, fence, token);
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<FillResult<T>> FillInternalAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
 
@@ -356,7 +356,7 @@ internal sealed partial class RedisCache
     /// <param name="reread">False once a fresh frame was read again: a second one fails the fill.</param>
     private async ValueTask<FillResult<T>> FillAfterNxAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, TDeadline deadline, bool lost, TFormat format, FillFence fence, CancellationToken token, bool reread = true)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var raw = await _write.ExecuteAsync(static (s, token) => FillAfterAsync(s.Self, s.Key, s.Serialized, s.Deadline, s.Lost, s.Fence, token),
         (Self: this, Key: redisKey, Serialized: serialized, Deadline: deadline, Lost: lost, Fence: fence),
@@ -397,7 +397,7 @@ internal sealed partial class RedisCache
     /// <summary>A fill that met a fresh frame with a window on a late read: the winner again through the anchored read, whose answer alone is the fill's. A key gone by then is a lost race, and the fill tries once more.</summary>
     private async ValueTask<FillResult<T>> ExistingAgainAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, TDeadline deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var (value, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
         var result = ReadAnchoredFillWinner<T, TFormat>(redisKey, value, life, format, out var retry, out var expired);
@@ -440,7 +440,7 @@ internal sealed partial class RedisCache
 
     private ValueTask<FillResult<T>> RetryAnchoredFillAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, TDeadline deadline, TFormat format, FillFence fence, RedisValue? expired, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline =>
+        where TDeadline : struct, IWriteDeadline =>
         expired is { } bytes
             ? ReplaceExpiredAgainAsync<T, TFormat, TDeadline>(cacheKey, redisKey, bytes, serialized, deadline, format, fence, token)
             : FillAfterNxAsync<T, TFormat, TDeadline>(cacheKey, redisKey, serialized, deadline, lost: false, format, fence, token, reread: false);
@@ -448,7 +448,7 @@ internal sealed partial class RedisCache
     /// <summary>The expired frame that the anchored read found: replaced by compare-and-set on its bytes. A key that changed since is a lost race, and the fill tries once more.</summary>
     private async ValueTask<FillResult<T>> ReplaceExpiredAgainAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, RedisValue expired, RedisValue serialized, TDeadline deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var settled = await _write.ExecuteAsync(static (s, token) =>
         {
@@ -503,12 +503,12 @@ internal sealed partial class RedisCache
     private ValueTask<ChangeResult<T>> SetIfChangedInternalAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset deadline, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
-            ? ChangeInternalAsync(cacheKey, redisKey, value, comparer, new PlainSend(deadline), format, token)
-            : ChangeInternalAsync(cacheKey, redisKey, value, comparer, new AnchoredSend(deadline, format.Frame.Anchor), format, token);
+            ? ChangeInternalAsync(cacheKey, redisKey, value, comparer, new PlainWriteDeadline(deadline), format, token)
+            : ChangeInternalAsync(cacheKey, redisKey, value, comparer, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, token);
 
     private async ValueTask<ChangeResult<T>> ChangeInternalAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, IEqualityComparer<T> comparer, TDeadline deadline, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
 
@@ -566,7 +566,7 @@ internal sealed partial class RedisCache
 
     private async ValueTask<ChangeResult<T>> ChangeWithRetriesAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, IEqualityComparer<T> comparer, TDeadline deadline, TFormat format, RedisValue serialized, ChangeRun run, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         ChangeResult<T> result = default;
         var losses = 0;
@@ -604,7 +604,7 @@ internal sealed partial class RedisCache
 
     private async ValueTask<(ChangeStep Step, ChangeResult<T> Result)> ChangeAttemptAsync<T, TFormat, TDeadline>(RedisKey redisKey, T? value, IEqualityComparer<T> comparer, TDeadline deadline, TFormat format, RedisValue serialized, ChangeRun run, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         (RedisValue Value, DateTimeOffset Expiration) snapshot = default;
         ChangeResult<T>? unchanged = null;
@@ -704,7 +704,7 @@ internal sealed partial class RedisCache
         await Database.StringSetAsync(key, serialized, remaining, When.NotExists, CommandFlags.DemandMaster).ConfigureAwait(false);
 
     private async ValueTask<bool?> ReplaceIfUnchangedAsync<TDeadline>(RedisKey key, RedisValue expected, RedisValue serialized, TDeadline deadline, ChangeRun run)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var done = await ReplaceUntilAsync(key, expected, serialized, deadline).ConfigureAwait(false);
         run.Lapsed |= done is null;
@@ -712,7 +712,7 @@ internal sealed partial class RedisCache
     }
 
     private async ValueTask<ChangeResult<T>> OverwriteAfterLossesAsync<T, TDeadline>(RedisKey redisKey, T? value, TDeadline deadline, RedisValue serialized, ChangeRun run, CancellationToken token)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var overwritten = await _write.ExecuteAsync(static async (s, token) =>
         {
@@ -755,7 +755,7 @@ internal sealed partial class RedisCache
 
     /// <summary>A compare-and-set of <paramref name="serialized"/> over <paramref name="expected"/>, whose form and life are asked again before the transaction after a refused script.</summary>
     private Task<bool?> ReplaceUntilAsync<TDeadline>(RedisKey key, RedisValue expected, RedisValue serialized, TDeadline deadline)
-        where TDeadline : struct, IFillDeadline =>
+        where TDeadline : struct, IWriteDeadline =>
         FormatRewriteScripts.ReplaceStringAsync(
             Database,
             key,

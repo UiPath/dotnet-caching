@@ -11,12 +11,6 @@ internal sealed partial class MultilayerCache
         ValueTask<(bool Written, bool Kept)> SetAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, WriteAnchor anchor, bool innerCacheDisconnected, CachePolicy policy, CancellationToken token);
     }
 
-    /// <summary>How a batch miss stores its generated values in the inner tier.</summary>
-    private interface IBatchStore
-    {
-        ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token);
-    }
-
     private ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchInternalAnchoredAsync<T, TState, TArg>(
         KeyValuePair<CacheKey, TState>[] entries,
         TArg argument,
@@ -28,7 +22,7 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         CancellationToken token)
         where TState : notnull =>
-        GetOrAddBatchCoreAsync<T, TState, TArg, AnchoredBatchStore>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, new AnchoredBatchStore(anchor), token);
+        GetOrAddBatchCoreAsync<T, TState, TArg, AnchoredInnerWriter>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, new AnchoredInnerWriter(anchor), token);
 
     private async ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAnchoredAsync<T>(CacheEntryValue<T>[] entries, Dictionary<string, long> watched, WriteAnchor anchor, CachePolicy policy, CancellationToken token)
     {
@@ -96,7 +90,7 @@ internal sealed partial class MultilayerCache
             {
                 var entry = entries[open[k]];
                 results[open[k]] = filled[k].Outcome == FillOutcome.Unreadable
-                    ? await HealUnreadableAnchoredAsync(entry.CacheEntry, anchor, entry.Value, policy, BatchToken(watched, entry.CacheEntry.CacheKey.Name)).ConfigureAwait(false)
+                    ? await HealUnreadableAsync(entry.CacheEntry, entry.Value, policy, BatchToken(watched, entry.CacheEntry.CacheKey.Name), anchor).ConfigureAwait(false)
                     : filled[k];
             }
         }
@@ -159,20 +153,6 @@ internal sealed partial class MultilayerCache
             cache.JitteredAnchored(duration, jitter);
 
         public ValueTask<(bool Written, bool Kept)> SetAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, WriteAnchor anchor, bool innerCacheDisconnected, CachePolicy policy, CancellationToken token) =>
-            cache.SetInnerCoreAsync(entries, innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerCall(anchor), token);
-    }
-
-    /// <summary>Today's fill of a batch miss.</summary>
-    private readonly struct PlainBatchStore : IBatchStore
-    {
-        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
-            cache.FillBatchAsync(entries, watched, policy, token);
-    }
-
-    /// <summary>The fill of a batch miss that hands the anchor of the batch's one deadline to the tier.</summary>
-    private readonly struct AnchoredBatchStore(WriteAnchor anchor) : IBatchStore
-    {
-        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
-            cache.FillBatchAnchoredAsync(entries, watched, anchor, policy, token);
+            cache.SetInnerCoreAsync(entries, innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerWriter(anchor), token);
     }
 }

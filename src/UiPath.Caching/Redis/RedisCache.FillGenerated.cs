@@ -33,7 +33,7 @@ internal sealed partial class RedisCache
         {
             // A value that skips fail-safe keeps no window where it is first stored.
             return await (generated.SkipFailSafe
-                ? FillExpiringFramedAsync(cacheKey, redisKey, generated, policy, new WithoutWindow<TFormat>(format), started, run)
+                ? FillExpiringFramedAsync(cacheKey, redisKey, generated, policy, new WindowlessFormat<TFormat>(format), started, run)
                 : FillExpiringFramedAsync(cacheKey, redisKey, generated, policy, format, started, run)).ConfigureAwait(false);
         }
 
@@ -79,8 +79,8 @@ internal sealed partial class RedisCache
         {
             var fence = NewFence(Clock.GetElapsedTime(startedAt));
             var filled = NeverFramed<TFormat>()
-                ? await FillInternalAsync(cacheKey, redisKey, value, new PlainSend(deadline), format, fence, run.Token).ConfigureAwait(false)
-                : await FillInternalAsync(cacheKey, redisKey, value, new AnchoredSend(deadline, anchor), format, fence, run.Token).ConfigureAwait(false);
+                ? await FillInternalAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, fence, run.Token).ConfigureAwait(false)
+                : await FillInternalAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, anchor), format, fence, run.Token).ConfigureAwait(false);
             switch (filled.Outcome)
             {
                 case FillOutcome.Added:
@@ -92,8 +92,8 @@ internal sealed partial class RedisCache
                     return filled.Existing;
                 case FillOutcome.Unreadable:
                     var replaced = NeverFramed<TFormat>()
-                        ? await ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainSend(deadline), format, run.Token).ConfigureAwait(false)
-                        : await ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredSend(deadline, anchor), format, run.Token).ConfigureAwait(false);
+                        ? await ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, run.Token).ConfigureAwait(false)
+                        : await ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, anchor), format, run.Token).ConfigureAwait(false);
                     switch (replaced)
                     {
                         case UnreadableReplace.Stored:

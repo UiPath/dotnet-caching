@@ -373,17 +373,16 @@ public abstract partial class MultilayerCacheBase
             {
                 // Start taking local turns before the generator can overlap a write or removal.
                 cache._background.Track();
-                shaped.Saw(RehydrateSource.Local, null, null, null, policy);
+                shaped.SawLocal();
                 return false;
             }
 
             if (adoption.Entry is { Found: true } seen && shape.StampedTier is { } tier && stamp.TryGet(out var held) && held is not null)
             {
-                shaped.Saw(RehydrateSource.Stamped, seen, held, tier, policy);
+                shaped.SawStamped(seen, held, tier, policy);
                 return true;
             }
 
-            shaped.Saw(RehydrateSource.None, null, null, null, policy);
             return false;
         }
 

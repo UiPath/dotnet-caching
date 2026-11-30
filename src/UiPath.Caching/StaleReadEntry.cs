@@ -1,6 +1,6 @@
 namespace UiPath.Caching;
 
-internal sealed class StaleRead<T>(ICacheEntry kept, DateTimeOffset expiration) : ICacheEntry<T?>
+internal sealed class StaleReadEntry<T>(ICacheEntry kept, DateTimeOffset expiration) : ICacheEntry<T?>
 {
     public DateTimeOffset Expiration => expiration;
 

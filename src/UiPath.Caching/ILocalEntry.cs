@@ -29,7 +29,7 @@ internal interface ILocalEntry
     bool TokenChanged { get; }
 
     /// <summary>The bounds of a value that came out of a frame with a window; default for every entry but the library's observed one.</summary>
-    ObservedLife Observed => default;
+    ObservedBounds Observed => default;
 
     /// <summary>Marks the entry's change token as fired; set from the token's own change callback, which runs at once on a token that fired before it registered.</summary>
     void MarkTokenChanged();

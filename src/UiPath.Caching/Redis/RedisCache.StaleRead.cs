@@ -22,11 +22,11 @@ internal sealed partial class RedisCache
             where TFormat : struct, IValueFormat;
     }
 
-    private ValueTask<StaleEntryRead<T>> GetCacheEntryBeforeConfirmationAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+    private ValueTask<EntryBeforeConfirmation<T>> GetCacheEntryBeforeConfirmationAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         format.Frame.Window > TimeSpan.Zero
-            ? GetCacheEntryAnchoredAsync<T, TFormat, StaleEntryShape<T>, StaleEntryRead<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token)
-            : GetCacheEntryReadAsync<T, TFormat, StaleEntryShape<T>, StaleEntryRead<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token);
+            ? GetCacheEntryAnchoredAsync<T, TFormat, EntryBeforeConfirmationShape<T>, EntryBeforeConfirmation<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token)
+            : GetCacheEntryReadAsync<T, TFormat, EntryBeforeConfirmationShape<T>, EntryBeforeConfirmation<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token);
 
     /// <summary>The entry read under the policy's format, with or without the confirm read of <typeparamref name="TReader"/>.</summary>
     private ValueTask<ICacheEntry<T?>> ReadEntryAsync<T, TReader>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
@@ -47,7 +47,7 @@ internal sealed partial class RedisCache
             where TFormat : struct, IValueFormat => cache.GetCacheEntryInternalAsync<T, TFormat>(cacheKey, format, token);
     }
 
-    private readonly struct StaleEntryReader : IEntryReader
+    private readonly struct StaleCopyEntryReader : IEntryReader
     {
         public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
             where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: false, token);
@@ -67,13 +67,13 @@ internal sealed partial class RedisCache
         public static ICacheEntry<T?> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) => entry;
     }
 
-    private readonly struct StaleEntryShape<T> : IReadShape<T, StaleEntryRead<T>>
+    private readonly struct EntryBeforeConfirmationShape<T> : IReadShape<T, EntryBeforeConfirmation<T>>
     {
         public static bool DeferTelemetry => true;
 
-        public static StaleEntryRead<T> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) =>
+        public static EntryBeforeConfirmation<T> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) =>
             new(entry, expired, key, operation);
     }
 
-    private readonly record struct StaleEntryRead<T>(ICacheEntry<T?> Entry, bool Expired, RedisKey Key, TelemetryScope Operation);
+    private readonly record struct EntryBeforeConfirmation<T>(ICacheEntry<T?> Entry, bool Expired, RedisKey Key, TelemetryScope Operation);
 }

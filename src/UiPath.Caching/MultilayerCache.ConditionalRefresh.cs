@@ -162,7 +162,7 @@ internal sealed partial class MultilayerCache
         var remaining = RemainingLife(result.Expiration, options.Expiration, origin, out var anchor);
         options.Metadata = EntryValidators.From(result.ETag, result.LastModified, options.Expiration == DateTimeOffset.MaxValue ? null : remaining);
         var elapsed = remaining is null || remaining <= TimeSpan.Zero;
-        if (result.Confirmed is IConfirmedRun<T> run)
+        if (result.Confirmed is IRefreshConfirmation<T> run)
         {
             return elapsed
                 ? ServeElapsedConfirmationAsync(original, options, result.Value, run, policy, scope, localOnly)
@@ -193,7 +193,7 @@ internal sealed partial class MultilayerCache
         return expiration - _clock.GetUtcNow();
     }
 
-    private ValueTask<ICacheEntry<T?>> ServeElapsedConfirmationAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
+    private ValueTask<ICacheEntry<T?>> ServeElapsedConfirmationAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IRefreshConfirmation<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
         var late = InLateStore ? LateOf.Value : null;
         var name = options.CacheKey.Name;
@@ -220,7 +220,7 @@ internal sealed partial class MultilayerCache
     /// Stores a confirmed value under the guard of a late store, so every write site checks in the key's write turn that it is still the kept value.
     /// When nothing was written and it is no longer kept, the generator runs again with an empty context and its answer is stored and returned.
     /// </summary>
-    private async ValueTask<ICacheEntry<T?>> StoreConfirmedAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy stored, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? anchor)
+    private async ValueTask<ICacheEntry<T?>> StoreConfirmedAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IRefreshConfirmation<T> run, CachePolicy stored, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? anchor)
     {
         ConfirmedStoreStarting?.Invoke();
         var name = options.CacheKey.Name;
@@ -263,7 +263,7 @@ internal sealed partial class MultilayerCache
         return await RegenerateAndStoreAsync(original, run, policy, scope, localOnly).ConfigureAwait(false);
     }
 
-    private async ValueTask<ICacheEntry<T?>> RegenerateAndStoreAsync<T>(CacheEntryOptions options, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
+    private async ValueTask<ICacheEntry<T?>> RegenerateAndStoreAsync<T>(CacheEntryOptions options, IRefreshConfirmation<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
         var fresh = BeginFill(options, scope with { Fill = BackgroundWrites.Untracked }, localOnly, independentTiming: true);
         try
@@ -323,27 +323,30 @@ internal sealed partial class MultilayerCache
     {
         private GeneratorContext<T> _context;
 
-        public override void Saw(RehydrateSource source, ICacheEntry? seen, object? stamp, IStampedTier? tier, CachePolicy policy)
+        public override void SawLocal()
         {
-            if (source == RehydrateSource.Local)
-            {
-                LocalEntry = local;
-                var validators = EntryValidators.OfEntry(local);
-                _context = new GeneratorContext<T>(local.Value, validators?.ETag, validators?.LastModified, this);
-            }
-            else if (source == RehydrateSource.Stamped && seen is ICacheEntry<T?> entry)
-            {
-                var validators = EntryValidators.OfEntry(entry);
-                if (validators is null or { ETag: null, LastModified: null }
-                    && EntryValidators.OfEntry(local) is { } localValidators
-                    && (localValidators.ETag is not null || localValidators.LastModified is not null)
-                    && tier!.Holds(stamp, local.Value, policy))
-                {
-                    validators = localValidators;
-                }
+            LocalEntry = local;
+            var validators = EntryValidators.OfEntry(local);
+            _context = new GeneratorContext<T>(local.Value, validators?.ETag, validators?.LastModified, this);
+        }
 
-                _context = new GeneratorContext<T>(entry.Value, validators?.ETag, validators?.LastModified, this);
+        public override void SawStamped(ICacheEntry seen, object stamp, IStampedTier tier, CachePolicy policy)
+        {
+            if (seen is not ICacheEntry<T?> entry)
+            {
+                return;
             }
+
+            var validators = EntryValidators.OfEntry(entry);
+            if (validators is null or { ETag: null, LastModified: null }
+                && EntryValidators.OfEntry(local) is { } localValidators
+                && (localValidators.ETag is not null || localValidators.LastModified is not null)
+                && tier.Holds(stamp, local.Value, policy))
+            {
+                validators = localValidators;
+            }
+
+            _context = new GeneratorContext<T>(entry.Value, validators?.ETag, validators?.LastModified, this);
         }
 
         public override void BeforeConfirmedStore() => cache.ConfirmedStoreStarting?.Invoke();
@@ -409,7 +412,7 @@ internal sealed partial class MultilayerCache
             (await generator(state, default, token).ConfigureAwait(false)).ValidateContext(default);
 
         // A joiner can reuse its run after a fallback is overtaken. The confirmation and its store guard belong to this attempt.
-        private sealed class Confirmation(StaleValue kept, ConditionalRefreshRun<T, TState> run) : IConfirmedRun<T>
+        private sealed class Confirmation(StaleValue kept, ConditionalRefreshRun<T, TState> run) : IRefreshConfirmation<T>
         {
             public StaleValue Kept { get; } = kept;
 

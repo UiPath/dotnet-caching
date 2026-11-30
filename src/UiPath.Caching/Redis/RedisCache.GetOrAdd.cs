@@ -379,7 +379,7 @@ internal sealed partial class RedisCache
     {
         if (generated.SkipFailSafe)
         {
-            return StoreExpiringAsync(cacheKey, redisKey, generated, policy, new WithoutWindow<TFormat>(format), run, token);
+            return StoreExpiringAsync(cacheKey, redisKey, generated, policy, new WindowlessFormat<TFormat>(format), run, token);
         }
 
         return StoreExpiringAsync(cacheKey, redisKey, generated, policy, format, run, token);

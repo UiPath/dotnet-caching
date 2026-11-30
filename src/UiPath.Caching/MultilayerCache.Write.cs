@@ -158,7 +158,7 @@ internal sealed partial class MultilayerCache
         try
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
-            return TryAddCheckedAsync(_entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token), value, policy, default(PlainInnerCall));
+            return TryAddCheckedAsync(_entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token), value, policy, default(PlainInnerWriter));
         }
         catch (Exception ex)
         {
@@ -166,9 +166,9 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>The add after its options are built: the refusals, then the add under the key's run; <typeparamref name="TCall"/> is today's inner add or the one that hands the anchor.</summary>
-    private ValueTask<bool> TryAddCheckedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TCall call)
-        where TCall : struct, IInnerCall
+    /// <summary>The add after its options are built: the refusals, then the add under the key's run; <typeparamref name="TWriter"/> is today's inner add or the one that hands the anchor.</summary>
+    private ValueTask<bool> TryAddCheckedAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, TWriter call)
+        where TWriter : struct, IInnerWriter
     {
         if (value is null && !_multiLayerCacheOptions.CacheNullValues)
         {
@@ -193,8 +193,8 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Takes the key's run for the add, so a miss does not generate the key, and a generator does not store over the added value, between the add's check and its write. A run that holds the key is waited for as long as the local lock would have been; one that still holds it then makes the add lose, as a lock not acquired in time did.</summary>
-    private async ValueTask<bool> TryAddUnderRunAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TCall call)
-        where TCall : struct, IInnerCall
+    private async ValueTask<bool> TryAddUnderRunAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TWriter call)
+        where TWriter : struct, IInnerWriter
     {
         var key = new InFlightKey(options.CacheKey.Name, typeof(T), null, null);
         if (!_generations.TryReserve(key, out var reservation)
@@ -273,8 +273,8 @@ internal sealed partial class MultilayerCache
     /// granted, when the local copy outlived the shared one; that is the fail-closed direction the
     /// ambiguous <c>false</c> already covers.
     /// </summary>
-    private async ValueTask<bool> TryAddUnderLocalLockAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TCall call)
-        where TCall : struct, IInnerCall
+    private async ValueTask<bool> TryAddUnderLocalLockAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TWriter call)
+        where TWriter : struct, IInnerWriter
     {
         if (_memoryCache.TryGetValue(options.CacheKey.Name, out var held) && Live(held))
         {
@@ -498,11 +498,11 @@ internal sealed partial class MultilayerCache
         (await SetInnerAsync(cacheEntries, innerCacheDisconnected, policy, keepRefused, token).ConfigureAwait(false)).Kept;
 
     private ValueTask<(bool Written, bool Kept)> SetInnerAsync<T>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, CancellationToken token) =>
-        SetInnerCoreAsync(cacheEntries, innerCacheDisconnected, policy, keepRefused, default(PlainInnerCall), token);
+        SetInnerCoreAsync(cacheEntries, innerCacheDisconnected, policy, keepRefused, default(PlainInnerWriter), token);
 
-    /// <summary>The batch write of the inner tier and its local keep; <typeparamref name="TCall"/> is today's inner write or the one that hands the anchor.</summary>
-    private async ValueTask<(bool Written, bool Kept)> SetInnerCoreAsync<T, TCall>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    /// <summary>The batch write of the inner tier and its local keep; <typeparamref name="TWriter"/> is today's inner write or the one that hands the anchor.</summary>
+    private async ValueTask<(bool Written, bool Kept)> SetInnerCoreAsync<T, TWriter>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         try
         {
@@ -546,8 +546,8 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> SetBatchAsync<T, TCall>(CacheEntryValue<T>[] entries, KeyValuePair<CacheKey, T?>[] pairs, CachePolicy policy, bool keepRefused, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    private async ValueTask<bool> SetBatchAsync<T, TWriter>(CacheEntryValue<T>[] entries, KeyValuePair<CacheKey, T?>[] pairs, CachePolicy policy, bool keepRefused, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         try
         {

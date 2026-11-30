@@ -72,15 +72,15 @@ internal sealed partial class RedisCache : IStampedTier
                 return new ValueTask<StampedWrite>(StampedWrite.Failed);
             }
 
-            var anchored = new AnchoredSend(expiration, anchor);
+            var anchored = new AnchoredWriteDeadline(expiration, anchor);
             return format.IsDefault
                 ? WriteIfStampCoreAsync(cacheKey, redisKey, value, anchored, expected, new FramedFormat<PlainFormat>(default, frame), token)
                 : WriteIfStampCoreAsync(cacheKey, redisKey, value, anchored, expected, new FramedFormat<ValueFormat>(format, frame), token);
         }
 
         return format.IsDefault
-            ? WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainSend(expiration), expected, default(PlainFormat), token)
-            : WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainSend(expiration), expected, format, token);
+            ? WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainWriteDeadline(expiration), expected, default(PlainFormat), token)
+            : WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainWriteDeadline(expiration), expected, format, token);
     }
 
     private async ValueTask<(SnapshotRead<T> Snapshot, object? Stamp)> ReadStampedCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
@@ -94,7 +94,7 @@ internal sealed partial class RedisCache : IStampedTier
 
     private async ValueTask<StampedWrite> WriteIfStampCoreAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, RedisValue expected, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
         if (!IsConnected)

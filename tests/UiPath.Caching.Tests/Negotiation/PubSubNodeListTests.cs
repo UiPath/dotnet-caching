@@ -660,7 +660,7 @@ public class PubSubNodeListTests
         sut.Observe(new NodeListView([Stored("a", Both)], [], Complete: true, reading));
 
     private FormatNegotiator Negotiator() =>
-        new([new DesiredWrite(Writer, ["10"], ["default"], [])], _options, _clock, _telemetry, events: new DesiredEvents(["02"]));
+        new([new DesiredWrite(Writer, ["10"], ["default"], [])], _options, _clock, _telemetry, eventTokens: ["02"]);
 
     private sealed class FakeSubscribers : ISubscriberSource
     {

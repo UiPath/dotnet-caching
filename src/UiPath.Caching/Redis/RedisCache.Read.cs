@@ -52,7 +52,7 @@ internal sealed partial class RedisCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         return EntryMetadataEnabled && StaleCopy.Wanted(policy)
-            ? ReadEntryAsync<T, StaleEntryReader>(cacheKey, policy, token)
+            ? ReadEntryAsync<T, StaleCopyEntryReader>(cacheKey, policy, token)
             : ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
     }
 

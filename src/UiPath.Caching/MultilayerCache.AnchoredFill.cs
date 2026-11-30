@@ -4,7 +4,7 @@ namespace UiPath.Caching;
 internal sealed partial class MultilayerCache
 {
     /// <summary>How a layered fill or compare-and-set asks the inner tier.</summary>
-    private interface IInnerCall
+    private interface IInnerWriter
     {
         ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill);
 
@@ -17,14 +17,16 @@ internal sealed partial class MultilayerCache
         ValueTask<bool> SetAsync<T>(ICache inner, KeyValuePair<CacheKey, T?>[] pairs, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token);
 
         ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy);
+
+        ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token);
     }
 
     // The anchor the tier is handed is the one the call took at its origin; the builder hands it back unchanged.
     private ValueTask<FillResult<T>> TryFillCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>
-        TryFillCoreAsync<T, AnchoredInnerCall>(cacheKey, value, expiration, policy, new AnchoredInnerCall(handed), token);
+        TryFillCoreAsync<T, AnchoredInnerWriter>(cacheKey, value, expiration, policy, new AnchoredInnerWriter(handed), token);
 
     private ValueTask<ChangeResult<T>> SetIfChangedCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>
-        SetIfChangedCoreAsync<T, AnchoredInnerCall>(cacheKey, value, comparer, expiration, policy, new AnchoredInnerCall(handed), token);
+        SetIfChangedCoreAsync<T, AnchoredInnerWriter>(cacheKey, value, comparer, expiration, policy, new AnchoredInnerWriter(handed), token);
 
     /// <summary>As <see cref="FillInnerAsync{T}"/>, with the anchor of the deadline handed to the tier.</summary>
     private async ValueTask<Filled<T>> FillInnerAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill)
@@ -72,51 +74,13 @@ internal sealed partial class MultilayerCache
                 return filled;
             }
 
-            return await HealUnreadableAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false);
+            return await HealUnreadableAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return default;
         }
-    }
-
-    private async ValueTask<FillResult<T>> HealUnreadableAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill)
-    {
-        if (_innerCache is not IStampedTier tier)
-        {
-            return default;
-        }
-
-        var (snapshot, stamp) = await tier.ReadStampedAsync<T>(options.CacheKey, policy, options.Token).ConfigureAwait(false);
-        switch (snapshot.Outcome)
-        {
-            case SnapshotOutcome.Found:
-                return new FillResult<T>(FillOutcome.Existed, snapshot.Entry!.Value, snapshot.Entry.Expiration);
-            case SnapshotOutcome.Unreadable or SnapshotOutcome.Absent when _background.FillIntact(options.CacheKey.Name, fill):
-                var written = await WriteInnerStampedAsync(options, value, policy, stamp, anchor).ConfigureAwait(false);
-                if (written == StampedWrite.Won)
-                {
-                    return new FillResult<T>(FillOutcome.Added, default);
-                }
-
-                // Changed again since the read: the key is the winner's, or gone.
-                return written == StampedWrite.Lost ? await AfterLostHealAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false) : default;
-            default:
-                return default;
-        }
-    }
-
-    private async ValueTask<FillResult<T>> AfterLostHealAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill)
-    {
-        // A removal that arrived while the compare was in flight leaves the key to it.
-        if (!_background.FillIntact(options.CacheKey.Name, fill))
-        {
-            return default;
-        }
-
-        var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
-        return filled.Outcome == FillOutcome.Unreadable ? default : filled;
     }
 
     /// <summary>As <see cref="FillInBackground{T}"/>, with the anchor handed to the tier.</summary>
@@ -133,7 +97,7 @@ internal sealed partial class MultilayerCache
             name,
             (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry, Fill: fill),
             static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy),
-            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerCall(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
+            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerWriter(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill)) is not null;
         if (!queued && watched)
         {
@@ -144,7 +108,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Today's inner writes.</summary>
-    private readonly struct PlainInnerCall : IInnerCall
+    private readonly struct PlainInnerWriter : IInnerWriter
     {
         public ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill) =>
             cache.TryFillOrReplaceAsync(options, value, policy, fill);
@@ -163,10 +127,13 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy) =>
             inner.TryAddAsync<T?>(options.CacheKey, value, options.Expiration, policy, options.Token);
+
+        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
+            cache.FillBatchAsync(entries, watched, policy, token);
     }
 
     /// <summary>The inner fill and compare-and-set that hand the anchor of the deadline to the tier.</summary>
-    private readonly struct AnchoredInnerCall(WriteAnchor anchor) : IInnerCall
+    private readonly struct AnchoredInnerWriter(WriteAnchor anchor) : IInnerWriter
     {
         public ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill) =>
             cache.TryFillOrReplaceAnchoredAsync(options, anchor, value, policy, fill);
@@ -185,5 +152,8 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy) =>
             ((IAnchoredTier)inner).TryAddAsync<T?>(options.CacheKey, value, options.Expiration, anchor, policy, options.Token);
+
+        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
+            cache.FillBatchAnchoredAsync(entries, watched, anchor, policy, token);
     }
 }

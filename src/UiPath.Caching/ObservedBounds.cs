@@ -1,9 +1,9 @@
 namespace UiPath.Caching;
 
 /// <summary>The two bounds an anchored judgment of a frame with a window hands on, as timestamps of the cache's monotonic clock; default when the value was not observed so.</summary>
-internal readonly record struct ObservedLife
+internal readonly record struct ObservedBounds
 {
-    public ObservedLife(long freshUntil, long keptUntil)
+    public ObservedBounds(long freshUntil, long keptUntil)
     {
         FreshUntil = freshUntil;
         KeptUntil = keptUntil;
@@ -17,11 +17,11 @@ internal readonly record struct ObservedLife
     public bool IsSet { get; }
 
     /// <summary>The bounds of a judgment made at <paramref name="judgedAt"/>, whose logical expiration lay <paramref name="logicalLeft"/> ahead of its UTC reading; negative for an expired frame inside its window.</summary>
-    public static ObservedLife From(TimeProvider clock, long judgedAt, TimeSpan logicalLeft, TimeSpan window)
+    public static ObservedBounds From(TimeProvider clock, long judgedAt, TimeSpan logicalLeft, TimeSpan window)
     {
         var frequency = clock.TimestampFrequency;
         var freshUntil = Add(judgedAt, Units(logicalLeft, frequency));
-        return new ObservedLife(freshUntil, Add(freshUntil, Units(window, frequency)));
+        return new ObservedBounds(freshUntil, Add(freshUntil, Units(window, frequency)));
     }
 
     public bool Fresh(long timestamp) => timestamp < FreshUntil;

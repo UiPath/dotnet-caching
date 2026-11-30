@@ -1,7 +1,7 @@
 namespace UiPath.Caching;
 
 /// <summary>What a NotModified of the miss path confirmed, and how to ask again.</summary>
-internal interface IConfirmedRun<T>
+internal interface IRefreshConfirmation<T>
 {
     /// <summary>The kept value the NotModified confirmed.</summary>
     StaleValue Kept { get; }

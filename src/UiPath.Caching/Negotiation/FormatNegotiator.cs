@@ -51,23 +51,23 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         TimeProvider clock,
         ICachingTelemetryProvider? telemetry = null,
         ILogger? logger = null,
-        DesiredEvents? events = null,
+        IReadOnlyList<string>? eventTokens = null,
         IFormatWriteGate? writeGate = null,
-        DesiredFrames? frames = null)
+        IReadOnlyList<string>? frameTokens = null)
     {
         options.Validate();
         _writeGate = writeGate;
         _slots =
         [
             .. desired.Select(d => new Slot(d.Writer, d.Tokens, d.Policies, d.Others)),
-            .. events is null ? [] : new[] { new Slot(null, events.Tokens, [], []) },
-            .. frames is null ? [] : new[] { new Slot(null, frames.Tokens, [], [], IsFrame: true) },
+            .. eventTokens is null ? [] : new[] { new Slot(null, eventTokens, [], []) },
+            .. frameTokens is null ? [] : new[] { new Slot(null, frameTokens, [], [], IsFrame: true) },
         ];
-        _frameSlot = frames is null ? -1 : _slots.Length - 1;
+        _frameSlot = frameTokens is null ? -1 : _slots.Length - 1;
         _eventSlot = -1;
-        if (events is not null)
+        if (eventTokens is not null)
         {
-            _eventSlot = (frames is null ? _slots.Length : _frameSlot) - 1;
+            _eventSlot = (frameTokens is null ? _slots.Length : _frameSlot) - 1;
         }
         _options = options;
         _clock = clock;

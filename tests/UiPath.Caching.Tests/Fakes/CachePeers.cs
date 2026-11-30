@@ -869,7 +869,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 return new StaleMiss<T>(new CacheEntryFactory().Create((T?)copy.Value, copy.Logical), miss, copy.Logical, copy.Until, default);
             }
 
-            var observed = ObservedLife.From(clock, clock.GetTimestamp(), copy.Logical - clock.GetUtcNow(), copy.Until - copy.Logical);
+            var observed = ObservedBounds.From(clock, clock.GetTimestamp(), copy.Logical - clock.GetUtcNow(), copy.Until - copy.Logical);
             return new StaleMiss<T>(CacheEntryFactory.CreateObserved((T?)copy.Value, copy.Logical, observed), miss, copy.Logical, copy.Until, observed);
         }
 

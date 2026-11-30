@@ -26,7 +26,7 @@ internal interface ILayeredTier : ICache, IAnchoredTier
 {
 }
 
-internal interface IUnstampedValidationTier : IBareTier, IValidatedTier
+internal interface IUnstampedValidatorWriteTier : IBareTier, IValidatorWriteTier
 {
 }
 

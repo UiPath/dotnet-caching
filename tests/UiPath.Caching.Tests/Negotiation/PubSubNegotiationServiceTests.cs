@@ -437,7 +437,7 @@ public class PubSubNegotiationServiceTests
 
     private FormatNegotiationService Service(out FormatNegotiator negotiator, ILogger? logger = null)
     {
-        negotiator = new FormatNegotiator([], _options, _clock, logger: logger, events: new DesiredEvents(["02"]));
+        negotiator = new FormatNegotiator([], _options, _clock, logger: logger, eventTokens: ["02"]);
         return new FormatNegotiationService(new FormatNegotiation
         {
             Negotiator = negotiator,

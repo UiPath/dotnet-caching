@@ -223,7 +223,7 @@ public class EventFormatNegotiationTests
         new([.. nodes.Select(Stored)], [], Complete: true);
 
     private FormatNegotiator Negotiator(bool values = false) =>
-        new(values ? [new DesiredWrite(_writer, Value, ["default"], [])] : [], _options, _clock, _telemetry, events: new DesiredEvents(Binary));
+        new(values ? [new DesiredWrite(_writer, Value, ["default"], [])] : [], _options, _clock, _telemetry, eventTokens: Binary);
 
     private void Settle(FormatNegotiator sut, NodeListView view)
     {

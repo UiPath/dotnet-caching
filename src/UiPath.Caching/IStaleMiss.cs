@@ -14,5 +14,5 @@ internal interface IStaleMiss
     DateTimeOffset Until { get; }
 
     /// <summary>The confirm read's monotonic bounds, also carried by <see cref="Kept"/>.</summary>
-    ObservedLife Observed { get; }
+    ObservedBounds Observed { get; }
 }

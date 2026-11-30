@@ -12,7 +12,9 @@ internal abstract class RehydrateOverride
 
     public ICacheEntry? LocalEntry { get; protected set; }
 
-    public abstract void Saw(RehydrateSource source, ICacheEntry? seen, object? stamp, IStampedTier? tier, CachePolicy policy);
+    public abstract void SawLocal();
+
+    public abstract void SawStamped(ICacheEntry seen, object stamp, IStampedTier tier, CachePolicy policy);
 
     public abstract void BeforeConfirmedStore();
 }

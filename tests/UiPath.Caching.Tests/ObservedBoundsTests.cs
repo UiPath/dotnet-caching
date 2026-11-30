@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Tests;
 
 /// <summary>The bounds an anchored judgment hands on count from the judgment on the monotonic clock, so no reading of the UTC clock lifts them past the key's own end.</summary>
-public class ObservedLifeTests
+public class ObservedBoundsTests
 {
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
@@ -47,12 +47,12 @@ public class ObservedLifeTests
         var clock = new ManualTimeProvider();
         clock.Advance(-TimeSpan.FromSeconds(61));
 
-        var observed = ObservedLife.From(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1), Window);
+        var observed = ObservedBounds.From(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1), Window);
 
         observed.FreshUntil.Should().Be(-Window.Ticks);
         observed.KeptUntil.Should().Be(0);
         observed.IsSet.Should().BeTrue();
-        default(ObservedLife).IsSet.Should().BeFalse();
+        default(ObservedBounds).IsSet.Should().BeFalse();
     }
 
     [Fact]
@@ -70,12 +70,12 @@ public class ObservedLifeTests
     }
 
     /// <summary>The judgment of <c>RedisCache.JudgeFrame</c>: the key's deadline is the UTC reading plus the life left, and the logical expiration is the frame's own, held under the deadline less the window.</summary>
-    private static ObservedLife Judge(TimeProvider clock, TimeSpan remaining, TimeSpan window, DateTimeOffset frameExpiration)
+    private static ObservedBounds Judge(TimeProvider clock, TimeSpan remaining, TimeSpan window, DateTimeOffset frameExpiration)
     {
         var judgedAt = clock.GetTimestamp();
         var now = clock.GetUtcNow();
         var deadline = now + remaining;
         var logical = new DateTimeOffset(Math.Min(frameExpiration.UtcTicks, Math.Max(0, deadline.UtcTicks - window.Ticks)), TimeSpan.Zero);
-        return ObservedLife.From(clock, judgedAt, logical - now, window);
+        return ObservedBounds.From(clock, judgedAt, logical - now, window);
     }
 }

@@ -16,6 +16,8 @@ internal abstract class AdoptionProxyBase : DispatchProxy, IFrameTier
 
     public bool KeepsBounds => true;
 
+    public TimeProvider? ObservedClock => null;
+
     /// <summary>The cache that answers every call, when the proxy only adds the snapshot read to it.</summary>
     public object? Target { get; set; }
 

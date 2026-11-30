@@ -179,10 +179,10 @@ internal class EntryValidators : IDictionary<string, string?>
     {
         null => new EntryValidators(null, null, lifetime),
         EntryValidators validators => validators.WithLifetime(lifetime),
-        _ => new ShownValidators(Of(shown), shown, lifetime),
+        _ => new ValidatorsWithFactoryMetadata(Of(shown), shown, lifetime),
     };
 
-    private sealed class ShownValidators(EntryValidators? validators, IDictionary<string, string?> shown, TimeSpan lifetime)
+    private sealed class ValidatorsWithFactoryMetadata(EntryValidators? validators, IDictionary<string, string?> shown, TimeSpan lifetime)
         : EntryValidators(validators?.ETag, validators?.LastModified, lifetime)
     {
         public override IDictionary<string, string?>? Shown => shown;

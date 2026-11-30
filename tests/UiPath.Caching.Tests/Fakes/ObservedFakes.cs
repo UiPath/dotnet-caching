@@ -397,7 +397,7 @@ internal sealed class ObservedHarness : IDisposable
     public IMemoryCache Store => ((IHeldStore)Memory!).Store;
 
     /// <summary>The bounds of a judgment made now.</summary>
-    public ObservedLife Life(TimeSpan fresh, TimeSpan window) => ObservedLife.From(Clock, Clock.GetTimestamp(), fresh, window);
+    public ObservedBounds Life(TimeSpan fresh, TimeSpan window) => ObservedBounds.From(Clock, Clock.GetTimestamp(), fresh, window);
 
     /// <summary>An observed entry whose bounds were judged now and whose UTC expiration is <paramref name="utcLeft"/> from now; the fresh length when left out.</summary>
     public ICacheEntry<string> Observed(string value, TimeSpan fresh, TimeSpan window, TimeSpan? utcLeft = null) =>

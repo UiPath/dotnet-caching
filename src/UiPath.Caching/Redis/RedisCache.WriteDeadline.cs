@@ -7,7 +7,7 @@ namespace UiPath.Caching.Redis;
 /// </summary>
 internal sealed partial class RedisCache
 {
-    private interface IFillDeadline
+    private interface IWriteDeadline
     {
         /// <summary>The logical deadline, which a fill reports.</summary>
         DateTimeOffset At { get; }
@@ -24,10 +24,10 @@ internal sealed partial class RedisCache
 
     /// <summary>Whether <typeparamref name="TDeadline"/> is today's deadline, which never reads the gate; the JIT folds it.</summary>
     private static bool NeverFramedDeadline<TDeadline>()
-        where TDeadline : struct, IFillDeadline =>
-        typeof(TDeadline) == typeof(PlainSend);
+        where TDeadline : struct, IWriteDeadline =>
+        typeof(TDeadline) == typeof(PlainWriteDeadline);
 
-    private readonly record struct PlainSend(DateTimeOffset At) : IFillDeadline
+    private readonly record struct PlainWriteDeadline(DateTimeOffset At) : IWriteDeadline
     {
         public TimeSpan Left(RedisCache self) => self.RemainingOrZero(At);
 
@@ -37,7 +37,7 @@ internal sealed partial class RedisCache
         public (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, bool open) => (stored, left);
     }
 
-    private readonly record struct AnchoredSend(DateTimeOffset At, WriteAnchor Anchor) : IFillDeadline
+    private readonly record struct AnchoredWriteDeadline(DateTimeOffset At, WriteAnchor Anchor) : IWriteDeadline
     {
         public TimeSpan Left(RedisCache self) => Anchor.Left(self.Clock, At);
 

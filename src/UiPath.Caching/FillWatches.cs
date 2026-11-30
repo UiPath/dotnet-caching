@@ -35,7 +35,7 @@ internal sealed class FillWatches
             }
 
             var token = --shard.RetrySequence;
-            (shard.Retries ??= []).Add(token, new TimedRetry(version, started));
+            (shard.Retries ??= []).Add(token, new RetryWatch(version, started));
             return token;
         }
     }
@@ -153,10 +153,10 @@ internal sealed class FillWatches
         }
     }
 
-    private static ref TimedRetry FindRetry(Shard shard, long token) =>
+    private static ref RetryWatch FindRetry(Shard shard, long token) =>
         ref (token < BackgroundWrites.Untracked && shard.Retries is { } retries
             ? ref CollectionsMarshal.GetValueRefOrNullRef(retries, token)
-            : ref Unsafe.NullRef<TimedRetry>());
+            : ref Unsafe.NullRef<RetryWatch>());
 
     private static Shard[] CreateShards()
     {
@@ -178,7 +178,7 @@ internal sealed class FillWatches
         public long Started;
     }
 
-    private struct TimedRetry(long version, long started)
+    private struct RetryWatch(long version, long started)
     {
         public readonly long Version = version;
         public readonly long Started = started;
@@ -196,6 +196,6 @@ internal sealed class FillWatches
 
         // Negative retry tokens are separate from the shared watch versions and the untracked token.
         public long RetrySequence = BackgroundWrites.Untracked;
-        public Dictionary<long, TimedRetry>? Retries;
+        public Dictionary<long, RetryWatch>? Retries;
     }
 }

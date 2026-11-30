@@ -71,7 +71,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The key's kept value for a plain read under <paramref name="policy"/> on a cache with no shared inner tier, or null. It neither reads nor starts a cooldown.</summary>
-    private StaleRead<T>? ReadKept<T>(CacheKey cacheKey, CachePolicy policy)
+    private StaleReadEntry<T>? ReadKept<T>(CacheKey cacheKey, CachePolicy policy)
     {
         if (policy.FailSafeEnabled != true)
         {
@@ -92,7 +92,7 @@ internal sealed partial class MultilayerCache
         }
 
         StaleReads.Served(SourceLocal);
-        return new StaleRead<T>(EntryValidators.PublicEntry(kept), value.LocalDeadline);
+        return new StaleReadEntry<T>(EntryValidators.PublicEntry(kept), value.LocalDeadline);
     }
 
     /// <summary>The twin of <see cref="GetInnerAsync{T}(CacheEntryOptions, CachePolicy)"/> for a read that may return the confirmed expired copy. It never asks the kept values.</summary>
@@ -115,7 +115,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The stale answer for a miss that carries a copy within this caller's bounds, or null.</summary>
-    private StaleRead<T>? ServedCopy<T>(ICacheEntry<T?> entry, CachePolicy policy)
+    private StaleReadEntry<T>? ServedCopy<T>(ICacheEntry<T?> entry, CachePolicy policy)
     {
         if (entry is not IStaleMiss miss || !StaleRead.Serves(miss, policy, _clock))
         {
@@ -123,7 +123,7 @@ internal sealed partial class MultilayerCache
         }
 
         StaleReads.Served(SourceRedis);
-        return new StaleRead<T>(EntryValidators.PublicEntry(miss.Kept), miss.LogicalExpiration);
+        return new StaleReadEntry<T>(EntryValidators.PublicEntry(miss.Kept), miss.LogicalExpiration);
     }
 
     private StaleReadMeter CreateStaleReads()

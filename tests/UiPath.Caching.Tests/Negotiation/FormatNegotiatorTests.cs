@@ -707,7 +707,7 @@ public class FormatNegotiatorTests
             _clock,
             _telemetry,
             writeGate: gate,
-            frames: new DesiredFrames([NodeAdvertisement.Frame1]));
+            frameTokens: [NodeAdvertisement.Frame1]);
 
     private FormatNegotiator Negotiator(string[]? policies = null, string[]? others = null) =>
         new([new DesiredWrite(_writer, Binary, policies ?? ["default"], others ?? [])], _options, _clock, _telemetry);
