@@ -85,6 +85,7 @@ public static class CachePolicyMerger
             FailSafeTimeout = primary.FailSafeTimeout ?? fallback.FailSafeTimeout,
             FailSafeDistributedEnabled = primary.FailSafeDistributedEnabled ?? fallback.FailSafeDistributedEnabled,
             FailSafeDistributedMaxStaleAge = primary.FailSafeDistributedMaxStaleAge ?? fallback.FailSafeDistributedMaxStaleAge,
+            FailSafeAllowStaleReads = primary.FailSafeAllowStaleReads ?? fallback.FailSafeAllowStaleReads,
             Serializer = MergeSerializer(primary.Serializer, fallback.Serializer),
             WriteSerializer = writeSerializer
                 ?? (primary.Serializer?.Write is not null

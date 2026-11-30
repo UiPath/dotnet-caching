@@ -50,7 +50,14 @@ internal sealed partial class RedisCache
     private readonly struct StaleEntryReader : IEntryReader
     {
         public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
-            where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, token);
+            where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: false, token);
+    }
+
+    /// <summary>The entry read of a plain read that may return the confirmed expired copy: its confirm read writes nothing.</summary>
+    private readonly struct StaleReadEntryReader : IEntryReader
+    {
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+            where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: true, token);
     }
 
     private readonly struct EntryShape<T> : IReadShape<T, ICacheEntry<T?>>

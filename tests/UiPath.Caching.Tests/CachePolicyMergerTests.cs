@@ -51,6 +51,15 @@ public class CachePolicyMergerTests
     }
 
     [Fact]
+    public void Stale_reads_inherit_unless_the_named_policy_turns_them_off()
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true };
+
+        CachePolicyMerger.Merge(new CachePolicy(), defaults).FailSafeAllowStaleReads.Should().BeTrue();
+        CachePolicyMerger.Merge(new CachePolicy { FailSafeAllowStaleReads = false }, defaults).FailSafeAllowStaleReads.Should().BeFalse();
+    }
+
+    [Fact]
     public void Lock_merges_field_by_field_when_both_present()
     {
         var named = new CachePolicy { Lock = new LockProfile { LocalSingleFlightEnabled = false } };

@@ -101,6 +101,9 @@ public sealed class CachePolicy
     /// <summary>How long past its logical expiration a value stays in Redis, in whole seconds from 1 second to <see cref="uint.MaxValue"/> seconds. <c>null</c> inherits, then takes <see cref="FailSafeMaxStaleAge"/>, then 1 day.</summary>
     public TimeSpan? FailSafeDistributedMaxStaleAge { get; init; }
 
+    /// <summary>Allows single-key reads to return a value kept by fail-safe after it expires.</summary>
+    public bool? FailSafeAllowStaleReads { get; init; }
+
     /// <summary>
     /// Lock settings. Merged field-level against the default policy's <see cref="LockProfile"/> —
     /// a named policy can override individual fields (e.g. <see cref="LockProfile.LocalSingleFlightEnabled"/>)

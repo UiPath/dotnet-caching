@@ -94,6 +94,29 @@ public class FailSafeLifetimeWarningTests
         _logger.Informations.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_policy_that_allows_stale_reads_logs_one_startup_line(bool hasRedis)
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true, FailSafeDistributedEnabled = hasRedis };
+        var factory = Factory(policy, ("routes", policy), ("off", FailSafe));
+
+        if (hasRedis)
+        {
+            FailSafeLifetimeWarning.Log(_logger, KnownCacheProviderNames.InMemoryRedis, factory, 1000);
+            FailSafeLifetimeWarning.LogRedisWindows(_logger, factory);
+        }
+        else
+        {
+            FailSafeLifetimeWarning.Log(_logger, KnownCacheProviderNames.InMemory, factory, 1000);
+        }
+
+        _logger.Informations.Should().HaveCount(2);
+        _logger.Informations.Should().ContainSingle(m => m.Contains(FailSafeLifetimeWarning.DefaultPolicyName)).Which.Should().Contain("FailSafeAllowStaleReads");
+        _logger.Informations.Should().ContainSingle(m => m.Contains("routes")).Which.Should().Contain("FailSafeAllowStaleReads");
+    }
+
     private static ICachePolicyFactory Factory(CachePolicy? defaultPolicy, params (string Name, CachePolicy Policy)[] named)
     {
         var factory = Substitute.For<ICachePolicyFactory>();

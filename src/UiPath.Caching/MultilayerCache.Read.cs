@@ -15,13 +15,14 @@ internal sealed partial class MultilayerCache
             return new ValueTask<T?>(local!.Value);
         }
 
+        policy ??= _defaultPolicy;
         if (probe == LocalProbe.Miss && !_sharedInner)
         {
-            return new ValueTask<T?>(default(T?));
+            return new ValueTask<T?>(policy.FailSafeAllowStaleReads == true && ReadKept<T>(cacheKey, policy) is { } kept ? kept.Value : default);
         }
 
-        policy ??= _defaultPolicy;
-        return GetInnerAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token), policy);
+        var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token);
+        return _sharedInner && ServesStaleReads(policy) ? GetInnerOrStaleAsync<T>(options, policy) : GetInnerAsync<T>(options, policy);
     }
 
     public ValueTask<T?> GetAsync<T>(Span<char> cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -56,7 +57,8 @@ internal sealed partial class MultilayerCache
 
         if (probe == LocalProbe.Miss && !_sharedInner)
         {
-            return new ValueTask<ICacheEntry<T?>>(NullCache.NullCacheEntry<T?>.Instance);
+            var effective = policy ?? _defaultPolicy;
+            return new ValueTask<ICacheEntry<T?>>(effective.FailSafeAllowStaleReads == true && ReadKept<T>(cacheKey, effective) is { } kept ? kept : NullCache.NullCacheEntry<T?>.Instance);
         }
 
         return GetCacheEntryMissAsync<T>(cacheKey, policy, token);
@@ -269,14 +271,29 @@ internal sealed partial class MultilayerCache
         }
 
         var fetched = await Layered<T>().FetchInnerAsync(options, policy).ConfigureAwait(false);
-        return fetched.Found ? fetched.Value : default;
+        if (fetched.Found)
+        {
+            return fetched.Value;
+        }
+
+        return !_sharedInner && policy.FailSafeAllowStaleReads == true && ReadKept<T>(options.CallerKey, policy) is { } kept ? kept.Value : default;
     }
 
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryMissAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
     {
         policy ??= _defaultPolicy;
         var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token);
+        if (_sharedInner && ServesStaleReads(policy))
+        {
+            return await GetCacheEntryInnerOrStaleAsync<T>(options, policy).ConfigureAwait(false);
+        }
+
         var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        if (!entry.Found && !_sharedInner && policy.FailSafeAllowStaleReads == true && ReadKept<T>(cacheKey, policy) is { } kept)
+        {
+            return kept;
+        }
+
         return EntryValidators.PublicEntry(entry);
     }
 

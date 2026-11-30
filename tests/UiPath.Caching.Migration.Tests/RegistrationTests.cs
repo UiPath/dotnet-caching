@@ -1,13 +1,15 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
-public sealed class RegistrationTests
+[Collection("RedisIntegration")]
+public sealed class RegistrationTests(RedisFixture fixture)
 {
     /// <summary>
     /// Every option and default of the library that the router's stack inherits. A new option or a changed default fails here: decide whether
@@ -27,7 +29,7 @@ public sealed class RegistrationTests
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
         "Caching.KeyCasing=Insensitive", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
         "Caching.TelemetryEnabled=true",
-        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none",
+        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
         "Policy.LocalExpirationDisconnected=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",
         "Policy.Rehydrate=none", "Policy.RehydrateEnabled=none", "Policy.Serializer=none",
@@ -64,6 +66,52 @@ public sealed class RegistrationTests
         var act = () => RegistrationValidator.ThrowIfInvalid(new CacheOptions(), stack);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*Redis.EntryMetadataEnabled*");
+    }
+
+    [Fact]
+    public async Task The_router_stack_refuses_a_registered_policy_that_allows_stale_reads()
+    {
+        await using var provider = Build(
+            ("Caching:DefaultCachePolicy:FailSafeEnabled", "true"),
+            ("Caching:DefaultCachePolicy:FailSafeDistributedEnabled", "true"),
+            ("Caching:DefaultCachePolicy:FailSafeAllowStaleReads", "true"));
+
+        var act = () => RouterCache(provider);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*FailSafeDistributedEnabled*EntryMetadataEnabled*");
+    }
+
+    [Fact]
+    public async Task A_call_site_policy_that_allows_stale_reads_reads_a_miss_through_the_router()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch + TimeSpan.FromDays(1));
+        await using var provider = BuildWithClock(clock, ("Caching:Connections:Redis:ConnectionString", fixture.ConnectionString));
+        var cache = RouterCache(provider);
+        var connector = provider.GetRequiredService<IRedisConnector>();
+        await connector.ConnectAsync(Ct);
+        var key = $"router-stale-read:{Guid.NewGuid():N}";
+        var db = connector.Database;
+        var window = TimeSpan.FromMinutes(1);
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeAllowStaleReads = true };
+        var bytes = ((IByteCodecCache)cache).Encode("old", null);
+        var freshLife = TimeSpan.FromSeconds(1);
+        var frame = EntryFrame.Write(bytes, clock.GetUtcNow() + freshLife, window, null);
+        (await db.StringSetAsync(key, frame, window + window)).Should().BeTrue();
+        try
+        {
+            (await cache.GetAsync<string>(CacheKey.Verbatim(key), null, Ct)).Should().Be("old");
+            clock.Advance(freshLife + freshLife);
+
+            (await cache.GetAsync<string>(CacheKey.Verbatim(key), policy, Ct)).Should().BeNull();
+            var entry = await cache.GetCacheEntryAsync<string>(CacheKey.Verbatim(key), policy, Ct);
+            entry.Found.Should().BeFalse();
+            entry.IsStale.Should().BeFalse();
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(key);
+        }
     }
 
     [Fact]
@@ -165,7 +213,13 @@ public sealed class RegistrationTests
         twice.Should().Throw<ArgumentException>();
     }
 
-    private static ServiceProvider Build(params (string Key, string Value)[] extra)
+    private static ICache RouterCache(ServiceProvider provider) =>
+        provider.GetRequiredKeyedService<ICacheFactory>(RouterServiceCollectionExtensions.StackName).CreateCache(KnownCacheProviderNames.Redis);
+
+    private static ServiceProvider Build(params (string Key, string Value)[] extra) =>
+        BuildWithClock(new ManualTimeProvider(DateTimeOffset.UnixEpoch), extra);
+
+    private static ServiceProvider BuildWithClock(ManualTimeProvider clock, params (string Key, string Value)[] extra)
     {
         var app = $"rg{Guid.NewGuid():N}"[..10];
         var settings = new Dictionary<string, string?>
@@ -182,8 +236,8 @@ public sealed class RegistrationTests
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        var services = new ServiceCollection().AddLogging();
+        var source = new FakeBackend([], clock);
+        var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
         services.AddCaching(configuration, builder => builder.AddRedisConnection());
         services.AddCachingRouter(
             configuration,

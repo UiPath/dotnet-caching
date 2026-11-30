@@ -10,6 +10,12 @@ internal sealed partial class RedisCache
     public ValueTask<T?> GetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
+        var effectivePolicy = policy ?? DefaultPolicy;
+        if (ServesStaleReads(effectivePolicy))
+        {
+            return GetOrStaleReadAsync<T>(cacheKey, effectivePolicy, token);
+        }
+
         var format = FormatFor(policy, forWrite: false);
         var redisKey = ToRedisKey(cacheKey, token);
         if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
@@ -35,7 +41,10 @@ internal sealed partial class RedisCache
     public ValueTask<ICacheEntry<T?>> GetCacheEntryAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        return ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
+        var effectivePolicy = policy ?? DefaultPolicy;
+        return ServesStaleReads(effectivePolicy)
+            ? GetCacheEntryOrStaleReadAsync<T>(cacheKey, effectivePolicy, token)
+            : ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
     }
 
     ValueTask<ICacheEntry<T?>> IStaleCopyTier.GetCacheEntryOrStaleAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)

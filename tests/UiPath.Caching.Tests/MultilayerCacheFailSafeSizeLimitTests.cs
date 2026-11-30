@@ -107,6 +107,38 @@ public class MultilayerCacheFailSafeSizeLimitTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task A_plain_read_that_allows_stale_values_gets_an_evicted_value_only_after_its_deadline(int staleAgeMinutes)
+    {
+        var staleReads = new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true, FailSafeMaxStaleAge = TimeSpan.FromMinutes(staleAgeMinutes), FailSafeCooldown = TimeSpan.Zero };
+        using var cache = Build(sizeLimit: 20);
+        await WriteAsync(cache, "a", FailSafe);
+
+        // The tier evicts the live entry for room; what follows the eviction waits, so the value is still kept.
+        _memory.Hold();
+        _memory.Compact(1.0);
+        (await HitAsync(cache, "a")).Should().BeNull("the tier no longer holds the entry");
+
+        var entry = await cache.GetCacheEntryAsync<string>(new CacheKey("a"), staleReads, Ct);
+        entry.Found.Should().BeFalse("the value is not past its deadline, so it is not stale");
+        (await cache.GetAsync<string>(new CacheKey("a"), staleReads, Ct)).Should().BeNull();
+
+        _clock.Advance(Lifetime);
+        var expired = await cache.GetCacheEntryAsync<string>(new CacheKey("a"), staleReads, Ct);
+        if (staleAgeMinutes == 0)
+        {
+            expired.Found.Should().BeFalse("a zero stale age serves nothing past the deadline");
+        }
+        else
+        {
+            expired.Should().BeEquivalentTo(new { Found = true, IsStale = true, Value = "a" }, o => o.ExcludingMissingMembers());
+        }
+
+        _memory.Release();
+    }
+
+    [Theory]
     [InlineData("removal")]
     [InlineData("plain write")]
     [InlineData("fail-safe write")]
@@ -359,6 +391,9 @@ public class MultilayerCacheFailSafeSizeLimitTests
         }
 
         public void Release() => _released.Set();
+
+        /// <summary>Evicts that share of the tier for room, at once; what follows each eviction runs as it would.</summary>
+        public void Compact(double percentage) => ((MemoryCache)_inner).Compact(percentage);
 
         public IMemoryCache Get(IMemoryCacheOptions memoryOptions)
         {

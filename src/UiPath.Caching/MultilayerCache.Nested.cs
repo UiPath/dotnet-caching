@@ -27,7 +27,7 @@ internal sealed partial class MultilayerCache
             var inner = ((MultilayerCache)cache)._innerCache;
             if (keys.Length == 1)
             {
-                var entry = await inner.GetCacheEntryAsync<T>(keys[0], policy, token).ConfigureAwait(false);
+                var entry = await inner.GetCacheEntryAsync<T>(keys[0], ForInnerRead(policy), token).ConfigureAwait(false);
                 return [new PeerRead(entry.Found, entry)];
             }
 

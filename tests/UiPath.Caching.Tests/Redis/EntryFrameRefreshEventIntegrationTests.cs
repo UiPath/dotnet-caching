@@ -117,6 +117,41 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stale_read_after_a_refused_refresh_is_confirmed_and_flagged(bool entryForm)
+    {
+        var staleReads = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = Window, FailSafeAllowStaleReads = true };
+        var (a, b, key, raw) = await SetUpAsync(scripts: false, awaited: true, metadataOfB: true);
+        await StoreAsync(raw, Frame(_rig.Manual.GetUtcNow() + Life), Life + Window);
+        (await b.Cache.GetAsync<string>(key, null, Ct)).Should().Be("v");
+        await PassAsync(raw, TimeSpan.FromSeconds(9));
+        a.Redis.Redis.BeforeRefreshSend = async () =>
+        {
+            a.Redis.Redis.BeforeRefreshSend = null;
+            await PassAsync(raw, TimeSpan.FromSeconds(2));
+        };
+        (await a.Cache.RefreshAsync<string>(key, TimeSpan.FromHours(1), null, Ct)).Should().BeFalse();
+        await a.Redis.Settle();
+        _rig.Log.Take();
+
+        if (entryForm)
+        {
+            var entry = await b.Cache.GetCacheEntryAsync<string>(key, staleReads, Ct);
+            entry.Value.Should().Be("v");
+            entry.IsStale.Should().BeTrue("after second 10 the value comes back only as a stale read");
+        }
+        else
+        {
+            (await b.Cache.GetAsync<string>(key, staleReads, Ct)).Should().Be("v");
+        }
+
+        _rig.Log.Take().Should().Contain(c => c.Command == "EXEC" && c.Flags.HasFlag(CommandFlags.DemandMaster), "the copy passed the confirm read on the master");
+        (await b.Cache.GetAsync<string>(key, null, Ct)).Should().BeNull("a read without the option is a miss");
+        b.Holds(key).Should().BeFalse();
+    }
+
+    [Theory]
     [MemberData(nameof(StoredModes))]
     public async Task After_a_refresh_that_landed_a_peer_reads_the_new_expiration_from_Redis(bool validators, bool scripts, bool awaited, bool metadata)
     {

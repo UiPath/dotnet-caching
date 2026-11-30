@@ -8,6 +8,8 @@ internal sealed partial class RedisCache : IValidatedTier
 
     private volatile bool _metWindowedFrame;
     private int _failureFallbackIgnoredWarned;
+    private int _staleReadIgnoredWarned;
+    private StaleReadMeter? _staleReadMeter;
 
     /// <summary>Set the first time the tier interprets a frame with a window, and never cleared.</summary>
     public bool MetWindowedFrame => _metWindowedFrame;
@@ -271,6 +273,54 @@ internal sealed partial class RedisCache : IValidatedTier
         }
     }
 
+    private bool ServesStaleReads(CachePolicy policy)
+    {
+        if (policy.FailSafeAllowStaleReads != true)
+        {
+            return false;
+        }
+
+        if (EntryMetadataEnabled && StaleCopy.Wanted(policy) && StaleRead.Wanted(policy))
+        {
+            return true;
+        }
+
+        if (Volatile.Read(ref _staleReadIgnoredWarned) == 0 && Interlocked.Exchange(ref _staleReadIgnoredWarned, 1) == 0)
+        {
+            LogStaleReadIgnored(Name);
+        }
+
+        return false;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cache {Cache} ignores FailSafeAllowStaleReads because Redis stale reads need FailSafeEnabled, FailSafeDistributedEnabled and EntryMetadataEnabled.")]
+    private partial void LogStaleReadIgnored(string cache);
+
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleReadAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
+    {
+        var entry = await ReadEntryAsync<T, StaleReadEntryReader>(cacheKey, policy, token).ConfigureAwait(false);
+        if (entry is not IStaleMiss miss || !StaleRead.Serves(miss, policy, Clock))
+        {
+            return entry;
+        }
+
+        var meter = Volatile.Read(ref _staleReadMeter);
+        if (meter is null)
+        {
+            meter = new StaleReadMeter(Name, Telemetry, Clock, _logger);
+            meter = Interlocked.CompareExchange(ref _staleReadMeter, meter, null) ?? meter;
+        }
+
+        meter.Served("redis");
+        return new StaleRead<T>(miss.Kept, miss.LogicalExpiration);
+    }
+
+    private async ValueTask<T?> GetOrStaleReadAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
+    {
+        var entry = await GetCacheEntryOrStaleReadAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
+        return entry.Found ? entry.Value : default;
+    }
+
     private bool WantsFailureFallback(CachePolicy policy)
     {
         if (EntryMetadataEnabled && StaleCopy.Wanted(policy))
@@ -380,8 +430,8 @@ internal sealed partial class RedisCache : IValidatedTier
         return new CacheResult<T>(kept.Value, null, false);
     }
 
-    /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read.</summary>
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+    /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read. A read-only confirm read writes nothing and gives up when the caller cancels.</summary>
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleAsync<T, TFormat>(CacheKey cacheKey, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         var (entry, expired, key, operation) = await GetCacheEntryBeforeConfirmationAsync<T, TFormat>(cacheKey, format, token).ConfigureAwait(false);
@@ -390,7 +440,7 @@ internal sealed partial class RedisCache : IValidatedTier
             if (expired)
             {
                 token.ThrowIfCancellationRequested();
-                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, readOnly: false, token).ConfigureAwait(false);
+                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, readOnly, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

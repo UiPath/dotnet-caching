@@ -5,6 +5,9 @@ internal interface IStaleMiss
 {
     ICacheEntry Kept { get; }
 
+    /// <summary>The plain miss this entry stands for, without the copy.</summary>
+    ICacheEntry Miss { get; }
+
     DateTimeOffset LogicalExpiration { get; }
 
     /// <summary>The copy's deadline, capped by the Redis key's deadline.</summary>

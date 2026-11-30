@@ -16,6 +16,8 @@ internal sealed class StaleMiss<T>(ICacheEntry<T?> kept, ICacheEntry<T?> miss, D
 
     public ICacheEntry Kept => kept;
 
+    public ICacheEntry Miss => miss;
+
     public DateTimeOffset LogicalExpiration => logicalExpiration;
 
     public DateTimeOffset Until => until;

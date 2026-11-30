@@ -5,6 +5,22 @@ namespace UiPath.Caching.Tests;
 
 public class FailSafePolicyTests
 {
+    public enum ZeroWindowAge
+    {
+        OnTheDefault,
+        OnANamedPolicy,
+        NamedInheritsTheSwitch,
+        NamedInheritsTheAge,
+    }
+
+    public enum KeptWindowAge
+    {
+        DistributedAgeSet,
+        DistributedAgeInherited,
+        DistributedSwitchOff,
+        FailSafeOff,
+    }
+
     [Fact]
     public void Fail_safe_is_off_and_unset_by_default()
     {
@@ -15,6 +31,80 @@ public class FailSafePolicyTests
         policy.FailSafeCooldown.Should().BeNull();
         policy.FailSafeTimeout.Should().BeNull();
         new GeneratedValue<string>("v").SkipFailSafe.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Stale_reads_are_off_and_unset_by_default()
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true };
+
+        policy.FailSafeAllowStaleReads.Should().BeNull();
+        StaleRead.Wanted(policy).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FailSafeAllowStaleReads_without_FailSafeEnabled_is_refused(bool isDefault)
+    {
+        var policy = new CachePolicy { FailSafeAllowStaleReads = true };
+        var act = () => PolicyFactory(policy, isDefault);
+        var scope = isDefault ? "DefaultCachePolicy" : "Policies['p']";
+
+        act.Should().Throw<OptionsValidationException>().WithMessage($"*{scope}.FailSafeAllowStaleReads*FailSafeEnabled*");
+    }
+
+    [Theory]
+    [InlineData(KnownCacheProviderNames.InMemoryRedis, true)]
+    [InlineData(KnownCacheProviderNames.InMemoryRedis, false)]
+    [InlineData(KnownCacheProviderNames.Redis, true)]
+    [InlineData(KnownCacheProviderNames.Redis, false)]
+    public void FailSafeAllowStaleReads_on_a_provider_with_a_Redis_tier_needs_FailSafeDistributedEnabled(string provider, bool isDefault)
+    {
+        var factory = PolicyFactory(new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true }, isDefault);
+        var scope = isDefault ? "DefaultCachePolicy" : "Policies['p']";
+
+        var act = () =>
+        {
+            if (provider == KnownCacheProviderNames.InMemoryRedis)
+            {
+                CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(factory, broadcastEnabled: () => true);
+            }
+            else
+            {
+                CachePolicyFactoryValidator.ValidateDistributedFailSafe(factory, entryMetadataEnabled: true);
+            }
+        };
+
+        act.Should().Throw<OptionsValidationException>().WithMessage($"*{scope}.FailSafeAllowStaleReads*FailSafeDistributedEnabled*");
+    }
+
+    [Fact]
+    public void FailSafeAllowStaleReads_on_the_InMemory_provider_needs_no_Redis_option()
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true };
+
+        var factory = PolicyFactory(policy, isDefault: true);
+
+        StaleRead.Wanted(factory.Default!).Should().BeTrue();
+        factory.Default!.FailSafeDistributedEnabled.Should().BeNull();
+    }
+
+    [Fact]
+    public void Stale_reads_bind_from_the_policies_section()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Caching:Policies:routing:FailSafeEnabled"] = "true",
+                ["Caching:Policies:routing:FailSafeAllowStaleReads"] = "true",
+            })
+            .Build();
+
+        var policy = configuration.GetSection("Caching").Get<CacheOptions>()!.Policies["routing"];
+
+        policy.FailSafeAllowStaleReads.Should().BeTrue();
+        StaleRead.Wanted(policy).Should().BeTrue();
     }
 
     [Fact]
@@ -48,7 +138,7 @@ public class FailSafePolicyTests
             JitterMaxDuration = TimeSpan.FromSeconds(1), RehydrateEnabled = true, Rehydrate = new RehydrateOptions(), Lock = new LockProfile(),
             FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.FromSeconds(1), FailSafeCooldown = TimeSpan.FromSeconds(1), FailSafeTimeout = TimeSpan.FromSeconds(1),
             FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(1),
-            Serializer = new SerializerPolicy(),
+            FailSafeAllowStaleReads = true, Serializer = new SerializerPolicy(),
         });
 
         foreach (var property in typeof(CachePolicy).GetProperties())
@@ -93,6 +183,74 @@ public class FailSafePolicyTests
         var factory = new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["off"] = new() { FailSafeEnabled = false } }, defaults);
 
         FailSafeLifetimeWarning.RedisWindow(factory.Resolve("off")!).Should().Be(TimeSpan.Zero, "a policy without fail-safe keeps no window, whatever it inherits");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public void A_named_policy_that_turns_fail_safe_off_may_inherit_FailSafeAllowStaleReads(bool? distributed)
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeAllowStaleReads = true };
+
+        var factory = new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["off"] = new() { FailSafeEnabled = false, FailSafeDistributedEnabled = distributed } }, defaults);
+
+        factory.Resolve("off")!.FailSafeAllowStaleReads.Should().BeTrue();
+        StaleRead.Wanted(factory.Resolve("off")!).Should().BeFalse("a policy without fail-safe serves no stale value, whatever it inherits");
+        FluentActions.Invoking(() => CachePolicyFactoryValidator.ValidateDistributedFailSafe(factory, entryMetadataEnabled: true)).Should().NotThrow();
+        FluentActions.Invoking(() => CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(factory, () => true)).Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData(ZeroWindowAge.OnTheDefault)]
+    [InlineData(ZeroWindowAge.OnANamedPolicy)]
+    [InlineData(ZeroWindowAge.NamedInheritsTheSwitch)]
+    [InlineData(ZeroWindowAge.NamedInheritsTheAge)]
+    public void A_zero_FailSafeMaxStaleAge_that_would_set_the_Redis_window_is_refused(ZeroWindowAge shape)
+    {
+        var zero = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeMaxStaleAge = TimeSpan.Zero };
+        var (defaults, named) = shape switch
+        {
+            ZeroWindowAge.OnTheDefault => (zero, null),
+            ZeroWindowAge.OnANamedPolicy => (null, zero),
+            ZeroWindowAge.NamedInheritsTheSwitch => (new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true }, new CachePolicy { FailSafeMaxStaleAge = TimeSpan.Zero }),
+            _ => (new CachePolicy { FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.Zero }, new CachePolicy { FailSafeDistributedEnabled = true }),
+        };
+        var scope = shape == ZeroWindowAge.OnTheDefault ? "DefaultCachePolicy" : "Policies['p']";
+        var policies = named is null ? null : new Dictionary<string, CachePolicy> { ["p"] = named };
+
+        var act = () => new DefaultCachePolicyFactory(policies, defaults);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage($"*{scope}.FailSafeMaxStaleAge*FailSafeDistributedMaxStaleAge*");
+    }
+
+    [Theory]
+    [InlineData(KeptWindowAge.DistributedAgeSet)]
+    [InlineData(KeptWindowAge.DistributedAgeInherited)]
+    [InlineData(KeptWindowAge.DistributedSwitchOff)]
+    [InlineData(KeptWindowAge.FailSafeOff)]
+    public void A_zero_FailSafeMaxStaleAge_that_sets_no_Redis_window_is_accepted(KeptWindowAge shape)
+    {
+        var (defaults, named) = shape switch
+        {
+            KeptWindowAge.DistributedAgeSet => (null, new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeMaxStaleAge = TimeSpan.Zero, FailSafeDistributedMaxStaleAge = TimeSpan.FromMinutes(1) }),
+            KeptWindowAge.DistributedAgeInherited => (new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromMinutes(1) }, new CachePolicy { FailSafeMaxStaleAge = TimeSpan.Zero }),
+            KeptWindowAge.DistributedSwitchOff => (new CachePolicy { FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.Zero }, new CachePolicy { FailSafeDistributedEnabled = false }),
+            _ => (new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true }, new CachePolicy { FailSafeEnabled = false, FailSafeMaxStaleAge = TimeSpan.Zero }),
+        };
+
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = named }, defaults);
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void A_named_policy_that_turns_fail_safe_off_and_sets_FailSafeAllowStaleReads_is_refused()
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeAllowStaleReads = true };
+
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["off"] = new() { FailSafeEnabled = false, FailSafeAllowStaleReads = true } }, defaults);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Policies['off'].FailSafeAllowStaleReads*FailSafeEnabled*");
     }
 
     [Theory]
@@ -209,4 +367,7 @@ public class FailSafePolicyTests
         policy.FailSafeCooldown.Should().Be(TimeSpan.FromSeconds(30));
         policy.FailSafeTimeout.Should().Be(TimeSpan.FromSeconds(2));
     }
+
+    private static DefaultCachePolicyFactory PolicyFactory(CachePolicy policy, bool isDefault) =>
+        isDefault ? new(null, policy) : new(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
 }
