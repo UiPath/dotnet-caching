@@ -10,7 +10,7 @@ namespace UiPath.Caching;
 /// at no size while the local entry holds the same payload, and from that entry's expiry at its size and at low priority, so the
 /// tier's one size limit covers both and its compaction takes kept values before live entries.
 /// </summary>
-internal sealed partial class StaleValues : IDisposable
+internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
 {
     internal const int CommitLocks = 1024;
 
@@ -28,7 +28,7 @@ internal sealed partial class StaleValues : IDisposable
     private readonly string? _source;
     private readonly TimeProvider _clock;
     private readonly ILogger _logger;
-    private readonly ConcurrentDictionary<TopicKey, Watcher> _watched = new();
+    private readonly ConcurrentDictionary<TopicKey, TopicWatcher> _watched = new();
     private readonly Lock _gate = new();
 
     // Every change to a key's kept entry takes the key's lock: a drop meant for one value never takes a value kept since, and the charge of a
@@ -268,6 +268,34 @@ internal sealed partial class StaleValues : IDisposable
         _watched.Clear();
     }
 
+    void ITopicWatcherOwner.Heard(ICacheEvent value)
+    {
+        if (string.Equals(_source, Text(value.Source), StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase))
+        {
+            Invalidate();
+        }
+        else if (value.Key is { } key)
+        {
+            Changed(key);
+        }
+    }
+
+    /// <summary>Any events missed, a subscription gap included: the local tier may keep its entries over a gap until they expire, but a kept value outlives that by its stale age.</summary>
+    void ITopicWatcherOwner.Lost() => Invalidate();
+
+    /// <summary>The topic ended: what a peer changes is no longer heard, so nothing kept can be trusted.</summary>
+    void ITopicWatcherOwner.Ended(TopicWatcher watcher)
+    {
+        _watched.TryRemove(new KeyValuePair<TopicKey, TopicWatcher>(watcher.Topic, watcher));
+        watcher.End();
+        Invalidate();
+    }
+
     private static string? Text(Uri? uri) => uri switch
     {
         null => null,
@@ -384,12 +412,12 @@ internal sealed partial class StaleValues : IDisposable
                 return false;
             }
 
-            if (_watched.TryGetValue(topic, out watcher) && (!watcher.Failed || _clock.GetElapsedTime(watcher.FailedAt) < RetryDelay))
+            if (_watched.TryGetValue(topic, out watcher) && watcher.Covers(_clock, RetryDelay))
             {
                 return !watcher.Failed;
             }
 
-            var next = new Watcher(this, topic);
+            var next = new TopicWatcher(this, topic);
             // Before the subscription: a topic that completes while it subscribes removes this one.
             _watched[topic] = next;
             try
@@ -408,23 +436,6 @@ internal sealed partial class StaleValues : IDisposable
         }
     }
 
-    private void Heard(ICacheEvent value)
-    {
-        if (string.Equals(_source, Text(value.Source), StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        if (string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase))
-        {
-            Invalidate();
-        }
-        else if (value.Key is { } key)
-        {
-            Changed(key);
-        }
-    }
-
     /// <summary>A peer changed the key: its kept value goes, and the stripe's generation moves even with nothing kept, so a keep in flight is refused.</summary>
     private void Changed(string name)
     {
@@ -435,70 +446,13 @@ internal sealed partial class StaleValues : IDisposable
         }
     }
 
-    /// <summary>Any events missed, a subscription gap included: the local tier may keep its entries over a gap until they expire, but a kept value outlives that by its stale age.</summary>
-    private void Lost() => Invalidate();
-
     // The kept values share the tier's cache with its entries, so they are not cleared: one kept under an earlier epoch is never served, and
     // goes when its key is next looked at or its entry leaves the tier, and otherwise as any kept value does.
     private void Invalidate() => Interlocked.Increment(ref _epoch);
-
-    /// <summary>The topic ended: what a peer changes is no longer heard, so nothing kept can be trusted.</summary>
-    private void Ended(Watcher watcher)
-    {
-        _watched.TryRemove(new KeyValuePair<TopicKey, Watcher>(watcher.Topic, watcher));
-        watcher.End();
-        Invalidate();
-    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not watch topic {Topic} for peers' changes; fail-safe keeps no values of it until a write after the retry delay.")]
     private partial void LogWatchFailed(Exception ex, TopicKey topic);
 
     /// <summary>The key of a kept value in the local tier's cache, which a cache key, a string, never equals.</summary>
     private sealed record KeptKey(string Name);
-
-    /// <summary>The store's subscription to one topic, told of an event before the keyed observers of its key.</summary>
-    private sealed class Watcher(StaleValues owner, TopicKey topic) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
-    {
-        private IDisposable? _subscription;
-        private int _ended;
-        private long _failedAt;
-        private volatile bool _failed;
-
-        public TopicKey Topic => topic;
-
-        public string? Key => null;
-
-        public bool Failed => _failed;
-
-        public long FailedAt => Volatile.Read(ref _failedAt);
-
-        public void Fail(long at)
-        {
-            Volatile.Write(ref _failedAt, at);
-            _failed = true;
-        }
-
-        public void Attach(IDisposable subscription)
-        {
-            Volatile.Write(ref _subscription, subscription);
-            if (Volatile.Read(ref _ended) != 0)
-            {
-                Interlocked.Exchange(ref _subscription, null)?.Dispose();
-            }
-        }
-
-        public void End()
-        {
-            Interlocked.Exchange(ref _ended, 1);
-            Interlocked.Exchange(ref _subscription, null)?.Dispose();
-        }
-
-        public void OnNext(ICacheEvent value) => owner.Heard(value);
-
-        public void OnEventsMissed(MissedEventsReason reason) => owner.Lost();
-
-        public void OnError(Exception error) => owner.Ended(this);
-
-        public void OnCompleted() => owner.Ended(this);
-    }
 }
