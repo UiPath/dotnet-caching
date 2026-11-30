@@ -43,7 +43,7 @@ internal sealed partial class RoutedHashCache<T>
         while (true)
         {
             var load = new TaskCompletionSource<IDictionary<string, T?>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var mine = new Flight(load.Task, cancellationToken);
+            var mine = new SharedLoad<IDictionary<string, T?>>(load.Task, cancellationToken);
             var flight = _flights.GetOrAdd(key, mine);
             if (!ReferenceEquals(flight, mine))
             {
@@ -62,13 +62,13 @@ internal sealed partial class RoutedHashCache<T>
             try
             {
                 var value = Copy(await LoadAsync(key, route, Factory, expiry, cancellationToken).ConfigureAwait(false));
-                _flights.TryRemove(new KeyValuePair<string, Flight>(key, mine));
+                _flights.TryRemove(new KeyValuePair<string, SharedLoad<IDictionary<string, T?>>>(key, mine));
                 load.SetResult(value);
                 return Copy(value);
             }
             catch (Exception ex)
             {
-                _flights.TryRemove(new KeyValuePair<string, Flight>(key, mine));
+                _flights.TryRemove(new KeyValuePair<string, SharedLoad<IDictionary<string, T?>>>(key, mine));
                 load.SetException(ex);
                 _ = load.Task.Exception;
                 throw;

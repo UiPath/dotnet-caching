@@ -358,7 +358,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
 
         // The pipeline may give up before it awaits this wait, so its fault is observed here.
         var pending = connect.AsTask();
-        _ = pending.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        pending.Forget();
         return WaitAsync(pipeline, pending, token);
 
         static async ValueTask WaitAsync(IResiliencePipeline pipeline, Task pending, CancellationToken token)

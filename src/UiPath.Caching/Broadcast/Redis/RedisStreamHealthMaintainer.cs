@@ -185,10 +185,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     // that differ only by surrounding whitespace.
     internal RedisKey QuarantineKey(RedisKey streamKey) =>
         _hashKeyStrategy.GetRedisKey(new CacheKey(
-            EscapeBraces(_quarantineMarker + streamKey.ToString()) + StreamKeyTerminator,
+            KeyEscaping.EscapeBraces(_quarantineMarker + streamKey.ToString()) + StreamKeyTerminator,
             CacheKeyCasing.Sensitive));
-
-    private static string EscapeBraces(string streamKey) => KeyEscaping.EscapeBraces(streamKey);
 
     private static bool TryParseDeliveredIdToDatetimeOffset(string? entryId, out DateTimeOffset? dateTimeOffset)
     {

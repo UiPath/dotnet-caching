@@ -13,7 +13,7 @@ internal sealed partial class MultilayerCache
 
     private readonly record struct Miss<T>(CacheKey Key, CacheEntryOptions Options, Func<CancellationToken, Task<T?>> Generator, TimeSpan Duration, TimeSpan? RehydrateJitter, CachePolicy Policy, long Seen, bool InnerMissed);
 
-    private sealed record BatchRun(int Index, IInFlightReservation<object?> Run);
+    private sealed record BatchRun(int Index, IInFlightEnd<object?> Run);
 
     private sealed record BatchJoin<T>(int Index, InFlight<InFlightKey, object?>.Joined Join, Task<ICacheEntry<T?>> Run);
 

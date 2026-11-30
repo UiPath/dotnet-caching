@@ -5,6 +5,6 @@ internal interface IInFlightEnd<in TResult> : IInFlightRun
 {
     void Complete(TResult result);
 
-    /// <summary>An <see cref="OperationCanceledException"/> once the run's own token is cancelled ends it as cancelled; any other failure is shared with the callers that joined.</summary>
+    /// <summary>An <see cref="OperationCanceledException"/> once the run's own token is cancelled ends it as cancelled; any other failure is shared with the callers that joined; <see cref="InFlightAbandonedException"/> tells them the run was given up rather than failed.</summary>
     void Fail(Exception failure);
 }

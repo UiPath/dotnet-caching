@@ -8,23 +8,23 @@ internal sealed partial class MultilayerCache : IAnchoredTier
 
     ValueTask<bool> IAnchoredTier.SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        SetCoreAnchoredAsync(cacheKey, value, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        SetCoreAnchoredAsync(cacheKey, value, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<bool> IAnchoredTier.SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        SetCoreAnchoredAsync(keyValues, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        SetCoreAnchoredAsync(keyValues, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<bool> IAnchoredTier.TryAddAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        TryAddCoreAnchoredAsync(cacheKey, value, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        TryAddCoreAnchoredAsync(cacheKey, value, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<FillResult<T>> IAnchoredTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        TryFillCoreAnchoredAsync(cacheKey, value, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        TryFillCoreAnchoredAsync(cacheKey, value, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<FillResult<T>> IAnchoredTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        TryFillCoreAnchoredAsync(cacheKey, value, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        TryFillCoreAnchoredAsync(cacheKey, value, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<FillResult<T>[]> IAnchoredTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, TimeSpan? generatorElapsed, CancellationToken token)
         where T : default =>
@@ -32,12 +32,9 @@ internal sealed partial class MultilayerCache : IAnchoredTier
 
     ValueTask<ChangeResult<T>> IAnchoredTier.SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
         where T : default =>
-        SetIfChangedCoreAnchoredAsync(cacheKey, value, comparer, GetExpirationHanded(expiration), anchor, policy ?? _defaultPolicy, token);
+        SetIfChangedCoreAnchoredAsync(cacheKey, value, comparer, GetExpiration(expiration), anchor, policy ?? _defaultPolicy, token);
 
     ValueTask<StampedWrite> IAnchoredTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, object? stamp, CancellationToken token)
         where T : default =>
         throw new NotSupportedException("A layered cache does not compare against a stamp.");
-
-    /// <summary>The instant an outer layered cache hands on is validated as the public overload validates it, with no timestamp and no anchor of its own.</summary>
-    private DateTimeOffset GetExpirationHanded(DateTimeOffset expiration) => GetExpiration(expiration);
 }

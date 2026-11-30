@@ -37,7 +37,7 @@ internal sealed partial class RoutedCache<T>
         while (true)
         {
             var load = new TaskCompletionSource<T?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var mine = new Flight(load.Task, cancellationToken);
+            var mine = new SharedLoad<T?>(load.Task, cancellationToken);
             var flight = _flights.GetOrAdd(key, mine);
             if (!ReferenceEquals(flight, mine))
             {
@@ -55,13 +55,13 @@ internal sealed partial class RoutedCache<T>
             try
             {
                 var value = await LoadAsync(key, local, route, factory, expiry, late, cancellationToken).ConfigureAwait(false);
-                _flights.TryRemove(new KeyValuePair<string, Flight>(key, mine));
+                _flights.TryRemove(new KeyValuePair<string, SharedLoad<T?>>(key, mine));
                 load.SetResult(value);
                 return value;
             }
             catch (Exception ex)
             {
-                _flights.TryRemove(new KeyValuePair<string, Flight>(key, mine));
+                _flights.TryRemove(new KeyValuePair<string, SharedLoad<T?>>(key, mine));
                 load.SetException(ex);
                 _ = load.Task.Exception;
                 throw;

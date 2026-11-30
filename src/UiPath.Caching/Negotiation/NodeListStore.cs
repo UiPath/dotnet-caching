@@ -9,22 +9,15 @@ namespace UiPath.Caching.Negotiation;
 /// </summary>
 internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
 {
-    private const char StampSeparator = '|';
-
-    private const string WriteScript = """
+    internal const string WriteScript = """
         local t = redis.call('TIME')
         local ms = t[1] * 1000 + math.floor(t[2] / 1000)
         redis.call('HSET', KEYS[1], ARGV[1], string.format('%d', ms) .. '|' .. ARGV[2])
         return ms
         """;
 
-    private const string ReadScript = """
-        local t = redis.call('TIME')
-        return { t[1] * 1000 + math.floor(t[2] / 1000), redis.call('HGETALL', KEYS[1]) }
-        """;
-
     // Removes a field only while it still holds the stamp that was read, so a node that advertised again in between keeps its ad.
-    private const string PruneScript = """
+    internal const string PruneScript = """
         local removed = 0
         for i = 1, #ARGV, 2 do
             local value = redis.call('HGET', KEYS[1], ARGV[i])
@@ -34,6 +27,13 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
             end
         end
         return removed
+        """;
+
+    private const char StampSeparator = '|';
+
+    private const string ReadScript = """
+        local t = redis.call('TIME')
+        return { t[1] * 1000 + math.floor(t[2] / 1000), redis.call('HGETALL', KEYS[1]) }
         """;
 
     // Off for good once the server refuses scripts; the same steps then run as commands. A transient error (READONLY, LOADING, BUSY) is not a refusal.
