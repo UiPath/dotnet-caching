@@ -26,7 +26,7 @@ internal sealed class GapFilteringTopic(ITopic<ICacheEvent> inner) : ITopic<ICac
 
     public IDisposable Subscribe(IObserver<ICacheEvent> observer) => inner.Subscribe(observer switch
     {
-        IKeyedObserver<ICacheEvent> and IMissedEventsObserver => new KeyedFilter(observer),
+        ITopicObserver<ICacheEvent> { Key: not null } and IMissedEventsObserver => new KeyedFilter(observer),
         IMissedEventsObserver => new Filter(observer),
         _ => observer,
     });
@@ -55,8 +55,8 @@ internal sealed class GapFilteringTopic(ITopic<ICacheEvent> inner) : ITopic<ICac
         }
     }
 
-    private sealed class KeyedFilter(IObserver<ICacheEvent> observer) : Filter(observer), IKeyedObserver<ICacheEvent>
+    private sealed class KeyedFilter(IObserver<ICacheEvent> observer) : Filter(observer), ITopicObserver<ICacheEvent>
     {
-        public string Key { get; } = ((IKeyedObserver<ICacheEvent>)observer).Key;
+        public string? Key { get; } = ((ITopicObserver<ICacheEvent>)observer).Key;
     }
 }

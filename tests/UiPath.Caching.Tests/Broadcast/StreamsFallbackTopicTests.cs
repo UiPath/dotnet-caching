@@ -706,12 +706,13 @@ public class StreamsFallbackTopicTests : IDisposable
         public void OnEventsMissed(MissedEventsReason reason) => Missed.Add(reason);
     }
 
-    private sealed class KeyedObserver(string key, List<string>? order = null, string name = "") : Observer(order, name), IKeyedObserver<ICacheEvent>
+    private sealed class KeyedObserver(string key, List<string>? order = null, string name = "") : Observer(order, name), ITopicObserver<ICacheEvent>
     {
         public string Key { get; } = key;
     }
 
-    private sealed class FirstObserver(List<string>? order = null, string name = "") : Observer(order, name), IFirstObserver<ICacheEvent>
+    private sealed class FirstObserver(List<string>? order = null, string name = "") : Observer(order, name), ITopicObserver<ICacheEvent>
     {
+        public string? Key => null;
     }
 }

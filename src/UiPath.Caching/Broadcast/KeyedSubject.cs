@@ -32,21 +32,23 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         }
 
         // Completion may run while this registers: checked again after, and whoever removes the observer completes it, once.
-        if (observer is IKeyedObserver<T> keyed)
+        var topic = observer as ITopicObserver<T>;
+        var key = topic?.Key;
+        if (key is not null)
         {
             lock (_keyedLock)
             {
                 _keyedObservers.AddOrUpdate(
-                    keyed.Key,
+                    key,
                     static (_, added) => [added],
                     static (_, current, added) => Array.IndexOf(current, added) >= 0 ? current : [.. current, added],
                     observer);
             }
 
-            return CompletedMeanwhile(keyed.Key, observer) ? Disposable.Empty : new Subscription(this, keyed.Key, observer);
+            return CompletedMeanwhile(key, observer) ? Disposable.Empty : new Subscription(this, key, observer);
         }
 
-        if (observer is IFirstObserver<T>)
+        if (topic is not null)
         {
             lock (_keyedLock)
             {
@@ -229,7 +231,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
     {
         if (key is null)
         {
-            return observer is IFirstObserver<T> ? TryRemoveFirst(observer) : _broadcastObservers.TryRemove(observer, out _);
+            return observer is ITopicObserver<T> ? TryRemoveFirst(observer) : _broadcastObservers.TryRemove(observer, out _);
         }
 
         lock (_keyedLock)

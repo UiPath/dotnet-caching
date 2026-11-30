@@ -953,7 +953,7 @@ public class PeerRefreshTests
         (await b.Cache.GetAsync<string>(Key, null, Ct)).Should().BeNull();
         (await b.Cache.GetAsync<string>("other", null, Ct)).Should().BeNull();
 
-        var guard = b.Subscribers.OfType<IFirstObserver<ICacheEvent>>().Should().ContainSingle().Subject;
+        var guard = b.Subscribers.OfType<ITopicObserver<ICacheEvent>>().Where(o => o.Key is null).Should().ContainSingle().Subject;
         b.Cache.FillsTracked.Should().BeTrue();
         await b.Cache.DisposeAsync();
         b.Unsubscribed.Should().Contain(guard);
@@ -1516,11 +1516,11 @@ public class PeerRefreshTests
     }
 
     /// <summary>Runs <paramref name="onEvent"/> as the dispatch reaches it, once.</summary>
-    private sealed class StallingObserver(string key, Action onEvent) : IKeyedObserver<ICacheEvent>
+    private sealed class StallingObserver(string key, Action onEvent) : ITopicObserver<ICacheEvent>
     {
         private int _ran;
 
-#pragma warning disable S3218 // IKeyedObserver fixes the member name.
+#pragma warning disable S3218 // ITopicObserver fixes the member name.
         public string Key => key;
 #pragma warning restore S3218
 

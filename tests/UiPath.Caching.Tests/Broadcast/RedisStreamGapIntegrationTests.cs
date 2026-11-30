@@ -409,7 +409,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
         _state.OnConnectionRestored += Raise.Event<EventHandler>(_state, EventArgs.Empty);
     }
 
-    private sealed class KeptEntry : IKeyedObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class KeptEntry : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         public TaskCompletionSource Expired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -422,7 +422,7 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
         public void Dispose() => _inner.Dispose();
     }
 
-    private sealed class KeptEntry : IKeyedObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class KeptEntry : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         public TaskCompletionSource Missed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

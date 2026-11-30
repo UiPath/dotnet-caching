@@ -457,7 +457,7 @@ internal sealed partial class StaleValues : IDisposable
     private sealed record KeptKey(string Name);
 
     /// <summary>The store's subscription to one topic, told of an event before the keyed observers of its key.</summary>
-    private sealed class Watcher(StaleValues owner, TopicKey topic) : IFirstObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class Watcher(StaleValues owner, TopicKey topic) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
     {
         private IDisposable? _subscription;
         private int _ended;
@@ -465,6 +465,8 @@ internal sealed partial class StaleValues : IDisposable
         private volatile bool _failed;
 
         public TopicKey Topic => topic;
+
+        public string? Key => null;
 
         public bool Failed => _failed;
 
