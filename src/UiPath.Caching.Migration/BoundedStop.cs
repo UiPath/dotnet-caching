@@ -10,7 +10,7 @@ internal static class BoundedStop
         var delay = Task.Delay(bound, clock, timer.Token);
         if (await Task.WhenAny(task, delay).ConfigureAwait(false) == delay)
         {
-            _ = task.ContinueWith(done => done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            task.Forget();
             return false;
         }
 

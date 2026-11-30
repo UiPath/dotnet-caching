@@ -147,7 +147,7 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
         if (pending is null || pending.IsCompleted)
         {
             var started = Task.Run(() => database(cancellationToken).AsTask(), CancellationToken.None);
-            _ = started.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            started.Forget();
             pending = Interlocked.CompareExchange(ref _acquiring, started, pending) == pending ? started : Volatile.Read(ref _acquiring)!;
         }
 
