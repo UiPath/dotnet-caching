@@ -9,15 +9,5 @@ internal sealed class BoundToken(TimeProvider clock, long freshUntil) : IChangeT
 
     public bool ActiveChangeCallbacks => false;
 
-    public IDisposable RegisterChangeCallback(Action<object?> callback, object? state) => NoRegistration.Instance;
-
-    private sealed class NoRegistration : IDisposable
-    {
-        public static readonly NoRegistration Instance = new();
-
-        public void Dispose()
-        {
-            // Nothing was registered: the token has no active callbacks.
-        }
-    }
+    public IDisposable RegisterChangeCallback(Action<object?> callback, object? state) => Disposable.Empty;
 }

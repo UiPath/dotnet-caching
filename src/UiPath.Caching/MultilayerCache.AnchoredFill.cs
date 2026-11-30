@@ -17,6 +17,8 @@ internal sealed partial class MultilayerCache
         ValueTask<bool> SetAsync<T>(ICache inner, KeyValuePair<CacheKey, T?>[] pairs, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token);
 
         ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy);
+
+        ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token);
     }
 
     // The anchor the tier is handed is the one the call took at its origin; the builder hands it back unchanged.
@@ -163,6 +165,9 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy) =>
             inner.TryAddAsync<T?>(options.CacheKey, value, options.Expiration, policy, options.Token);
+
+        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
+            cache.FillBatchAsync(entries, watched, policy, token);
     }
 
     /// <summary>The inner fill and compare-and-set that hand the anchor of the deadline to the tier.</summary>
@@ -185,5 +190,8 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<bool> TryAddAsync<T>(ICache inner, CacheEntryOptions options, T? value, CachePolicy policy) =>
             ((IAnchoredTier)inner).TryAddAsync<T?>(options.CacheKey, value, options.Expiration, anchor, policy, options.Token);
+
+        public ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token) =>
+            cache.FillBatchAnchoredAsync(entries, watched, anchor, policy, token);
     }
 }

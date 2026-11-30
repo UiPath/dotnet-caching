@@ -129,11 +129,11 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         CancellationToken token)
         where TState : notnull =>
-        GetOrAddBatchCoreAsync<T, TState, TArg, PlainBatchStore>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, default, token);
+        GetOrAddBatchCoreAsync<T, TState, TArg, PlainInnerCall>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, default, token);
 
     /// <summary>The batch get-or-add; <paramref name="store"/> is how the generated values reach the inner tier: today's fill, or the anchored fill.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "A struct store keeps the fill free of virtual calls and boxing, and the argument type keeps the caller's state unboxed.")]
-    private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchCoreAsync<T, TState, TArg, TStore>(
+    private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchCoreAsync<T, TState, TArg, TInner>(
         KeyValuePair<CacheKey, TState>[] entries,
         TArg argument,
         Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
@@ -141,10 +141,10 @@ internal sealed partial class MultilayerCache
         TimeSpan effectiveDuration,
         TimeSpan? rehydrateJitter,
         CachePolicy policy,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentNullException.ThrowIfNull(entries);
@@ -183,16 +183,16 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>One batch generator for the keys given, under the distributed lock over them when one is enabled: the lock is taken, the keys read again in both tiers, and the generator run for those still missing.</summary>
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGuardedAsync<T, TState, TStore>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGuardedAsync<T, TState, TInner>(
         CacheEntryOptions[] options,
         TState[] states,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         if (!DistributedLockOn(policy.Lock))
         {
@@ -205,17 +205,17 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Joins the keys whose generator run is in flight, a single-key run or another batch, and runs one batch generator for the rest, which others in turn can join.</summary>
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchSharedAsync<T, TState, TStore>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchSharedAsync<T, TState, TInner>(
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
         long seen,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         var result = (KeyValuePair<CacheKey, ICacheEntry<T?>>[])probe.Clone();
         var owned = new List<BatchRun>();
@@ -266,7 +266,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Runs one batch generator for the keys this call took, and ends each reservation with its entry.</summary>
-    private async ValueTask RunOwnedAsync<T, TState, TStore>(
+    private async ValueTask RunOwnedAsync<T, TState, TInner>(
         List<BatchRun> owned,
         CacheEntryOptions[] missOptions,
         TState[] missStates,
@@ -275,10 +275,10 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         long seen,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] result,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         // A write in this process since the caller probed may have left values in the local tier, which a run writes before it leaves the table.
         var rewritten = _localMemorySetter.Writes != seen;
@@ -298,17 +298,17 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask RetryAbandonedAsync<T, TState, TStore>(
+    private async ValueTask RetryAbandonedAsync<T, TState, TInner>(
         List<int> abandoned,
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] result,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         var retryOptions = abandoned.Select(i => missOptions[i]).ToArray();
         var freshSeen = _localMemorySetter.Writes;
@@ -341,16 +341,16 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGeneratorAndStoreAsync<T, TState, TStore>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGeneratorAndStoreAsync<T, TState, TInner>(
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
-        TStore store,
+        TInner store,
         CancellationToken token)
         where TState : notnull
-        where TStore : struct, IBatchStore
+        where TInner : struct, IInnerCall
     {
         var stillMissing = new List<int>();
         for (var i = 0; i < missOptions.Length; i++)
@@ -402,7 +402,7 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
-                    adopted = await store.FillAsync(this, toStore.ToArray(), watched, policy, token).ConfigureAwait(false);
+                    adopted = await store.FillBatchAsync(this, toStore.ToArray(), watched, policy, token).ConfigureAwait(false);
                 }
             }
 
