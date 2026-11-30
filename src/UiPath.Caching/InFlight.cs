@@ -61,7 +61,7 @@ internal sealed class InFlight<TKey, TResult>
     }
 
     /// <summary>Takes the key for work the caller runs itself, for several keys at once; false when a run holds it. Callers can join it, and it ends only through the reservation.</summary>
-    public bool TryReserve(TKey key, [NotNullWhen(true)] out IInFlightReservation<TResult>? reservation)
+    public bool TryReserve(TKey key, [NotNullWhen(true)] out IInFlightEnd<TResult>? reservation)
     {
         var flight = new Flight(this, key, reserved: true);
         if (_flights.TryAdd(key, flight))
@@ -191,7 +191,7 @@ internal sealed class InFlight<TKey, TResult>
     }
 
     /// <remarks>Locks on itself: the class is internal and sealed, reaches other code only through its interfaces, and nothing else locks a run, so a separate lock object would only cost an allocation per run.</remarks>
-    internal sealed class Flight(InFlight<TKey, TResult> owner, TKey key, bool reserved = false, bool cancellable = true) : IInFlightEnd<TResult>, IInFlightReservation<TResult>, IDisposable
+    internal sealed class Flight(InFlight<TKey, TResult> owner, TKey key, bool reserved = false, bool cancellable = true) : IInFlightEnd<TResult>, IDisposable
     {
         private readonly CancellationTokenSource? _cancellation = reserved || !cancellable ? null : new();
         private int _waiting = 1;
@@ -344,20 +344,6 @@ internal sealed class InFlight<TKey, TResult>
         }
 
         public void Dispose() => _cancellation?.Dispose();
-
-        void IInFlightReservation<TResult>.Complete(TResult result)
-        {
-            owner._flights.TryRemove(new KeyValuePair<TKey, Flight>(key, this));
-            Settle(Outcome.Succeeded, result, null);
-            Dispose();
-        }
-
-        void IInFlightReservation<TResult>.Fail(Exception failure)
-        {
-            owner._flights.TryRemove(new KeyValuePair<TKey, Flight>(key, this));
-            Settle(Outcome.Failed, default, failure);
-            Dispose();
-        }
 
         void IInFlightEnd<TResult>.Complete(TResult result) => Finish(result, null);
 
