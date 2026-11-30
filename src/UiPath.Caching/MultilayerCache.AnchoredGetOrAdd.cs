@@ -55,7 +55,7 @@ internal sealed partial class MultilayerCache
         try
         {
             var deadline = expiration ?? JitteredFor(effectiveDuration, rehydrateJitter, ref handed);
-            var (options, anchor) = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, handed, token);
+            var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, token);
             if (TryGetCooling<T>(options.CacheKey.Name, policy, out var cooling))
             {
                 return new ValueTask<T?>(cooling.Value);
@@ -65,10 +65,10 @@ internal sealed partial class MultilayerCache
             var miss = new Miss<T>(cacheKey, options, generator, effectiveDuration, rehydrateJitter, policy, seen, localMissed);
             if (fetch.IsCompletedSuccessfully)
             {
-                return GenerateOnMissAnchoredAsync(miss, anchor, fetch.Result, token);
+                return GenerateOnMissAnchoredAsync(miss, handed, fetch.Result, token);
             }
 
-            return AwaitFetchAnchoredAsync(miss, anchor, fetch, token);
+            return AwaitFetchAnchoredAsync(miss, handed, fetch, token);
         }
         catch (Exception ex)
         {
@@ -151,7 +151,7 @@ internal sealed partial class MultilayerCache
     private async ValueTask<CacheResult<T>> GetOrAddResultCoreAnchoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset? expiration, WriteAnchor handed, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         var deadline = expiration ?? JitteredFor(effectiveDuration, rehydrateJitter, ref handed);
-        var (options, anchor) = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, handed, token);
+        var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, token);
         if (TryGetCooling<T>(options.CacheKey.Name, policy, out var cooling))
         {
             return ResultOf(cooling, generated: false);
@@ -167,7 +167,7 @@ internal sealed partial class MultilayerCache
         var recorder = GeneratorRecorder<T>.For(generator);
         var generated = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, (Func<CancellationToken, Task<T?>> Generator, WriteAnchor Anchor)>(
             options,
-            (recorder.Generator, anchor),
+            (recorder.Generator, handed),
             policy,
             static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAnchoredAsync(o, g.Anchor, g.Generator, p, scope),
             seen,
@@ -187,7 +187,7 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var (deadline, anchor) = GetExpirationAnchored(policy);
-        var (cacheEntryOptions, _) = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, anchor, token);
+        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, deadline, token);
         if (TryGetCooling<T>(cacheEntryOptions.CacheKey.Name, policy, out var cooling))
         {
             return cooling.Value;
