@@ -3,7 +3,7 @@ using CloudNative.CloudEvents.SystemTextJson;
 
 namespace UiPath.Caching.CloudEvents;
 
-public class CacheEventFormatterProxy(CloudEventFormatter formatter) : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider
+public class CacheEventFormatterProxy(CloudEventFormatter formatter) : IEventFormatterProxy<ICacheEvent>
 {
     private FastCloudEventCodec? _fast;
 

@@ -422,7 +422,7 @@ public class EventFormatSeamTests
                 })
             .BuildServiceProvider();
 
-    private sealed class IdFormatter(byte id, byte? startWith = null, bool matchesSource = false) : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider, IDisposable
+    private sealed class IdFormatter(byte id, byte? startWith = null, bool matchesSource = false) : IEventFormatterProxy<ICacheEvent>, IDisposable
     {
         private readonly CacheEventFormatter _json = new();
         private int _disposals;
@@ -449,6 +449,8 @@ public class EventFormatSeamTests
     {
         public ICacheEvent? Decode(ReadOnlyMemory<byte> body) => null;
 
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => throw error ?? new InvalidOperationException("unsupported value");
     }
 
@@ -460,6 +462,8 @@ public class EventFormatSeamTests
     private sealed class EmptyFormatter : IEventFormatterProxy<ICacheEvent>
     {
         public ICacheEvent? Decode(ReadOnlyMemory<byte> body) => null;
+
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
 
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => default;
     }
@@ -474,6 +478,8 @@ public class EventFormatSeamTests
             return null;
         }
 
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
+
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => Encoding.UTF8.GetBytes("{}");
     }
 
@@ -484,6 +490,8 @@ public class EventFormatSeamTests
         public int Disposals => Volatile.Read(ref _disposals);
 
         public ICacheEvent? Decode(ReadOnlyMemory<byte> body) => null;
+
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
 
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => Encoding.UTF8.GetBytes("{}");
 

@@ -268,7 +268,7 @@ public sealed class RedisPubSubOwnMessageTests
     }
 
     /// <summary>Counts decodes and offers its inner formatter's matcher.</summary>
-    internal sealed class CountingFormatter(CacheEventFormatter inner) : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider
+    internal sealed class CountingFormatter(CacheEventFormatter inner) : IEventFormatterProxy<ICacheEvent>
     {
         private int _decodes;
 
@@ -299,6 +299,8 @@ public sealed class RedisPubSubOwnMessageTests
         }
 
         ReadOnlyMemory<byte> IEventFormatterProxy<ICacheEvent>.Encode(ICacheEvent @event) => inner.Encode(@event);
+
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
     }
 
     private sealed class RecordingLogger : ILogger

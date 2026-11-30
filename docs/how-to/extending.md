@@ -398,7 +398,7 @@ used twice, an id out of range, a second format with `write: true` (give the oth
 `Encode` must start every body with `formatId`. A body that does not is written as JSON and one error is logged, so a mistake never loses an invalidation. `Decode`
 returns `null` for a body it does not own. The typed properties named by `CacheEventPropertyNames` (`Version` a `long`, `Expiration` and `PeerExpiration`
 a `DateTimeOffset`, `Metadata` and `PeerMetadata` a sequence of `KeyValuePair<string, string?>`, `PeerFields` the same or with `byte[]?` values) must come back
-as those types; any other property may travel as JSON. A formatter that also implements `IEventSourceMatcherProvider` lets a node tell its own events
+as those types; any other property may travel as JSON. A formatter whose `CreateSourceMatcher` returns a matcher lets a node tell its own events
 without decoding them.
 
 With `write: true` and `FormatNegotiation:Mode` `Auto` the node writes JSON until every node lists the format's token (its id as two hex digits) in
@@ -414,7 +414,7 @@ A plugin is a package that calls `AddValueSerializer`, `AddEventFormat` or both,
 - **Round trip.** `Deserialize(Serialize(x))` must give back `x`, and `Serialize` must give the same bytes for the same value on every call. `MigrateOnRead` rewrites a value only when that holds and counts one that fails it as lossy. `Deserialize` throws on an id it does not own and on corrupt or truncated input, never returning part of a value; the reader turns the throw into a miss and keeps the key.
 - **Ids declared once.** `FormatIds` must equal the ids passed to `AddValueSerializer`; a mismatch throws when the registry is built, on first cache use, and disposes what was built. An event `Encode` must start with `formatId`; one that does not is written as JSON and logged once as an error, so an invalidation is never lost.
 - **One writer.** Any number of formats decode, only one event format has `write: true`. To move from one plugin to another, deploy the new one beside the old, switch `Serializer.Write` and the event `write` flag once every node has it, and keep the old plugin registered until `CountFormatsAsync` shows none of its values.
-- **Source matching.** An event formatter may also implement `IEventSourceMatcherProvider` to tell its own events from a peer's without decoding them; one that does not is decoded and compared.
+- **Source matching.** An event formatter's `CreateSourceMatcher` may return a matcher that tells its own events from a peer's without decoding them; one that returns null is decoded and compared.
 - **Thread safety.** One serializer instance serves every thread and cache; keep no state between calls.
 
 ### Distributed cache keyspace

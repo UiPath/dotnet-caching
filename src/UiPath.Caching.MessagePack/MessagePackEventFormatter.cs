@@ -10,7 +10,7 @@ namespace UiPath.Caching.MessagePack;
 /// properties, 5 any other property as JSON bytes. The id is binary when it is a lowercase GUID and the type an integer
 /// when it is a known one; peer fields are raw bytes. A key it does not know is skipped, so a later version may add one.
 /// </summary>
-internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEvent>, IEventSourceMatcherProvider
+internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     private const int IdKey = 0;
     private const int TypeKey = 1;

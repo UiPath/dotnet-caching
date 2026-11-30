@@ -587,8 +587,8 @@ public class MessagePackEventFormatterTests
     {
         var jsonBody = _json.Encode(Event(KnownEventTypes.CacheSet, null));
         var binaryBody = _binary.Encode(Event(KnownEventTypes.CacheSet, null));
-        var neither = CompositeFormatters.Of(Substitute.For<IEventFormatterProxy<ICacheEvent>>(), Substitute.For<IEventFormatterProxy<ICacheEvent>>(), true);
-        var binaryOnly = CompositeFormatters.Of(Substitute.For<IEventFormatterProxy<ICacheEvent>>(), _binary, true).CreateSourceMatcher(Source)!;
+        var neither = CompositeFormatters.Of(WithoutMatcher(), WithoutMatcher(), true);
+        var binaryOnly = CompositeFormatters.Of(WithoutMatcher(), _binary, true).CreateSourceMatcher(Source)!;
 
         neither.CreateSourceMatcher(Source).Should().BeNull();
         binaryOnly.IsFromSource(binaryBody).Should().BeTrue();
@@ -845,6 +845,13 @@ public class MessagePackEventFormatterTests
                 })
             .BuildServiceProvider();
 
+    private static IEventFormatterProxy<ICacheEvent> WithoutMatcher()
+    {
+        var formatter = Substitute.For<IEventFormatterProxy<ICacheEvent>>();
+        formatter.CreateSourceMatcher(Arg.Any<Uri>()).Returns((IEventSourceMatcher?)null);
+        return formatter;
+    }
+
     private class DisposableFormatter : IEventFormatterProxy<ICacheEvent>, IDisposable, IAsyncDisposable
     {
         private int _disposals;
@@ -852,6 +859,8 @@ public class MessagePackEventFormatterTests
         public int Disposals => Volatile.Read(ref _disposals);
 
         public ICacheEvent? Decode(ReadOnlyMemory<byte> body) => null;
+
+        public IEventSourceMatcher? CreateSourceMatcher(Uri source) => null;
 
         public ReadOnlyMemory<byte> Encode(ICacheEvent @event) => default;
 
