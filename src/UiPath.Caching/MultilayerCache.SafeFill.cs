@@ -83,7 +83,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>A stored value no serializer reads is replaced only while it is the bytes read, so a peer's write or removal since stands; a tier that cannot compare leaves it.</summary>
-    private async ValueTask<FillResult<T>> HealUnreadableAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill)
+    private async ValueTask<FillResult<T>> HealUnreadableAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill, WriteAnchor? anchor = null)
     {
         if (_innerCache is not IStampedTier tier)
         {
@@ -96,20 +96,20 @@ internal sealed partial class MultilayerCache
             case SnapshotOutcome.Found:
                 return new FillResult<T>(FillOutcome.Existed, snapshot.Entry!.Value, snapshot.Entry.Expiration);
             case SnapshotOutcome.Unreadable or SnapshotOutcome.Absent when _background.FillIntact(options.CacheKey.Name, fill):
-                var written = await WriteInnerStampedAsync(options, value, policy, stamp).ConfigureAwait(false);
+                var written = await WriteInnerStampedAsync(options, value, policy, stamp, anchor).ConfigureAwait(false);
                 if (written == StampedWrite.Won)
                 {
                     return new FillResult<T>(FillOutcome.Added, default);
                 }
 
                 // Changed again since the read: the key is the winner's, or gone.
-                return written == StampedWrite.Lost ? await AfterLostHealAsync(options, value, policy, fill).ConfigureAwait(false) : default;
+                return written == StampedWrite.Lost ? await AfterLostHealAsync(options, value, policy, fill, anchor).ConfigureAwait(false) : default;
             default:
                 return default;
         }
     }
 
-    private async ValueTask<FillResult<T>> AfterLostHealAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill)
+    private async ValueTask<FillResult<T>> AfterLostHealAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill, WriteAnchor? anchor)
     {
         // A removal that arrived while the compare was in flight leaves the key to it.
         if (!_background.FillIntact(options.CacheKey.Name, fill))
@@ -117,7 +117,7 @@ internal sealed partial class MultilayerCache
             return default;
         }
 
-        var filled = await TryInnerFillAsync(options, value, policy, fill).ConfigureAwait(false);
+        var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
         return filled.Outcome == FillOutcome.Unreadable ? default : filled;
     }
 

@@ -74,51 +74,13 @@ internal sealed partial class MultilayerCache
                 return filled;
             }
 
-            return await HealUnreadableAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false);
+            return await HealUnreadableAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return default;
         }
-    }
-
-    private async ValueTask<FillResult<T>> HealUnreadableAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill)
-    {
-        if (_innerCache is not IStampedTier tier)
-        {
-            return default;
-        }
-
-        var (snapshot, stamp) = await tier.ReadStampedAsync<T>(options.CacheKey, policy, options.Token).ConfigureAwait(false);
-        switch (snapshot.Outcome)
-        {
-            case SnapshotOutcome.Found:
-                return new FillResult<T>(FillOutcome.Existed, snapshot.Entry!.Value, snapshot.Entry.Expiration);
-            case SnapshotOutcome.Unreadable or SnapshotOutcome.Absent when _background.FillIntact(options.CacheKey.Name, fill):
-                var written = await WriteInnerStampedAsync(options, value, policy, stamp, anchor).ConfigureAwait(false);
-                if (written == StampedWrite.Won)
-                {
-                    return new FillResult<T>(FillOutcome.Added, default);
-                }
-
-                // Changed again since the read: the key is the winner's, or gone.
-                return written == StampedWrite.Lost ? await AfterLostHealAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false) : default;
-            default:
-                return default;
-        }
-    }
-
-    private async ValueTask<FillResult<T>> AfterLostHealAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill)
-    {
-        // A removal that arrived while the compare was in flight leaves the key to it.
-        if (!_background.FillIntact(options.CacheKey.Name, fill))
-        {
-            return default;
-        }
-
-        var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
-        return filled.Outcome == FillOutcome.Unreadable ? default : filled;
     }
 
     /// <summary>As <see cref="FillInBackground{T}"/>, with the anchor handed to the tier.</summary>

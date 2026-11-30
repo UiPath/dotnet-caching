@@ -90,7 +90,7 @@ internal sealed partial class MultilayerCache
             {
                 var entry = entries[open[k]];
                 results[open[k]] = filled[k].Outcome == FillOutcome.Unreadable
-                    ? await HealUnreadableAnchoredAsync(entry.CacheEntry, anchor, entry.Value, policy, BatchToken(watched, entry.CacheEntry.CacheKey.Name)).ConfigureAwait(false)
+                    ? await HealUnreadableAsync(entry.CacheEntry, entry.Value, policy, BatchToken(watched, entry.CacheEntry.CacheKey.Name), anchor).ConfigureAwait(false)
                     : filled[k];
             }
         }
