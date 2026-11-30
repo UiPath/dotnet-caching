@@ -204,22 +204,28 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
     [Fact]
     public async Task A_connection_event_after_the_records_were_written_verifies_both_servers_again_before_the_claim_opens()
     {
-        await using var quiet = await TwoServerKit.CreateAsync(fixture);
-        var quietSeed = await quiet.SeedAsync();
-        (await quiet.RunAsync(quietSeed, TwoServerKit.Target(quietSeed))).Outcome.Should().Be(TransitionOutcome.Completed);
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var seeded = await kit.SeedAsync();
+        int? afterWrites = null;
+        int? atMarker = null;
         kit.OnExec = exec =>
         {
             if (exec == "src:ctlsync")
             {
+                afterWrites ??= kit.VerifyReads;
                 kit.Views.Changes.Observe(RecordSide.Dst);
+            }
+            else if (exec == "dst:cmt")
+            {
+                atMarker ??= kit.VerifyReads;
             }
         };
 
         (await kit.RunAsync(seeded, TwoServerKit.Target(seeded))).Outcome.Should().Be(TransitionOutcome.Completed);
 
-        kit.VerifyReads.Should().BeGreaterThan(quiet.VerifyReads, "a change on either side forces a second full verification");
+        // Counted, not compared with a second run: a new connection may raise a configuration change of its own, so no run is sure to be quiet.
+        var records = kit.Placement.Control(RecordSide.Src, kit.Group).Count + kit.Placement.Control(RecordSide.Dst, kit.Group).Count;
+        (atMarker - afterWrites).Should().Be(2 * records, "a change on either side forces a second full verification of both servers before the commit marker");
     }
 
     [Fact]
