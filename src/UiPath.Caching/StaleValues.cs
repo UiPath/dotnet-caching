@@ -111,6 +111,29 @@ internal sealed partial class StaleValues : IDisposable
         return value;
     }
 
+    /// <summary>Keeps a copy from the shared tier that no local entry holds, unless <see cref="Keep"/> would refuse it or a value of this epoch at least as new is kept.</summary>
+    public StaleValue? KeepExpired(string name, TopicKey topic, ICacheEntry entry, DateTimeOffset logicalExpiration, DateTimeOffset until, long size, long epoch, long change)
+    {
+        if (!Watching(topic) || until <= _clock.GetUtcNow() || epoch != Epoch)
+        {
+            return null;
+        }
+
+        var value = new StaleValue(entry, size, logicalExpiration, until, epoch) { Adopted = true };
+        lock (Commit(name))
+        {
+            // A value of an earlier epoch is never served, so it holds nothing back.
+            if (_changes[Stripe(name)] != change || Held(new KeptKey(name)) is { } held && held.Epoch == epoch && held.LocalDeadline >= logicalExpiration)
+            {
+                return null;
+            }
+
+            Store(new KeptKey(name), value, Limited ? size : 0, Limited ? CacheItemPriority.Low : CacheItemPriority.NeverRemove);
+        }
+
+        return value;
+    }
+
     /// <summary>The value kept for the key, while neither the stale age it was written under nor the caller's <paramref name="maxStaleAge"/> has passed.</summary>
     public bool TryGet<T>(string name, TimeSpan maxStaleAge, [NotNullWhen(true)] out StaleValue? value, [NotNullWhen(true)] out ICacheEntry<T?>? entry)
     {

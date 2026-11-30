@@ -45,6 +45,8 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<ICacheEntry<T?>> ReadInnerAsync(AnchoredOptions options, CachePolicy policy) => Plain.ReadInnerAsync(options.Options, policy);
 
+        public ValueTask<ICacheEntry<T?>> ReadInnerOrStaleAsync(AnchoredOptions options, CachePolicy policy) => Plain.ReadInnerOrStaleAsync(options.Options, policy);
+
         public ValueTask<ICacheEntry<T?>> ReadForAdoptionAsync(AnchoredOptions options, CachePolicy policy, StampBox stamp) => Plain.ReadForAdoptionAsync(options.Options, policy, stamp);
 
         public async ValueTask<StampedWrite> StoreStampedAsync(AnchoredOptions options, T? value, CachePolicy policy, StampBox stamp)

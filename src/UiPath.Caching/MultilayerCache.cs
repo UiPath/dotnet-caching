@@ -78,8 +78,10 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
     internal ISharedTier? Invalidations => _localMemorySetter.Invalidations;
 
     /// <summary>Runs, inner reads and generators fail-safe stopped waiting for, still going; tests check they drain once callers are done.</summary>
-    internal int RunsInFlight => _innerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0) + LateGenerations;
+    internal int RunsInFlight => _innerReads.Count + _staleInnerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0) + LateGenerations;
 
     /// <summary>Observed bounds require a shared clock, and plain entries require a tier that keeps bounds.</summary>
     private protected override bool Keeps(object fetched) => fetched is ObservedEntry ? _sharesObservedClock : _innerTier.KeepsBounds;
+
+    private protected override long LocalSize(ICacheEntry entry) => _localMemorySetter.SizeOf(entry);
 }

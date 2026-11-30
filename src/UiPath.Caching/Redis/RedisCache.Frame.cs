@@ -229,6 +229,92 @@ internal sealed partial class RedisCache
         }
     }
 
+    /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read.</summary>
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        var (entry, expired, key, operation) = await GetCacheEntryBeforeConfirmationAsync<T, TFormat>(cacheKey, format, token).ConfigureAwait(false);
+        try
+        {
+            if (expired)
+            {
+                token.ThrowIfCancellationRequested();
+                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            operation.Cancel();
+            throw;
+        }
+        finally
+        {
+            operation.Stop();
+            TrackRead(operation, entry.Found, key);
+        }
+
+        return entry;
+    }
+
+    /// <summary>Confirms the value and TTL in one anchored transaction on the master.</summary>
+    private async ValueTask<ICacheEntry<T?>> ReadStaleCandidateAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        try
+        {
+            var (value, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
+            if (!life.IsAnchored || value.IsNull)
+            {
+                return DefaultEntry<T>();
+            }
+
+            if (TryReadFrame(value, out var entry) && entry.HasWindow)
+            {
+                var deadline = AnchoredDeadline(life, out var now, out var judgedAt);
+                if (entry.LogicalExpiration(deadline) <= now)
+                {
+                    return StaleCandidate<T, TFormat>(redisKey, entry, deadline, now, judgedAt, format);
+                }
+            }
+
+            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out var frame);
+            if (unreadable != 0)
+            {
+                await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
+            }
+
+            return found ? EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame) : DefaultEntry<T>();
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested) && format.Handles(ex))
+        {
+            LogRedisCacheException(ex);
+            return DefaultEntry<T>();
+        }
+    }
+
+    /// <summary>The stale miss of an expired frame, or the default entry when its bounds are past or its inner value does not decode into <typeparamref name="T"/>.</summary>
+    private ICacheEntry<T?> StaleCandidate<T, TFormat>(RedisKey redisKey, in EntryFrame entry, DateTimeOffset? deadline, DateTimeOffset now, long judgedAt, TFormat format)
+        where TFormat : struct, IValueFormat
+    {
+        var until = entry.StaleUntil(deadline);
+        if (now >= until)
+        {
+            return DefaultEntry<T>();
+        }
+
+        var (found, value, _) = DecodeStored<T, TFormat>(redisKey, entry.Inner, format, out _, offerRewrite: false, quiet: true);
+        if (!found)
+        {
+            return DefaultEntry<T>();
+        }
+
+        // Use the monotonic timestamp from JudgeFrame so later UTC changes cannot move the bounds.
+        var logical = entry.LogicalExpiration(deadline);
+        var observed = ObservedLife.From(Clock, judgedAt, logical - now, entry.Window);
+        var kept = CacheEntryFactory.CreateObserved<T?>(value, logical, observed, EntryValidators.From(entry.ETag, entry.LastModified));
+        return new StaleMiss<T>(kept, DefaultEntry<T>(), logical, until, observed);
+    }
+
     /// <summary>The anchored read that keeps the verdict alone: null for an absent key, for a frame with a window that is not fresh and for any other value whose key ended before the judgment.</summary>
     private async ValueTask<RedisValue> ReadJudgedAsync(RedisKey redisKey, CancellationToken token)
     {

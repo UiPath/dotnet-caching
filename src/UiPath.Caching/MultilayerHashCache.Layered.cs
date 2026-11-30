@@ -35,6 +35,9 @@ internal sealed partial class MultilayerHashCache
         public ValueTask<ICacheEntry<IDictionary<string, T?>>> ReadInnerAsync(InternalHashCacheEntryOptions options, CachePolicy policy) =>
             cache._innerCache.GetCacheEntryAsync<T>(options.CacheKey, policy, options.Token);
 
+        /// <summary>A hash tier hands back no expired copy.</summary>
+        public ValueTask<ICacheEntry<IDictionary<string, T?>>> ReadInnerOrStaleAsync(InternalHashCacheEntryOptions options, CachePolicy policy) => ReadInnerAsync(options, policy);
+
         public ValueTask<StampedWrite> StoreStampedAsync(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, CachePolicy policy, StampBox stamp) =>
             throw new NotSupportedException("A hash is rehydrated by a write over it, not a compare-and-set.");
 

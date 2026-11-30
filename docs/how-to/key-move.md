@@ -109,6 +109,17 @@ A released reverse group returns to `Off`, displayed as `off`.
 
 Keep the code that reads the in-place keys deployed while a step back is possible. The `close.consent` gate checks for a valid close approval covering the stored residue and checks that caches without an origin accept a refill if they have residue. A step back from `Copying` or `Copied` needs that code, so attest that it is still deployed with `AttestInPlaceReadersDeployed(group, evidence)` on the key move builder. The `close.in_place_readers` gate refuses to close without it, and no approval overrides that gate.
 
+## Values with a stale window
+
+A group whose caches write entry frames with a stale window (`FailSafeDistributedEnabled` on a policy, see [Fail-safe from the Redis copy](resilience.md#fail-safe-from-the-redis-copy)) moves them by their logical life.
+
+- **The moved life.** A key that holds a windowed frame moves with the key's TTL less the window, and no later than the frame's expiration. A key with no expiry keeps none, unless it holds a windowed frame: that frame counts as expired, whatever its frame expiration says. An expired frame is not promoted. The value is written plain to the standard key: neither the window nor the validators move, and the next write under the policy frames the key again. The router keeps no local copy of a value it read from a windowed frame.
+- **`MaxSourceTtl`.** The canary check counts the key's TTL from the switch and compares it with `MaxSourceTtl`. A group under fail-safe from the Redis copy sets `KeyMoveCacheRegistration.MaxSourceTtl` to at least the longest lifetime plus the window.
+- **No windowed frame behind the router.** The router's stack refuses `EntryMetadataEnabled` (see [the router](router.md)), so for every key it serves it is a node without the option. Its value reads, fills and promotions judge a frame correctly. `ContainsAsync`, the TTL commands, `RefreshAsync` and `TryAddAsync` do not, and the rollback steps in [Fail-safe from the Redis copy](resilience.md#rollback) list how. So three rules hold:
+  1. Before. A group goes behind the router as a node loses the option: steps 1 and 2 of the rollback come first, for every policy that writes the group's keys. The count of `frame_windowed` in the group is zero before the router's build starts.
+  2. During. No policy writes a windowed frame to those keys while a router node serves them. Step 2 of the rollout cannot end there, because the router's stack never advertises `frame1`. Where the transport shows a router node, format negotiation keeps frames back. A router node the transport does not show is yours to know, as any node with the option off is.
+  3. If a rule was skipped. The moved life and the canary check keep a stale value from being served and a window from becoming fresh life in the target. The four commands stay wrong for as long as the left-over frames live. The node logs one warning when it reads a windowed frame with the option off.
+
 ## Telemetry and gate IDs
 
 The meter `UiPath.Caching.KeyMove` has these counters:

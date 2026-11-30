@@ -4,6 +4,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache
 {
+    bool IStaleCopyTier.GivesStaleCopies => EntryMetadataEnabled;
+
     [OverloadResolutionPriority(1)]
     public ValueTask<T?> GetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
@@ -33,13 +35,16 @@ internal sealed partial class RedisCache
     public ValueTask<ICacheEntry<T?>> GetCacheEntryAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        var format = FormatFor(policy, forWrite: false);
-        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
-        {
-            return format.Sniff ? GetCacheEntryInternalAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token) : GetCacheEntryInternalAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token);
-        }
+        return ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
+    }
 
-        return format.Sniff ? GetCacheEntryInternalAsync<T, ValueFormat>(cacheKey, format, token) : GetCacheEntryInternalAsync<T, PlainFormat>(cacheKey, default, token);
+    ValueTask<ICacheEntry<T?>> IStaleCopyTier.GetCacheEntryOrStaleAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
+        where T : default
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        return EntryMetadataEnabled && StaleCopy.Wanted(policy)
+            ? ReadEntryAsync<T, StaleEntryReader>(cacheKey, policy, token)
+            : ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
     }
 
     public ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -625,20 +630,26 @@ internal sealed partial class RedisCache
 
     private ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))
         where TFormat : struct, IValueFormat =>
-        format.Frame.Window > TimeSpan.Zero ? GetCacheEntryAnchoredAsync<T, TFormat>(cacheKey, format, methodName, token) : GetCacheEntryReadAsync<T, TFormat>(cacheKey, format, methodName, token);
+        format.Frame.Window > TimeSpan.Zero
+            ? GetCacheEntryAnchoredAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token)
+            : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token);
 
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryReadAsync<T, TFormat>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token)
+    /// <summary>The entry read starting with a plain value and TTL pair.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch. The entry value and shaped result types are separate type parameters.")]
+    private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TShape : struct, IReadShape<T, TResult>
     {
         token.ThrowIfCancellationRequested();
         var redisKey = ToRedisKey(cacheKey, token);
         if (!IsConnected)
         {
-            return DefaultEntry<T>();
+            return TShape.Of(DefaultEntry<T>(), false, redisKey, default);
         }
 
         var operation = StartOperation<T>(methodName);
         ICacheEntry<T?> ret = DefaultEntry<T>();
+        var expired = false;
         try
         {
             // Per attempt; boxed so the pipeline stays bool.
@@ -655,31 +666,25 @@ internal sealed partial class RedisCache
 
             if (!committed || read.Value is not { } result)
             {
-                operation.Stop();
-                return ret;
+                return TShape.Of(ret, false, redisKey, operation);
             }
 
             var (value, expiration) = result.Value;
-            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Late(expiration), format, out _, out var frame);
-            if (frame.ReadAgain)
+            var (entry, readAgain, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, KeyLife.Late(expiration), expiration, format);
+            if (readAgain)
             {
-                // A late read never accepts a frame with a window: the key again, through the anchored read, whose answer alone makes the entry.
+                // A late read never accepts a frame with a window. The anchored read alone judges it.
                 (value, var life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
-                expiration = null;
-                (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out frame);
+                (entry, _, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
             }
 
-            if (found)
-            {
-                ret = EntryOf(deserialized, frame.LogicalExpiration ?? Clock.ToDateTimeOffset(expiration), frame);
-            }
+            ret = entry ?? ret;
+            expired = frameExpired;
 
             if (unreadable != 0)
             {
                 await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
             }
-
-            operation.Stop();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -688,15 +693,18 @@ internal sealed partial class RedisCache
         }
         catch (Exception ex) when (format.Handles(ex))
         {
-            operation.Stop();
             LogRedisCacheException(ex);
         }
         finally
         {
-            TrackRead(operation, ret.Found, redisKey);
+            if (!TShape.DeferTelemetry)
+            {
+                operation.Stop();
+                TrackRead(operation, ret.Found, redisKey);
+            }
         }
 
-        return ret;
+        return TShape.Of(ret, expired, redisKey, operation);
     }
 
     /// <summary>The snapshot read: the plain pair, then the anchored read when the frame asks for it. Under a format with a window the anchored read on the master answers alone, with no plain pair first.</summary>
@@ -788,6 +796,15 @@ internal sealed partial class RedisCache
         {
             TrackRead(operation, found, redisKey);
         }
+    }
+
+    private (ICacheEntry<T?>? Entry, bool ReadAgain, bool Expired, int Unreadable) InterpretEntryRead<T, TFormat>(
+        RedisKey key, RedisValue value, KeyLife life, DateTimeOffset? expiration, TFormat format)
+        where TFormat : struct, IValueFormat
+    {
+        var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(key, value, life, format, out _, out var frame);
+        var entry = found ? EntryOf(deserialized, frame.LogicalExpiration ?? expiration ?? DateTimeOffset.MaxValue, frame) : null;
+        return (entry, frame.ReadAgain, frame.Expired, unreadable);
     }
 
     /// <summary>The entry of a read: the library's observed entry when the frame handed on bounds, which no custom factory can hold, else the factory's.</summary>

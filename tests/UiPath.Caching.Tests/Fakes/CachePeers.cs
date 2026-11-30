@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using UiPath.Caching.Config;
@@ -28,14 +29,20 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
+    /// <summary>Whether each node's inner tier hands back expired copies with a miss, read when the node is built.</summary>
+    public bool StaleCopies { get; set; }
+
+    /// <summary>The clock each node's inner tier reports as its observed clock and measures the bounds of expired copies on; plain copies when null.</summary>
+    public TimeProvider? StaleClock { get; set; }
+
     /// <param name="clock">The cache's clock; a manual clock when null.</param>
     /// <param name="localClock">The local tier's clock; the cache's clock when null.</param>
     /// <param name="tokens">Wraps the node's change token factory, as a custom factory would.</param>
     /// <param name="shared">False builds the node over no inner tier, as the InMemory provider does: the bus is all it shares.</param>
-    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? tokens = null, bool shared = true)
+    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? tokens = null, bool shared = true, ILogger? logger = null)
     {
         clock ??= defaultClock ?? new ManualTimeProvider(localClock?.GetUtcNow() ?? DateTimeOffset.UnixEpoch);
-        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock, localClock ?? defaultClock ?? clock, policies, tokens, shared);
+        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock, localClock ?? defaultClock ?? clock, policies, tokens, shared, logger);
         _nodes.Add(node);
         return node;
     }
@@ -119,6 +126,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>The lifetime a read reports for a key, from the read; an hour for a key not listed.</summary>
         public ConcurrentDictionary<string, TimeSpan> Remaining { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>The expired copy a miss of the key hands back, with its logical expiration and the end of its window.</summary>
+        public ConcurrentDictionary<string, (object? Value, DateTimeOffset Logical, DateTimeOffset Until)> Stale { get; } = new(StringComparer.Ordinal);
+
         /// <summary>A write nobody is told of.</summary>
         public void WriteQuietly(string key, object? value) => Values[key] = value;
 
@@ -132,7 +142,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly RecordingTelemetryProvider _telemetry;
         private int _evicted;
 
-        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? customTokens = null, bool shared = true)
+        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? customTokens = null, bool shared = true, ILogger? logger = null)
         {
             Name = name;
             _telemetry = telemetry ?? new RecordingTelemetryProvider();
@@ -142,6 +152,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Inner.Store = peers.Store;
             Inner.Clock = clock;
             Inner.Fenced = peers.Fenced;
+            Inner.GivesStaleCopies = peers.StaleCopies;
+            Inner.ObservedClock = peers.StaleClock;
 
             var events = new CacheEventFactory(Options.Create(cacheOptions));
             IChangeTokenFactory tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
@@ -166,7 +178,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 NullDistributedLock.Instance,
                 policies ?? NullCachePolicyFactory.Instance,
                 clock,
-                NullLogger.Instance));
+                logger ?? NullLogger.Instance));
         }
 
         public string Name { get; }
@@ -397,7 +409,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     }
 
     /// <summary>The inner tier of a node over the shared store: counts its reads, can hold or fail them, and reports a connection state the test sets.</summary>
-    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier
+    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier, IStaleCopyTier
     {
         private static readonly MethodInfo ReadOne = typeof(NodeInner).GetMethod(nameof(ReadOneAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
         private static readonly MethodInfo ReadMany = typeof(NodeInner).GetMethod(nameof(ReadManyAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -430,6 +442,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         public TimeProvider Clock { get; set; } = null!;
 
         public bool Fenced { get; set; }
+
+        public bool GivesStaleCopies { get; set; }
+
+        public TimeProvider? ObservedClock { get; set; }
 
         /// <summary>The generator age each fill that was told one carried, in order.</summary>
         public ConcurrentQueue<TimeSpan> GeneratorAges { get; } = [];
@@ -525,6 +541,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 (value ? OnConnectionRestored : OnConnectionFailed)?.Invoke(this, EventArgs.Empty);
             }
         }
+
+        /// <summary>The read of a caller that can adopt a copy: only it gets the expired copies of <see cref="SharedStore.Stale"/>.</summary>
+        async ValueTask<ICacheEntry<T?>> IStaleCopyTier.GetCacheEntryOrStaleAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
+            where T : default =>
+            (await ReadOneStampedAsync<T>(cacheKey, token, stale: true)).Entry;
 
         async ValueTask<SnapshotRead<T>> IMigrationCache.ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
             where T : default
@@ -775,7 +796,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         private async ValueTask<ICacheEntry<T?>> ReadOneAsync<T>(CacheKey key, CancellationToken token) => (await ReadOneStampedAsync<T>(key, token)).Entry;
 
-        private async ValueTask<(ICacheEntry<T?> Entry, object? Held)> ReadOneStampedAsync<T>(CacheKey key, CancellationToken token)
+        private async ValueTask<(ICacheEntry<T?> Entry, object? Held)> ReadOneStampedAsync<T>(CacheKey key, CancellationToken token, bool stale = false)
         {
             // The hold is chosen before the count a test waits on.
             var (hold, ignoresCancellation) = (Hold, HoldIgnoresCancellation);
@@ -785,7 +806,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Changes.Pulse();
             OperationSignals.Shared.Completed();
             await BeforeReadAsync(hold, ignoresCancellation, token);
-            var entry = EntryFor<T>(Store, key);
+            ICacheEntry<T?> entry = EntryFor<T>(Store, key);
+            if (stale && GivesStaleCopies && !entry.Found && Store.Stale.TryGetValue(key.Name, out var copy))
+            {
+                entry = StaleMissOf(entry, copy);
+            }
+
             Store.Values.TryGetValue(key.Name, out var held);
             Changed.Pulse();
             if (Interlocked.Exchange(ref _afterNextRead, null) is { } afterRead)
@@ -796,6 +822,18 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             }
 
             return (entry, held);
+        }
+
+        /// <summary>The miss with the copy, built with bounds on <see cref="ObservedClock"/> when one is set.</summary>
+        private StaleMiss<T> StaleMissOf<T>(ICacheEntry<T?> miss, (object? Value, DateTimeOffset Logical, DateTimeOffset Until) copy)
+        {
+            if (ObservedClock is not { } clock)
+            {
+                return new StaleMiss<T>(new CacheEntryFactory().Create((T?)copy.Value, copy.Logical), miss, copy.Logical, copy.Until, default);
+            }
+
+            var observed = ObservedLife.From(clock, clock.GetTimestamp(), copy.Logical - clock.GetUtcNow(), copy.Until - copy.Logical);
+            return new StaleMiss<T>(CacheEntryFactory.CreateObserved((T?)copy.Value, copy.Logical, observed), miss, copy.Logical, copy.Until, observed);
         }
 
         private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> ReadManyAsync<T>(CacheKey[] keys, CancellationToken token)

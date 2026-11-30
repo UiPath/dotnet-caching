@@ -129,6 +129,21 @@ public class FailSafePolicyTests
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void FailSafeDistributedEnabled_on_the_InMemoryRedis_provider_needs_broadcast(bool providerBroadcast, bool cachingBroadcast)
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true };
+        var factory = new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
+
+        var refused = () => CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(factory, () => providerBroadcast && cachingBroadcast);
+        var accepted = () => CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(factory, () => true);
+
+        refused.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedEnabled*broadcast*");
+        accepted.Should().NotThrow();
+    }
+
+    [Theory]
     [InlineData(-1000)]
     [InlineData(0)]
     public void A_FailSafeDistributedMaxStaleAge_of_zero_or_less_is_refused(int milliseconds)

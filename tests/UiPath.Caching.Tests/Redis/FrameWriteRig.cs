@@ -58,7 +58,7 @@ internal sealed class FrameWriteRig : IAsyncDisposable
     public static CachePolicy Windowed(TimeSpan? window = null, TimeSpan? distributed = null) =>
         new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = window ?? Window, DistributedExpiration = distributed };
 
-    public async Task<Node> NodeAsync(Action<RedisCacheOptions>? configure = null, ISerializerProxy<byte[]>? serializer = null, bool metadata = true, Func<string, string>? user = null, CachePolicy? defaultPolicy = null, Microsoft.Extensions.Logging.ILoggerProvider? logs = null)
+    public async Task<Node> NodeAsync(Action<RedisCacheOptions>? configure = null, ISerializerProxy<byte[]>? serializer = null, bool metadata = true, Func<string, string>? user = null, CachePolicy? defaultPolicy = null, Microsoft.Extensions.Logging.ILoggerProvider? logs = null, Action<IServiceCollection>? services = null, Action<InMemoryRedisCacheOptions>? layered = null, TimeProvider? clock = null)
     {
         Assert.SkipUnless(_fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         _admin ??= await ConnectionMultiplexer.ConnectAsync(_fixture.ConnectionString + ",allowAdmin=true");
@@ -73,18 +73,19 @@ internal sealed class FrameWriteRig : IAsyncDisposable
 
         var mux = await ConnectionMultiplexer.ConnectAsync(connectionString);
         var connector = new Connector(mux, Log, this);
-        var services = new ServiceCollection()
-            .AddSingleton<TimeProvider>(Clock)
+        var collection = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock ?? Clock)
             .AddSingleton<IRedisConnector>(connector)
             .AddSingleton<IFormatWriteGate>(WriteGate)
             .AddSingleton<IResiliencePipelineProvider>(Pipelines)
             .AddSingleton<ISerializerProxy<byte[]>>(serializer is null ? new HookedJsonSerializer(this) : new HookedSerializer(serializer, this));
         if (logs is not null)
         {
-            services.AddLogging().AddSingleton(logs);
+            collection.AddLogging().AddSingleton(logs);
         }
 
-        var provider = services
+        services?.Invoke(collection);
+        var provider = collection
             .AddCaching(
                 b =>
                 {
@@ -97,7 +98,11 @@ internal sealed class FrameWriteRig : IAsyncDisposable
                         o.CacheNullValues = true;
                         configure?.Invoke(o);
                     });
-                    b.AddInMemoryRedis(o => o.LocalMaxExpiration = TimeSpan.FromHours(2));
+                    b.AddInMemoryRedis(o =>
+                    {
+                        o.LocalMaxExpiration = TimeSpan.FromHours(2);
+                        layered?.Invoke(o);
+                    });
                 },
                 o =>
                 {

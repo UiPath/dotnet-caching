@@ -53,6 +53,9 @@ internal sealed partial class MultilayerCache
     private static bool CanFallBack(Exception error, CancellationToken token) =>
         error is not InvalidGeneratorResultException && !(error is OperationCanceledException && token.IsCancellationRequested);
 
+    /// <summary>Whether to announce a winning fill that finished late or replaced a Redis copy peers may have adopted.</summary>
+    private bool AnnouncesFill(CachePolicy policy, string name) => InLateStore || (StaleCopy.Wanted(policy) && MayHoldStaleCopy(name));
+
     /// <summary>A run under a fail-safe policy: as the ordinary run, with the kept value in place of a generator that failed or runs late.</summary>
     /// <param name="store">Stores a generated result, as the ordinary run of its shape does.</param>
     private async ValueTask<object?> RunOrStaleAsync<T, TState, TResult>(

@@ -22,6 +22,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected readonly RehydrationCoordinator _rehydrator;
     private protected readonly CachePolicy _defaultPolicy;
     private protected readonly InFlight<InFlightKey, object?> _innerReads = new();
+
+    /// <summary>The single-flight table for inner reads that can adopt a stale copy.</summary>
+    private protected readonly InFlight<InFlightKey, object?> _staleInnerReads = new();
     private protected readonly KeyMasker _masker;
     private protected readonly BackgroundWrites _background;
     private protected readonly InnerTier _innerTier;
@@ -38,6 +41,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private const string FailSafeServedEvent = "cache.fail_safe.served";
     private const string FailSafeTagCache = "cache.name";
     private const string FailSafeTagReason = "reason";
+    private const string FailSafeTagSource = "source";
 
     private static readonly CachePolicy HardcodedDefaults = new()
     {
@@ -512,7 +516,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected ICacheEntry<T?> ServeStale<T>(LoggedKey key, StaleValue value, ICacheEntry<T?> entry, CachePolicy policy, string reason, Exception? failure, Task<ICacheEntry<T?>?>? late = null)
     {
         value.Cool(_clock, policy.FailSafeCooldown ?? StaleValues.DefaultCooldown);
-        Telemetry.TryTrackEvent(FailSafeServedEvent, [new(FailSafeTagCache, Name), new(FailSafeTagReason, reason)]);
+        Telemetry.TryTrackEvent(FailSafeServedEvent, [new(FailSafeTagCache, Name), new(FailSafeTagReason, reason), new(FailSafeTagSource, value.Adopted ? "redis" : "local")]);
         LogFailSafeServed(failure, key, reason);
         return new StaleEntry<T>(value, entry, failure, late);
     }

@@ -177,6 +177,14 @@ taken it, and its next read takes the value and its expiration from L2. On the
 `InMemory` provider, which has no L2, and in the hash caches, the event renews
 the L1 copy with the expiration it carries.
 
+With `EntryMetadataEnabled` on the Redis provider, a value in L2 can have two lifetimes: the logical
+expiration the caller asked for and, under a policy with `FailSafeDistributedEnabled`, a stale window
+after it. Redis keeps the key for both. A read judges the value by its logical expiration, so past it
+the value is a miss for every caller, and the expired copy stays in Redis only for the fail-safe
+fallback of a cold node (see [Fail-safe from the Redis copy](how-to/resilience.md#fail-safe-from-the-redis-copy)).
+A value read from such an entry stays bound, on this node's monotonic clock, to the key's own TTL:
+L1 stops answering at its logical end as the read saw it.
+
 Why split into two tiers at all? L1 eliminates Redis latency and bandwidth on
 the hot path — for a busy service, removing the network hop from cache reads can
 have a measurable throughput impact. L2 makes the cache survive a process
@@ -561,6 +569,14 @@ deletes the field an earlier write left, in the same transaction as the fields (
 written in chunks and deletes it right after). The JSON default keeps writing it. Events stay JSON for every policy, and a peer that applies another node's field update decodes the field
 bytes by their header like any other read, with the gate its own policy for that key sets. Where serializers are registered and
 the key's policy is not known to the peer, it does not apply the update and reads the hash instead.
+
+### Entry frames
+
+A policy with `FailSafeDistributedEnabled`, on a Redis provider with `EntryMetadataEnabled`, stores its values in an *entry frame*. The frame is the first byte `0x0E`, a version byte, a flags byte, the logical expiration and the stale window, then the value's own bytes, with their format header if the serializer writes one. The key's TTL is the lifetime plus the window, so the frame says where the value's own life ends inside the key's. A value with no expiration is stored without a window, and so is one whose serialized bytes start with `0x0E` or `0x0F`, with one warning.
+
+Reading a frame needs no option: every node from 3.2.0 unwraps it, on the header sniff path and on the plain path, so a node with the option off does not return frame bytes as a value. The option turns on writing, and the refresh script (see [the refresh](how-to/resilience.md#fail-safe-from-the-redis-copy)). A custom serializer without a format header whose output can pass the whole frame grammar, `0E 01` and a flags byte from 1 to 7, is misread as a frame, as one whose output looks like a tombstone is today. JSON text and every value with a format header never pass.
+
+Frames are written under the same rule as every other format: only while every node the transport shows can read them. Each node with the option on advertises `frame1`, and the slot opens after every node advertises it and `UpgradeHold` has passed. A node that advertises nothing but that the transport shows, such as a 3.1.x node, keeps frames back, and nothing overrides that. `AssumeAllNodesCanRead` covers only what the transport cannot show: an incomplete view, subscribers that cannot be counted, or broadcast off. `Force` writes frames at once. Both are your word that every node reads them. A 3.1.x node reads no frame: with the default JSON serializer it misses, and with `RawByteSerializerProxy` on a byte type or a custom serializer it can return the frame's bytes as the value. The rollout and rollback order is in [Fail-safe from the Redis copy](how-to/resilience.md#rollout). The inventory counts a frame as `frame`, and as `frame_windowed` when it has a window (see [telling when the old format is gone](#telling-when-the-old-format-is-gone)).
 
 ### Rolling a serializer out
 

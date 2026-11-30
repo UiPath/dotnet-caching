@@ -1,3 +1,4 @@
+using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
 
@@ -69,6 +70,8 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
 
         if (Enabled)
         {
+            // A topic backed by the null provider receives no peer events.
+            CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(policyFactory, () => _options.BroadcastEnable && _cacheOptions.BroadcastEnabled && topicFactory.Get(_options.Topic) is not NullTopicProvider);
             FailSafeLifetimeWarning.Log(loggerFactory.CreateLogger(Name), Name, policyFactory, _options.SizeLimit);
         }
     }

@@ -75,7 +75,9 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
     internal Action? PeerRefreshHandOver { get; set; }
 
     /// <summary>Runs and inner reads still in the tables; tests check they drain once callers are done.</summary>
-    internal int RunsInFlight => _innerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0);
+    internal int RunsInFlight => _innerReads.Count + _staleInnerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0);
+
+    private protected override string StaleCopyIgnoredReason => "hash caches do not fall back to the Redis copy";
 
     private bool OnlyTier => !_sharedInner;
 
