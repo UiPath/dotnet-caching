@@ -20,7 +20,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_cold_reads_of_one_key_share_one_inner_read()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -39,7 +39,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_cold_reads_with_different_policies_read_separately()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -58,7 +58,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_cold_reads_with_equivalent_policies_share_one_inner_read()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -77,7 +77,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_cold_hash_reads_of_different_fields_share_one_inner_read()
     {
-        var inner = Substitute.For<IHashCache>();
+        var inner = RedisLikeTier.For<IHashCache>();
         var release = new TaskCompletionSource<ICacheEntry<IDictionary<string, string?>>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -100,7 +100,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_misses_run_the_generator_once_when_the_inner_tier_refuses_the_write()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
         inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -125,7 +125,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_hash_misses_run_the_generator_once_when_the_inner_tier_refuses_the_write()
     {
-        var inner = Substitute.For<IHashCache>();
+        var inner = RedisLikeTier.For<IHashCache>();
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<ICacheEntry<IDictionary<string, string?>>>(new TestCacheEntry<IDictionary<string, string?>> { Expiration = DateTimeOffset.MinValue }));
         inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -150,7 +150,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_misses_run_the_generator_once_when_the_inner_write_throws()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
         inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -244,7 +244,7 @@ public class InnerTierOutageTests
 
         if (hash)
         {
-            var inner = Substitute.For<IHashCache>();
+            var inner = RedisLikeTier.For<IHashCache>();
             inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<ICacheEntry<IDictionary<string, string?>>>(new TestCacheEntry<IDictionary<string, string?>> { Expiration = DateTimeOffset.MinValue }));
             inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -261,7 +261,7 @@ public class InnerTierOutageTests
         }
         else
         {
-            var inner = Substitute.For<ICache>();
+            var inner = RedisLikeTier.For<ICache>();
             inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
             inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -295,7 +295,7 @@ public class InnerTierOutageTests
         var options = new InMemoryCacheOptions { SizeLimit = 1_000, SizeProvider = sizeProvider };
         if (hash)
         {
-            var inner = Substitute.For<IHashCache>();
+            var inner = RedisLikeTier.For<IHashCache>();
             inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<ICacheEntry<IDictionary<string, string?>>>(new TestCacheEntry<IDictionary<string, string?>> { Expiration = DateTimeOffset.MinValue }));
             inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -305,7 +305,7 @@ public class InnerTierOutageTests
         }
         else
         {
-            var inner = Substitute.For<ICache>();
+            var inner = RedisLikeTier.For<ICache>();
             inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
             inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -320,7 +320,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task A_cold_read_during_an_outage_is_kept_for_the_disconnected_cap()
     {
-        var inner = Substitute.For<ICache, IConnectionState>();
+        var inner = RedisLikeTier.For<ICache, IConnectionState>();
         var state = (IConnectionState)inner;
         state.IsConnected.Returns(false);
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -343,7 +343,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task Concurrent_cold_reads_with_different_disconnected_caps_read_separately()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -364,7 +364,7 @@ public class InnerTierOutageTests
     [InlineData(true)]
     public async Task A_cold_batch_read_during_an_outage_is_kept_for_the_disconnected_cap(bool entries)
     {
-        var inner = Substitute.For<ICache, IConnectionState>();
+        var inner = RedisLikeTier.For<ICache, IConnectionState>();
         var state = (IConnectionState)inner;
         state.IsConnected.Returns(false);
         inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -401,7 +401,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task A_disconnected_tier_serves_the_local_copy_by_default()
     {
-        var inner = Substitute.For<ICache, IConnectionState>();
+        var inner = RedisLikeTier.For<ICache, IConnectionState>();
         var state = (IConnectionState)inner;
         state.IsConnected.Returns(true);
         inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
@@ -469,7 +469,7 @@ public class InnerTierOutageTests
     [Fact]
     public async Task A_restored_connection_keeps_the_local_tier_when_no_broadcast_could_be_missed()
     {
-        var inner = Substitute.For<ICache, IConnectionState>();
+        var inner = RedisLikeTier.For<ICache, IConnectionState>();
         var state = (IConnectionState)inner;
         state.IsConnected.Returns(true);
         StubReadOnce(inner);
@@ -520,7 +520,7 @@ public class InnerTierOutageTests
     /// <summary>An inner tier that holds the value for the first read only, so a later hit can only come from the local tier.</summary>
     private static ICache ReadOnce()
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         StubReadOnce(inner);
         return inner;
     }
@@ -562,7 +562,7 @@ public class InnerTierOutageTests
 
     private static ICache BatchMissInner(out FillManyInner many)
     {
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(
                 ci.Arg<CacheKey[]>(),

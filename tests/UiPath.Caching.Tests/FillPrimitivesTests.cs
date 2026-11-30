@@ -163,7 +163,7 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
     [Fact]
     public async Task A_fill_the_shared_tier_could_not_answer_is_a_failure_that_keeps_the_value_locally()
     {
-        var shared = Substitute.For<ICache>();
+        var shared = RedisLikeTier.For<ICache>();
         shared.TryFillAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new FillResult<string?>(FillOutcome.Failed, null));
         using var sut = Layered(shared);
@@ -177,7 +177,7 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
     [Fact]
     public async Task A_shared_tier_that_throws_is_a_failure_not_an_exception()
     {
-        var shared = Substitute.For<ICache>();
+        var shared = RedisLikeTier.For<ICache>();
         shared.TryFillAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns<FillResult<string?>>(_ => throw new InvalidOperationException("down"));
         shared.SetIfChangedAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<IEqualityComparer<string?>>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
@@ -263,7 +263,7 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
     public async Task The_typed_cache_forwards_with_its_policy_and_key_mapping()
     {
         var policy = new CachePolicy { DistributedExpiration = TimeSpan.FromMinutes(11) };
-        var inner = Substitute.For<ICache>();
+        var inner = RedisLikeTier.For<ICache>();
         var keyStrategy = Substitute.For<ICacheKeyStrategy>();
         keyStrategy.GetCacheKey<string>(Arg.Any<CacheKey>()).Returns((CacheKey)"ns:k");
         var sut = new Cache<string>(inner, keyStrategy, policy);
@@ -775,8 +775,13 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
         public int GetHashCode(string obj) => obj.GetHashCode(StringComparison.Ordinal);
     }
 
-    private sealed class FillStore : DictionaryCache, ICache, IMigrationCache
+    /// <summary>Stands for the shared Redis tier: it has met no windowed frame and keeps bounds.</summary>
+    private sealed class FillStore : DictionaryCache, ICache, IMigrationCache, IFrameTier
     {
+        public bool MetWindowedFrame => false;
+
+        public bool KeepsBounds => true;
+
         /// <summary>Runs after the store acted and before it answers.</summary>
         public Action? During { get; set; }
 

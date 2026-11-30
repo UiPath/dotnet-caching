@@ -279,6 +279,13 @@ internal sealed class FormatSweeper(
             return await CountEmptyAsync(database, key, tally).ConfigureAwait(false);
         }
 
+        // A frame is left as it is in this version, and counted apart from an id nobody owns.
+        if (EntryFrame.LooksFramed(head))
+        {
+            tally.Framed++;
+            return true;
+        }
+
         if (ValueHeader.TryRead(head, out var formatId, out _))
         {
             if (!registry.TryGetByFormat(formatId, out var source))
@@ -377,6 +384,12 @@ internal sealed class FormatSweeper(
             if (!migration.Wants(target, stored))
             {
                 // A header means a writer or another sweep converted it since the scan; it is not held back as lossy.
+                if (EntryFrame.LooksFramed(stored))
+                {
+                    tally.Framed++;
+                    return true;
+                }
+
                 if (ValueHeader.TryRead(stored, out var formatId, out _))
                 {
                     CountHeaded(formatId, tally);
@@ -466,6 +479,7 @@ internal sealed class FormatSweeper(
         Track("current", report.Current, group);
         Track("unreadable", report.Unreadable, group);
         Track("recent", report.Recent, group);
+        Track("framed", report.Framed, group);
     }
 
     private void Track(string outcome, long count, string group)
@@ -532,6 +546,8 @@ internal sealed class FormatSweeper(
 
         public long Recent { get; set; }
 
+        public long Framed { get; set; }
+
         public long Scanned { get; set; }
 
         public FormatSweepReport ToReport(string? next, bool completed) => new()
@@ -546,6 +562,7 @@ internal sealed class FormatSweeper(
             Current = Current,
             Unreadable = Unreadable,
             Recent = Recent,
+            Framed = Framed,
             Scanned = Scanned,
             NextCursor = completed ? null : next,
             Completed = completed,

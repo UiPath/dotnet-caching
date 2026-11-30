@@ -3,13 +3,15 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISpanKeyCache, IResultCache, IMigrationCache, IConditionalRefreshCache
+internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISpanKeyCache, IResultCache, IMigrationCache, IConditionalRefreshCache, IFrameTier
 {
     private readonly ICache _innerCache;
 
     private readonly bool _fencedInner;
 
     private readonly bool _sharedInner;
+
+    private readonly bool _sharesObservedClock;
 
     private readonly InFlight<InFlightKey, object?> _generations = new();
 
@@ -18,6 +20,9 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
     private readonly CacheEntryBuilder _entryBuilder;
 
     private readonly LocalMemorySetter _localMemorySetter;
+
+    // Set when an Existed or Unchanged answer came from an observed entry in the local tier, before the answer leaves; never cleared.
+    private volatile bool _answeredObserved;
 
     public MultilayerCache(
         string cacheName,
@@ -38,6 +43,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
         : base(cacheName, innerCache, memoryCacheFactory, topicFactory, cacheEventFactory, telemetryProvider, multiLayerCacheOptions, memoryCacheOptions, cacheOptions, distributedLock, policyFactory, clock, logger, keyMaskingPolicy)
     {
         _innerCache = innerCache;
+        _sharesObservedClock = ReferenceEquals((innerCache as IFrameTier)?.ObservedClock, clock);
         _fencedInner = innerCache is IFencedFillTier { IsFenced: true };
         var cacheKeyStrategy = _multiLayerCacheOptions.CacheKeyStrategy ?? new DefaultCacheKeyStrategy();
         var topicKeyStrategy = _multiLayerCacheOptions.TopicKeyStrategy ?? new DefaultTopicKeyStrategy(cacheOptions.Separator);
@@ -50,13 +56,26 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             PeerRefreshChanged = _peerRefresher is { } changed ? changed.TokenChanged : null,
             // A keep that lands while a peer's event is dispatched is heard by the entry's token, not by the store.
             TokenChanged = (name, entry) => StaleOrNull?.Drop(name, entry),
+            DropsOnRefreshEvent = _innerTier.IsShared,
         };
         _sharedInner = _innerTier.IsShared;
     }
+
+    /// <summary>Its own latch, or the live answer of its inner tier.</summary>
+    public bool MetWindowedFrame => _answeredObserved || _innerTier.MayHaveMetWindowedFrame;
+
+    /// <summary>The answer of its inner tier, fixed when the cache was built.</summary>
+    public bool KeepsBounds => _innerTier.KeepsBounds;
+
+    // A pass-through can hand up bounds from its inner tier, so the clock is known only when both tiers share it.
+    TimeProvider? IFrameTier.ObservedClock => _sharesObservedClock ? _clock : null;
 
     /// <summary>The tier told of received invalidations: the inner cache when it tracks them; tests check the wiring.</summary>
     internal ISharedTier? Invalidations => _localMemorySetter.Invalidations;
 
     /// <summary>Runs, inner reads and generators fail-safe stopped waiting for, still going; tests check they drain once callers are done.</summary>
     internal int RunsInFlight => _innerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0) + LateGenerations;
+
+    /// <summary>Observed bounds require a shared clock, and plain entries require a tier that keeps bounds.</summary>
+    private protected override bool Keeps(object fetched) => fetched is ObservedEntry ? _sharesObservedClock : _innerTier.KeepsBounds;
 }

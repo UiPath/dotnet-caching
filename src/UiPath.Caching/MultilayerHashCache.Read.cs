@@ -109,7 +109,7 @@ internal sealed partial class MultilayerHashCache
 
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryAsync<T>(InternalHashCacheEntryOptions options, CachePolicy policy, bool localMissed = false)
     {
-        if (!localMissed && _memoryCache.TryGetValue<ICacheEntry<IDictionary<string, T?>>>(options.CacheKey.Name, out var cacheEntry))
+        if (!localMissed && _memoryCache.TryGetValue<ICacheEntry<IDictionary<string, T?>>>(options.CacheKey.Name, out var cacheEntry) && !Foreign(cacheEntry))
         {
             LogFoundLocal(Logged(options, typeof(T)));
             if (_connectionState.IsConnected)

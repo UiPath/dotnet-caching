@@ -10,6 +10,25 @@ public class ValueSerializerRegistrationTests
 {
     private static readonly Func<IServiceProvider, ICacheValueSerializer> Factory = _ => new FakeValueSerializer(0x10);
 
+    [Fact]
+    public void The_frame_id_is_refused_for_a_value_serializer()
+    {
+        var (builder, services) = Create();
+        var before = services.Count;
+
+        var act = () => builder.AddValueSerializer("frame", [0x0E], _ => new FakeValueSerializer(0x0E));
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("formatIds")
+            .WithMessage("*0x0E is reserved for the entry frame*");
+        services.Count.Should().Be(before);
+    }
+
+    [Fact]
+    public void The_frame_id_is_still_an_event_id()
+    {
+        FormatIdRules.IsEventId(0x0E).Should().BeTrue();
+    }
+
     [Theory]
     [InlineData(0x00), InlineData(0x09), InlineData(0x0A), InlineData(0x0D), InlineData(0x1F), InlineData(0x20), InlineData(0x200), InlineData(-1)]
     public void An_id_outside_the_allowed_ranges_is_refused(int id)

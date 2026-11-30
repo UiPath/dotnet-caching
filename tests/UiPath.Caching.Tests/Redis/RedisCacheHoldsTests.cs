@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -32,6 +33,24 @@ public sealed class RedisCacheHoldsTests(RedisContainerFixture fixture)
         using var provider = Build();
         var (tier, stamp) = await StampAsync(provider, "held");
 
+        tier.Holds(stamp, "other", null).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("value", false)]
+    [InlineData("value", true)]
+    [InlineData(null, false)]
+    public void Holds_compares_the_inner_value_of_a_frame(string? value, bool windowed)
+    {
+        using var provider = Build();
+        var cache = Cache(provider);
+        var tier = (IStampedTier)cache;
+        var inner = value is null ? [] : ((IByteCodecCache)cache).Encode(value, null);
+        var validators = EntryValidators.From("\"e\"", null);
+        var framed = EntryFrame.Write(inner, DateTimeOffset.FromUnixTimeSeconds(4_000_000_000), windowed ? TimeSpan.FromMinutes(1) : TimeSpan.Zero, validators);
+        object stamp = (StackExchange.Redis.RedisValue)framed;
+
+        tier.Holds(stamp, value, null).Should().BeTrue();
         tier.Holds(stamp, "other", null).Should().BeFalse();
     }
 

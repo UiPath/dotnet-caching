@@ -72,7 +72,8 @@ internal sealed partial class RedisCache
         return reads;
     }
 
-    private static (RedisValue Value, DateTimeOffset? Expiration) ReadReply(RedisResult reply)
+    /// <summary>The script's answer as today's read takes it; a value that starts with the frame header carries its PTTL, which is added to this node's now on receipt, so its deadline is late.</summary>
+    private static (RedisValue Value, DateTimeOffset? Expiration) ReadReply(RedisResult reply, TimeProvider clock)
     {
         if (reply.IsNull)
         {
@@ -80,25 +81,45 @@ internal sealed partial class RedisCache
         }
 
         var parts = ((RedisResult[]?)reply)!;
+        var value = (RedisValue)parts[0];
+        if (parts.Length > 2)
+        {
+            return (value, LateDeadline((long)parts[2], clock));
+        }
+
         var expireAt = (long)parts[1];
         // PEXPIRETIME answers -1 for a key without a TTL, as EXPIRETIME does for KeyExpireTimeAsync.
-        return ((RedisValue)parts[0], expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt));
+        return (value, expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt));
     }
 
-    private static (RedisValue[] Values, DateTimeOffset?[] Expirations) ReadManyReply(RedisResult reply, int count)
+    /// <summary>As <see cref="ReadReply"/>, for the batch script: the pairs, then one PTTL per key when any value starts with the frame header.</summary>
+    private static (RedisValue[] Values, DateTimeOffset?[] Expirations) ReadManyReply(RedisResult reply, int count, TimeProvider clock)
     {
         var parts = ((RedisResult[]?)reply)!;
+        var withTimesToLive = parts.Length >= 3 * count;
         var values = new RedisValue[count];
         var expirations = new DateTimeOffset?[count];
         for (var i = 0; i < count; i++)
         {
             values[i] = (RedisValue)parts[2 * i];
+            if (withTimesToLive && StartsLikeFrame(values[i]))
+            {
+                expirations[i] = LateDeadline((long)parts[(2 * count) + i], clock);
+                continue;
+            }
+
             var expireAt = (long)parts[(2 * i) + 1];
             expirations[i] = expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt);
         }
 
         return (values, expirations);
     }
+
+    private static DateTimeOffset? LateDeadline(long timeToLive, TimeProvider clock) =>
+        timeToLive < 0 ? null : clock.ToDateTimeOffset(TimeSpan.FromMilliseconds(timeToLive));
+
+    private static bool StartsLikeFrame(in RedisValue value) =>
+        !value.IsNull && value.Length() > 0 && ((ReadOnlyMemory<byte>)value).Span[0] == EntryFrame.Header;
 
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
     private static async Task ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
@@ -119,7 +140,7 @@ internal sealed partial class RedisCache
 
         if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
         {
-            Interlocked.CompareExchange(ref read.Value, new(ReadReply(reply)), null);
+            Interlocked.CompareExchange(ref read.Value, new(ReadReply(reply, self.Clock)), null);
             return;
         }
 
@@ -147,7 +168,7 @@ internal sealed partial class RedisCache
         token.ThrowIfCancellationRequested();
         if (await s.Self.TryReadScriptAsync(ReadManyWithExpirationScript, s.Keys, s.Self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
         {
-            Interlocked.CompareExchange(ref s.Read.Value, new(ReadManyReply(reply, s.Keys.Length)), null);
+            Interlocked.CompareExchange(ref s.Read.Value, new(ReadManyReply(reply, s.Keys.Length, s.Self.Clock)), null);
             return true;
         }
 
@@ -183,24 +204,43 @@ internal sealed partial class RedisCache
     /// <summary>
     /// Tri-state read: <c>IsNull</c> -> miss; <c>Length == 0</c> -> cached-null hit (only honored when
     /// <c>CacheNullValues</c> is on); non-empty -> deserialize. Legacy round-trip to <c>default(T)</c>
-    /// is also treated as a miss when the option is off.
+    /// is also treated as a miss when the option is off. A frame is judged by <paramref name="life"/>: null, then a tombstone, then the frame, then the inner value.
     /// </summary>
-    private (bool Found, T? Value, int Unreadable) InterpretReadResult<T, TFormat>(RedisKey key, RedisValue value, TFormat format)
-        where TFormat : struct, IValueFormat =>
-        InterpretReadResult<T, TFormat>(key, value, format, out _);
-
     /// <param name="undecoded">Stored bytes were present but gave no value.</param>
+    /// <param name="frame">What the read learned from a frame; see <see cref="FrameRead"/>.</param>
     /// <param name="offerRewrite">False for bytes that were never read from <paramref name="key"/>, which no rewrite may be queued for.</param>
     /// <param name="quiet">True for a decode that is not a read: a miss is not logged or counted, and no serializer read is counted.</param>
-    private (bool Found, T? Value, int Unreadable) InterpretReadResult<T, TFormat>(RedisKey key, RedisValue value, TFormat format, out bool undecoded, bool offerRewrite = true, bool quiet = false)
+    private (bool Found, T? Value, int Unreadable) InterpretReadResult<T, TFormat>(RedisKey key, RedisValue value, KeyLife life, TFormat format, out bool undecoded, out FrameRead frame, bool offerRewrite = true, bool quiet = false)
         where TFormat : struct, IValueFormat
     {
         undecoded = false;
+        frame = default;
         if (value.IsNull || (_tombstoneGrace is not null && TombstoneValue.Is(value)))
         {
             return (false, default, 0);
         }
 
+        if (TryReadFrame(value, out var entry))
+        {
+            // A frame is never offered for a rewrite; an expired one, or one that cannot be judged here, is no unreadable value.
+            return JudgeFrame(entry, life, out frame)
+                ? DecodeStored<T, TFormat>(key, entry.Inner, format, out undecoded, offerRewrite: false, quiet)
+                : (false, default, 0);
+        }
+
+        if (life.IsAnchored && !JudgePlain(life, out frame))
+        {
+            return (false, default, 0);
+        }
+
+        return DecodeStored<T, TFormat>(key, value, format, out undecoded, offerRewrite, quiet);
+    }
+
+    /// <summary>The bytes of a value as today's read decodes them.</summary>
+    private (bool Found, T? Value, int Unreadable) DecodeStored<T, TFormat>(RedisKey key, RedisValue value, TFormat format, out bool undecoded, bool offerRewrite, bool quiet)
+        where TFormat : struct, IValueFormat
+    {
+        undecoded = false;
         T? deserialized;
         byte[]? stored = null;
         if (value.Length() == 0)
@@ -292,10 +332,10 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>As <see cref="InterpretReadResult{T, TFormat}"/>, for one value of a batch: a format no serializer owns joins <paramref name="unreadableKeys"/>, which the batch drops after it has reported.</summary>
-    private (bool Found, T? Value) InterpretBatchRead<T, TFormat>(RedisKey redisKey, RedisValue value, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+    private (bool Found, T? Value) InterpretBatchRead<T, TFormat>(RedisKey redisKey, RedisValue value, KeyLife life, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys, out FrameRead frame)
         where TFormat : struct, IValueFormat
     {
-        var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, format);
+        var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out frame);
         if (unreadable != 0)
         {
             (unreadableKeys ??= []).Add((redisKey, value, unreadable));
@@ -315,23 +355,32 @@ internal sealed partial class RedisCache
         token);
 
     // GenerateAndStoreAsync carries an inlined copy of this read; a change to one goes in both.
-    private async ValueTask<(bool Found, T? Value)> ReadGetOrAddProbeAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
+    /// <returns>Windowed: the value came out of a frame with a window, which a run reports with no deadline.</returns>
+    private async ValueTask<(bool Found, T? Value, bool Windowed)> ReadGetOrAddProbeAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         token.ThrowIfCancellationRequested();
 
         if (!IsConnected)
         {
-            return (false, default);
+            return (false, default, false);
         }
 
         var operation = StartOperation<T>(nameof(GetOrAddAsync));
         bool found = false;
         T? deserialized = default;
+        var windowed = false;
         try
         {
             var value = await ReadStringAsync(redisKey, token).ConfigureAwait(false);
-            (found, deserialized, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, format);
+            (found, deserialized, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Unknown, format, out _, out var frame);
+            if (frame.ReadAgain)
+            {
+                value = await ReadJudgedAsync(redisKey, token).ConfigureAwait(false);
+                (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Judged, format, out _, out frame);
+            }
+
+            windowed = frame.Windowed;
             if (unreadable != 0)
             {
                 await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
@@ -354,7 +403,7 @@ internal sealed partial class RedisCache
             TrackRead(operation, found, redisKey);
         }
 
-        return (found, deserialized);
+        return (found, deserialized, windowed);
     }
 
     private async ValueTask<T?> GetAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
@@ -374,7 +423,13 @@ internal sealed partial class RedisCache
         try
         {
             var value = await ReadStringAsync(redisKey, token).ConfigureAwait(false);
-            (found, ret, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, format);
+            (found, ret, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Unknown, format, out _, out var frame);
+            if (frame.ReadAgain)
+            {
+                value = await ReadJudgedAsync(redisKey, token).ConfigureAwait(false);
+                (found, ret, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Judged, format, out _, out _);
+            }
+
             if (unreadable != 0)
             {
                 await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
@@ -435,23 +490,22 @@ internal sealed partial class RedisCache
                 [],
                 LogRedisCacheException).ConfigureAwait(false);
             retValues = GetDefaultValues<T>(keys);
-            for (var g = 0; g < groups.Length; g++)
-            {
-                var (group, values) = (groups[g], groupValues[g]);
-                // A slot whose read answered nothing reads as misses; the others keep their values.
-                if (values.Length != group.Length)
-                {
-                    continue;
-                }
+            var again = RecordValueGroups(keys, redisKeys, groups, groupValues, reads, retValues, format, ref unreadableKeys);
 
-                for (var j = 0; j < group.Length; j++)
+            if (again is not null)
+            {
+                // A frame with a window that MGET cannot judge: those keys again, through the judged read.
+                var positions = again.ToArray();
+                var judged = await ReadManyJudgedAsync(Pick(redisKeys, positions), token).ConfigureAwait(false);
+                for (var k = 0; k < positions.Length; k++)
                 {
-                    var i = group[j];
-                    var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], format, ref unreadableKeys);
+                    var i = positions[k];
+                    var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], judged[k], KeyLife.Judged, format, ref unreadableKeys, out _);
                     reads[i].Hit = found;
                     retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
                 }
             }
+
             operation.Stop();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -477,6 +531,35 @@ internal sealed partial class RedisCache
         }
 
         return retValues;
+    }
+
+    private List<int>? RecordValueGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, RedisValue[][] groupValues, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, T?>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+        where TFormat : struct, IValueFormat
+    {
+        List<int>? again = null;
+        for (var g = 0; g < groups.Length; g++)
+        {
+            var (group, values) = (groups[g], groupValues[g]);
+            // A slot whose read answered nothing reads as misses; the others keep their values.
+            if (values.Length != group.Length)
+            {
+                continue;
+            }
+
+            for (var j = 0; j < group.Length; j++)
+            {
+                var i = group[j];
+                var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Unknown, format, ref unreadableKeys, out var frame);
+                reads[i].Hit = found;
+                retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
+                if (frame.ReadAgain)
+                {
+                    (again ??= []).Add(i);
+                }
+            }
+        }
+
+        return again;
     }
 
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))
@@ -512,10 +595,18 @@ internal sealed partial class RedisCache
             }
 
             var (value, expiration) = result.Value;
-            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, format);
+            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Late(expiration), format, out _, out var frame);
+            if (frame.ReadAgain)
+            {
+                // A late read never accepts a frame with a window: the key again, through the anchored read, whose answer alone makes the entry.
+                (value, var life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
+                expiration = null;
+                (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out frame);
+            }
+
             if (found)
             {
-                ret = _cacheEntryFactory.Create<T?>(deserialized, Clock.ToDateTimeOffset(expiration));
+                ret = EntryOf(deserialized, frame.LogicalExpiration ?? Clock.ToDateTimeOffset(expiration), frame);
             }
 
             if (unreadable != 0)
@@ -585,12 +676,25 @@ internal sealed partial class RedisCache
             }
 
             var (value, expiration) = result.Value;
+            var snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, KeyLife.Late(expiration), Clock.ToDateTimeOffset(expiration), format, out var frame);
+            if (frame.ReadAgain)
+            {
+                // The answer comes from the anchored read alone: its value, its bytes and its deadline.
+                (value, var life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
+                if (!life.IsAnchored)
+                {
+                    operation.Stop();
+                    return default;
+                }
+
+                snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, life, DateTimeOffset.MaxValue, format, out _);
+            }
+
             if (raw is not null)
             {
                 raw.Value = value;
             }
 
-            var snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, Clock.ToDateTimeOffset(expiration), format);
             found = snapshot.Outcome == SnapshotOutcome.Found;
             operation.Stop();
             return snapshot;
@@ -612,25 +716,32 @@ internal sealed partial class RedisCache
         }
     }
 
-    private SnapshotRead<T> InterpretSnapshot<T, TFormat>(RedisKey key, RedisValue value, DateTimeOffset expiration, TFormat format)
+    /// <summary>The entry of a read: the library's observed entry when the frame handed on bounds, which no custom factory can hold, else the factory's.</summary>
+    private ICacheEntry<T?> EntryOf<T>(T? value, DateTimeOffset expiration, in FrameRead frame) =>
+        frame.Observed.IsSet
+            ? CacheEntryFactory.CreateObserved(value, expiration, frame.Observed, frame.Validators)
+            : _cacheEntryFactory.Create(value, expiration, frame.Validators);
+
+    private SnapshotRead<T> InterpretSnapshot<T, TFormat>(RedisKey key, RedisValue value, KeyLife life, DateTimeOffset expiration, TFormat format, out FrameRead frame)
         where TFormat : struct, IValueFormat
     {
-        var (outcome, deserialized) = InterpretStored<T, TFormat>(key, value, format, offerRewrite: true);
+        var (outcome, deserialized) = InterpretStored<T, TFormat>(key, value, life, format, offerRewrite: true, out frame);
         return outcome == SnapshotOutcome.Found
-            ? new SnapshotRead<T>(SnapshotOutcome.Found, _cacheEntryFactory.Create<T?>(deserialized, expiration))
+            ? new SnapshotRead<T>(SnapshotOutcome.Found, EntryOf(deserialized, frame.LogicalExpiration ?? expiration, frame))
             : new SnapshotRead<T>(outcome, null);
     }
 
-    /// <summary>What a snapshot read makes of stored bytes; the codec seam reads through it too, so the two cannot differ.</summary>
-    private (SnapshotOutcome Outcome, T? Value) InterpretStored<T, TFormat>(RedisKey key, RedisValue value, TFormat format, bool offerRewrite, bool quiet = false)
+    /// <summary>What a snapshot read makes of stored bytes; the codec seam reads through it too, so the two cannot differ. A frame that is expired or cannot be judged is absent, not unreadable.</summary>
+    private (SnapshotOutcome Outcome, T? Value) InterpretStored<T, TFormat>(RedisKey key, RedisValue value, KeyLife life, TFormat format, bool offerRewrite, out FrameRead frame, bool quiet = false)
         where TFormat : struct, IValueFormat
     {
         bool found;
         T? deserialized;
         bool undecoded;
+        frame = default;
         try
         {
-            (found, deserialized, _) = InterpretReadResult<T, TFormat>(key, value, format, out undecoded, offerRewrite, quiet);
+            (found, deserialized, _) = InterpretReadResult<T, TFormat>(key, value, life, format, out undecoded, out frame, offerRewrite, quiet);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {
@@ -688,30 +799,25 @@ internal sealed partial class RedisCache
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
 
-            for (var g = 0; g < groups.Length; g++)
-            {
-                // A slot whose read did not commit reads as misses; the others keep their entries.
-                if (groupReads[g] is not { } result)
-                {
-                    continue;
-                }
+            var again = RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
 
-                var group = groups[g];
-                var (values, expirations) = result.Value;
-                for (var j = 0; j < group.Length; j++)
+            if (again is not null)
+            {
+                // A late read never accepts a frame with a window: those keys again, through the anchored read, whose answers alone make the entries.
+                var positions = again.ToArray();
+                var (values, lives) = await ReadManyAtomicAsync(Pick(redisKeys, positions), token).ConfigureAwait(false);
+                for (var k = 0; k < positions.Length; k++)
                 {
-                    var i = group[j];
-                    var (found, deserialized) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], format, ref unreadableKeys);
-                    if (!found)
+                    var i = positions[k];
+                    var (found, deserialized) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[k], lives[k], format, ref unreadableKeys, out var frame);
+                    if (found)
                     {
-                        continue;
+                        reads[i].Hit = true;
+                        retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame));
                     }
-                    reads[i].Hit = true;
-                    retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(
-                        keys[i],
-                        _cacheEntryFactory.Create<T?>(deserialized, Clock.ToDateTimeOffset(expirations[j])));
                 }
             }
+
             operation.Stop();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -737,6 +843,43 @@ internal sealed partial class RedisCache
         }
 
         return retValues;
+    }
+
+    private List<int>? RecordEntryGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?[] groupReads, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+        where TFormat : struct, IValueFormat
+    {
+        List<int>? again = null;
+        for (var g = 0; g < groups.Length; g++)
+        {
+            // A slot whose read did not commit reads as misses; the others keep their entries.
+            if (groupReads[g] is not { } result)
+            {
+                continue;
+            }
+
+            var group = groups[g];
+            var (values, expirations) = result.Value;
+            for (var j = 0; j < group.Length; j++)
+            {
+                var i = group[j];
+                var (found, deserialized) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Late(expirations[j]), format, ref unreadableKeys, out var frame);
+                if (frame.ReadAgain)
+                {
+                    (again ??= []).Add(i);
+                }
+
+                if (!found)
+                {
+                    continue;
+                }
+                reads[i].Hit = true;
+                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(
+                    keys[i],
+                    EntryOf(deserialized, frame.LogicalExpiration ?? Clock.ToDateTimeOffset(expirations[j]), frame));
+            }
+        }
+
+        return again;
     }
 
     private ICacheEntry<T?> DefaultEntry<T>() =>

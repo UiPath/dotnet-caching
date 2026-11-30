@@ -100,7 +100,7 @@ internal sealed partial class MultilayerCache
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, default, token);
         try
         {
-            return _memoryCache.TryGetValue(cacheEntryOptions.CacheKey.Name, out _) || await _innerCache.ContainsAsync<T>(cacheEntryOptions.CacheKey, cacheEntryOptions.Token).ConfigureAwait(false);
+            return (_memoryCache.TryGetValue(cacheEntryOptions.CacheKey.Name, out var held) && Live(held)) || await _innerCache.ContainsAsync<T>(cacheEntryOptions.CacheKey, cacheEntryOptions.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cacheEntryOptions.Token.IsCancellationRequested))
         {
@@ -121,8 +121,8 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, default, token);
-        return _memoryCache.TryGetValue<ICacheEntry>(cacheEntryOptions.CacheKey.Name, out var value)
-            ? value?.Expiration.Subtract(_clock.GetUtcNow())
+        return _memoryCache.TryGetValue<ICacheEntry>(cacheEntryOptions.CacheKey.Name, out var value) && Live(value)
+            ? LocalTimeToLive(value)
             : await _innerCache.TimeToLiveAsync<T>(cacheEntryOptions.CacheKey, token);
     }
 
@@ -130,7 +130,7 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         return !token.IsCancellationRequested && TryGetLocal<T>(cacheKey, token, out var local)
-            ? new ValueTask<TimeSpan?>(local.Expiration.Subtract(_clock.GetUtcNow()))
+            ? new ValueTask<TimeSpan?>(LocalTimeToLive(local))
             : TimeToLiveAsync<T>(new CacheKey(cacheKey), token);
     }
 
@@ -139,8 +139,8 @@ internal sealed partial class MultilayerCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, default, token);
 
-        return _memoryCache.TryGetValue<ICacheEntry>(cacheEntryOptions.CacheKey.Name, out var value)
-            ? value?.Expiration
+        return _memoryCache.TryGetValue<ICacheEntry>(cacheEntryOptions.CacheKey.Name, out var value) && Live(value)
+            ? LocalExpireTime(value)
             : await _innerCache.ExpireTimeAsync<T>(cacheEntryOptions.CacheKey, token);
     }
 
@@ -148,7 +148,7 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         return !token.IsCancellationRequested && TryGetLocal<T>(cacheKey, token, out var local)
-            ? new ValueTask<DateTimeOffset?>(local.Expiration)
+            ? new ValueTask<DateTimeOffset?>(LocalExpireTime(local))
             : ExpireTimeAsync<T>(new CacheKey(cacheKey), token);
     }
 
@@ -163,13 +163,35 @@ internal sealed partial class MultilayerCache
         return default;
     }
 
+    /// <summary>The life left of a local entry; for an observed one, no longer than its freshness bound on the monotonic clock.</summary>
+    private TimeSpan? LocalTimeToLive(ICacheEntry? entry)
+    {
+        if (entry is null)
+        {
+            return null;
+        }
+
+        var left = entry.Expiration.Subtract(_clock.GetUtcNow());
+        if (entry is ObservedEntry observed)
+        {
+            var bound = _clock.GetElapsedTime(_clock.GetTimestamp(), observed.Observed.FreshUntil);
+            return bound < left ? bound : left;
+        }
+
+        return left;
+    }
+
+    /// <summary>The expiration of a local entry; for an observed one, now plus <see cref="LocalTimeToLive"/>.</summary>
+    private DateTimeOffset? LocalExpireTime(ICacheEntry? entry) =>
+        entry is ObservedEntry ? _clock.GetUtcNow() + LocalTimeToLive(entry) : entry?.Expiration;
+
     private async ValueTask<KeyValuePair<CacheKey, T?>[]> GetInnerAsync<T>(CacheEntryOptions[] options, CachePolicy policy, CancellationToken token = default)
     {
         List<KeyValuePair<CacheKey, T?>> results = [];
         List<CacheEntryOptions> cacheEntriesToFetch = [];
         foreach (var option in options)
         {
-            if (_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry))
+            if (_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) && Live(entry))
             {
                 LogFoundLocal(Logged(option, typeof(T)));
                 if (_connectionState.IsConnected)
@@ -218,7 +240,7 @@ internal sealed partial class MultilayerCache
             LogFoundInnerCacheCopy(LoggedComposed(key, typeof(T)));
             var option = cacheEntriesToFetch[i];
             option.Expiration = entry.Expiration;
-            Layered<T>().FillFromInnerRead(option, marks?[i] ?? 0, entry.Value, policy);
+            Layered<T>().KeepFetched(option, marks?[i] ?? 0, entry, policy);
         }
 
         return results.ToArray();
@@ -226,7 +248,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)
     {
-        if (_memoryCache.TryGetValue<ICacheEntry<T>>(options.CacheKey.Name, out var entry))
+        if (_memoryCache.TryGetValue<ICacheEntry<T>>(options.CacheKey.Name, out var entry) && Live(entry))
         {
             LogFoundLocal(Logged(options, typeof(T)));
             if(_connectionState.IsConnected)
@@ -260,6 +282,33 @@ internal sealed partial class MultilayerCache
         return EntryValidators.PublicEntry(entry);
     }
 
+    private bool TryReadLocalBatchEntry<T>(CacheEntryOptions option, out ICacheEntry<T?>? entry)
+    {
+        if (!_memoryCache.TryGetValue(option.CacheKey.Name, out entry) || !Live(entry))
+        {
+            return false;
+        }
+
+        LogFoundLocal(Logged(option, typeof(T)));
+        if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
+        {
+            if (!_connectionState.IsConnected)
+            {
+                LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
+            }
+
+            MarkRead(entry);
+        }
+        else
+        {
+            LogReturningDefaultDisconnected(Logged(option, typeof(T)));
+            RemoveLocal(option.CacheKey.Name);
+            entry = _cacheEntryFactory.Create<T?>(default, DateTimeOffset.MinValue);
+        }
+
+        return true;
+    }
+
     private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> GetCacheEntriesInnerAsync<T>(CacheEntryOptions[] options, CachePolicy policy, CancellationToken token = default)
     {
         var results = new KeyValuePair<CacheKey, ICacheEntry<T?>>[options.Length];
@@ -268,23 +317,9 @@ internal sealed partial class MultilayerCache
         for (int i = 0; i < options.Length; i++)
         {
             var option = options[i];
-            if (_memoryCache.TryGetValue<ICacheEntry<T?>>(option.CacheKey.Name, out var entry))
+            if (TryReadLocalBatchEntry<T>(option, out var entry))
             {
-                LogFoundLocal(Logged(option, typeof(T)));
-                if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
-                {
-                    if (!_connectionState.IsConnected)
-                    {
-                        LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
-                    }
-                    MarkRead(entry);
-                    results[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(option.CacheKey, entry!);
-                    continue;
-                }
-
-                LogReturningDefaultDisconnected(Logged(option, typeof(T)));
-                RemoveLocal(option.CacheKey.Name);
-                results[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(option.CacheKey, _cacheEntryFactory.Create<T?>(default, DateTimeOffset.MinValue));
+                results[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(option.CacheKey, entry!);
                 continue;
             }
 
@@ -316,7 +351,7 @@ internal sealed partial class MultilayerCache
             LogFoundInnerCacheCopy(LoggedComposed(key, typeof(T)));
             var option = cacheEntriesToFetch[j];
             option.Expiration = entry.Expiration;
-            Layered<T>().FillFromInnerRead(option, marks?[j] ?? 0, entry.Value, policy);
+            Layered<T>().KeepFetched(option, marks?[j] ?? 0, entry, policy);
         }
 
         return results;
@@ -324,7 +359,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)
     {
-        if (_memoryCache.TryGetValue<ICacheEntry<T?>>(options.CacheKey.Name, out var entry))
+        if (_memoryCache.TryGetValue<ICacheEntry<T?>>(options.CacheKey.Name, out var entry) && Live(entry))
         {
             LogFoundLocal(Logged(options, typeof(T)));
             if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)

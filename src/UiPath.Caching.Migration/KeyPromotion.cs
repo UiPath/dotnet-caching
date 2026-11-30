@@ -49,13 +49,21 @@ internal sealed class KeyPromotion<T>
             return PathRead<T>.Of(ReadOutcome.Unreadable);
         }
 
+        // A windowed frame is judged on a matched pair only: a snap that is not one transaction publishes no life and serves no value.
+        if (decoded.StaleWindow is not null && !snap.Atomic)
+        {
+            return PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
+        var life = MovedLife.Of(snap.TtlMs, snap.At, decoded);
         return decoded.Class switch
         {
+            _ when life.Expired => PathRead<T>.Of(ReadOutcome.Absent),
             DecodeClass.Null when authoritativeNull && codec.EncodeNull() is not null => new PathRead<T>(ReadOutcome.Absent, null, null) { Stops = true },
             DecodeClass.Expired or DecodeClass.Null => PathRead<T>.Of(ReadOutcome.Absent),
             DecodeClass.Unreadable => PathRead<T>.Of(ReadOutcome.Unreadable),
             _ when decoded.Value is null => PathRead<T>.Of(ReadOutcome.Unreadable),
-            _ => new PathRead<T>(ReadOutcome.Found, decoded.Value, snap.TtlMs < 0 ? null : snap.At.AddMilliseconds(snap.TtlMs)),
+            _ => new PathRead<T>(ReadOutcome.Found, decoded.Value, Deadline(snap, life), decoded.StaleWindow is not null),
         };
     }
 
@@ -76,8 +84,16 @@ internal sealed class KeyPromotion<T>
                 return KeyMoveSnap.Of(ReadOutcome.Absent);
             }
 
+            var bytes = (byte[]?)read.Value ?? [];
+
+            // The value and the TTL of a windowed frame are read again together, and only that second snap is handed on.
+            if (KeyMoveFrameRead.Needed(bytes))
+            {
+                return await KeyMoveFrameRead.AtomicSnapAsync(data.Db, key, _p.Clock).ConfigureAwait(false);
+            }
+
             var ttl = read.Expiry is { } left ? (long)Math.Ceiling(left.TotalMilliseconds) : -1;
-            return new KeyMoveSnap(ReadOutcome.Found, (byte[]?)read.Value ?? [], ttl, _p.Clock.GetUtcNow());
+            return new KeyMoveSnap(ReadOutcome.Found, bytes, ttl, _p.Clock.GetUtcNow());
         }
         catch (RedisServerException ex) when (ex.Message.Contains("WRONGTYPE", StringComparison.OrdinalIgnoreCase))
         {
@@ -129,7 +145,7 @@ internal sealed class KeyPromotion<T>
 
         var snap = await SourceSnapAsync(key, cancellationToken, mover?.ObserveSourceTtl).ConfigureAwait(false);
         var replied = _p.Clock.GetTimestamp();
-        var (served, skipped) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        var (served, skipped, life) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
         var deleteStaleTarget = _reverse && mover is not null && skipped is { Kind: PromotionKind.TooLarge };
         if (skipped is { } skip && !deleteStaleTarget)
         {
@@ -137,7 +153,7 @@ internal sealed class KeyPromotion<T>
         }
 
         var uncached = served with { Uncached = true };
-        if (AbandonReason(data, events, started, replied, snap.TtlMs) is { } reason)
+        if (AbandonReason(data, events, started, replied, life.TtlMs) is { } reason)
         {
             return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: reason);
         }
@@ -159,7 +175,7 @@ internal sealed class KeyPromotion<T>
         }
 
         using var format = lease;
-        var (drained, unpublished) = await PublishAsync(run, capture, encoded, snap.TtlMs, uncached, cancellationToken).ConfigureAwait(false);
+        var (drained, unpublished) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, cancellationToken).ConfigureAwait(false);
         if (unpublished is { } stop)
         {
             return stop;
@@ -210,7 +226,10 @@ internal sealed class KeyPromotion<T>
         }
     }
 
-    private static bool IsShort(KeyMoveSnap snap, MoverFlavor mover) => snap.TtlMs >= 0 && snap.TtlMs < mover.MinTtl.TotalMilliseconds;
+    // The served deadline: the snap's instant plus the moved life; null for no expiry.
+    private static DateTimeOffset? Deadline(KeyMoveSnap snap, MovedLife life) => life.TtlMs < 0 ? null : snap.At.AddMilliseconds(life.TtlMs);
+
+    private static bool IsShort(long ttlMs, MoverFlavor mover) => ttlMs >= 0 && ttlMs < mover.MinTtl.TotalMilliseconds;
 
     private static string UnfoundClass(ReadOutcome kind) => kind switch
     {
@@ -230,6 +249,10 @@ internal sealed class KeyPromotion<T>
         _ => DryRunClasses.Unavailable,
     };
 
+    private static bool IsUnreadableSource(in Decoded<T> decoded) =>
+        decoded.Class == DecodeClass.Unreadable ||
+        decoded is { Class: not (DecodeClass.Expired or DecodeClass.Null), Value: null };
+
     private DryRunProbe ProbeStored(string key, MoverFlavor mover, KeyMoveSnap snap)
     {
         var bytes = snap.Bytes?.Length ?? 0;
@@ -237,7 +260,7 @@ internal sealed class KeyPromotion<T>
         {
             var length when length > _options.MaxValueBytes => DryRunClasses.TooLarge,
             _ when !_source.Maps(key) => DryRunClasses.Unmappable,
-            _ when IsShort(snap, mover) => DryRunClasses.ShortTtl,
+            _ when IsShort(snap.TtlMs, mover) => DryRunClasses.ShortTtl,
             _ => DryRunClasses.Movable,
         };
 
@@ -305,24 +328,32 @@ internal sealed class KeyPromotion<T>
         };
     }
 
-    // Reads the snapshot of L into the value to serve, or the result that ends the run before publishing. A cached null serves as a miss and goes on as the other side's null.
-    private async ValueTask<(PathRead<T> Served, PromotionResult<T>? Skipped)> ReadSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
+    // Reads the snapshot of L into the value to serve and the life it moves with, or the result that ends the run before publishing. A cached null serves as a miss and goes on as the other side's null.
+    private async ValueTask<(PathRead<T> Served, PromotionResult<T>? Skipped, MovedLife Life)> ReadSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
         if (snap.Kind != ReadOutcome.Found)
         {
-            return (default, Unfound(snap.Kind));
+            return (default, Unfound(snap.Kind), default);
         }
 
         var decoded = Decode(_source.Codec, snap);
-        if (decoded.Class == DecodeClass.Unreadable ||
-            decoded is { Class: not (DecodeClass.Expired or DecodeClass.Null), Value: null })
+
+        // As Interpret: a windowed frame in a snap that is not one transaction moves nothing.
+        if (decoded.StaleWindow is not null && !snap.Atomic)
         {
-            return (default, await UnreadableSourceAsync(run, snap, cancellationToken).ConfigureAwait(false));
+            return (default, Unfound(ReadOutcome.Unavailable), default);
         }
 
-        if (decoded.Class == DecodeClass.Expired)
+        // A frame past its logical expiration is expired before it is unreadable, so a read-through never drops it within its stale window.
+        var life = MovedLife.Of(snap.TtlMs, snap.At, decoded);
+        if (decoded.Class == DecodeClass.Expired || life.Expired)
         {
-            return (default, PromotionResult<T>.Of(PromotionKind.Expired, ReadOutcome.Absent));
+            return (default, PromotionResult<T>.Of(PromotionKind.Expired, ReadOutcome.Absent), default);
+        }
+
+        if (IsUnreadableSource(decoded))
+        {
+            return (default, await UnreadableSourceAsync(run, snap, cancellationToken).ConfigureAwait(false), default);
         }
 
         // Only forward read-through can drop an oversized value or a null the target cannot store.
@@ -333,18 +364,17 @@ internal sealed class KeyPromotion<T>
         {
             return (default, droppable
                 ? await DroppedAsync(run, snap, PromotionResult<T>.Of(PromotionKind.SourceAbsent), cancellationToken).ConfigureAwait(false)
-                : PromotionResult<T>.Of(PromotionKind.NullNotCached));
+                : PromotionResult<T>.Of(PromotionKind.NullNotCached), life);
         }
 
-        var expiration = snap.TtlMs < 0 ? (DateTimeOffset?)null : snap.At.AddMilliseconds(snap.TtlMs);
-        var served = isNull ? PathRead<T>.Of(ReadOutcome.Absent) : new PathRead<T>(ReadOutcome.Found, decoded.Value, expiration);
-        var unmoved = Unmoved(run, snap, decoded.Class, served);
+        var served = isNull ? PathRead<T>.Of(ReadOutcome.Absent) : new PathRead<T>(ReadOutcome.Found, decoded.Value, Deadline(snap, life), decoded.StaleWindow is not null);
+        var unmoved = Unmoved(run, life, decoded.Class, served);
         if (unmoved is { } stop && droppable)
         {
             unmoved = await DroppedAsync(run, snap, stop, cancellationToken).ConfigureAwait(false);
         }
 
-        return (served, unmoved);
+        return (served, unmoved, life);
     }
 
     private PromotionResult<T> Unfound(ReadOutcome kind)
@@ -382,7 +412,7 @@ internal sealed class KeyPromotion<T>
     private async ValueTask<PromotionResult<T>> DroppedAsync(PromotionRun run, KeyMoveSnap snap, PromotionResult<T> ended, CancellationToken cancellationToken) =>
         run.Quiet ? ended : await DropSourceAsync(run, snap, cancellationToken).ConfigureAwait(false) ?? ended;
 
-    private PromotionResult<T>? Unmoved(PromotionRun run, KeyMoveSnap snap, DecodeClass decoded, PathRead<T> served)
+    private PromotionResult<T>? Unmoved(PromotionRun run, MovedLife life, DecodeClass decoded, PathRead<T> served)
     {
         if (decoded == DecodeClass.TooLarge)
         {
@@ -394,8 +424,8 @@ internal sealed class KeyPromotion<T>
             return PromotionResult<T>.Of(PromotionKind.Unmappable, served);
         }
 
-        // A key with a count of life below the minimum is left to its next read; none is never short.
-        if (run.Mover is { } mover && IsShort(snap, mover))
+        // A key whose moved life is below the minimum is left to its next read; none is never short.
+        if (run.Mover is { } mover && IsShort(life.TtlMs, mover))
         {
             return PromotionResult<T>.Of(PromotionKind.ShortTtl, served);
         }
@@ -546,7 +576,7 @@ internal sealed class KeyPromotion<T>
         // Only the mover and the key of the run are read on this path: it never fences, publishes or deletes.
         var run = new PromotionRun(key, _p.StandardKey(key), default, mover, null!, null!, 0, AlwaysOwned.Instance, Quiet: true);
         var bytes = snap.Bytes?.Length ?? 0;
-        var (served, skipped) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        var (served, skipped, _) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
         if (skipped is { } stop)
         {
             return new DryRunProbe(SkippedClass(stop.Kind), bytes, null, Decoded: true);

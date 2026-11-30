@@ -46,8 +46,16 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
                 return KeyMoveSnap.Of(ReadOutcome.Absent);
             }
 
+            var bytes = (byte[]?)read.Value ?? [];
+
+            // A windowed frame is read again in one transaction, and only that snap is handed on.
+            if (KeyMoveFrameRead.Needed(bytes))
+            {
+                return await KeyMoveFrameRead.AtomicSnapAsync(data.Db, Key(logical), _clock).ConfigureAwait(false);
+            }
+
             var ttl = read.Expiry is { } left ? (long)Math.Ceiling(left.TotalMilliseconds) : MoveScripts.NoExpiry;
-            return new KeyMoveSnap(ReadOutcome.Found, (byte[]?)read.Value ?? [], ttl, _clock.GetUtcNow());
+            return new KeyMoveSnap(ReadOutcome.Found, bytes, ttl, _clock.GetUtcNow());
         }
         catch (RedisServerException ex) when (ex.Message.Contains("WRONGTYPE", StringComparison.OrdinalIgnoreCase))
         {

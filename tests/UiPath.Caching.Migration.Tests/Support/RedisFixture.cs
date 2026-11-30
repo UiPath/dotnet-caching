@@ -6,6 +6,8 @@ public sealed class RedisFixture : IAsyncLifetime
 {
     public bool Enabled { get; private set; }
 
+    public Version ServerVersion { get; private set; } = new(0, 0);
+
     public string ConnectionString { get; private set; } = string.Empty;
 
     public async ValueTask InitializeAsync()
@@ -16,6 +18,7 @@ public sealed class RedisFixture : IAsyncLifetime
             ConnectionString = string.IsNullOrWhiteSpace(connectionString) ? "127.0.0.1:6379" : connectionString;
             Enabled = true;
             await using var redis = await ConnectionMultiplexer.ConnectAsync(ConnectionString);
+            ServerVersion = redis.GetServer(redis.GetEndPoints()[0]).Version;
         }
     }
 

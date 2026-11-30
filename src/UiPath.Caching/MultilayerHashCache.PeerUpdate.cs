@@ -192,7 +192,7 @@ internal sealed partial class MultilayerHashCache
     private bool TryMergeLocal<T>(ref InternalHashCacheEntryOptions options, IDictionary<string, T?> fields, [MaybeNullWhen(false)] out IDictionary<string, T?> merged)
     {
         if (!_memoryCache.TryGetValue(options.CacheKey.Name, out ICacheEntry<IDictionary<string, T?>>? held) || held is null || !held.Found || held.Value is null
-            || _awaitingRefresh.TryGetValue(held, out _))
+            || Foreign(held) || _awaitingRefresh.TryGetValue(held, out _))
         {
             merged = null;
             options.Version = 0;

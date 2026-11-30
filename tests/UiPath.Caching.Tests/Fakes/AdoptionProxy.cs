@@ -7,9 +7,14 @@ namespace UiPath.Caching.Tests.Fakes;
 /// An inner cache, as a proxy, that also offers a snapshot read for adoption.
 /// Over a target it forwards every call, and answers a read for adoption with the target's own read; otherwise <see cref="Answer"/> and <see cref="Adoption"/> answer.
 /// </summary>
-internal abstract class AdoptionProxyBase : DispatchProxy
+internal abstract class AdoptionProxyBase : DispatchProxy, IFrameTier
 {
     private readonly List<string> _calls = [];
+
+    /// <summary>Stands for a Redis tier: it has met no windowed frame and keeps bounds.</summary>
+    public bool MetWindowedFrame => false;
+
+    public bool KeepsBounds => true;
 
     /// <summary>The cache that answers every call, when the proxy only adds the snapshot read to it.</summary>
     public object? Target { get; set; }

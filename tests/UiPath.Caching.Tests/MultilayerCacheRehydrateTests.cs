@@ -665,7 +665,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         _fixture.Inject<TimeProvider>(_clock);
         _cacheKey = _fixture.Create<string>();
         _topicKey = _fixture.Create<string>();
-        _innerCache = _fixture.Freeze<ICache>();
+        _innerCache = RedisLikeTier.For<ICache>();
+        _fixture.Inject(_innerCache);
         _fixture.Inject(AdoptionProxy.Over(_innerCache));
         _memoryCache = _fixture.Freeze<global::Microsoft.Extensions.Caching.Memory.IMemoryCache>();
         _distributedLock = _fixture.Freeze<IDistributedLock>();

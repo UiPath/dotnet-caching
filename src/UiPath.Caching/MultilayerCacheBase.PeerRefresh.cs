@@ -109,11 +109,12 @@ public abstract partial class MultilayerCacheBase
         private const string ReasonOverflow = "overflow";
         private const string ReasonStillDirty = "still_dirty";
         private const string ReasonExpired = "expired";
+        private const string ReasonNotKept = "not_kept";
 
         // Where Reasons lists it.
         private const int IdleIndex = 0;
 
-        private static readonly string[] Reasons = [ReasonIdle, ReasonNotFound, ReasonFailed, ReasonTimedOut, ReasonDeclined, ReasonOverflow, ReasonStillDirty, ReasonExpired];
+        private static readonly string[] Reasons = [ReasonIdle, ReasonNotFound, ReasonFailed, ReasonTimedOut, ReasonDeclined, ReasonOverflow, ReasonStillDirty, ReasonExpired, ReasonNotKept];
 
         // Outcomes are counted as they happen and reported per drained batch, and at intervals while only idle drops arrive.
         private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(10);
@@ -542,6 +543,11 @@ public abstract partial class MultilayerCacheBase
                     else if (read is not { Found: true } found)
                     {
                         End(item, ReasonNotFound);
+                    }
+                    else if (!cache.Keeps(found.Entry!))
+                    {
+                        // The peer's write made the held entry out of date, and the reread may not take its place.
+                        End(item, ReasonNotKept);
                     }
                     else
                     {

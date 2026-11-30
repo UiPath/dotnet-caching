@@ -4,7 +4,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCache, ISpanKeyHashCache
+internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCache, ISpanKeyHashCache, IFrameTier
 {
     // A hash that stays a write short for long, such as when a write of this node was never laid over it, must not hold every write since.
     private const int MaxOwnWritesAhead = 32;
@@ -62,6 +62,12 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
         };
     }
 
+    /// <summary>The live answer of its inner tier: the hash cache never answers from an observed entry, so it has no latch.</summary>
+    public bool MetWindowedFrame => _innerTier.MayHaveMetWindowedFrame;
+
+    /// <summary>The answer of its inner tier, fixed when the cache was built.</summary>
+    public bool KeepsBounds => _innerTier.KeepsBounds;
+
     /// <summary>The tier told of received invalidations: the inner cache when it tracks them; tests check the wiring.</summary>
     internal ISharedTier? Invalidations => _localMemorySetter.Invalidations;
 
@@ -72,6 +78,9 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
     internal int RunsInFlight => _innerReads.Count + _generations.Count + _background.InFlight + (_peerRefresher?.Pending ?? 0);
 
     private bool OnlyTier => !_sharedInner;
+
+    /// <summary>An observed entry is kept nowhere in the hash cache, and an entry without bounds only from a tier that keeps bounds.</summary>
+    private protected override bool Keeps(object fetched) => fetched is not ObservedEntry && _innerTier.KeepsBounds;
 
     private static bool IsNullOrEmpty<T>(IDictionary<string, T?>? value) =>
         value is null || value.Count == 0;

@@ -169,7 +169,15 @@ internal sealed partial class RedisCache
                 try
                 {
                     var value = await ReadStringAsync(redisKey, token).ConfigureAwait(false);
-                    (found, cached, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, format);
+                    (found, cached, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Unknown, format, out _, out var frame);
+                    if (frame.ReadAgain)
+                    {
+                        value = await ReadJudgedAsync(redisKey, token).ConfigureAwait(false);
+                        (found, cached, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Judged, format, out _, out frame);
+                    }
+
+                    // A value out of a frame with a window has no deadline a later read could prove, so a joined result call reads none.
+                    run.ExpirationUnread = found && !frame.Windowed;
                     if (unreadable != 0)
                     {
                         await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
@@ -193,19 +201,12 @@ internal sealed partial class RedisCache
                 }
             }
 
-            if (found)
-            {
-                // The probe reads no TTL; a result call that joined this run reads it itself.
-                run.ExpirationUnread = true;
-                ret = cached;
-            }
-            else
+            // The probe reads no TTL; a result call that joined this run reads it itself, unless the value came out of a frame with a window.
+            ret = cached;
+            if (!found)
             {
                 LogCacheMissed(Logged(cacheKey, redisKey, typeof(T)));
-                // With a remove tombstone the generator's value is stored as a fill that knows how long the generator ran; the same await either way.
-                ret = await (_tombstoneGrace is null
-                    ? RunGeneratorAsync(cacheKey, state, generator, factoryTimeout, token)
-                    : GenerateAndFillAsync(cacheKey, redisKey, state, generator, factoryTimeout, expiration, format, run)).ConfigureAwait(false);
+                ret = await GenerateOrFillAsync(cacheKey, redisKey, state, generator, factoryTimeout, expiration, format, run, token).ConfigureAwait(false);
 
                 if (ShouldStoreGenerated(ret) && await SetInternalAsync(cacheKey, redisKey, ret, expiration, format, token).ConfigureAwait(false))
                 {
@@ -222,6 +223,12 @@ internal sealed partial class RedisCache
         run.Complete(ret);
         return ret;
     }
+
+    private Task<T?> GenerateOrFillAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, TimeSpan? factoryTimeout, TimeSpan expiration, TFormat format, IInFlightEnd<T?> run, CancellationToken token)
+        where TFormat : struct, IValueFormat =>
+        _tombstoneGrace is null
+            ? RunGeneratorAsync(cacheKey, state, generator, factoryTimeout, token)
+            : GenerateAndFillAsync(cacheKey, redisKey, state, generator, factoryTimeout, expiration, format, run);
 
     private bool ShouldStoreGenerated<T>(T? value) => _tombstoneGrace is null && (!IsDefault(value) || _cacheNullValues);
 
@@ -253,11 +260,11 @@ internal sealed partial class RedisCache
         try
         {
             var token = run.Token;
-            var (found, cached) = await ReadGetOrAddProbeAsync<T, TFormat>(redisKey, format, token).ConfigureAwait(false);
+            var (found, cached, windowed) = await ReadGetOrAddProbeAsync<T, TFormat>(redisKey, format, token).ConfigureAwait(false);
             if (found)
             {
-                // The probe reads no TTL; a result call that joined this run reads it itself.
-                run.ExpirationUnread = true;
+                // The probe reads no TTL; a result call that joined this run reads it itself, unless the value came out of a frame with a window.
+                run.ExpirationUnread = !windowed;
                 ret = cached;
             }
             else

@@ -30,6 +30,9 @@ public sealed class FormatSweepReport
     /// <summary>Strings in a format no registered serializer owns, which are left.</summary>
     public long Unreadable { get; init; }
 
+    /// <summary>Strings stored in an entry frame, which a sweep leaves as they are.</summary>
+    public long Framed { get; init; }
+
     /// <summary>Strings offered within the last minute, by a read or an earlier pass, and skipped.</summary>
     public long Recent { get; init; }
 

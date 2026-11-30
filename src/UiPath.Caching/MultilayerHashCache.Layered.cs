@@ -45,6 +45,9 @@ internal sealed partial class MultilayerHashCache
 
         public bool KeepLocal(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, CachePolicy policy) => cache.MemorySet(options, value, maxExpiration, policy: policy, read: true);
 
+        /// <summary>Never reached: the hash cache keeps no observed entry.</summary>
+        public bool KeepObserved(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, ObservedLife observed, TimeSpan? maxExpiration, CachePolicy policy) => false;
+
         public bool KeepWhileDisconnected(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, CachePolicy policy) =>
             cache.MemorySet(options, value, maxExpiration, keepWhenAbsent: true, read: true);
 

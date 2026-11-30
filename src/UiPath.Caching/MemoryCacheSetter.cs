@@ -45,6 +45,9 @@ internal abstract class MemoryCacheSetter(
     /// <summary>Takes a peer's write to a held key for a background refresh; false drops the entry.</summary>
     internal Func<RefreshMetadataState, bool>? PeerRefresh { get; init; }
 
+    /// <summary>On a layered string cache with a shared tier: an event never rebuilds the entry it changes.</summary>
+    internal bool DropsOnRefreshEvent { get; init; }
+
     /// <summary>Told when the token of an entry a peer's write refreshes changes, for any reason.</summary>
     internal Action<RefreshMetadataState>? PeerRefreshChanged { get; init; }
 
@@ -110,6 +113,11 @@ internal abstract class MemoryCacheSetter(
                 {
                     // In place, not on a copy: the stored entry is compared by reference. A promoted item is rewritten in its key's turn, and the later write wins.
                     recorded.LocalDeadline = deadline;
+                    if (recorded.Observed is { IsSet: true } observed)
+                    {
+                        // Every store of the item carries it again, so the copy leaves at its bound however often it is rewritten.
+                        entry.ExpirationTokens.Add(new BoundToken(Clock, observed.FreshUntil));
+                    }
                 }
 
                 entry.Value = item;
@@ -226,7 +234,8 @@ internal abstract class MemoryCacheSetter(
             Invalidations?.Invalidated(metadataState.CacheKey);
         }
 
-        if (!token.MetadataHasChanged && token.Expiration == null)
+        // Over a shared tier the copy is dropped, as on a removal: the next read takes the tier's own expiration.
+        if (DropsOnRefreshEvent || (!token.MetadataHasChanged && token.Expiration == null))
         {
             return;
         }

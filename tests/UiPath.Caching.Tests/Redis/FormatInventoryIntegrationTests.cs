@@ -61,6 +61,45 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_frame_is_classified_as_frame()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var db = mux.GetDatabase();
+        var run = Run();
+        await SetAsync(db, run, "json", 1, Json);
+        await SetAsync(db, run, "validated", 2, EntryFrame.Write(Fast, DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("v1", null)));
+        await SetAsync(db, run, "null", 1, EntryFrame.Write([], DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From(null, DateTimeOffset.UnixEpoch)));
+        using var connector = new Connector(mux);
+
+        var counts = await Provider(connector).CountFormatsAsync($"{run}:*", Ct);
+
+        counts.Should().BeEquivalentTo(new Dictionary<string, long> { ["json"] = 1, ["frame"] = 3 }, "a frame is counted by its header, not by the format of the value inside");
+    }
+
+    [Fact]
+    public async Task A_frame_with_a_window_is_also_counted_as_frame_windowed()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var db = mux.GetDatabase();
+        var run = Run();
+        await SetAsync(db, run, "windowed", 2, EntryFrame.Write(Json, new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), TimeSpan.FromHours(1), null));
+        await SetAsync(db, run, "validated", 1, EntryFrame.Write(Json, DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("v1", null)));
+        await db.HashSetAsync($"inventory:h:{run}:hash", [new HashEntry("f", EntryFrame.Write(Fast, DateTimeOffset.MaxValue, TimeSpan.FromMinutes(1), null))]);
+        using var connector = new Connector(mux);
+        var sut = Provider(connector);
+
+        var counts = await sut.CountFormatsAsync($"{run}:*", Ct);
+        var report = await sut.CountFormatsByReasonAsync(new CacheKey($"{run}:*"), Ct);
+
+        counts.Should().BeEquivalentTo(new Dictionary<string, long> { ["frame"] = 4, ["frame_windowed"] = 3 });
+        report.ByFormat.Should().BeEquivalentTo(counts);
+        report.ByReason["format_frame"].Should().Be(3, "the reasons of a string; a hash is sampled");
+        report.ByReason["format_frame_windowed"].Should().Be(2);
+    }
+
+    [Fact]
     public async Task A_verbatim_pattern_counts_mixed_case_and_padded_keys_that_a_normalized_one_cannot()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -550,6 +589,10 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
     [InlineData(new byte[] { 0x1F }, "unknown")]
     [InlineData(new byte[] { 0x1F, 0x01 }, "wide")]
     [InlineData(new byte[] { 0x1F, 0x02 }, "unknown")]
+    [InlineData(new byte[] { 0x0E, 0x01, 0x01 }, "frame")]
+    [InlineData(new byte[] { 0x0E, 0x01, 0x06 }, "frame")]
+    [InlineData(new byte[] { 0x0E, 0x01, 0x00 }, "unknown")]
+    [InlineData(new byte[] { 0x0E, 0x02, 0x01 }, "unknown")]
     public void A_value_is_classified_by_its_first_bytes(byte[] head, string? expected)
     {
         var registry = new ValueSerializerRegistry([RegistryEntry.Of("fast", new PassthroughValueSerializer(0x10)), RegistryEntry.Of("other", new PassthroughValueSerializer(0x12)), RegistryEntry.Of("wide", new PassthroughValueSerializer(0x101))]);

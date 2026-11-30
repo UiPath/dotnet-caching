@@ -109,7 +109,7 @@ public sealed class RedisCacheProvider : ICacheProvider
 
     /// <summary>
     /// As <see cref="CountFormatsByKeyAsync(CacheKey, CancellationToken)"/>, with the reason each value is where it is as well as its format: see <see cref="FormatInventoryReport"/>.
-    /// Each string costs a <c>PTTL</c> and a headerless one a <c>STRLEN</c> besides the two-byte read, so run it off the request path, as the sweep is.
+    /// Each string costs a <c>PTTL</c> and a headerless one a <c>STRLEN</c> besides the three-byte read, so run it off the request path, as the sweep is.
     /// </summary>
     public Task<FormatInventoryReport> CountFormatsByReasonAsync(CacheKey keyPattern, CancellationToken token = default) =>
         CountFormatsByReasonAsync(keyPattern, DefaultSweepGroup, token);

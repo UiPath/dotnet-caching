@@ -9,6 +9,8 @@ namespace UiPath.Caching.Tests;
 
 public class MemoryCacheSetterTests : IAsyncLifetime
 {
+    private const string RefreshFailed = $"Caching.{nameof(MemoryCacheSetter)}.{nameof(MemoryCacheSetter.RefreshMetadata)}.Failed";
+
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private readonly TimeProvider _clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
 
@@ -234,6 +236,53 @@ public class MemoryCacheSetterTests : IAsyncLifetime
         ((ILocalEntry)held!).IsTracked.Should().Be(tracked);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void With_DropsOnRefreshEvent_a_changed_token_sets_no_entry(bool expiration, bool metadata)
+    {
+        var (setter, token) = Held(drops: true);
+
+        Change(token, expiration, metadata);
+
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+        setter.Creates.Should().Be(0);
+        _telemetryProvider.Events.Should().NotContain(e => e.Name == RefreshFailed);
+    }
+
+    [Fact]
+    public void With_DropsOnRefreshEvent_the_callbacks_before_the_rebuild_still_run()
+    {
+        var changed = new List<string>();
+        var peerChanged = new List<RefreshMetadataState>();
+        var invalidations = new RecordingInvalidations();
+        var (_, token) = Held(drops: true, changed, peerChanged, invalidations);
+
+        Change(token, expiration: true, metadata: false);
+
+        changed.Should().Equal(_cacheKey.Name);
+        peerChanged.Should().ContainSingle().Which.CacheKey.Should().Be(_cacheKey);
+        invalidations.Keys.Should().Equal(_cacheKey.Name);
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Without_DropsOnRefreshEvent_the_entry_is_rebuilt_as_today()
+    {
+        var (setter, token) = Held(drops: false);
+        var expiration = _clock.GetUtcNow().AddMinutes(5);
+
+        Change(token, expiration: true, metadata: false, at: expiration);
+
+        _memoryCache.TryGetValue(_cacheKey.Name, out var held).Should().BeTrue();
+        var entry = held.Should().BeAssignableTo<ICacheEntry<string>>().Subject;
+        entry.Value.Should().Be("v");
+        entry.Expiration.Should().Be(expiration);
+        setter.Creates.Should().Be(1);
+        _telemetryProvider.Events.Should().NotContain(e => e.Name == RefreshFailed);
+    }
+
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
@@ -281,5 +330,76 @@ public class MemoryCacheSetterTests : IAsyncLifetime
                 }
             );
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>A local tier that holds <c>v</c> under the returned token; the token its rebuild would take never changes.</summary>
+    private (CountingSetter Setter, TestChangeToken Token) Held(bool drops, List<string>? changed = null, List<RefreshMetadataState>? peerChanged = null, ISharedTier? invalidations = null)
+    {
+        _memoryCache = new MemoryCacheFactory(_clock, NullLoggerFactory.Instance).Get(_options);
+        var token = new TestChangeToken { ActiveChangeCallbacks = true };
+        _changeTokenFactory.Create(Arg.Any<string>(), Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
+            .Returns(token, new TestChangeToken { ActiveChangeCallbacks = true });
+        var setter = new CountingSetter(_changeTokenFactory, _topicProvider, _memoryCache, _clock, _options, _telemetryProvider)
+        {
+            DropsOnRefreshEvent = drops,
+            TokenChanged = changed is null ? null : (name, _) => changed.Add(name),
+            PeerRefreshChanged = peerChanged is null ? null : peerChanged.Add,
+            Invalidations = invalidations,
+        };
+        var options = new CacheEntryOptions { CacheKey = _cacheKey, CallerKey = _cacheKey, TopicKey = _topicKey, Expiration = _clock.GetUtcNow().AddMinutes(1) };
+        PeerRefreshTarget? refresh = peerChanged is null ? null : new PeerRefreshTarget(new NoReader(), new CachePolicy());
+        setter.Set(options, new CacheEntryFactory().Create("v", options.Expiration), typeof(string), TimeSpan.FromHours(1), refresh).Should().BeTrue();
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeTrue();
+        return (setter, token);
+    }
+
+    /// <summary>Changes the token as an event that carries an expiration, metadata or both changes it.</summary>
+    private void Change(TestChangeToken token, bool expiration, bool metadata, DateTimeOffset? at = null)
+    {
+        token.Expiration = expiration ? at ?? _clock.GetUtcNow().AddMinutes(5) : null;
+        token.MetadataHasChanged = metadata;
+        token.Metadata = metadata ? new Dictionary<string, string?> { ["m"] = "1" } : null;
+        token.HasChanged = true;
+        token.InvokeCallbacks();
+    }
+
+    private sealed class RecordingInvalidations : ISharedTier
+    {
+        public List<string> Keys { get; } = [];
+
+        public void Invalidated(CacheKey key) => Keys.Add(key.Name);
+
+        public void InvalidatedAll() => throw new NotSupportedException();
+
+        public IDisposable DemandMaster() => Fakes.NoMasterScope.Instance;
+    }
+
+    /// <summary>A refresh target no test reads through.</summary>
+    private sealed class NoReader : IPeerRefreshReader
+    {
+        public ValueTask<PeerRead[]> ReadAsync(MultilayerCacheBase cache, CacheKey[] keys, CachePolicy policy, CancellationToken token) => throw new NotSupportedException();
+
+        public PeerKeep Keep(MultilayerCacheBase cache, RefreshMetadataState held, PeerRead read, long mark, out object? installed) => throw new NotSupportedException();
+    }
+
+    /// <summary>Builds the rebuilt entry as the layered string cache does, and counts the rebuilds.</summary>
+    private sealed class CountingSetter(IChangeTokenFactory tokens, ITopicProvider topics, IMemoryCache memoryCache, TimeProvider clock, InMemoryRedisCacheOptions options, ICachingTelemetryProvider telemetry)
+        : MemoryCacheSetter("test", tokens, topics, memoryCache, NullLogger.Instance, clock, options, options, telemetry)
+    {
+        public int Creates { get; private set; }
+
+        protected override ICacheEntryOptions CreateEntry(RefreshMetadataState metadataState, CancellationToken cancellationToken)
+        {
+            Creates++;
+            return new CacheEntryOptions
+            {
+                CacheKey = metadataState.CacheKey,
+                CallerKey = metadataState.CallerKey,
+                TopicKey = metadataState.TopicKey,
+                Token = cancellationToken,
+                Expiration = Clock.ToDateTimeOffset(metadataState.Token.Expiration),
+                Metadata = metadataState.Token.Metadata,
+            };
+        }
     }
 }

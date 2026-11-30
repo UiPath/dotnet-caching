@@ -64,6 +64,40 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         Sut.Name.Should().Be("Redis");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task An_anchored_batch_read_failure_is_confined_to_its_slot(bool withExpiration, bool retry)
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        if (retry)
+        {
+            _resiliencePipelineProvider.Get(ResiliencePipelineNames.Read).Returns(new RetryOnceResiliencePipeline());
+        }
+
+        _database.Multiplexer.GetHashSlot(_redisKey).ReturnsForAnyArgs(call =>
+            call.Arg<RedisKey>().ToString().Contains(_redisMultiKey.ToString(), StringComparison.Ordinal) ? 1 : 0);
+        var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
+        var ttl = TimeSpan.FromMinutes(2);
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame });
+        _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(ttl);
+        var failed = Substitute.For<ITransaction>();
+        failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
+        _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
+        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns(new RedisValue[] { frame });
+        _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(ttl);
+        _database.CreateTransaction().Returns(failed, _transaction);
+
+        string?[] values = withExpiration
+            ? [.. (await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], null, token)).Select(p => p.Value.Value)]
+            : [.. (await Sut.GetAsync<string>([_cacheKey, _multiKey], null, token)).Select(p => p.Value)];
+
+        values.Should().Equal(retry ? "winner" : null, "winner");
+        _database.Received(retry ? 3 : 2).CreateTransaction();
+    }
+
     [Fact]
     public void Reads_go_to_the_master_by_default()
     {

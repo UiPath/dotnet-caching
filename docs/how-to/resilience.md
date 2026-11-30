@@ -624,6 +624,22 @@ How it behaves:
 - **Not covered:** batch `GetOrAdd` (a failed batch generator still throws), hash caches and the
   Redis-only provider; the fields are ignored there.
 
+**Values read from a stale window.** A value that a node stored in Redis with a stale window stays
+bound to its key's life on this node's monotonic clock once it is read. Its local copy stops being a
+hit at the key's logical end as the read saw it, and a value fail-safe kept from it is served no
+later than the end of the key's window, and no older than the caller's `FailSafeMaxStaleAge` counted
+from that logical end. A system clock set back after the read extends neither. The `Expiration` the
+entry shows is this node's view at the read. A custom `EntryFactory` is not asked for such a value:
+the library's own entry holds the bounds. Once a cache has read such a value, a fill that lost to a
+stored value, or a `SetIfChangedAsync` that answers `Unchanged`, keeps no local copy, and the next read
+of the key goes to Redis. A cache of the application's own placed between the layered cache and
+Redis counts as one that may hold such values: the layered cache above it keeps a local copy only of
+what this node wrote or generated, and of an entry handed up as it came out of the frame, so every
+other read goes to that cache. A hash cache never answers from an entry that a string cache read out
+of a stale window, when a custom `IMemoryCacheFactory` hands both one store. A key move's router keeps
+no local copy of such a value. A plain value, and a framed value without a window, keep their
+expiration as an instant on the system clock.
+
 **Opting one value out.** A negative result or a placeholder should not outlive its own expiration.
 Return it from `GetOrAddWithExpirationAsync` with `SkipFailSafe`: it is cached as usual, is not kept
 for fail-safe, and drops the value kept before it.

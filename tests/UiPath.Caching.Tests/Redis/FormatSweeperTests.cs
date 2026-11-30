@@ -79,6 +79,25 @@ public sealed class FormatSweeperTests : IDisposable
     }
 
     [Fact]
+    public async Task A_framed_value_is_tallied_as_framed_and_not_rewritten()
+    {
+        var keys = new Keyspace();
+        keys.Add(0, "windowed", EntryFrame.Write(Json, Start.AddMinutes(1), TimeSpan.FromHours(1), null));
+        keys.Add(0, "validated", EntryFrame.Write(Other, DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("v1", null)));
+        keys.Add(0, "unknown-id", Unknown);
+        keys.Add(0, "json", Json);
+
+        var report = await Sweep(keys, new FormatSweepOptions { RatePerSecond = 1000 });
+
+        report.Framed.Should().Be(2);
+        report.Unreadable.Should().Be(1, "a frame is told apart from an id nobody owns");
+        report.Converted.Should().Be(1);
+        report.Scanned.Should().Be(4);
+        _rewritten.Should().Equal("json");
+        Tracked("framed").Should().Be(2);
+    }
+
+    [Fact]
     public async Task A_key_in_the_target_format_costs_no_more_than_the_two_byte_read()
     {
         var keys = new Keyspace();
@@ -553,6 +572,33 @@ public sealed class FormatSweeperTests : IDisposable
         });
         report.Scanned.Should().Be(6);
         await keys.Database.Received(3).StringLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task A_key_framed_meanwhile_is_tallied_as_framed_and_not_rewritten()
+    {
+        var keys = new Keyspace();
+        keys.Add(0, "k", Json);
+        keys.AfterLength = key => keys.Replace(key, EntryFrame.Write(Json, Start.AddMinutes(1), TimeSpan.FromHours(1), null));
+
+        var report = await Sweep(keys, new FormatSweepOptions { RatePerSecond = 1000 });
+
+        report.Framed.Should().Be(1);
+        report.Unreadable.Should().Be(0);
+        report.Current.Should().Be(0);
+        report.Lossy.Should().Be(0);
+        _rewritten.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_inventory_never_counts_a_frame_as_oversize()
+    {
+        var keys = new Keyspace();
+        keys.Add(0, "framed", EntryFrame.Write([.. "\""u8, .. new byte[300 * 1024], .. "\""u8], Start.AddMinutes(1), TimeSpan.FromHours(1), null), TimeSpan.FromMinutes(1));
+
+        var report = await Inventory(keys).CountByReasonAsync(new CacheKey("*"), ValueMigration.MaxValueBytes, Ct);
+
+        report.ByReason.Should().BeEquivalentTo(new Dictionary<string, long> { ["format_frame"] = 1, ["format_frame_windowed"] = 1 }, "the sweep leaves a frame as it is, whatever its length");
     }
 
     private static Exception Transient(string kind) => kind switch

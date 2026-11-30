@@ -30,10 +30,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
     /// <param name="clock">The cache's clock; a manual clock when null.</param>
     /// <param name="localClock">The local tier's clock; the cache's clock when null.</param>
-    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null)
+    /// <param name="tokens">Wraps the node's change token factory, as a custom factory would.</param>
+    /// <param name="shared">False builds the node over no inner tier, as the InMemory provider does: the bus is all it shares.</param>
+    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? tokens = null, bool shared = true)
     {
         clock ??= defaultClock ?? new ManualTimeProvider(localClock?.GetUtcNow() ?? DateTimeOffset.UnixEpoch);
-        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock, localClock ?? defaultClock ?? clock, policies);
+        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock, localClock ?? defaultClock ?? clock, policies, tokens, shared);
         _nodes.Add(node);
         return node;
     }
@@ -130,7 +132,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly RecordingTelemetryProvider _telemetry;
         private int _evicted;
 
-        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock, ICachePolicyFactory? policies = null)
+        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? customTokens = null, bool shared = true)
         {
             Name = name;
             _telemetry = telemetry ?? new RecordingTelemetryProvider();
@@ -142,7 +144,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Inner.Fenced = peers.Fenced;
 
             var events = new CacheEventFactory(Options.Create(cacheOptions));
-            var tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
+            IChangeTokenFactory tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
+            tokens = customTokens?.Invoke(tokens) ?? tokens;
             Topic = new NodeTopic(this, peers);
             var provider = Substitute.For<ITopicProvider>();
             provider.Enabled.Returns(true);
@@ -150,8 +153,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             var topics = Substitute.For<ITopicFactory>();
             topics.Get(Arg.Any<string?>()).Returns(provider);
             Cache = RunTables.Track(new MultilayerCache(
-                KnownCacheProviderNames.InMemoryRedis,
-                inner,
+                shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
+                shared ? inner : NullCache.Instance,
                 new KeptMemoryCacheFactory(this, localClock),
                 tokens,
                 topics,
@@ -391,7 +394,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     }
 
     /// <summary>The inner tier of a node over the shared store: counts its reads, can hold or fail them, and reports a connection state the test sets.</summary>
-    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier
+    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier
     {
         private static readonly MethodInfo ReadOne = typeof(NodeInner).GetMethod(nameof(ReadOneAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
         private static readonly MethodInfo ReadMany = typeof(NodeInner).GetMethod(nameof(ReadManyAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -477,6 +480,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         }
 #pragma warning restore S2292
 
+        /// <summary>Answers <see cref="ICache.RefreshAsync{T}(CacheKey, DateTimeOffset, CachePolicy, CancellationToken)"/> with the key and expiration it was asked; unset, the call is not supported.</summary>
+        public Func<CacheKey, DateTimeOffset, Task<bool>>? OnRefresh { get; set; }
+
         /// <summary>What <see cref="IMigrationCache.WriteAsync{T}"/> and <see cref="IMigrationCache.DeleteAsync{T}"/> answer, once they have applied a committed one to the store.</summary>
         public StoreOutcome MigrationOutcome { get; set; } = StoreOutcome.Committed;
 
@@ -494,6 +500,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         /// <summary>How many times the connection state was read.</summary>
         public int ConnectedReads => Volatile.Read(ref _connectedReads);
+
+        /// <summary>Stands for a Redis tier: it has met no windowed frame and keeps bounds.</summary>
+        public bool MetWindowedFrame => false;
+
+        public bool KeepsBounds => true;
 
         public bool IsConnected
         {
@@ -651,6 +662,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                     case nameof(ICache.SetAsync):
                         WriteMany.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(null, [Store, args[0]]);
                         return new ValueTask<bool>(true);
+                    case nameof(ICache.RefreshAsync) when OnRefresh is { } refresh && args![1] is DateTimeOffset expiration:
+                        return new ValueTask<bool>(refresh((CacheKey)args[0]!, expiration));
                     case nameof(ICache.RemoveAsync) when args![0] is CacheKey key:
                         return RemoveAfter([key]);
                     case nameof(ICache.RemoveAsync):

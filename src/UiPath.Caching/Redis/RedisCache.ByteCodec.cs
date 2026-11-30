@@ -23,8 +23,14 @@ internal sealed partial class RedisCache : IByteCodecCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
         return format.Sniff
-            ? InterpretStored<T, ValueFormat>(default, stored, format, offerRewrite: false, quiet)
-            : InterpretStored<T, PlainFormat>(default, stored, default, offerRewrite: false, quiet);
+            ? InterpretStored<T, ValueFormat>(default, stored, KeyLife.Unknown, format, offerRewrite: false, out _, quiet)
+            : InterpretStored<T, PlainFormat>(default, stored, KeyLife.Unknown, default, offerRewrite: false, out _, quiet);
+    }
+
+    public bool TryUnframe(byte[] stored, out FrameInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        return EntryFrame.TryUnframe(stored, out info);
     }
 
     private byte[] Stored<T, TFormat>(T value, TFormat format)

@@ -560,7 +560,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
     {
         _cacheKey = _fixture.Create<string>();
         _topicKey = _fixture.Create<string>();
-        _innerCache = _fixture.Freeze<ICache>();
+        _innerCache = RedisLikeTier.Freeze(_fixture);
         _memoryCache = _fixture.Freeze<global::Microsoft.Extensions.Caching.Memory.IMemoryCache>();
         _fixture.Freeze<IDistributedLock>();
         _options = new InMemoryRedisCacheOptions

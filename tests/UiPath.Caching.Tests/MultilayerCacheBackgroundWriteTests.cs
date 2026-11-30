@@ -1072,7 +1072,7 @@ public class MultilayerCacheBackgroundWriteTests
             Clock = new ManualTimeProvider();
             options ??= new InMemoryRedisCacheOptions();
             _drainTimeout = options.BackgroundWriteDrainTimeout;
-            var inner = Substitute.For<ICache>();
+            var inner = RedisLikeTier.For<ICache>();
             Telemetry = Substitute.For<ICachingTelemetryProvider>();
             Telemetry.When(t => t.TrackEvent(Arg.Any<string>(), Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>())).Do(_ => _changed.Pulse());
             OnWrite = (value, _) =>

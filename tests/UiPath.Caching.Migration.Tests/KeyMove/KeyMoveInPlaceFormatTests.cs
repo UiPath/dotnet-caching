@@ -274,6 +274,12 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
         }
 
         public (SnapshotOutcome Outcome, T? Value) Decode<T>(byte[] stored, CachePolicy? policy, bool quiet = false) => (SnapshotOutcome.Absent, default);
+
+        public bool TryUnframe(byte[] stored, out FrameInfo info)
+        {
+            info = default;
+            return false;
+        }
     }
 
     private sealed class RecordingHashCodecCache : IByteHashCodecCache
