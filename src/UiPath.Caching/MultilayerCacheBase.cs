@@ -481,9 +481,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>The key's change generation, read before the entry is written locally, after <see cref="KeepEpoch"/> made the store.</summary>
     private protected long KeepChange(string name) => Volatile.Read(ref _stale)?.ChangeFor(name) ?? 0;
 
-    /// <summary>Whether lost events, or a change of the key, came after <see cref="KeepEpoch"/> and <see cref="KeepChange"/> returned <paramref name="epoch"/> and <paramref name="change"/>.</summary>
-    private protected bool ChangedSince(string name, TopicKey topic, long epoch, long change) => KeepEpoch(topic) != epoch || KeepChange(name) != change;
-
     /// <summary>Whether <paramref name="value"/> is still the key's fail-safe value, read in the key's local turn: no write or removal of the key is half done.</summary>
     private protected bool StillKept(string name, StaleValue value) =>
         _background.Exclusive(name, (Cache: this, Name: name, Value: value), static s => s.Cache._stale?.IsCurrent(s.Name, s.Value) == true);

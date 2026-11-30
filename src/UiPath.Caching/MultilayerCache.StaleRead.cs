@@ -27,10 +27,14 @@ internal sealed partial class MultilayerCache
         return CachePolicyMerger.WriteSerializerOf(policy) is { } serializer ? CachePolicyMerger.WithWriteSerializer(off, serializer) : off;
     }
 
-    /// <summary>Whether a plain read under <paramref name="policy"/> may return the expired copy that the shared tier confirmed on the master. Warns once when the policy asks for it and the cache cannot serve it.</summary>
+    /// <summary>The entry a caller gets for an inner read: a miss that carries an expired copy reaches it as the plain miss, without the copy.</summary>
+    private static ICacheEntry<T?> PublicMiss<T>(ICacheEntry<T?> entry) =>
+        entry is IStaleMiss miss ? (ICacheEntry<T?>)miss.Miss : EntryValidators.PublicEntry(entry);
+
+    /// <summary>Whether a plain read under <paramref name="policy"/> may return the expired copy that the shared tier confirmed on the master. Warns once when the policy asks for it and the cache cannot serve it, unless the policy turned fail-safe off.</summary>
     private bool ServesStaleReads(CachePolicy policy)
     {
-        if (policy.FailSafeAllowStaleReads != true)
+        if (policy.FailSafeAllowStaleReads != true || policy.FailSafeEnabled == false)
         {
             return false;
         }
@@ -71,7 +75,12 @@ internal sealed partial class MultilayerCache
     {
         if (policy.FailSafeEnabled != true)
         {
-            WarnStaleReadsIgnored(StaleReadsIgnoredReason(policy));
+            // A policy that turned fail-safe off, a named one that inherits the option among them, has nothing to warn about.
+            if (policy.FailSafeEnabled is null)
+            {
+                WarnStaleReadsIgnored(StaleReadsIgnoredReason(policy));
+            }
+
             return null;
         }
 
@@ -102,7 +111,7 @@ internal sealed partial class MultilayerCache
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerOrStaleAsync<T>(CacheEntryOptions options, CachePolicy policy)
     {
         var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
-        return ServedCopy<T>(entry, policy) ?? EntryValidators.PublicEntry(entry);
+        return ServedCopy<T>(entry, policy) ?? PublicMiss(entry);
     }
 
     /// <summary>The stale answer for a miss that carries a copy within this caller's bounds, or null.</summary>

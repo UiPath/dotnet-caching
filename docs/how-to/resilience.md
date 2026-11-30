@@ -669,10 +669,11 @@ fallback, and drops the kept value: throw for failures you want fail-safe to cov
 **Telemetry.** `cache.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`, `source` =
 `local` or `redis`) once per fallback run, with a warning log; misses served during the cooldown are
 not counted one by one. `source` is `redis` when the served value is a copy this node took from Redis,
-and `local` for a value the node held itself. Plain reads use `reason` = `read` and a `count` metric.
-Each cache reports at most once per source every 30 seconds, with an information log. The count covers
-the reads since the previous report. Pending reads are reported only when a later stale read triggers
-a report.
+and `local` for a value the node held itself. Stale plain reads have their own event,
+`cache.fail_safe.stale_read` (tags `cache.name` and `source`, metric `count`), so `cache.fail_safe.served`
+still counts one event per fallback. Each cache reports at most once per source every 30 seconds, with an
+information log. The count covers the reads since the previous report, and a count still pending is
+reported when the cache is disposed.
 `cache.fail_safe.background` (tag `outcome` = `stored`, `discarded` or `failed`) for each generator
 that finished after the soft timeout. `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
 or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
@@ -813,6 +814,9 @@ for an expired value on providers configured to judge its logical expiration.
 - On `InMemory`, a removal from a peer takes effect when its event arrives. A delayed event can leave
   the copy readable until the event arrives, the writer's window closes or the caller's stale age
   ends. Lost events and subscription gaps drop kept copies.
+- On a layered cache, lost events and subscription gaps drop the node's kept and adopted copies too,
+  also a copy a shared read adopts while the gap happens, so a `GetOrAdd` whose generator then fails
+  gets the error. A plain stale read still returns the copy its read confirmed on the primary.
 - Fresh local hits on a layered cache still last until the peer event or the local deadline. A
   replica that lags can also return a removed value as fresh. Stale Redis hits require primary
   confirmation after the initial read.

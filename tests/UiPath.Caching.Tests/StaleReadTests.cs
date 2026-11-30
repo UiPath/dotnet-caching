@@ -90,6 +90,38 @@ public sealed class StaleReadTests : IDisposable
     }
 
     [Fact]
+    public async Task Disposing_the_cache_reports_the_stale_reads_still_pending()
+    {
+        var cache = Build(NullLogger.Instance);
+        (await cache.GetOrAddAsync(Key, Producing("v1"), Lifetime, FailSafe, Ct)).Should().Be("v1");
+        _clock.Advance(Lifetime * 2);
+        (await cache.GetAsync<string>(Key, StaleReads, Ct)).Should().Be("v1");
+        (await cache.GetAsync<string>(Key, StaleReads, Ct)).Should().Be("v1");
+        (await cache.GetAsync<string>(Key, StaleReads, Ct)).Should().Be("v1");
+
+        cache.Dispose();
+
+        _telemetry.Events.Where(e => e.Name == "cache.fail_safe.stale_read").Select(e => e.Metrics!["count"]).Should().Equal(1, 2);
+    }
+
+    [Fact]
+    public async Task A_policy_that_turned_fail_safe_off_reads_without_a_warning()
+    {
+        var logger = new FailSafeLifetimeWarningTests.WarningLogger();
+        using var cache = Build(logger);
+        (await cache.GetOrAddAsync(Key, Producing("v1"), Lifetime, FailSafe, Ct)).Should().Be("v1");
+        _clock.Advance(Lifetime * 2);
+        var off = new CachePolicy { FailSafeEnabled = false, FailSafeAllowStaleReads = true };
+
+        (await cache.GetAsync<string>(Key, off, Ct)).Should().BeNull();
+        (await cache.GetCacheEntryAsync<string>(Key, off, Ct)).Found.Should().BeFalse();
+        logger.Warnings.Should().NotContain(w => w.Contains(nameof(CachePolicy.FailSafeAllowStaleReads)), "the option does nothing once fail-safe is turned off");
+
+        (await cache.GetAsync<string>(Key, new CachePolicy { FailSafeAllowStaleReads = true }, Ct)).Should().BeNull();
+        logger.Warnings.Count(w => w.Contains(nameof(CachePolicy.FailSafeAllowStaleReads))).Should().Be(1, "the one warning is still there for a policy that cannot have the option");
+    }
+
+    [Fact]
     public async Task A_live_value_is_returned_as_before_and_is_not_stale()
     {
         await WarmAsync("v1");
@@ -98,7 +130,7 @@ public sealed class StaleReadTests : IDisposable
         var entry = await _cache.GetCacheEntryAsync<string>(Key, StaleReads, Ct);
         entry.Found.Should().BeTrue();
         entry.IsStale.Should().BeFalse();
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.stale_read");
     }
 
     [Fact]

@@ -66,6 +66,21 @@ public sealed class StaleReadBranchTests(RedisContainerFixture fixture) : IAsync
         miss.Until.ToUnixTimeMilliseconds().Should().Be((logical + FrameWriteRig.Window).ToUnixTimeMilliseconds());
     }
 
+    [Fact]
+    public async Task The_stale_copy_read_answers_a_miss_under_a_policy_that_allows_stale_reads()
+    {
+        var node = await _rig.NodeAsync();
+        CacheKey key = $"br:{Guid.NewGuid():N}";
+        (await node.Cache.SetAsync(key, "v", Life, Policy, Ct)).Should().BeTrue();
+        _rig.Manual.Advance(Life + TimeSpan.FromSeconds(1));
+        var staleReads = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = FrameWriteRig.Window, DistributedExpiration = Life, FailSafeAllowStaleReads = true };
+
+        var entry = await ((IStaleCopyTier)node.Redis).GetCacheEntryOrStaleAsync<string>(key, staleReads, Ct);
+
+        entry.Found.Should().BeFalse("only the layered cache may turn the copy into a stale answer");
+        entry.Should().BeAssignableTo<IStaleMiss>();
+    }
+
     // A frame past its stale window yields a plain miss.
     [Fact]
     public async Task A_frame_past_its_window_reads_as_a_plain_miss()

@@ -294,7 +294,7 @@ internal sealed partial class MultilayerCache
             return kept;
         }
 
-        return EntryValidators.PublicEntry(entry);
+        return PublicMiss(entry);
     }
 
     private bool TryReadLocalBatchEntry<T>(CacheEntryOptions option, out ICacheEntry<T?>? entry)

@@ -52,6 +52,17 @@ internal sealed partial class RedisCache : IValidatedTier
             ? WriteIfStampAsync(cacheKey, value, expiration, policy, stamp, anchor, token, validators)
             : new(StampedWrite.Failed);
 
+    /// <summary>Reports the stale reads no later read has reported yet.</summary>
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Volatile.Read(ref _staleReadMeter)?.Flush();
+        }
+
+        base.Dispose(disposing);
+    }
+
     private static bool TryReadFrame(in RedisValue value, out EntryFrame frame, bool decodeETag = true)
     {
         frame = default;
@@ -273,9 +284,10 @@ internal sealed partial class RedisCache : IValidatedTier
         }
     }
 
+    /// <summary>Whether a plain read under <paramref name="policy"/> may return the confirmed expired copy. Warns once when it cannot, unless the policy turned fail-safe off.</summary>
     private bool ServesStaleReads(CachePolicy policy)
     {
-        if (policy.FailSafeAllowStaleReads != true)
+        if (policy.FailSafeAllowStaleReads != true || policy.FailSafeEnabled == false)
         {
             return false;
         }
@@ -299,9 +311,15 @@ internal sealed partial class RedisCache : IValidatedTier
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleReadAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
     {
         var entry = await ReadEntryAsync<T, StaleReadEntryReader>(cacheKey, policy, token).ConfigureAwait(false);
-        if (entry is not IStaleMiss miss || !StaleRead.Serves(miss, policy, Clock))
+        if (entry is not IStaleMiss miss)
         {
             return entry;
+        }
+
+        // A copy the caller may not have reaches it as the plain miss.
+        if (!StaleRead.Serves(miss, policy, Clock))
+        {
+            return (ICacheEntry<T?>)miss.Miss;
         }
 
         var meter = Volatile.Read(ref _staleReadMeter);
@@ -312,7 +330,7 @@ internal sealed partial class RedisCache : IValidatedTier
         }
 
         meter.Served("redis");
-        return new StaleRead<T>(miss.Kept, miss.LogicalExpiration);
+        return new StaleRead<T>(EntryValidators.PublicEntry(miss.Kept), miss.LogicalExpiration);
     }
 
     private async ValueTask<T?> GetOrStaleReadAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
