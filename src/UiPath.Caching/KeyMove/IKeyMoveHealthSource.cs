@@ -6,4 +6,7 @@ internal interface IKeyMoveHealthSource
 {
     /// <summary>Reads the current health.</summary>
     ValueTask<KeyMoveHealth> GetHealthAsync(CancellationToken cancellationToken);
+
+    /// <summary>The reason the mover must pause for memory now, or null.</summary>
+    ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken);
 }

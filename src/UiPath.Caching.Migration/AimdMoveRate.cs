@@ -7,7 +7,6 @@ namespace UiPath.Caching.Migration;
 internal sealed class AimdMoveRate : IMoveRate
 {
     private readonly IKeyMoveHealthSource _health;
-    private readonly IMoverMemory? _memory;
     private readonly LastGoodOptions _options;
     private readonly TimeProvider _time;
     private readonly long _origin;
@@ -25,10 +24,10 @@ internal sealed class AimdMoveRate : IMoveRate
     private TimeSpan _globalNext;
     private string? _lastPause;
 
-    public AimdMoveRate(IKeyMoveHealthSource health, IMoverMemory? memory, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time, MoverLatency? latency = null)
+    public AimdMoveRate(IKeyMoveHealthSource health, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time, MoverLatency? latency = null)
     {
         _health = health ?? throw new ArgumentNullException(nameof(health));
-        (_memory, _options, _time, _latency) = (memory, LastGoodOptions.Over(options), time ?? throw new ArgumentNullException(nameof(time)), latency);
+        (_options, _time, _latency) = (LastGoodOptions.Over(options), time ?? throw new ArgumentNullException(nameof(time)), latency);
         _origin = _time.GetTimestamp();
     }
 
@@ -189,7 +188,7 @@ internal sealed class AimdMoveRate : IMoveRate
         var shared = LastGoodOptions.Over(options);
         var watch = new RedisInfoWatch(read, shared, time);
         var latency = new MoverLatency(time);
-        return new AimdMoveRate(new RedisInfoHealthSource(watch, latency, shared), watch, shared, time, latency);
+        return new AimdMoveRate(new RedisInfoHealthSource(watch, latency, shared), shared, time, latency);
     }
 
     private static Call<T> Start<T>(Func<CancellationToken, ValueTask<T>> work, CancellationToken cancellationToken)
@@ -284,11 +283,11 @@ internal sealed class AimdMoveRate : IMoveRate
             string? memory = null;
 
             // A failed health read is red already; a second read that would wait for the same outage adds nothing.
-            if (_memory is not null && !failed)
+            if (!failed)
             {
                 try
                 {
-                    memory = await BoundedAsync(_memoryFlight, _memory.PauseReasonAsync, o.HealthTimeout, cancellationToken).ConfigureAwait(false);
+                    memory = await BoundedAsync(_memoryFlight, _health.PauseReasonAsync, o.HealthTimeout, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not OutOfMemoryException)
                 {

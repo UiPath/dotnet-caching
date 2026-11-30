@@ -5,7 +5,7 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Reads <c>INFO</c> of every primary and replica, turns it into CPU and lag, and runs the memory rules, once per interval.</summary>
-internal sealed class RedisInfoWatch : IMoverMemory
+internal sealed class RedisInfoWatch
 {
     // The most INFO calls one reading has in flight.
     private const int MaxConcurrentReads = 4;
@@ -84,8 +84,6 @@ internal sealed class RedisInfoWatch : IMoverMemory
         }
     }
 
-    public async ValueTask<string?> PauseReasonAsync(CancellationToken cancellationToken) =>
-        (await ReadAsync(cancellationToken).ConfigureAwait(false)).MemoryPause;
 
     private static async Task<IReadOnlyList<NodeInfo>> ReadUnitsAsync(IScanUnits units, CancellationToken cancellationToken)
     {

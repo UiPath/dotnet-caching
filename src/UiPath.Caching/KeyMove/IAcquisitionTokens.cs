@@ -9,4 +9,6 @@ internal interface IAcquisitionTokens
     Task<bool> MarkSrcUncertainAsync(string group, LeaseFence? fence, CancellationToken cancellationToken);
 
     Task<bool> ClearAsync(string group, LeaseFence? fence, CancellationToken cancellationToken);
+
+    Task<AcquisitionHold> HoldsAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken);
 }

@@ -419,7 +419,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         });
         _rate.Inner = health is null
             ? AimdMoveRate.CreateDefault(units, options, RateClock)
-            : new AimdMoveRate(health, RedisInfoWatch.Over(units, options, RateClock), options, RateClock);
+            : new AimdMoveRate(health, options, RateClock);
         _moverSchedule.Inner = schedule ?? NoSchedulePoint.Instance;
         await Mover.StartAsync(Ct);
     }

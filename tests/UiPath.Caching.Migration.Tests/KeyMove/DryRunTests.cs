@@ -380,7 +380,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await kit.SeedAsync("key");
         var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
         var rateClock = new ManualTimeProvider(kit.Kit.Time.GetUtcNow());
-        var rate = new AimdMoveRate(new MoveRateTests.FakeHealth(), null, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rateClock);
+        var rate = new AimdMoveRate(new MoveRateTests.FakeHealth(), new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rateClock);
         var pending = rate.Reserve(unit, 50, 0);
 
         var run = Runner(kit, rate: rate).RunAsync(Ct);

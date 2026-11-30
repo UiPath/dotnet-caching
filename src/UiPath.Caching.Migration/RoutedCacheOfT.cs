@@ -4,7 +4,7 @@ using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Migration;
 
-internal sealed partial class RoutedCache<T> : IRouterParticipant, IRouterClear, ICache<T>, IDisposable
+internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, IDisposable
     where T : class
 {
     /// <summary>A command that changed nothing (a create that found the key held): neither retried on the other client nor settled.</summary>

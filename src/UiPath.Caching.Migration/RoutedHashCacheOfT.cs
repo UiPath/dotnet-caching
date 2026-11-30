@@ -3,7 +3,7 @@ using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Migration;
 
-internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IRouterClear, IHashCache<T>, ISpanKeyHashCache<T>, IDisposable
+internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCache<T>, ISpanKeyHashCache<T>, IDisposable
     where T : class
 {
     private static readonly CacheEntryFactory Entries = new();
