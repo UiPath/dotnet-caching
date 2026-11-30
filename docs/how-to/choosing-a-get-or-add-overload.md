@@ -275,6 +275,19 @@ without `IConditionalRefreshCache`, it uses the fallback below.
 A cache without the capability uses the fallback. Its generator receives an empty `GeneratorContext<T>`
 and returns the full value.
 
+On a layered Redis cache, enable `EntryMetadataEnabled` to store validators in Redis while the
+[frame write gate](../concepts.md#entry-frames) is open. Other frame-aware nodes can then adopt the validators with the
+value. With the gate closed, Redis stores the plain value and the validators stay in the writing node's local entry.
+Redis stores ETags of up to 1024 UTF-8 bytes and modification times. A larger ETag stays in the writing node's local
+entry, where `GetCacheEntryAsync` shows it. When Redis holds a modification time beside it, a background refresh on
+that node offers the generator the modification time alone.
+
+When a node adopts a value with validators, its rehydration threshold counts from adoption using the lifetime that
+remained at that point. An adopted value without validators uses the policy duration. When a fill loses to a fresh
+value already in Redis, the fill result carries the winning value and expiration. This adoption has no validators.
+A value read from Redis with validators starts no background refresh on that read, only on a later hit of its local
+copy, so a node that keeps no local copy refreshes it only on a miss.
+
 Choose the policy recipe that matches the behavior wanted when the source is unavailable:
 
 - **Fail-closed: refresh a live entry conditionally.** Enable `RehydrateEnabled` and configure `Rehydrate`. Once an entry passes the

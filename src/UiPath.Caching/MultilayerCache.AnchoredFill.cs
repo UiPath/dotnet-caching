@@ -66,7 +66,7 @@ internal sealed partial class MultilayerCache
                 return default;
             }
 
-            var filled = await TryInnerFillAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false);
+            var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
             if (filled.Outcome != FillOutcome.Unreadable)
             {
                 return filled;
@@ -94,7 +94,7 @@ internal sealed partial class MultilayerCache
             case SnapshotOutcome.Found:
                 return new FillResult<T>(FillOutcome.Existed, snapshot.Entry!.Value, snapshot.Entry.Expiration);
             case SnapshotOutcome.Unreadable or SnapshotOutcome.Absent when _background.FillIntact(options.CacheKey.Name, fill):
-                var written = await ((IAnchoredTier)_innerCache).WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, anchor, policy, stamp, options.Token).ConfigureAwait(false);
+                var written = await WriteInnerStampedAsync(options, value, policy, stamp, anchor).ConfigureAwait(false);
                 if (written == StampedWrite.Won)
                 {
                     return new FillResult<T>(FillOutcome.Added, default);
@@ -115,15 +115,9 @@ internal sealed partial class MultilayerCache
             return default;
         }
 
-        var filled = await TryInnerFillAnchoredAsync(options, anchor, value, policy, fill).ConfigureAwait(false);
+        var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
         return filled.Outcome == FillOutcome.Unreadable ? default : filled;
     }
-
-    /// <summary>The inner fill with the anchor, told how long the key's generator has run when the inner tier leaves tombstones.</summary>
-    private ValueTask<FillResult<T>> TryInnerFillAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill) =>
-        _fencedInner && (_background.FillElapsed(options.CacheKey.Name, fill) ?? LateGeneratorElapsed()) is { } elapsed
-            ? ((IAnchoredTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, anchor, elapsed, policy, options.Token)
-            : ((IAnchoredTier)_innerCache).TryFillAsync<T>(options.CacheKey, value, options.Expiration, anchor, policy, options.Token);
 
     /// <summary>As <see cref="FillInBackground{T}"/>, with the anchor handed to the tier.</summary>
     private bool FillInBackgroundAnchored<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill)

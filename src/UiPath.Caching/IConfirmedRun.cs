@@ -6,6 +6,8 @@ internal interface IConfirmedRun<T>
     /// <summary>The kept value the NotModified confirmed.</summary>
     StaleValue Kept { get; }
 
+    WriteAnchor? Anchor { get; }
+
     /// <summary>Runs the generator with an empty context, under its own factory timeout.</summary>
     Task<GeneratorResult<T>> RegenerateAsync(CancellationToken token);
 }

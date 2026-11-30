@@ -330,9 +330,9 @@ internal sealed partial class MultilayerCache
     private TimeSpan? LateGeneratorElapsed() =>
         Volatile.Read(ref _lateStores) != 0 && LateOf.Value?.Ran is { } ran ? ran.Elapsed + _clock.GetElapsedTime(ran.At) : null;
 
-    /// <summary>Whether a write may go on: true unless it is a late store whose replaced value is no longer the one kept. Checked in the key's write turn.</summary>
+    /// <summary>Whether a write may go on: true unless it is a late store whose replaced value is no longer the one kept, or a confirmation of it past its bound. Checked in the key's write turn.</summary>
     private bool LateStillCurrent(in CacheEntryOptions options) =>
-        Volatile.Read(ref _lateStores) == 0 || LateOf.Value is not { } late || (!Disposed && StillKept(options.CacheKey.Name, late.Replaced));
+        Volatile.Read(ref _lateStores) == 0 || LateOf.Value is not { } late || (!Disposed && StillKept(options.CacheKey.Name, late.Replaced) && (!late.Confirms || WithinBound(late.Replaced)));
 
     private void RecordLateWrite(bool written)
     {
@@ -381,5 +381,8 @@ internal sealed partial class MultilayerCache
         public bool Written { get; set; }
 
         public bool AcceptedConfirmation { get; set; }
+
+        /// <summary>Whether the store confirms the replaced value, which must then also be within its bound.</summary>
+        public bool Confirms { get; set; }
     }
 }

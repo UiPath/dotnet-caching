@@ -2,7 +2,7 @@ using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache
+internal sealed partial class RedisCache : IValidatedTier
 {
     private static readonly RedisValue[] AnchoredScriptArgs = [1];
 
@@ -25,7 +25,31 @@ internal sealed partial class RedisCache
     /// <summary>Runs before a fill reads again the unreadable bytes it is about to replace; tests write the key there.</summary>
     internal Func<Task>? BeforeUnreadableReread { get; set; }
 
-    private static bool TryReadFrame(in RedisValue value, out EntryFrame frame)
+    ValueTask<bool> IValidatedTier.SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, CancellationToken token)
+        where T : default =>
+        CanUseValidatedDeadline(expiration, anchor)
+            ? SetCoreAsync(cacheKey, value, null, policy, token, expiration, anchor, validators)
+            : new(false);
+
+    ValueTask<FillResult<T>> IValidatedTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, TimeSpan? generatorElapsed, CachePolicy? policy, CancellationToken token)
+        where T : default
+    {
+        if (!CanUseValidatedDeadline(expiration, anchor))
+        {
+            return new(default(FillResult<T>));
+        }
+
+        var fence = generatorElapsed is { } elapsed ? NewFence(elapsed) : default;
+        return TryFillCoreAsync(cacheKey, value, expiration, policy, fence, token, anchor, validators);
+    }
+
+    ValueTask<StampedWrite> IValidatedTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, object? stamp, CancellationToken token)
+        where T : default =>
+        CanUseValidatedDeadline(expiration, anchor)
+            ? WriteIfStampAsync(cacheKey, value, expiration, policy, stamp, anchor, token, validators)
+            : new(StampedWrite.Failed);
+
+    private static bool TryReadFrame(in RedisValue value, out EntryFrame frame, bool decodeETag = true)
     {
         frame = default;
         if (value.IsNull || value.Length() < EntryFrame.ExpirationOffset)
@@ -34,7 +58,7 @@ internal sealed partial class RedisCache
         }
 
         ReadOnlyMemory<byte> bytes = value;
-        return bytes.Span[0] == EntryFrame.Header && EntryFrame.TryRead(bytes, out frame);
+        return bytes.Span[0] == EntryFrame.Header && EntryFrame.TryRead(bytes, out frame, decodeETag);
     }
 
     private static (RedisValue Value, TimeSpan? TimeToLive) AnchoredReply(RedisResult reply)
@@ -206,6 +230,10 @@ internal sealed partial class RedisCache
             throw;
         }
     }
+
+    // A finite deadline with no anchor already elapsed at the layered origin. A UTC rollback must not revive it.
+    private bool CanUseValidatedDeadline(DateTimeOffset expiration, WriteAnchor anchor) =>
+        !EntryMetadataEnabled || expiration == DateTimeOffset.MaxValue || anchor.IsSet;
 
     /// <summary>The anchored atomic read: the read script when it runs, else its own transaction on the master; <paramref name="onMaster"/> always takes the transaction. A read the pipeline gave up on answers no value and a life that is not anchored.</summary>
     private ValueTask<(RedisValue Value, KeyLife Life)> ReadAtomicAsync(RedisKey redisKey, CancellationToken token, bool onMaster = false) =>

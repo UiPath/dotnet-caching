@@ -332,7 +332,9 @@ public abstract partial class MultilayerCacheBase
             // A transition to empty preserves the original deadline. A confirmation renews the observed entry.
             if (empty && shaped?.NotModified != true)
             {
-                return shape.BuildOptions(originalCacheKey, entryExpiration, ct);
+                return shaped is null
+                    ? shape.BuildOptions(originalCacheKey, entryExpiration, ct)
+                    : shape.BuildOwn(originalCacheKey, entryExpiration, ct);
             }
 
             if (shaped?.Expiration is { } own)

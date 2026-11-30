@@ -96,7 +96,7 @@ internal sealed partial class MultilayerCache
             case SnapshotOutcome.Found:
                 return new FillResult<T>(FillOutcome.Existed, snapshot.Entry!.Value, snapshot.Entry.Expiration);
             case SnapshotOutcome.Unreadable or SnapshotOutcome.Absent when _background.FillIntact(options.CacheKey.Name, fill):
-                var written = await tier.WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, policy, stamp, options.Token).ConfigureAwait(false);
+                var written = await WriteInnerStampedAsync(options, value, policy, stamp).ConfigureAwait(false);
                 if (written == StampedWrite.Won)
                 {
                     return new FillResult<T>(FillOutcome.Added, default);
@@ -122,10 +122,25 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The inner fill, told how long the key's generator has run when the inner tier leaves tombstones.</summary>
-    private ValueTask<FillResult<T>> TryInnerFillAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill) =>
-        _fencedInner && (_background.FillElapsed(options.CacheKey.Name, fill) ?? LateGeneratorElapsed()) is { } elapsed
-            ? ((IFencedFillTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, elapsed, policy, options.Token)
+    private ValueTask<FillResult<T>> TryInnerFillAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill, WriteAnchor? anchor = null)
+    {
+        var elapsed = _fencedInner ? _background.FillElapsed(options.CacheKey.Name, fill) ?? LateGeneratorElapsed() : null;
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        {
+            return validated.TryFillAsync<T>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, elapsed, policy, options.Token);
+        }
+
+        if (anchor is { } held)
+        {
+            return elapsed is { } anchoredAge
+                ? ((IAnchoredTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, held, anchoredAge, policy, options.Token)
+                : ((IAnchoredTier)_innerCache).TryFillAsync<T>(options.CacheKey, value, options.Expiration, held, policy, options.Token);
+        }
+
+        return elapsed is { } age
+            ? ((IFencedFillTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, age, policy, options.Token)
             : _innerCache.TryFillAsync<T>(options.CacheKey, value, options.Expiration, policy, options.Token);
+    }
 
     private Filled<T> KeepFilled<T>(FillArgs<T> s, FillResult<T> filled, BackgroundWrites.Keeper keeper)
     {
@@ -139,7 +154,7 @@ internal sealed partial class MultilayerCache
                 var adopted = _cacheEntryFactory.Create<T?>(filled.Existing, deadline);
                 if (filled.Expiration is not null && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame)
                 {
-                    KeepIfIntact(keeper, s, s.Options with { Expiration = deadline }, filled.Existing, adopted, ConnectedLifetime(s.Policy));
+                    KeepIfIntact(keeper, s, s.Options with { Expiration = deadline, Metadata = null }, filled.Existing, adopted, ConnectedLifetime(s.Policy));
                 }
 
                 return new(adopted, false);

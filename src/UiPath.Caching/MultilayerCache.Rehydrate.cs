@@ -235,8 +235,7 @@ internal sealed partial class MultilayerCache
         try
         {
             LogFoundInnerCacheCopy(LoggedComposed(target.CacheKey, typeof(T)));
-            target.Expiration = entry.Expiration;
-            return Layered<T>().KeepFetched(target, mark, entry, policy);
+            return KeepInnerRead(target, mark, entry, policy);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
         {

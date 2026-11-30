@@ -103,8 +103,15 @@ internal sealed partial class MultilayerCache
             return;
         }
 
+        var lifetime = EntryValidators.LifetimeOfEntry(local);
+        if (lifetime is null && EntryValidators.Of(local.Metadata) is { Count: > 0 })
+        {
+            // An inner read starts its threshold at adoption. The raw entry has no stored lifetime yet.
+            return;
+        }
+
         var layered = Layered<T>();
-        var duration = EntryValidators.LifetimeOfEntry(local) ?? ResolveDuration(policy);
+        var duration = lifetime ?? ResolveDuration(policy);
         if (layered.ShouldRehydrate(local.Value, policy, duration) && _rehydrator.PastThreshold(local.Expiration, policy, duration))
         {
             var run = new ConditionalRefreshRehydrate<T, TState>(this, local, state, generator);
@@ -119,7 +126,7 @@ internal sealed partial class MultilayerCache
 
     private ValueTask<object?> RunConditionalRefreshAndStoreEntryAnchoredAsync<T, TState>(CacheEntryOptions options, AnchoredConditionalRefreshRun<T, TState> run, CachePolicy policy, GenerationScope scope) =>
         policy.FailSafeEnabled == true
-            ? RunOrStaleAsync<T, AnchoredConditionalRefreshRun<T, TState>, GeneratorResult<T>>(options, run, static (r, ct) => r.InvokeAsync(ct), policy, scope, localOnly: false, static (c, r, expiration) => c._cacheEntryFactory.Create<T?>(r.Value, r.Expiration ?? expiration), (c, o, r, p, s, l) => c.StoreConditionallyRefreshedAsync(o, r, p, s, l, run.Anchor))
+            ? RunOrStaleAsync<T, AnchoredConditionalRefreshRun<T, TState>, GeneratorResult<T>>(options, run, static (r, ct) => r.InvokeAsync(ct), policy, scope, localOnly: false, static (c, r, expiration) => c._cacheEntryFactory.Create<T?>(r.Value, r.Expiration ?? expiration), run.StoreAsync)
             : RunOrdinaryConditionalRefreshAsync(options, run, policy, scope, localOnly: false);
 
     /// <summary>As <see cref="RunOrdinaryGeneratedAsync{T, TState}"/>, for a conditional refresh run.</summary>
@@ -158,8 +165,8 @@ internal sealed partial class MultilayerCache
         if (result.Confirmed is IConfirmedRun<T> run)
         {
             return elapsed
-                ? ServeElapsedConfirmationAsync(original, options, result.Value, run, policy, scope, localOnly, origin)
-                : StoreConfirmedAsync(original, options, result.Value, run, StoredPolicy(result.SkipFailSafe, policy), policy, scope, localOnly, origin, anchor);
+                ? ServeElapsedConfirmationAsync(original, options, result.Value, run, policy, scope, localOnly)
+                : StoreConfirmedAsync(original, options, result.Value, run, StoredPolicy(result.SkipFailSafe, policy), policy, scope, localOnly, anchor);
         }
 
         if (anchor is not { } writeAnchor)
@@ -167,17 +174,9 @@ internal sealed partial class MultilayerCache
             return StoreGeneratedValueAsync(options, result.ToGenerated(), policy, scope, localOnly);
         }
 
-        if (result.Expiration.HasValue && elapsed)
-        {
-            if (!scope.IsAbandoned)
-            {
-                DropKeptForUnstored(options.CacheKey.Name);
-            }
-
-            return new(_cacheEntryFactory.Create<T?>(result.Value, options.Expiration));
-        }
-
-        return StoreGeneratedEntryAnchoredAsync(options, writeAnchor, result.Value, StoredPolicy(result.SkipFailSafe, policy), scope, localOnly);
+        return result.Expiration.HasValue && elapsed
+            ? ServeElapsedGenerated(options, result.Value, scope)
+            : StoreGeneratedEntryAnchoredAsync(options, writeAnchor, result.Value, StoredPolicy(result.SkipFailSafe, policy), scope, localOnly);
     }
 
     /// <summary>The life left to a refreshed value: from a fresh anchor when its run had one and the generator set an expiration, else from the clock.</summary>
@@ -194,14 +193,14 @@ internal sealed partial class MultilayerCache
         return expiration - _clock.GetUtcNow();
     }
 
-    private ValueTask<ICacheEntry<T?>> ServeElapsedConfirmationAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? origin)
+    private ValueTask<ICacheEntry<T?>> ServeElapsedConfirmationAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
         var late = InLateStore ? LateOf.Value : null;
         var name = options.CacheKey.Name;
-        var current = late is null ? StillKept(name, run.Kept) : LateStillCurrent(options);
+        var current = late is null ? StillConfirms(name, run.Kept) : LateStillCurrent(options) && WithinBound(run.Kept);
         if (!current && late is null)
         {
-            return RegenerateAndStoreAsync(original, run, policy, scope, localOnly, origin);
+            return RegenerateAndStoreAsync(original, run, policy, scope, localOnly);
         }
 
         if (current && !scope.IsAbandoned)
@@ -221,12 +220,13 @@ internal sealed partial class MultilayerCache
     /// Stores a confirmed value under the guard of a late store, so every write site checks in the key's write turn that it is still the kept value.
     /// When nothing was written and it is no longer kept, the generator runs again with an empty context and its answer is stored and returned.
     /// </summary>
-    private async ValueTask<ICacheEntry<T?>> StoreConfirmedAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy stored, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? origin, WriteAnchor? anchor)
+    private async ValueTask<ICacheEntry<T?>> StoreConfirmedAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IConfirmedRun<T> run, CachePolicy stored, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? anchor)
     {
         ConfirmedStoreStarting?.Invoke();
         var name = options.CacheKey.Name;
         if (InLateStore && LateOf.Value is { } late)
         {
+            late.Confirms = true;
             var (entry, accepted, written, removed) = await WriteConfirmedAsync(options, value, stored, scope, localOnly, anchor).ConfigureAwait(false);
             if (removed)
             {
@@ -240,7 +240,7 @@ internal sealed partial class MultilayerCache
 
         (ICacheEntry<T?> Entry, bool Accepted, bool Written, bool Removed) answer;
         Interlocked.Increment(ref _lateStores);
-        LateOf.Value = new LateStore(run.Kept, null);
+        LateOf.Value = new LateStore(run.Kept, null) { Confirms = true };
         try
         {
             answer = await WriteConfirmedAsync(options, value, stored, scope, localOnly, anchor).ConfigureAwait(false);
@@ -255,21 +255,21 @@ internal sealed partial class MultilayerCache
         {
             StaleOrNull?.Drop(name, run.Kept);
         }
-        else if (answer.Accepted || StillKept(name, run.Kept))
+        else if (answer.Accepted || StillConfirms(name, run.Kept))
         {
             return answer.Entry;
         }
 
-        return await RegenerateAndStoreAsync(original, run, policy, scope, localOnly, origin).ConfigureAwait(false);
+        return await RegenerateAndStoreAsync(original, run, policy, scope, localOnly).ConfigureAwait(false);
     }
 
-    private async ValueTask<ICacheEntry<T?>> RegenerateAndStoreAsync<T>(CacheEntryOptions options, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? origin)
+    private async ValueTask<ICacheEntry<T?>> RegenerateAndStoreAsync<T>(CacheEntryOptions options, IConfirmedRun<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
         var fresh = BeginFill(options, scope with { Fill = BackgroundWrites.Untracked }, localOnly, independentTiming: true);
         try
         {
             var again = await run.RegenerateAsync(fresh.Token).ConfigureAwait(false);
-            return await StoreConditionallyRefreshedAsync(options, again, policy, fresh, localOnly, origin).ConfigureAwait(false);
+            return await StoreConditionallyRefreshedAsync(options, again, policy, fresh, localOnly, run.Anchor).ConfigureAwait(false);
         }
         finally
         {
@@ -309,6 +309,12 @@ internal sealed partial class MultilayerCache
 
         return (filled.Adopted ?? entry, filled.Won || filled.Adopted is not null, filled.Won, filled.Removed);
     }
+
+    /// <summary>Whether the confirmed value is still kept and within its observed lifetime.</summary>
+    private bool StillConfirms(string name, StaleValue kept) => StillKept(name, kept) && WithinBound(kept);
+
+    /// <summary>False once a copy read with its bounds has passed its key's end on the monotonic clock, which a UTC step back hides from the kept table.</summary>
+    private bool WithinBound(StaleValue kept) => kept.Entry is not ObservedEntry { Observed: var observed } || observed.Kept(_clock.GetTimestamp());
 
     private void TrackNotModified(string kind = KindMiss) =>
         Telemetry.TryTrackEvent(NotModifiedEvent, [new(FailSafeTagCacheName, Name), new(ConditionalRefreshTagKind, kind)]);
@@ -388,7 +394,7 @@ internal sealed partial class MultilayerCache
             }
 
             cache.TrackNotModified();
-            if (attempt is not null && cache.StillKept(cacheKey.Name, attempt.Kept))
+            if (attempt is not null && cache.StillConfirms(cacheKey.Name, attempt.Kept))
             {
                 return result;
             }
@@ -407,13 +413,23 @@ internal sealed partial class MultilayerCache
         {
             public StaleValue Kept { get; } = kept;
 
+            public WriteAnchor? Anchor => run.Anchor;
+
             public Task<GeneratorResult<T>> RegenerateAsync(CancellationToken token) => run.RegenerateAsync(token);
         }
     }
 
-    private sealed class AnchoredConditionalRefreshRun<T, TState>(MultilayerCache cache, CacheKey cacheKey, CachePolicy policy, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, WriteAnchor anchor)
-        : ConditionalRefreshRun<T, TState>(cache, cacheKey, policy, state, generator)
+    private sealed class AnchoredConditionalRefreshRun<T, TState>(
+        MultilayerCache cache,
+        CacheKey cacheKey,
+        CachePolicy policy,
+        TState state,
+        Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator,
+        WriteAnchor anchor) : ConditionalRefreshRun<T, TState>(cache, cacheKey, policy, state, generator)
     {
         public override WriteAnchor? Anchor => anchor;
+
+        public ValueTask<ICacheEntry<T?>> StoreAsync(MultilayerCache owner, CacheEntryOptions options, GeneratorResult<T> result, CachePolicy policy, GenerationScope scope, bool localOnly) =>
+            owner.StoreConditionallyRefreshedAsync(options, result, policy, scope, localOnly, anchor);
     }
 }

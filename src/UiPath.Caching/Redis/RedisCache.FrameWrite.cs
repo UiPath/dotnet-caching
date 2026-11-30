@@ -6,6 +6,7 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisCache
 {
     private int _reservedValueWarned;
+    private int _oversizedETagWarned;
     private int _windowedFrameWarned;
 
     /// <summary>Whether this cache may write entry frames at all; a layered cache hands its write anchors on only then.</summary>
@@ -19,7 +20,7 @@ internal sealed partial class RedisCache
     /// <summary>The bytes and TTL of one key of a send whose remainder <paramref name="left"/> and gate answer <paramref name="open"/> were read once for the attempt.</summary>
     internal static (RedisValue Bytes, TimeSpan Ttl) SendFormFor(RedisValue stored, TimeSpan left, bool open)
     {
-        if (!TryReadFrame(stored, out var frame))
+        if (!TryReadFrame(stored, out var frame, decodeETag: false))
         {
             return (stored, left);
         }
@@ -35,7 +36,7 @@ internal sealed partial class RedisCache
     /// <summary>As <see cref="SendForm(RedisValue, TimeSpan)"/>, with the gate answer read once for the attempt.</summary>
     internal static (RedisValue Bytes, TimeSpan Life) SendForm(RedisValue stored, TimeSpan life, bool open)
     {
-        if (open || !TryReadFrame(stored, out var frame))
+        if (open || !TryReadFrame(stored, out var frame, decodeETag: false))
         {
             return (stored, life);
         }
@@ -51,8 +52,14 @@ internal sealed partial class RedisCache
             return default;
         }
 
+        var etagLength = EntryFrame.MeasureETag(validators?.ETag, out var oversized);
+        if (oversized)
+        {
+            ReportOversizedETag();
+        }
+
         var window = FailSafeLifetimeWarning.RedisWindow(policy ?? DefaultPolicy);
-        return EntryFrame.Needed(window, validators) ? new FrameSpec(window, validators) : default;
+        return EntryFrame.Needed(window, validators, etagLength) ? new FrameSpec(window, validators) { ETagLength = etagLength } : default;
     }
 
     /// <summary>The stored bytes and the physical life of a relative lifetime: a frame whose expiration is now plus the lifetime, with the window added to the TTL. The given pair for no spec, a closed gate, a reserved first byte or no expiry.</summary>
@@ -64,7 +71,7 @@ internal sealed partial class RedisCache
         }
 
         var expiration = Clock.ToDateTimeOffset(lifetime);
-        return (Frame(serialized, expiration, window, spec.Validators), Plus(lifetime, window));
+        return (Frame(serialized, expiration, window, spec), Plus(lifetime, window));
     }
 
     /// <summary>As <see cref="Framed"/>, for a deadline: the frame expiration is <paramref name="deadline"/>, and the physical deadline adds the window.</summary>
@@ -76,7 +83,7 @@ internal sealed partial class RedisCache
         }
 
         var physical = deadline.UtcTicks > DateTimeOffset.MaxValue.UtcTicks - window.Ticks ? DateTimeOffset.MaxValue : deadline + window;
-        return (Frame(serialized, deadline, window, spec.Validators), physical);
+        return (Frame(serialized, deadline, window, spec), physical);
     }
 
     /// <summary>The bytes a send takes and their life: as given while the gate is open or for bytes that are no frame; with it closed, the inner bytes and the life less the window.</summary>
@@ -85,7 +92,7 @@ internal sealed partial class RedisCache
     /// <summary>As <see cref="SendForm"/>, for a physical deadline.</summary>
     internal (RedisValue Bytes, DateTimeOffset Deadline) SendFormUntil(RedisValue stored, DateTimeOffset deadline)
     {
-        if (FrameWrites.Allowed || !TryReadFrame(stored, out var frame))
+        if (FrameWrites.Allowed || !TryReadFrame(stored, out var frame, decodeETag: false))
         {
             return (stored, deadline);
         }
@@ -103,17 +110,17 @@ internal sealed partial class RedisCache
     private static TimeSpan Plus(TimeSpan life, TimeSpan window) =>
         life == TimeSpan.MaxValue || life.Ticks > TimeSpan.MaxValue.Ticks - window.Ticks ? TimeSpan.MaxValue : life + window;
 
-    private static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators)
+    private static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, in FrameSpec spec)
     {
         ReadOnlyMemory<byte> inner = serialized;
-        return EntryFrame.Write(inner.Span, expiration, window, validators);
+        return EntryFrame.Write(inner.Span, expiration, window, spec.Validators, spec.ETagLength);
     }
 
     /// <summary>Whether to build a frame, asking the gate again; <paramref name="never"/> drops the window, and bytes a reader would refuse inside a frame stay plain.</summary>
     private bool Frames(RedisValue serialized, bool never, in FrameSpec spec, out TimeSpan window)
     {
         window = never ? TimeSpan.Zero : spec.Window;
-        if (spec.IsNone || !EntryFrame.Needed(window, spec.Validators) || !FrameWrites.Allowed)
+        if (spec.IsNone || !EntryFrame.Needed(window, spec.Validators, spec.ETagLength) || !FrameWrites.Allowed)
         {
             return false;
         }
@@ -131,6 +138,24 @@ internal sealed partial class RedisCache
 
         return true;
     }
+
+    private void ReportOversizedETag()
+    {
+        if (Volatile.Read(ref _oversizedETagWarned) == 0 && Interlocked.Exchange(ref _oversizedETagWarned, 1) == 0)
+        {
+            LogOversizedETag(EntryFrame.MaxETagBytes);
+        }
+        else
+        {
+            LogOversizedETagAgain(EntryFrame.MaxETagBytes);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "An ETag exceeds the entry frame limit of {MaxBytes} UTF-8 bytes and is omitted from Redis.")]
+    private partial void LogOversizedETag(int maxBytes);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "An ETag exceeds the entry frame limit of {MaxBytes} UTF-8 bytes and is omitted from Redis.")]
+    private partial void LogOversizedETagAgain(int maxBytes);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "A serialized value starts with the reserved byte 0x{FirstByte:X2}, so it is stored without an entry frame: it keeps no stale window in Redis. A custom serializer whose output starts with 0x0E or 0x0F should write a format header.")]
     private partial void LogReservedValueStoredPlain(byte firstByte);

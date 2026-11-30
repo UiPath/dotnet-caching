@@ -442,16 +442,21 @@ internal sealed partial class MultilayerCache
 
         if (generated.Expiration is { } past && past <= _clock.GetUtcNow())
         {
-            // As a value that is stored: a generator every caller left answers for nobody, and a newer run may have kept its own value.
-            if (!scope.IsAbandoned)
-            {
-                DropKeptForUnstored(cacheEntryOptions.CacheKey.Name);
-            }
-
-            return new(_cacheEntryFactory.Create<T?>(generated.Value, past));
+            return ServeElapsedGenerated(cacheEntryOptions, generated.Value, scope);
         }
 
         // Its task as it is: a frame here would cost a state machine whenever the inner write is not complete.
         return StoreGeneratedEntryAsync(cacheEntryOptions, generated.Value, generated.SkipFailSafe ? WithoutFailSafe(policy) : policy, scope, localOnly);
+    }
+
+    private ValueTask<ICacheEntry<T?>> ServeElapsedGenerated<T>(CacheEntryOptions options, T? value, GenerationScope scope)
+    {
+        // As a value that is stored: a generator every caller left answers for nobody, and a newer run may have kept its own value.
+        if (!scope.IsAbandoned)
+        {
+            DropKeptForUnstored(options.CacheKey.Name);
+        }
+
+        return new(_cacheEntryFactory.Create<T?>(value, options.Expiration));
     }
 }

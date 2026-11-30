@@ -26,6 +26,10 @@ internal interface ILayeredTier : ICache, IAnchoredTier
 {
 }
 
+internal interface IUnstampedValidationTier : IBareTier, IValidatedTier
+{
+}
+
 internal sealed record Stack(ICache Top, Probe Bottom, Probe Middle);
 
 /// <summary>Counts the <c>TakesAnchor</c> queries that reach a tier and runs a hook once, just before the first write reaches it.</summary>

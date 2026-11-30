@@ -50,6 +50,9 @@ internal sealed class FrameWriteRig : IAsyncDisposable
     /// <summary>Runs as each command is asked of the client, with its name and its arguments, so a test can read what it sends.</summary>
     public Action<string, object?[]?>? OnSend { get; set; }
 
+    /// <summary>Replaces the TTL returned by the connector while all other commands still go to Redis.</summary>
+    public Func<TimeSpan?>? ReadTtl { get; set; }
+
     /// <summary>Runs inside the serializer, after the write took its deadline and before its send.</summary>
     public Action? OnSerialize { get; set; }
 
@@ -57,6 +60,31 @@ internal sealed class FrameWriteRig : IAsyncDisposable
 
     public static CachePolicy Windowed(TimeSpan? window = null, TimeSpan? distributed = null) =>
         new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = window ?? Window, DistributedExpiration = distributed };
+
+    /// <summary>Records the requested write TTL before extending the real key's life for wire assertions.</summary>
+    public void KeepWrittenKeysAlive(Action<TimeSpan>? captureTtl = null)
+    {
+        var hold = TimeSpan.FromHours(1);
+        OnSend = (command, args) =>
+        {
+            if (command == "SET" && args is not null)
+            {
+                var ttlIndex = Array.FindIndex(args, static argument => argument is TimeSpan);
+                if (ttlIndex >= 0 && args[ttlIndex] is TimeSpan ttl)
+                {
+                    captureTtl?.Invoke(ttl);
+                    args[ttlIndex] = hold;
+                }
+            }
+            else if (command == "EVAL" && args is [string script, _, RedisValue[] scriptArgs, ..]
+                && script.Contains("'PX', ARGV[", StringComparison.Ordinal)
+                && scriptArgs is [.., var milliseconds] && (long)milliseconds > 0)
+            {
+                captureTtl?.Invoke(TimeSpan.FromMilliseconds((long)milliseconds));
+                scriptArgs[^1] = (long)hold.TotalMilliseconds;
+            }
+        };
+    }
 
     public async Task<Node> NodeAsync(Action<RedisCacheOptions>? configure = null, ISerializerProxy<byte[]>? serializer = null, bool metadata = true, Func<string, string>? user = null, CachePolicy? defaultPolicy = null, Microsoft.Extensions.Logging.ILoggerProvider? logs = null, Action<IServiceCollection>? services = null, Action<InMemoryRedisCacheOptions>? layered = null, TimeProvider? clock = null)
     {
@@ -162,7 +190,7 @@ internal sealed class FrameWriteRig : IAsyncDisposable
         public FrameWriteRig Rig => rig;
 
         /// <summary>A layered cache over <paramref name="inner"/> on the rig's clock, with no broadcast.</summary>
-        public MultilayerCache LayeredOver(ICache inner, string name, ICacheKeyStrategy? keyStrategy = null)
+        public MultilayerCache LayeredOver(ICache inner, string name, ICacheKeyStrategy? keyStrategy = null, ICachingTelemetryProvider? telemetry = null)
         {
             var options = new InMemoryRedisCacheOptions { LocalMaxExpiration = TimeSpan.FromHours(2), CacheNullValues = true, CacheKeyStrategy = keyStrategy };
             var cache = new MultilayerCache(
@@ -172,7 +200,7 @@ internal sealed class FrameWriteRig : IAsyncDisposable
                 NullChangeTokenFactory.Instance,
                 NullTopicFactory.Instance,
                 NullCacheEventFactory.Instance,
-                NullTelemetryProvider.Instance,
+                telemetry ?? NullTelemetryProvider.Instance,
                 options,
                 options,
                 provider.GetRequiredService<IOptions<CacheOptions>>().Value,
@@ -440,6 +468,11 @@ internal sealed class FrameWriteRig : IAsyncDisposable
                 _log.Add(command, args?.OfType<CommandFlags>().LastOrDefault() ?? CommandFlags.None);
                 _rig.OnCommand?.Invoke(command);
                 _rig.OnSend?.Invoke(command, args);
+            }
+
+            if (method.Name == nameof(IDatabase.KeyTimeToLiveAsync) && _rig.ReadTtl is { } readTtl)
+            {
+                return Task.FromResult(readTtl());
             }
 
             object? result;

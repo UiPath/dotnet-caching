@@ -161,6 +161,53 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
         _telemetry.Events.Count(e => e.Name == Triggered).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_peer_expiration_gives_a_previously_persistent_entry_a_rehydrate_threshold(bool sendsMetadata)
+    {
+        var refresh = new TestChangeToken { ActiveChangeCallbacks = true };
+        var tokens = new Queue<ICacheChangeToken>([refresh]);
+        using var services = new ServiceCollection()
+            .AddSingleton<TimeProvider>(_clock)
+            .AddSingleton<ICachingTelemetryProvider>(_telemetry)
+            .AddSingleton<IChangeTokenFactory>(new TestChangeTokenFactory((_, _) => tokens.TryDequeue(out var token) ? token : NullCacheChangeToken.Instance))
+            .AddCaching(b => b.AddMemory(o => o.BroadcastEnable = true), o => o.AppShortName = "rh")
+            .BuildServiceProvider();
+        var cache = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
+        await cache.GetOrAddAsync<string, int>(Key, 0, static (_, context, _) => Task.FromResult(context.Modified("old", "old-tag", expiration: DateTimeOffset.MaxValue)), Policy, Ct);
+
+        var deadline = _clock.GetUtcNow().AddSeconds(10);
+        refresh.Expiration = deadline;
+        refresh.HasChanged = true;
+        if (sendsMetadata)
+        {
+            refresh.MetadataHasChanged = true;
+            refresh.Metadata = new Dictionary<string, string?> { ["etag"] = "old-tag", ["label"] = "kept" };
+        }
+        refresh.InvokeCallbacks();
+        var refreshed = await cache.GetCacheEntryAsync<string>(Key, Policy, Ct);
+        refreshed.Expiration.Should().Be(deadline);
+        if (sendsMetadata)
+        {
+            refreshed.Metadata.Should().BeSameAs(refresh.Metadata);
+        }
+
+        static Task<GeneratorResult<string>> Confirm(int _, GeneratorContext<string> context, CancellationToken token)
+        {
+            context.ETag.Should().Be("old-tag");
+            return Task.FromResult(context.NotModified());
+        }
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        (await cache.GetOrAddAsync<string, int>(Key, 0, Confirm, Policy, Ct)).Should().Be("old");
+        _telemetry.Events.Should().NotContain(e => e.Name == Triggered);
+
+        _clock.Advance(TimeSpan.FromSeconds(8));
+        (await cache.GetOrAddAsync<string, int>(Key, 0, Confirm, Policy, Ct)).Should().Be("old");
+        await FinishedAsync();
+    }
+
     [Fact]
     public async Task A_background_confirmation_from_another_context_leaves_the_entry_untouched()
     {

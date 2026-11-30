@@ -43,7 +43,10 @@ internal readonly struct EntryFrame
 
     public ReadOnlyMemory<byte> Inner { get; }
 
-    public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame)
+    public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame) =>
+        TryRead(stored, out frame, decodeETag: true);
+
+    public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame, bool decodeETag)
     {
         frame = default;
         var bytes = stored.Span;
@@ -62,7 +65,7 @@ internal readonly struct EntryFrame
             return false;
         }
 
-        frame = new EntryFrame(expiration, window, DecodeETag(etag), lastModified, stored[offset..]);
+        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..]);
         return true;
     }
 
@@ -87,17 +90,21 @@ internal readonly struct EntryFrame
         firstThree.Length >= ExpirationOffset && firstThree[0] == Header && firstThree[1] == Version && (firstThree[2] & WindowFlag) != 0;
 
     public static bool Needed(TimeSpan window, EntryValidators? validators) =>
-        window > TimeSpan.Zero || validators?.LastModified is not null || ETagLength(validators?.ETag) != 0;
+        Needed(window, validators, etagLength: 0) || MeasureETag(validators?.ETag, out _) != 0;
 
-    public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators)
+    public static bool Needed(TimeSpan window, EntryValidators? validators, int etagLength) =>
+        window > TimeSpan.Zero || validators?.LastModified is not null || etagLength != 0;
+
+    public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators) =>
+        Write(inner, expiration, window, validators, MeasureETag(validators?.ETag, out _));
+
+    public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators, int etagLength)
     {
         if (StartsWithReservedHeader(inner))
         {
             throw new ArgumentException("An entry frame cannot contain a frame or tombstone header.", nameof(inner));
         }
 
-        var etag = validators?.ETag;
-        var etagLength = ETagLength(etag);
         var lastModified = validators?.LastModified;
         var hasWindow = window > TimeSpan.Zero;
         var length = hasWindow ? HeadLength : ExpirationOffset;
@@ -145,12 +152,35 @@ internal readonly struct EntryFrame
         {
             BinaryPrimitives.WriteUInt16LittleEndian(bytes[offset..], (ushort)etagLength);
             offset += sizeof(ushort);
+            var etag = validators?.ETag;
             Utf8.GetBytes(etag.AsSpan(), bytes.Slice(offset, etagLength));
             offset += etagLength;
         }
 
         inner.CopyTo(bytes[offset..]);
         return result;
+    }
+
+    public static int MeasureETag(string? etag, out bool oversized)
+    {
+        oversized = etag?.Length > MaxETagBytes;
+        if (string.IsNullOrEmpty(etag) || oversized)
+        {
+            return 0;
+        }
+
+        try
+        {
+            var length = Utf8.GetByteCount(etag);
+            oversized = length > MaxETagBytes;
+            return oversized ? 0 : length;
+        }
+        catch (EncoderFallbackException)
+        {
+            // Invalid text is omitted. Keep the oversize warning if its replacement encoding also exceeds the limit.
+            oversized = Encoding.UTF8.GetByteCount(etag) > MaxETagBytes;
+            return 0;
+        }
     }
 
     public DateTimeOffset LogicalExpiration(DateTimeOffset? keyDeadline)
@@ -262,24 +292,6 @@ internal readonly struct EntryFrame
 
     private static bool StartsWithReservedHeader(ReadOnlySpan<byte> inner) =>
         !inner.IsEmpty && inner[0] is Header or FormatIdRules.TombstoneId;
-
-    private static int ETagLength(string? etag)
-    {
-        if (etag is null || etag.Length is 0 or > MaxETagBytes)
-        {
-            return 0;
-        }
-
-        try
-        {
-            var length = Utf8.GetByteCount(etag);
-            return length <= MaxETagBytes ? length : 0;
-        }
-        catch (EncoderFallbackException)
-        {
-            return 0;
-        }
-    }
 
     private static string? DecodeETag(ReadOnlySpan<byte> etag)
     {

@@ -2,7 +2,56 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
+    private ValueTask<bool> SetInnerValueAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteAnchor? anchor = null)
+    {
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        {
+            return validated.SetAsync<T?>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, policy, options.Token);
+        }
+
+        return anchor is { } held
+            ? ((IAnchoredTier)_innerCache).SetAsync<T?>(options.CacheKey, value, options.Expiration, held, policy, options.Token)
+            : _innerCache.SetAsync<T?>(options.CacheKey, value, options.Expiration, policy, options.Token);
+    }
+
+    private ValueTask<StampedWrite> WriteInnerStampedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, object? stamp, WriteAnchor? anchor = null)
+    {
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        {
+            return validated.WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, policy, stamp, options.Token);
+        }
+
+        return anchor is { } held
+            ? ((IAnchoredTier)_innerCache).WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, held, policy, stamp, options.Token)
+            : ((IStampedTier)_innerCache).WriteIfStampAsync<T?>(options.CacheKey, value, options.Expiration, policy, stamp, options.Token);
+    }
+
     private LayeredEntry<CacheShape<T>, T?, CacheEntryOptions, bool> Layered<T>() => new(this, new CacheShape<T>(this));
+
+    private void AdoptInnerRead(ref CacheEntryOptions options, ICacheEntry fetched)
+    {
+        options.Expiration = fetched.Expiration;
+        // Check eligibility before reading bounds that may use another clock.
+        options.Metadata = fetched.Metadata is { } metadata && Keeps(fetched)
+            ? EntryValidators.Adopted(metadata, AdoptionLifetime(fetched))
+            : null;
+    }
+
+    private TimeSpan AdoptionLifetime(ICacheEntry fetched)
+    {
+        if (fetched is ObservedEntry observed)
+        {
+            return -observed.Observed.Age(_clock, _clock.GetTimestamp());
+        }
+
+        return fetched.Expiration == DateTimeOffset.MaxValue ? TimeSpan.MaxValue : fetched.Expiration - _clock.GetUtcNow();
+    }
+
+    private bool KeepInnerRead<T>(CacheEntryOptions options, long mark, ICacheEntry<T?> fetched, CachePolicy policy)
+    {
+        AdoptInnerRead(ref options, fetched);
+        return Layered<T>().KeepFetched(options, mark, fetched, policy);
+    }
 
     private readonly struct CacheShape<T>(MultilayerCache cache) : ILayeredShape<T?, CacheEntryOptions, bool>
     {
@@ -64,7 +113,7 @@ internal sealed partial class MultilayerCache
                     options.CacheKey.Name,
                     (Cache: cache, Shape: this, Options: options, Value: value, Policy: policy, Seen: seen),
                     null,
-                    static (s, _) => ((IStampedTier)s.Cache._innerCache).WriteIfStampAsync<T?>(s.Options.CacheKey, s.Value, s.Options.Expiration, s.Policy, s.Seen, s.Options.Token),
+                    static (s, _) => s.Cache.WriteInnerStampedAsync(s.Options, s.Value, s.Policy, s.Seen),
                     static (s, written, keeper) =>
                     {
                         if (written == StampedWrite.Won)
@@ -88,7 +137,7 @@ internal sealed partial class MultilayerCache
         }
 
 
-        public void Adopt(ref CacheEntryOptions options, ICacheEntry<T?> fetched) => options.Expiration = fetched.Expiration;
+        public void Adopt(ref CacheEntryOptions options, ICacheEntry<T?> fetched) => cache.AdoptInnerRead(ref options, fetched);
 
         public void LogFoundInner(CacheEntryOptions options) => cache.LogFoundInnerCacheCopy(cache.Logged(options, typeof(T)));
 
@@ -120,7 +169,7 @@ internal sealed partial class MultilayerCache
                     return false;
                 }
 
-                return await cache._innerCache.SetAsync<T?>(options.CacheKey, value, options.Expiration, policy, options.Token).ConfigureAwait(false);
+                return await cache.SetInnerValueAsync(options, value, policy).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
             {

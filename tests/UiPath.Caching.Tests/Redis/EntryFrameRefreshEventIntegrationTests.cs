@@ -224,9 +224,9 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
         return (a, b, key, raw);
     }
 
-    private sealed class Peer : IDisposable
+    internal sealed class Peer : IDisposable
     {
-        public Peer(string name, FrameWriteRig.Node redis, TimeProvider clock, Bus bus)
+        public Peer(string name, FrameWriteRig.Node redis, TimeProvider clock, Bus bus, ICachingTelemetryProvider? telemetry)
         {
             Redis = new PeerRedis(redis);
             var options = new InMemoryRedisCacheOptions { LocalMaxExpiration = TimeSpan.FromHours(1), CacheNullValues = true };
@@ -246,7 +246,7 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
                 tokens,
                 topics,
                 events,
-                NullTelemetryProvider.Instance,
+                telemetry ?? NullTelemetryProvider.Instance,
                 options,
                 options,
                 cacheOptions,
@@ -282,12 +282,39 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
         }
     }
 
-    private sealed class PeerRedis(FrameWriteRig.Node node)
+    internal sealed class PeerRedis(FrameWriteRig.Node node)
     {
         public RedisCache Redis => node.Redis;
 
         /// <summary>A command on the node's connection comes after a fire-and-forget refresh of it, so its reply says that the refresh has run.</summary>
         public Task<TimeSpan> Settle() => node.Connector.Database.PingAsync(CommandFlags.DemandMaster);
+    }
+
+    internal sealed class Bus
+    {
+        private readonly List<Peer> _peers = [];
+        private readonly CacheEventFormatter _formatter = new();
+
+        /// <summary>The clock of the layer of node a: 2 seconds ahead of the others.</summary>
+        public ManualTimeProvider Skewed { get; private set; } = null!;
+
+        public Peer Add(string name, FrameWriteRig.Node redis, FrameWriteRig rig, ICachingTelemetryProvider? telemetry = null)
+        {
+            Skewed ??= new ManualTimeProvider(rig.Manual.GetUtcNow() + Ahead);
+            var peer = new Peer(name, redis, name == "a" ? Skewed : rig.Clock, this, telemetry);
+            _peers.Add(peer);
+            return peer;
+        }
+
+        public ValueTask<bool> PublishAsync(ICacheEvent @event)
+        {
+            foreach (var peer in _peers.ToArray())
+            {
+                peer.Subject.OnNext(_formatter.Decode(_formatter.Encode(@event))!);
+            }
+
+            return new ValueTask<bool>(true);
+        }
     }
 
     private sealed class PeerTopic(Peer peer, Bus bus) : ITopic<ICacheEvent>
@@ -302,33 +329,6 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
 
         public void Dispose()
         {
-        }
-    }
-
-    private sealed class Bus
-    {
-        private readonly List<Peer> _peers = [];
-        private readonly CacheEventFormatter _formatter = new();
-
-        /// <summary>The clock of the layer of node a: 2 seconds ahead of the others.</summary>
-        public ManualTimeProvider Skewed { get; private set; } = null!;
-
-        public Peer Add(string name, FrameWriteRig.Node redis, FrameWriteRig rig)
-        {
-            Skewed ??= new ManualTimeProvider(rig.Manual.GetUtcNow() + Ahead);
-            var peer = new Peer(name, redis, name == "a" ? Skewed : rig.Clock, this);
-            _peers.Add(peer);
-            return peer;
-        }
-
-        public ValueTask<bool> PublishAsync(ICacheEvent @event)
-        {
-            foreach (var peer in _peers.ToArray())
-            {
-                peer.Subject.OnNext(_formatter.Decode(_formatter.Encode(@event))!);
-            }
-
-            return new ValueTask<bool>(true);
         }
     }
 }

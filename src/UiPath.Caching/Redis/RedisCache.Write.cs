@@ -122,23 +122,24 @@ internal sealed partial class RedisCache
         return ret;
     }
 
-    private ValueTask<bool> SetCoreAsync<T>(CacheKey cacheKey, T? value, TimeSpan duration, CachePolicy? policy, CancellationToken token, DateTimeOffset? until = null, WriteAnchor anchor = default)
+    private ValueTask<bool> SetCoreAsync<T>(CacheKey cacheKey, T? value, TimeSpan? duration, CachePolicy? policy, CancellationToken token, DateTimeOffset? until = null, WriteAnchor anchor = default, EntryValidators? validators = null)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         var format = FormatFor(policy, forWrite: true);
-        var frame = FrameFor(policy);
+        var frame = FrameFor(policy, validators);
         if (!frame.IsNone)
         {
             frame = frame with { Until = until, Anchor = anchor };
             return format.IsDefault
-                ? SetFramedAsync(cacheKey, redisKey, value, duration, new FramedFormat<PlainFormat>(default, frame), token)
-                : SetFramedAsync(cacheKey, redisKey, value, duration, new FramedFormat<ValueFormat>(format, frame), token);
+                ? SetFramedAsync(cacheKey, redisKey, value, duration.GetValueOrDefault(), new FramedFormat<PlainFormat>(default, frame), token)
+                : SetFramedAsync(cacheKey, redisKey, value, duration.GetValueOrDefault(), new FramedFormat<ValueFormat>(format, frame), token);
         }
 
+        var lifetime = duration ?? CallerDuration(until!.Value);
         return format.IsDefault
-            ? SetInternalAsync(cacheKey, redisKey, value, duration, default(PlainFormat), token)
-            : SetInternalAsync(cacheKey, redisKey, value, duration, format, token);
+            ? SetInternalAsync(cacheKey, redisKey, value, lifetime, default(PlainFormat), token)
+            : SetInternalAsync(cacheKey, redisKey, value, lifetime, format, token);
     }
 
     private ValueTask<bool> SetCoreAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan duration, CachePolicy? policy, CancellationToken token, DateTimeOffset? until = null, WriteAnchor anchor = default)
