@@ -17,7 +17,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
 
     private readonly string _cacheName = $"Of{Guid.NewGuid():N}"[..12];
     private ConnectionMultiplexer? _redis;
-    private ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
+    private SignalingTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -26,7 +26,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
         if (fixture.Enabled)
         {
             _redis = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-            _clock = new ManualTimeProvider(await _redis.GetServer(_redis.GetEndPoints()[0]).TimeAsync());
+            _clock = new SignalingTimeProvider(await _redis.GetServer(_redis.GetEndPoints()[0]).TimeAsync());
         }
     }
 
@@ -80,16 +80,19 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
         }
     }
 
-    /// <summary>A routed write is pending until its deadline passes on the router's clock.</summary>
+    /// <summary>Advances the router clock after the pending-write worker registers its timer.</summary>
     private async Task SettleAsync(ICache<List<long>> cache)
     {
         var routed = (IRouterParticipant)cache;
         var pending = routed.PendingKeys();
         if (pending.Count > 0)
         {
-            _clock.Advance(pending.Max(item => item.Until) - _clock.GetUtcNow());
-            await routed.WhenPendingSettledAsync().WaitAsync(Ct);
+            var delay = pending.Max(item => item.Until) - _clock.GetUtcNow();
+            await _clock.WaitForTimerAsync(delay, Ct);
+            _clock.Advance(delay);
         }
+
+        await routed.WhenPendingSettledAsync().WaitAsync(Ct);
     }
 
     private ServiceProvider Provider()
