@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -124,6 +125,38 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture)
         (await kit.Client.SetAsync("k", new Item("v2"), null, CancellationToken.None)).Outcome.Should().Be(WriteOutcome.Committed);
         ((string?)await sides.LDb.StringGetAsync(kit.L("k"))).Should().Be("v2");
         (await kit.Db.KeyExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_read_served_by_a_lagging_replica_is_judged_as_a_replica_hit()
+    {
+        await using var sides = await Placement.OpenAsync(fixture, Placement.One, true, noOrigin: false);
+        var kit = sides.Kit;
+        var replica = kit.Mux.GetServers().FirstOrDefault(s => s.IsReplica && s.IsConnected);
+        Assert.SkipWhen(replica is null, "Set REDIS_CONNECTION_STRING to a master and its replica to run.");
+        await kit.PrepareAsync("k");
+        var scenario = Scenarios[0];
+        await ResetAsync(sides, scenario);
+        var oracle = new HistoryOracle(ImmutableArray.Create(new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)));
+        var violations = new List<string>();
+        var context = new InterleavingContext(kit, oracle, violations);
+
+        // The first read promotes v0 into N, and the replica acknowledges it.
+        await context.Read()();
+        await kit.Db.ExecuteAsync("WAIT", 1, 0);
+        await replica!.ExecuteAsync("CLIENT", "PAUSE", 60_000, "WRITE");
+        try
+        {
+            await context.Write("v1")();
+            ((string?)await kit.Db.StringGetAsync(kit.N("k"), CommandFlags.DemandReplica)).Should().Be("v0");
+            await context.Read()();
+        }
+        finally
+        {
+            await replica.ExecuteAsync("CLIENT", "UNPAUSE");
+        }
+
+        violations.Should().BeEmpty();
     }
 
     [Fact]
