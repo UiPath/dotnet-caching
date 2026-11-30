@@ -4,7 +4,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 
-// After step 1 no policy has the option, and a windowed frame only drains. Redis counts a TTL on real time while the nodes count on one
+// Once FailSafeDistributedEnabled is turned off in every policy, a windowed frame only drains. Redis counts a TTL on real time while the nodes count on one
 // ManualTimeProvider, so time passes by moving that clock and cutting the key's TTL by the same amount.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]

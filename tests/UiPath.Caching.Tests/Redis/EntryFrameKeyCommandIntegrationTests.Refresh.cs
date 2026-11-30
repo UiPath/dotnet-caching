@@ -587,6 +587,40 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
     }
 
     [Theory]
+    [InlineData(true, 0, false)]
+    [InlineData(true, 3, true)]
+    [InlineData(false, 1, false)]
+    [InlineData(false, 3, false)]
+    [InlineData(false, 1, true)]
+    [InlineData(false, 3, true)]
+    public async Task A_refresh_of_a_large_frame_reads_its_header_and_never_the_whole_value(bool windowed, int validators, bool gateClosed)
+    {
+        await using var c = await RefreshBeginAsync();
+        var inner = new byte[1_048_576];
+        Array.Fill(inner, (byte)'x');
+        inner[0] = (byte)'"';
+        inner[^1] = (byte)'"';
+        var stamps = EntryValidators.From((validators & 2) != 0 ? "tag" : null, (validators & 1) != 0 ? RefreshStamp : null);
+        var bytes = windowed
+            ? EntryFrame.Write(inner, c.Rig.Manual.GetUtcNow() + TimeSpan.FromHours(1), RefreshWindow, stamps)
+            : EntryFrame.Write(inner, DateTimeOffset.MaxValue, TimeSpan.Zero, stamps);
+        (await c.Rig.Db.StringSetAsync(c.Raw, bytes, TimeSpan.FromMinutes(5))).Should().BeTrue();
+        (await RefreshCallAsync(c, RefreshTo.Later)).Should().Be(!windowed, "this refresh loads the script and leaves the frame as it is");
+
+        if (gateClosed)
+        {
+            c.Rig.WriteGate.Close();
+        }
+
+        var (refreshed, server, _) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, RefreshTo.Later));
+
+        refreshed.Should().Be(!windowed);
+        server.Where(static call => call.Source == "lua").Select(static call => call.Command).Should().NotContain("get", "the script reads the frame header with GETRANGE");
+        var (stored, _) = await RefreshRawAsync(c);
+        stored.Should().Equal(!windowed && gateClosed ? inner : bytes);
+    }
+
+    [Theory]
     [MemberData(nameof(RefreshRefusedRows))]
     public async Task A_server_that_refuses_the_refresh_script_gets_no_other_refresh_command(RefreshRefusal refusal, RefreshValue value, bool scripts, bool awaited, int variant)
     {

@@ -664,6 +664,18 @@ that finished after the soft timeout. `cache.conditional_refresh.not_modified` (
 or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
 generator that confirmed the previous value, the value kept by fail-safe included.
 
+### Stale window in Redis
+
+`FailSafeDistributedEnabled` (default off) keeps each value a policy writes in Redis for a stale
+window past its logical expiration. `FailSafeDistributedMaxStaleAge` sets that window (default `null`:
+`FailSafeMaxStaleAge`, then 1 day). Zero or less is rejected at startup, and a positive value under
+1 s counts as 1 s. Both need `FailSafeEnabled` and `RedisCacheOptions.EntryMetadataEnabled` (default `false`).
+
+Roll out in this order: deploy the build everywhere with `EntryMetadataEnabled` off, turn
+`EntryMetadataEnabled` on, then enable `FailSafeDistributedEnabled`. Roll back in reverse: turn
+`FailSafeDistributedEnabled` off, wait until the longest stale window has passed, then turn
+`EntryMetadataEnabled` off.
+
 ## Feature decision guide
 
 Use this table to pick the right knob for a given problem.

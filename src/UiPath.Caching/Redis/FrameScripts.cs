@@ -27,9 +27,9 @@ internal static partial class FrameScripts
         local a, b = string.byte(h, 1, 2)
         if a == 15 and b and b >= 48 and b <= 57 then return 0 end
         if a ~= 14 or b ~= 1 then return today() end
-        local v = redis.call('GET', KEYS[1])
-        local n = #v
+        local n = redis.call('STRLEN', KEYS[1])
         if n < 3 then return today() end
+        local v = redis.call('GETRANGE', KEYS[1], 0, 24)
         local f = string.byte(v, 3)
         if f == 0 or f > 7 then return today() end
         local windowed = f % 2 == 1
@@ -50,15 +50,21 @@ internal static partial class FrameScripts
           if len == 0 or len > 1024 or len > n - o + 1 then return today() end
           o = o + len
         end
-        local c = string.byte(v, o)
+        local c
+        if o <= #v then
+          c = string.byte(v, o)
+        elseif o <= n then
+          c = string.byte(redis.call('GETRANGE', KEYS[1], o - 1, o - 1))
+        end
         if c == 14 or c == 15 then return today() end
         if windowed then return 0 end
         if ARGV[2] == '1' then return today() end
+        local inner = redis.call('GETRANGE', KEYS[1], o - 1, -1)
         local set
         if at == '-1' then
-          set = { pcall(redis.call, 'SET', KEYS[1], string.sub(v, o)) }
+          set = { pcall(redis.call, 'SET', KEYS[1], inner) }
         else
-          set = { pcall(redis.call, 'SET', KEYS[1], string.sub(v, o), '@OPTION@', at) }
+          set = { pcall(redis.call, 'SET', KEYS[1], inner, '@OPTION@', at) }
         end
         if set[1] then return 1 end
         if says(set[2], 'syntax') then return 0 end

@@ -17,6 +17,7 @@ internal sealed class DefaultCachePolicyFactory : ICachePolicyFactory
         var registry = valueSerializers ?? ValueSerializerRegistry.Empty;
         Default = WithResolvedSerializer("default", defaultPolicy, registry, negotiation);
         _preMerged = new Dictionary<string, CachePolicy>(StringComparer.OrdinalIgnoreCase);
+        var setsDistributed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (policies is not null)
         {
             foreach (var (key, policy) in policies)
@@ -27,10 +28,15 @@ internal sealed class DefaultCachePolicyFactory : ICachePolicyFactory
                     throw new InvalidOperationException(
                         $"CacheOptions.Policies contains keys that differ only by case (collision on '{key}'). Policy names are matched case-insensitively — rename them to be distinct.");
                 }
+
+                if (policy.FailSafeDistributedEnabled is not null)
+                {
+                    setsDistributed.Add(key);
+                }
             }
         }
 
-        CachePolicyFactoryValidator.Validate(this, distributedLockPollInterval);
+        CachePolicyFactoryValidator.ValidatePolicies(this, distributedLockPollInterval, setsDistributed.Contains);
     }
 
     public CachePolicy? Default { get; }
