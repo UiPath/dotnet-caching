@@ -23,25 +23,8 @@ public static class CachePolicyFactoryValidator
     /// <param name="distributedLockPollInterval">Used to cross-check <c>DistributedLockTimeout</c> against the cache-wide poll interval.</param>
     public static void Validate(
         ICachePolicyFactory factory,
-        TimeSpan distributedLockPollInterval)
-    {
-        ArgumentNullException.ThrowIfNull(factory);
-
-        if (factory.Default is { } defaultPolicy)
-        {
-            ValidatePolicy("DefaultCachePolicy", defaultPolicy, distributedLockPollInterval);
-        }
-
-        // A named policy that turns fail-safe off may inherit the distributed switch: it then keeps no window, and the default was checked above.
-        var inheritsDistributed = factory.Default?.FailSafeDistributedEnabled == true;
-        foreach (var name in factory.Keys)
-        {
-            if (factory.Resolve(name) is { } merged)
-            {
-                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inheritsDistributed);
-            }
-        }
-    }
+        TimeSpan distributedLockPollInterval) =>
+        ValidatePolicies(factory, distributedLockPollInterval, setsDistributed: null);
 
     /// <summary>
     /// Validates the full effective default policy of a cache instance (provider-specific defaults
@@ -72,6 +55,31 @@ public static class CachePolicyFactoryValidator
             var lockScope = $"Policies['{name}'].Lock: ";
             Throw(LockSettingsValidator.Validate(lockScope, mergedLock.LocalSingleFlightEnabled, mergedLock.DistributedLockEnabled, mergedLock.LocalSingleFlightTimeout, mergedLock.DistributedLockTimeout, mergedLock.DistributedLockExpiry));
             Throw(LockSettingsValidator.ValidateCross(lockScope, distributedLockPollInterval, mergedLock.DistributedLockTimeout));
+        }
+    }
+
+    /// <summary>Per-policy validation that knows which named policies set the distributed fail-safe switch themselves.</summary>
+    /// <param name="factory">The factory to validate.</param>
+    /// <param name="distributedLockPollInterval">Used to cross-check <c>DistributedLockTimeout</c> against the cache-wide poll interval.</param>
+    /// <param name="setsDistributed">Whether a named policy sets <see cref="CachePolicy.FailSafeDistributedEnabled"/> itself; <c>null</c> when the factory cannot tell.</param>
+    internal static void ValidatePolicies(ICachePolicyFactory factory, TimeSpan distributedLockPollInterval, Func<string, bool>? setsDistributed)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+
+        if (factory.Default is { } defaultPolicy)
+        {
+            ValidatePolicy("DefaultCachePolicy", defaultPolicy, distributedLockPollInterval);
+        }
+
+        // A named policy that turns fail-safe off and leaves the distributed switch unset may inherit it: it then keeps no window, and the default was checked above.
+        var defaultDistributed = factory.Default?.FailSafeDistributedEnabled == true;
+        foreach (var name in factory.Keys)
+        {
+            if (factory.Resolve(name) is { } merged)
+            {
+                var inheritsDistributed = defaultDistributed && setsDistributed?.Invoke(name) != true;
+                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inheritsDistributed);
+            }
         }
     }
 
@@ -126,7 +134,10 @@ public static class CachePolicyFactoryValidator
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeMaxStaleAge), policy.FailSafeMaxStaleAge);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeCooldown), policy.FailSafeCooldown);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeTimeout), policy.FailSafeTimeout);
-        ValidateNonNegative(scope, nameof(CachePolicy.FailSafeDistributedMaxStaleAge), policy.FailSafeDistributedMaxStaleAge);
+        if (policy.FailSafeDistributedMaxStaleAge is { } distributedAge && distributedAge <= TimeSpan.Zero)
+        {
+            Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedMaxStaleAge)} must be greater than zero. Actual: {distributedAge}."));
+        }
         if (policy.FailSafeDistributedEnabled == true && policy.FailSafeEnabled != true && !inheritsDistributed)
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs {nameof(CachePolicy.FailSafeEnabled)}."));
