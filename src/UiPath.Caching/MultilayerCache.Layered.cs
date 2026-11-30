@@ -105,7 +105,10 @@ internal sealed partial class MultilayerCache
                 ? ReadStampedForAdoptionAsync(tier, options, policy, stamp)
                 : AdoptionEntryAsync(((IMigrationCache)cache._innerCache).ReadSnapshotAsync<T>(options.CacheKey, policy, options.Token));
 
-        public async ValueTask<StampedWrite> StoreStampedAsync(CacheEntryOptions options, T? value, CachePolicy policy, StampBox stamp)
+        public ValueTask<StampedWrite> StoreStampedAsync(CacheEntryOptions options, T? value, CachePolicy policy, StampBox stamp) => StoreStampedAsync<CacheEntryOptions>(options, value, policy, stamp);
+
+        public async ValueTask<StampedWrite> StoreStampedAsync<TOptions>(TOptions options, T? value, CachePolicy policy, StampBox stamp)
+            where TOptions : struct, ILayeredEntryOptions<TOptions>
         {
             try
             {
@@ -114,12 +117,12 @@ internal sealed partial class MultilayerCache
                     options.CacheKey.Name,
                     (Cache: cache, Shape: this, Options: options, Value: value, Policy: policy, Seen: seen),
                     null,
-                    static (s, _) => s.Cache.WriteInnerStampedAsync(s.Options, s.Value, s.Policy, s.Seen),
+                    static (s, _) => s.Cache.WriteInnerStampedAsync(TOptions.EntryOf(s.Options), s.Value, s.Policy, s.Seen, TOptions.AnchorOf(s.Options)),
                     static (s, written, keeper) =>
                     {
                         if (written == StampedWrite.Won)
                         {
-                            s.Cache.KeepAfterInnerWrite(true, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, null, 0, x.Policy), s.Options.Token);
+                            s.Cache.KeepAfterInnerWrite(true, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, TOptions.EntryOf(x.Options), x.Value, max, null, 0, x.Policy), s.Options.Token);
                         }
 
                         return written;
@@ -132,7 +135,7 @@ internal sealed partial class MultilayerCache
             }
             catch (Exception ex)
             {
-                cache.LogInnerCacheSetError(ex, cache.Logged(options, typeof(T)));
+                cache.LogInnerCacheSetError(ex, cache.Logged(TOptions.EntryOf(options), typeof(T)));
                 return StampedWrite.Failed;
             }
         }
@@ -159,18 +162,21 @@ internal sealed partial class MultilayerCache
 
         public long Version(bool write) => 0;
 
+        public ValueTask<bool> WriteInnerAsync(CacheEntryOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => WriteInnerAsync<CacheEntryOptions>(options, value, policy, keepRefused, keeper);
+
         [AsyncMethodBuilder(typeof(Pooled<>))]
-        public async ValueTask<bool> WriteInnerAsync(CacheEntryOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper)
+        public async ValueTask<bool> WriteInnerAsync<TOptions>(TOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper)
+            where TOptions : struct, ILayeredEntryOptions<TOptions>
         {
             try
             {
                 // A late fail-safe value checks in the key's turn that nothing removed or replaced the key since its generator started.
-                if (!cache.LateStillCurrent(options))
+                if (!cache.LateStillCurrent(TOptions.EntryOf(options)))
                 {
                     return false;
                 }
 
-                return await cache.SetInnerValueAsync(options, value, policy).ConfigureAwait(false);
+                return await cache.SetInnerValueAsync(TOptions.EntryOf(options), value, policy, TOptions.AnchorOf(options)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
             {
@@ -178,7 +184,7 @@ internal sealed partial class MultilayerCache
             }
             catch (Exception ex) when (keepRefused && !(ex is OperationCanceledException && options.Token.IsCancellationRequested))
             {
-                cache.LogInnerCacheSetError(ex, cache.Logged(options, typeof(T)));
+                cache.LogInnerCacheSetError(ex, cache.Logged(TOptions.EntryOf(options), typeof(T)));
                 return false;
             }
         }

@@ -1,7 +1,7 @@
 namespace UiPath.Caching;
 
 /// <summary>The options of a layered entry with the anchor of its deadline beside them, so the layered entry flow of an anchored write carries both and <see cref="CacheEntryOptions"/> does not grow.</summary>
-internal struct AnchoredOptions(CacheEntryOptions options, WriteAnchor anchor) : ILayeredOptions<AnchoredOptions>
+internal struct AnchoredOptions(CacheEntryOptions options, WriteAnchor anchor) : ILayeredEntryOptions<AnchoredOptions>
 {
     private CacheEntryOptions _options = options;
 
@@ -24,6 +24,10 @@ internal struct AnchoredOptions(CacheEntryOptions options, WriteAnchor anchor) :
         readonly get => _options.Metadata;
         set => _options.Metadata = value;
     }
+
+    public static CacheEntryOptions EntryOf(in AnchoredOptions options) => options.Options;
+
+    public static WriteAnchor? AnchorOf(in AnchoredOptions options) => options.Anchor;
 
     public readonly AnchoredOptions WithToken(CancellationToken token) => new(_options.WithToken(token), anchor);
 
