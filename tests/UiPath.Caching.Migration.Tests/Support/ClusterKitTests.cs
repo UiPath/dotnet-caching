@@ -102,11 +102,24 @@ public sealed class ClusterKitTests(RedisFixture fixture)
     public async Task Polling_retries_redis_command_timeouts()
     {
         var attempts = 0;
+        var time = new SignalingTimeProvider(DateTimeOffset.UnixEpoch);
+        var interval = TimeSpan.FromMilliseconds(200);
+        var token = TestContext.Current.CancellationToken;
 
-        await ClusterKit.UntilAsync(() => ++attempts <= 2
-            ? Task.FromException<bool>(new RedisTimeoutException(CommandFlags.None, "Command timed out.", CommandStatus.Sent))
-            : Task.FromResult(true));
+        var polling = ClusterKit.UntilAsync(
+            () => ++attempts <= 2
+                ? Task.FromException<bool>(new RedisTimeoutException(CommandFlags.None, "Command timed out.", CommandStatus.Sent))
+                : Task.FromResult(true),
+            time);
 
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            await time.WaitForTimerWhileRunningAsync(interval, polling, token);
+            attempts.Should().Be(attempt);
+            time.Advance(interval);
+        }
+
+        await polling.WaitAsync(TimeSpan.FromSeconds(10), token);
         attempts.Should().Be(3);
     }
 

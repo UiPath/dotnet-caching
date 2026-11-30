@@ -6,6 +6,11 @@ internal sealed record Item(string Name);
 internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProvider clock) : ISourceCache<Item>, IPathClient<Item>
 {
     private readonly List<string> _log = [];
+    private int _reads;
+    private int _writes;
+    private int _creates;
+
+    public TestSignal? Changes { get; set; }
 
     public ReadOutcome? ReadOverride { get; set; }
 
@@ -33,13 +38,13 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     /// <summary>Runs after a write is counted and before it is applied, to hold a command in flight.</summary>
     public Func<CancellationToken, Task>? InFlight { get; set; }
 
-    public int Reads { get; private set; }
+    public int Reads => Volatile.Read(ref _reads);
 
-    public int Writes { get; private set; }
+    public int Writes => Volatile.Read(ref _writes);
 
     public int Removes { get; private set; }
 
-    public int Creates { get; private set; }
+    public int Creates => Volatile.Read(ref _creates);
 
     /// <summary>Keys the source holds a cached null for.</summary>
     public HashSet<string> NullKeys { get; } = new(StringComparer.Ordinal);
@@ -94,14 +99,15 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
     public async ValueTask<PathRead<Item>> ReadAsync(string key, CancellationToken cancellationToken)
     {
-        Reads++;
         Note($"read:{key}");
         var stored = Lookup(key) is not null;
         var kind = ReadOverride ?? (stored ? ReadOutcome.Found : ReadOutcome.Absent);
         var item = kind == ReadOutcome.Found ? Lookup(key) : null;
-        if (AfterRead is { } gate)
+        var afterRead = AfterRead;
+        Count(ref _reads);
+        if (afterRead is not null)
         {
-            await gate().ConfigureAwait(false);
+            await afterRead().ConfigureAwait(false);
         }
 
         if (kind != ReadOutcome.Found || item is null)
@@ -120,19 +126,21 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
     public async ValueTask<WriteResult> SetAsync(string key, Item value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
-        Writes++;
+        var inFlight = InFlight;
+        Count(ref _writes);
         LastDeadline = deadline;
         Note($"set:{key}");
-        await BeforeSend(cancellationToken);
+        await BeforeSend(inFlight, cancellationToken);
         return Result(Apply(WriteOutcome, () => Put(key, value)));
     }
 
     public async ValueTask<AddResult> TryCreateAsync(string key, Item value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
-        Creates++;
+        var inFlight = InFlight;
+        Count(ref _creates);
         LastDeadline = deadline;
         Note($"create:{key}");
-        await BeforeSend(cancellationToken);
+        await BeforeSend(inFlight, cancellationToken);
         if (CreateOverride is { } forced)
         {
             if (forced == AddOutcome.Added || (forced == AddOutcome.Unknown && UnknownLands))
@@ -153,7 +161,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     {
         Removes++;
         Note($"remove:{key}");
-        await BeforeSend(cancellationToken);
+        await BeforeSend(InFlight, cancellationToken);
         return Result(Apply(WriteOutcome, () => Drop(key)));
     }
 
@@ -199,7 +207,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
             return Swap(ChangeOutcome.Unchanged, existing, WriteOutcome.NotSent);
         }
 
-        Writes++;
+        Count(ref _writes);
         var outcome = Apply(WriteOutcome, () => Put(key, value));
         var change = existing is null ? ChangeOutcome.Filled : ChangeOutcome.Replaced;
         return outcome == WriteOutcome.Committed
@@ -275,7 +283,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     {
         if (NullKeys.Contains(key))
         {
-            Reads++;
+            Count(ref _reads);
             return new SourceRead<Item>(ReadOutcome.Found, null);
         }
 
@@ -331,11 +339,11 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     private static ValueTask<SwapResult<Item>> Swap(ChangeOutcome outcome, Item? current, WriteOutcome write, DateTimeOffset? expiration = null) =>
         ValueTask.FromResult(new SwapResult<Item>(new ChangeResult<Item>(outcome, current, expiration), write));
 
-    private async Task BeforeSend(CancellationToken cancellationToken)
+    private async Task BeforeSend(Func<CancellationToken, Task>? inFlight, CancellationToken cancellationToken)
     {
-        if (InFlight is { } hold)
+        if (inFlight is not null)
         {
-            await hold(cancellationToken);
+            await inFlight(cancellationToken);
         }
 
         if (WriteFails is { } failure)
@@ -379,6 +387,12 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
         {
             store.Remove(key);
         }
+    }
+
+    private void Count(ref int calls)
+    {
+        Interlocked.Increment(ref calls);
+        Changes?.Pulse();
     }
 
     private void Note(string entry)

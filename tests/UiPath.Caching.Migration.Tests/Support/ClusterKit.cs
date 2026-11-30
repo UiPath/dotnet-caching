@@ -186,9 +186,10 @@ internal sealed class ClusterKit : IAsyncDisposable
     internal static async Task<string> ReadRunIdAsync(IServer server) =>
         (await server.InfoAsync("server")).SelectMany(section => section).Single(field => field.Key == "run_id").Value;
 
-    internal static async Task UntilAsync(Func<Task<bool>> condition)
+    internal static async Task UntilAsync(Func<Task<bool>> condition, TimeProvider? time = null)
     {
-        var started = TimeProvider.System.GetTimestamp();
+        time ??= TimeProvider.System;
+        var started = time.GetTimestamp();
         while (true)
         {
             try
@@ -203,12 +204,12 @@ internal sealed class ClusterKit : IAsyncDisposable
                 // A node that is restarting or failing over answers again shortly.
             }
 
-            if (TimeProvider.System.GetElapsedTime(started) > Settle)
+            if (time.GetElapsedTime(started) > Settle)
             {
                 throw new TimeoutException("The cluster did not settle in time.");
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(200), TimeProvider.System);
+            await Task.Delay(TimeSpan.FromMilliseconds(200), time);
         }
     }
 

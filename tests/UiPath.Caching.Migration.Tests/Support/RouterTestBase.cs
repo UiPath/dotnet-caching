@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using UiPath.Caching.Broadcast;
@@ -9,7 +10,14 @@ public abstract class RouterTestBase : IAsyncDisposable
     private readonly List<TestNode> _nodes = [];
     private readonly List<IAsyncDisposable> _owned = [];
 
+    protected RouterTestBase()
+    {
+        Clock.TimersChanged += Changes.Pulse;
+    }
+
     internal ManualTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 11, 18, 12, 0, 0, TimeSpan.Zero));
+
+    internal TestSignal Changes { get; } = new();
 
     internal FakeBus Bus { get; } = new();
 
@@ -32,17 +40,6 @@ public abstract class RouterTestBase : IAsyncDisposable
         }
 
         GC.SuppressFinalize(this);
-    }
-
-    internal static async Task UntilAsync(Func<bool> condition)
-    {
-        var until = DateTime.UtcNow.AddSeconds(10);
-        while (!condition() && DateTime.UtcNow < until)
-        {
-            await Task.Delay(10, Ct);
-        }
-
-        condition().Should().BeTrue();
     }
 
     internal static async Task WaitForLibraryAsync(IRouter router, CancellationToken token)
@@ -78,6 +75,9 @@ public abstract class RouterTestBase : IAsyncDisposable
     internal static Task RunBackgroundAsync(TestNode node, TimeSpan step) =>
         node.Time.AdvanceUntilAsync(node.Core.DrainAsync(), step, Ct);
 
+    internal Task UntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string conditionExpression = "") =>
+        Changes.UntilAsync(condition, conditionExpression, Ct);
+
     /// <summary>Hands a node to the test base, which disposes it when the test ends.</summary>
     internal TNode Own<TNode>(TNode node)
         where TNode : IAsyncDisposable
@@ -110,6 +110,9 @@ public abstract class RouterTestBase : IAsyncDisposable
         SignalingTimeProvider? time = null)
     {
         var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, pinWhen: pinWhen, pinStore: pinStore, scope: scope, time: time);
+        node.SourceBackend.Changes = Changes;
+        node.LibraryBackend.Changes = Changes;
+        node.Router.ModeChanged += (_, _) => Changes.Pulse();
         _nodes.Add(node);
         return node;
     }

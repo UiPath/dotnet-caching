@@ -15,6 +15,7 @@ public sealed class MoveRateTests
     private const string SchedulePause = "schedule";
 
     private static readonly DateTimeOffset Noon = new(2026, 3, 4, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan HangBound = TimeSpan.FromSeconds(10);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -418,24 +419,23 @@ public sealed class MoveRateTests
     {
         var rig = new Rig(o => o.HealthTimeout = TimeSpan.FromSeconds(5));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource<KeyMoveHealth>(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Health.Next = () => throw new InvalidOperationException("unused");
-        rig.Health.Async = async token =>
+        rig.Health.Async = token =>
         {
             entered.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
-            return new KeyMoveHealth(KeyMoveHealthState.Green, string.Empty);
+            return never.Task.WaitAsync(token);
         };
 
-        var idle = rig.Time.TimerCount;
         var pending = rig.Rate.PauseReasonAsync("u1", Ct).AsTask();
         await entered.Task.WaitAsync(Ct);
 
         // The timeout's timer is armed after the source is entered: move the clock only once it exists, or the advance lands before it.
-        await MoverKit.WaitAsync(() => Task.FromResult(rig.Time.TimerCount > idle));
+        (await rig.Time.NextTimerWhileRunningAsync(pending, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct)).Should().Be(rig.Options.HealthTimeout);
         pending.IsCompleted.Should().BeFalse();
         rig.Time.Advance(TimeSpan.FromSeconds(6));
 
-        (await pending.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red", "a source that does not answer in time is not green");
+        (await pending.WaitAsync(HangBound, Ct)).Should().Be("red", "a source that does not answer in time is not green");
 
         var cancelled = 0;
         rig.Health.Async = _ =>
@@ -444,13 +444,10 @@ public sealed class MoveRateTests
             throw new TaskCanceledException("the platform monitor timed out");
         };
 
-        // The timed-out call ends only once its cancellation has run off the gate; until then each evaluation reads red without asking the source, so evaluate until it is asked.
-        await MoverKit.WaitAsync(async () =>
-        {
-            rig.Time.Advance(TimeSpan.FromSeconds(10));
-            (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red", "the source's own cancellation is a red, not a stop");
-            return Volatile.Read(ref cancelled) > 0;
-        });
+        await Task.WhenAll(rig.Rate.HealthObservation, rig.Rate.HealthCancellation).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red", "the source's own cancellation is a red, not a stop");
+        cancelled.Should().Be(1);
 
         using var stop = new CancellationTokenSource();
         rig.Health.Async = async token =>
@@ -475,24 +472,20 @@ public sealed class MoveRateTests
         await rig.Time.NextTimerWhileRunningAsync(pending, Ct);
         rig.Time.Advance(TimeSpan.FromSeconds(6));
 
-        (await pending.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red");
+        (await pending.WaitAsync(HangBound, Ct)).Should().Be("red");
 
         // The hung call is still running: the next evaluation reads red from it and starts no second call, and the one after the call returned takes its own turn.
         rig.Time.Advance(TimeSpan.FromSeconds(10));
-        (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red");
+        (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(HangBound, Ct)).Should().Be("red");
         never.Task.IsCompleted.Should().BeFalse();
 
+        await rig.Rate.HealthCancellation.WaitAsync(HangBound, Ct);
         never.SetResult(new KeyMoveHealth(KeyMoveHealthState.Red, string.Empty));
+        await rig.Rate.HealthObservation.WaitAsync(HangBound, Ct);
         rig.Health.Async = _ => Task.FromResult(new KeyMoveHealth(KeyMoveHealthState.Green, string.Empty));
-        string? reason = "red";
-        for (var i = 0; i < 100 && reason is not null; i++)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), TimeProvider.System, Ct);
-            rig.Time.Advance(TimeSpan.FromSeconds(10));
-            reason = await rig.Rate.PauseReasonAsync("u1", Ct);
-        }
 
-        reason.Should().BeNull("the first evaluation after the hung call returned makes a call of its own");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull("the first evaluation after the hung call returned makes a call of its own");
     }
 
     [Fact]
@@ -705,30 +698,24 @@ public sealed class MoveRateTests
         var first = rig.Rate.PauseReasonAsync("u1", Ct).AsTask();
         await rig.Time.NextTimerWhileRunningAsync(first, Ct);
         rig.Time.Advance(TimeSpan.FromSeconds(6));
-        (await first.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red");
+        (await first.WaitAsync(HangBound, Ct)).Should().Be("red");
 
         for (var i = 0; i < 100; i++)
         {
             rig.Time.Advance(TimeSpan.FromSeconds(10));
-            (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red");
+            (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(HangBound, Ct)).Should().Be("red");
         }
 
         rig.Health.Reads.Should().Be(1, "the call that is still running is not replaced by a second one");
         rig.Time.TimerCount.Should().Be(0, "nothing is left waiting for the hung source");
 
+        await rig.Rate.HealthCancellation.WaitAsync(HangBound, Ct);
         never.SetResult(new KeyMoveHealth(KeyMoveHealthState.Green, string.Empty));
+        await rig.Rate.HealthObservation.WaitAsync(HangBound, Ct);
         rig.Health.Async = null;
 
-        // The call finishes on a pool thread; from the evaluation after it, a new call is made.
-        string? reason = "red";
-        for (var i = 0; i < 100 && reason is not null; i++)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), TimeProvider.System, Ct);
-            rig.Time.Advance(TimeSpan.FromSeconds(10));
-            reason = await rig.Rate.PauseReasonAsync("u1", Ct);
-        }
-
-        reason.Should().BeNull("a call that has returned is followed by a new one");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull("a call that has returned is followed by a new one");
         rig.Health.Reads.Should().Be(2);
     }
 
@@ -754,13 +741,13 @@ public sealed class MoveRateTests
             await rig.Time.NextTimerWhileRunningAsync(first, Ct);
 
             // The timer fires on the thread that advances the clock, so a time limit that waited for the callbacks would hold this thread: advance on another.
-            await Task.Run(() => rig.Time.Advance(TimeSpan.FromSeconds(6)), Ct).WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct);
+            await Task.Run(() => rig.Time.Advance(TimeSpan.FromSeconds(6)), Ct).WaitAsync(HangBound, Ct);
 
-            (await first.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red", "the time limit does not wait for the callbacks of the cancellation");
-            await inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct);
+            (await first.WaitAsync(HangBound, Ct)).Should().Be("red", "the time limit does not wait for the callbacks of the cancellation");
+            await inside.Task.WaitAsync(HangBound, Ct);
 
             rig.Time.Advance(TimeSpan.FromSeconds(10));
-            (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Ct)).Should().Be("red", "the gate is free while the callback still blocks");
+            (await rig.Rate.PauseReasonAsync("u1", Ct).AsTask().WaitAsync(HangBound, Ct)).Should().Be("red", "the gate is free while the callback still blocks");
         }
         finally
         {

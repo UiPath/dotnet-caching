@@ -15,7 +15,7 @@ public sealed class BridgeTests : RouterTestBase
     [InlineData(false)]
     public async Task Every_write_delete_and_create_publishes_a_key_message_carrying_this_node(bool library)
     {
-        var (node, bridge) = Bridged(useLibrary: _ => library);
+        var (node, bridge) = await BridgedAsync(useLibrary: _ => library);
 
         await node.Cache.SetAsync("a", new Item("1"), default, Ct);
         await node.Cache.RemoveAsync("a", Ct);
@@ -30,7 +30,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_create_that_found_the_key_held_publishes_nothing()
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["k"] = new Item("old");
 
         (await node.Cache.TryCreateAsync("k", new Item("new"), default, Ct)).Should().Be(AddOutcome.Exists);
@@ -41,7 +41,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_clear_publishes_a_clear_message_before_and_after_the_scan()
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
 
         await node.Cache.ClearAsync(Ct);
 
@@ -56,10 +56,10 @@ public sealed class BridgeTests : RouterTestBase
         var never = new TaskCompletionSource<LibraryParts>();
         var time = new SignalingTimeProvider(Clock);
         var bound = TimeSpan.FromMilliseconds(1);
-        var creating = Task.Run(() => Bridged(lazyLibraryAsync: token => never.Task.WaitAsync(token), startBound: bound, time: time), Ct);
+        var creating = Task.Run(() => BridgedAsync(lazyLibraryAsync: token => never.Task.WaitAsync(token), startBound: bound, time: time), Ct);
         await time.WaitForTimerWhileRunningAsync(bound, creating, Ct);
         time.Advance(bound);
-        var (node, bridge) = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        var (node, bridge) = await creating.WaitAsync(Ct);
         await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
 
         await node.Cache.SetAsync("k", new Item("v"), default, Ct);
@@ -70,7 +70,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_received_key_message_evicts_the_local_copy_and_never_publishes()
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["k"] = new Item("old");
         await node.Cache.TryGetAsync("k", Ct);
         node.IsLocal("k").Should().BeTrue();
@@ -85,7 +85,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_message_from_this_node_is_ignored()
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["k"] = new Item("old");
         await node.Cache.TryGetAsync("k", Ct);
 
@@ -99,7 +99,7 @@ public sealed class BridgeTests : RouterTestBase
     [InlineData(BridgeMessageKind.Tag)]
     public async Task A_received_clear_or_tag_drops_every_local_copy_of_the_cache(BridgeMessageKind kind)
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["a"] = new Item("1");
         Store["b"] = new Item("2");
         await node.Cache.TryGetAsync("a", Ct);
@@ -117,7 +117,7 @@ public sealed class BridgeTests : RouterTestBase
     [InlineData("self", null)]
     public async Task A_message_for_no_registered_cache_or_without_a_key_changes_nothing(string? cache, string? key)
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["k"] = new Item("old");
         await node.Cache.TryGetAsync("k", Ct);
 
@@ -129,7 +129,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_bridge_that_throws_never_fails_the_write()
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         bridge.PublishFails = new InvalidOperationException("channel down");
 
         var outcome = await node.Cache.SetAsync("k", new Item("v"), default, Ct);
@@ -141,7 +141,7 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_bridge_that_hangs_holds_a_write_no_longer_than_the_source_timeout()
     {
-        var (node, bridge) = Bridged(sourceTimeout: TimeSpan.FromSeconds(3));
+        var (node, bridge) = await BridgedAsync(sourceTimeout: TimeSpan.FromSeconds(3));
         bridge.PublishGate = new TaskCompletionSource();
 
         var write = node.Cache.SetAsync("k", new Item("v"), default, Ct).AsTask();
@@ -196,37 +196,44 @@ public sealed class BridgeTests : RouterTestBase
     [Fact]
     public async Task A_subscribe_that_throws_neither_fails_the_router_nor_stays_down()
     {
-        var (node, bridge) = Bridged(bridge: new FakeChannelBridge { SubscribeFailures = 2 });
+        var (node, bridge) = await BridgedAsync(bridge: new FakeChannelBridge { SubscribeFailures = 2 });
         (await node.Cache.SetAsync("k", new Item("v"), default, Ct)).Should().Be(WriteOutcome.Committed);
 
-        await UntilAsync(() => bridge.SubscribeCalls == 1 && Clock.HasTimers);
+        await UntilAsync(() => bridge.SubscribeCalls == 1 && Clock.HasTimerDueIn(TimeSpan.FromSeconds(1)));
         bridge.Subscribed.Should().BeFalse();
         Clock.Advance(TimeSpan.FromSeconds(1));
-        await UntilAsync(() => bridge.SubscribeCalls == 2 && Clock.HasTimers);
+        await UntilAsync(() => bridge.SubscribeCalls == 2 && Clock.HasTimerDueIn(TimeSpan.FromSeconds(2)));
         Clock.Advance(TimeSpan.FromSeconds(2));
 
-        await UntilAsync(() => bridge.Subscribed);
+        await bridge.SubscriptionCompleted.Task.WaitAsync(Ct);
+        bridge.Subscribed.Should().BeTrue();
     }
 
     [Fact]
     public async Task An_adapter_that_blocks_before_it_returns_holds_a_write_no_longer_than_the_source_timeout()
     {
         using var block = new ManualResetEventSlim();
-        var (node, bridge) = Bridged(sourceTimeout: TimeSpan.FromSeconds(3), bridge: new FakeChannelBridge { BlockBeforeReturn = block });
+        var (node, bridge) = await BridgedAsync(sourceTimeout: TimeSpan.FromSeconds(3), bridge: new FakeChannelBridge { BlockBeforeReturn = block });
 
-        var write = node.Cache.SetAsync("k", new Item("v"), default, Ct).AsTask();
-        await UntilAsync(() => bridge.Published.Count == 1 && Clock.HasTimers);
-        write.IsCompleted.Should().BeFalse();
-        Clock.Advance(TimeSpan.FromSeconds(3));
+        try
+        {
+            var write = node.Cache.SetAsync("k", new Item("v"), default, Ct).AsTask();
+            await UntilAsync(() => bridge.Published.Count == 1 && Clock.HasTimers);
+            write.IsCompleted.Should().BeFalse();
+            Clock.Advance(TimeSpan.FromSeconds(3));
 
-        (await write.WaitAsync(TimeSpan.FromSeconds(10), Ct)).Should().Be(WriteOutcome.Committed);
-        block.Set();
+            (await write.WaitAsync(TimeSpan.FromSeconds(10), Ct)).Should().Be(WriteOutcome.Committed);
+        }
+        finally
+        {
+            block.Set();
+        }
     }
 
     [Fact]
     public async Task A_publish_past_the_timeout_is_cancelled_in_the_adapter()
     {
-        var (node, bridge) = Bridged(sourceTimeout: TimeSpan.FromSeconds(3));
+        var (node, bridge) = await BridgedAsync(sourceTimeout: TimeSpan.FromSeconds(3));
         bridge.PublishGate = new TaskCompletionSource();
 
         var write = node.Cache.SetAsync("k", new Item("v"), default, Ct).AsTask();
@@ -235,12 +242,13 @@ public sealed class BridgeTests : RouterTestBase
         await write.WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         await UntilAsync(() => bridge.Cancelled == 1);
+        bridge.Cancelled.Should().Be(1);
     }
 
     [Fact]
     public async Task Publishes_past_the_pending_limit_are_dropped_not_queued()
     {
-        var bridge = new FakeChannelBridge { PublishGate = new TaskCompletionSource() };
+        var bridge = new FakeChannelBridge { PublishGate = new TaskCompletionSource(), Changes = Changes };
         var core = new RouterCore(Clock, _ => true, NullLogger.Instance) { SourceTimeout = TimeSpan.FromHours(1) };
         var host = new BridgeHost(bridge, Me, core, NullLogger.Instance) { MaxPending = 2 };
 
@@ -259,12 +267,13 @@ public sealed class BridgeTests : RouterTestBase
     public async Task A_subscription_that_throws_on_dispose_does_not_stop_the_cleanup()
     {
         var hosted = new FakeHostedService();
-        var (node, bridge) = Bridged(lazyLibraryAsync: _ => Task.FromResult(Parts(new FakeMigrationCache(), [hosted])));
+        var (node, bridge) = await BridgedAsync(lazyLibraryAsync: _ => Task.FromResult(Parts(new FakeMigrationCache(), [hosted])));
         await UntilAsync(() => node.Router.Mode == RouterMode.Library);
         bridge.DisposeFails = true;
 
         await node.StartDispose().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
+        await UntilAsync(() => !bridge.Subscribed);
         bridge.Subscribed.Should().BeFalse();
         hosted.Stopped.Should().Be(1, "the library is released after the failed detach");
     }
@@ -273,13 +282,19 @@ public sealed class BridgeTests : RouterTestBase
     public async Task A_stop_while_Subscribe_is_blocked_disposes_the_subscription_when_it_arrives()
     {
         using var gate = new ManualResetEventSlim();
-        var (node, bridge) = Bridged(bridge: new FakeChannelBridge { SubscribeGate = gate });
-        await UntilAsync(() => bridge.SubscribeEntered);
-
-        await node.StartDispose().WaitAsync(TimeSpan.FromSeconds(10), Ct);
-        gate.Set();
+        var (node, bridge) = await BridgedAsync(bridge: new FakeChannelBridge { SubscribeGate = gate });
+        try
+        {
+            await UntilAsync(() => bridge.SubscribeEntered);
+            await node.StartDispose().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+        finally
+        {
+            gate.Set();
+        }
 
         await UntilAsync(() => bridge.Disposals == 1);
+        await UntilAsync(() => !bridge.Subscribed);
         bridge.Subscribed.Should().BeFalse("a subscription that arrived after the stop is disposed at once");
     }
 
@@ -288,7 +303,7 @@ public sealed class BridgeTests : RouterTestBase
     [InlineData(BridgeMessageKind.Clear)]
     public async Task A_message_received_during_a_load_keeps_the_loaded_value_off_the_local_tier(BridgeMessageKind kind)
     {
-        var (node, bridge) = Bridged();
+        var (node, bridge) = await BridgedAsync();
         Store["k"] = new Item("old");
         var read = new TaskCompletionSource();
         var release = new TaskCompletionSource();
@@ -308,7 +323,7 @@ public sealed class BridgeTests : RouterTestBase
         node.IsLocal("k").Should().BeFalse("a value read before the eviction is not kept");
     }
 
-    private (TestNode Node, FakeChannelBridge Bridge) Bridged(
+    private async Task<(TestNode Node, FakeChannelBridge Bridge)> BridgedAsync(
         Func<string, bool>? useLibrary = null,
         Func<CancellationToken, Task<LibraryParts>>? lazyLibraryAsync = null,
         TimeSpan? startBound = null,
@@ -317,16 +332,12 @@ public sealed class BridgeTests : RouterTestBase
         SignalingTimeProvider? time = null)
     {
         bridge ??= new FakeChannelBridge();
+        bridge.Changes = Changes;
         var node = NewNode(useLibrary: useLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, sourceTimeout: sourceTimeout, bridge: bridge, bridgeOrigin: Me, time: time);
         if (bridge.SubscribeFailures == 0 && bridge.SubscribeGate is null)
         {
             // The first Subscribe runs off the start path.
-            var until = DateTime.UtcNow.AddSeconds(10);
-            while (!bridge.Subscribed && DateTime.UtcNow < until)
-            {
-                Thread.Sleep(5);
-            }
-
+            await bridge.SubscriptionCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
             bridge.Subscribed.Should().BeTrue();
         }
 
