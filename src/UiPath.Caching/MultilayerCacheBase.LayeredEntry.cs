@@ -66,10 +66,26 @@ public abstract partial class MultilayerCacheBase
                 : RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct);
 
         /// <summary>Reads the inner tier and keeps a hit locally; concurrent reads of one key share one inner read. The null inner tier has nothing to share or keep.</summary>
-        public ValueTask<ICacheEntry<TValue>> FetchInnerAsync(TOptions options, CachePolicy policy) =>
-            shape.InnerIsNull
-                ? shape.ReadInnerAsync(options, policy)
-                : FetchSharedInnerAsync(options, policy);
+        /// <remarks>Reads that can adopt a Redis copy ask for it and use a separate single-flight table.</remarks>
+        public ValueTask<ICacheEntry<TValue>> FetchInnerAsync(TOptions options, CachePolicy policy)
+        {
+            if (shape.InnerIsNull)
+            {
+                return shape.ReadInnerAsync(options, policy);
+            }
+
+            if (StaleCopy.Wanted(policy))
+            {
+                if (cache.StaleEligible)
+                {
+                    return FetchSharedStaleAwareAsync(options, policy);
+                }
+
+                cache.WarnStaleCopyIgnored();
+            }
+
+            return FetchSharedInnerAsync(options, policy);
+        }
 
         /// <returns>Whether the value was kept locally; a fill an inner read lost the race for is not.</returns>
         public bool FillFromInnerRead(TOptions options, long mark, TValue value, CachePolicy policy, bool advance = false)
@@ -228,6 +244,36 @@ public abstract partial class MultilayerCacheBase
             {
                 // Committed only while a caller still waits, so a read every caller left cannot overwrite a fresh one.
                 run.TryCommit((Entry: this, Options: options, Policy: policy, Fetched: fetched, Mark: mark), static s => s.Entry.Keep(s.Options, s.Policy, s.Fetched, s.Mark));
+            }
+
+            return fetched;
+        }
+
+        private async ValueTask<ICacheEntry<TValue>> FetchSharedStaleAwareAsync(TOptions options, CachePolicy policy) =>
+            (ICacheEntry<TValue>)(await cache._staleInnerReads.RunAsync(
+                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpiration, policy.LocalExpirationDisconnected),
+                (Entry: this, Options: options, Policy: policy),
+                static (state, run) => state.Entry.FetchAndKeepStaleAwareAsync(state.Options.Token == run.Token ? state.Options : state.Options.WithToken(run.Token), state.Policy, run),
+                options.Token).ConfigureAwait(false))!;
+
+        /// <summary>As <see cref="FetchAndKeepAsync"/>, with adoption on a stale miss. Captures the epoch and change generation before the read so a removal during the read prevents adoption.</summary>
+        private async ValueTask<object?> FetchAndKeepStaleAwareAsync(TOptions options, CachePolicy policy, IInFlightRun run)
+        {
+            var name = options.CacheKey.Name;
+            var epoch = cache.KeepEpoch(options.TopicKey);
+            var change = cache.KeepChange(name);
+            var mark = cache.MarkInnerRead(name, options.TopicKey);
+            var fetched = await shape.ReadInnerOrStaleAsync(options, policy).ConfigureAwait(false);
+            if (fetched.Found)
+            {
+                run.TryCommit((Entry: this, Options: options, Policy: policy, Fetched: fetched, Mark: mark), static s => s.Entry.Keep(s.Options, s.Policy, s.Fetched, s.Mark));
+            }
+            else if (fetched is IStaleMiss miss)
+            {
+                cache.NoteStaleMiss(name, miss);
+                run.TryCommit(
+                    (Cache: cache, Name: name, Topic: options.TopicKey, Miss: miss, Epoch: epoch, Change: change, Policy: policy),
+                    static s => s.Cache.AdoptStale(s.Name, s.Topic, s.Miss, s.Epoch, s.Change, s.Policy));
             }
 
             return fetched;

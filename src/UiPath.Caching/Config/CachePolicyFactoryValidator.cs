@@ -83,6 +83,23 @@ public static class CachePolicyFactoryValidator
         }
     }
 
+    /// <summary>Requires peer events for layered policies that adopt a Redis copy, so a removal on another node clears it; <paramref name="broadcastEnabled"/> runs only when a policy asks for one.</summary>
+    internal static void ValidateDistributedFailSafeBroadcast(ICachePolicyFactory factory, Func<bool> broadcastEnabled)
+    {
+        if (factory.Default?.FailSafeDistributedEnabled == true && !broadcastEnabled())
+        {
+            Throw(ValidateOptionsResult.Fail($"DefaultCachePolicy.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs broadcast on the InMemoryRedis provider."));
+        }
+
+        foreach (var name in factory.Keys)
+        {
+            if (factory.Resolve(name)?.FailSafeDistributedEnabled == true && !broadcastEnabled())
+            {
+                Throw(ValidateOptionsResult.Fail($"Policies['{name}'].{nameof(CachePolicy.FailSafeDistributedEnabled)} needs broadcast on the InMemoryRedis provider."));
+            }
+        }
+    }
+
     /// <summary>Refuses a default or named policy with <see cref="CachePolicy.FailSafeDistributedEnabled"/> on a Redis tier without entry metadata, which cannot write the window.</summary>
     internal static void ValidateDistributedFailSafe(ICachePolicyFactory factory, bool entryMetadataEnabled)
     {

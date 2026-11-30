@@ -6,7 +6,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier
+internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier
 {
     /// <summary>Value and absolute expiration in one atomic read-only call; also the PTTL for a value that starts with the frame header, or for every value when ARGV[1] is 1 (an anchored read).</summary>
     private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end if ARGV[1] == '1' or string.byte(v, 1) == 14 then return {v, redis.call('PEXPIRETIME', KEYS[1]), redis.call('PTTL', KEYS[1])} end return {v, redis.call('PEXPIRETIME', KEYS[1])}";

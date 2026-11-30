@@ -13,6 +13,12 @@ internal sealed class StaleValue(ICacheEntry entry, long size, DateTimeOffset lo
 
     public long Epoch { get; } = epoch;
 
+    /// <summary>When the value stopped being fresh: its local deadline, or the logical expiration of a copy adopted from the shared tier.</summary>
+    public DateTimeOffset LocalDeadline => localDeadline;
+
+    /// <summary>Whether the value is a copy adopted from the shared tier, with no local entry behind it.</summary>
+    public bool Adopted { get; init; }
+
     /// <summary>Whether a caller that allows <paramref name="maxStaleAge"/> may be answered with the value: the writer's stale age bounds how long it is kept, each caller's own what it is served.</summary>
     /// <remarks>A value read with its bounds is also served only before its key's own end and within the caller's age counted from its freshness bound, both on the monotonic clock; neither pair can extend the other.</remarks>
     public bool Within(TimeProvider clock, TimeSpan maxStaleAge)

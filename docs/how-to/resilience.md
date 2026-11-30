@@ -538,7 +538,9 @@ Single-flight and rehydration keep a value fresh while its source answers. **Fai
 moment it does not: once an entry has expired in both tiers and the `GetOrAdd` generator throws (or
 runs past a soft timeout), the cache returns the value this node last held for the key instead of
 failing or waiting. **Default off**; turn it on per policy. It works on the `InMemoryRedis` and
-`InMemory` providers.
+`InMemory` providers. With `FailSafeDistributedEnabled` a value also stays in Redis past its expiry,
+so a node that holds nothing of its own can fall back to it
+([Fail-safe from the Redis copy](#fail-safe-from-the-redis-copy)).
 
 ```jsonc
 "Caching": {
@@ -591,14 +593,17 @@ How it behaves:
   their own cancellation; so does a joined call whose own `FailSafeMaxStaleAge` the value is past.
   A joined call is never answered with a value that was removed, invalidated or replaced while the
   run was ending: it generates for itself.
-- **Where the value lives.** Per node, in the local tier's own memory, under a key no cache key can
-  equal: it is never returned by `GetAsync`, never written to Redis and never announced. Memory: one
-  small record per key written under fail-safe. While the local copy is live, the kept value is the
-  same payload and takes no size. When the local copy expires, the kept value takes its size, at low
-  priority, and stays up to `FailSafeMaxStaleAge` after that expiry, whatever caps the local tier:
-  only a shorter `FailSafeMaxStaleAge` bounds it. Once a cache has used fail-safe, the local tier's
-  statistics (entry count, hits, misses) include the kept records and their lookups, and a custom
-  `IMemoryCacheFactory` cache receives keys that are not strings.
+- **Where the value lives.** In up to two places. The first is the memory of the node: the local
+  tier holds the kept value under a key no cache key can equal. It is never returned by `GetAsync`
+  and never announced, and nothing writes it to Redis. The second is Redis, and only under
+  `FailSafeDistributedEnabled`: the write that stores the value keeps it there for a stale window
+  past its expiry (see [Fail-safe from the Redis copy](#fail-safe-from-the-redis-copy)). Memory of
+  the first place: one small record per key written under fail-safe. While the local copy is live,
+  the kept value is the same payload and takes no size. When the local copy expires, the kept value
+  takes its size, at low priority, and stays up to `FailSafeMaxStaleAge` after that expiry, whatever
+  caps the local tier: only a shorter `FailSafeMaxStaleAge` bounds it. Once a cache has used
+  fail-safe, the local tier's statistics (entry count, hits, misses) include the kept records and
+  their lookups, and a custom `IMemoryCacheFactory` cache receives keys that are not strings.
 - **Writes racing a keep.** A write, removal or peer change of the key that lands between a fail-safe
   write's local commit and its keep refuses the keep, and an entry that only expired in between keeps
   its value. A cache whose default or named policy enables fail-safe tracks this from construction; one
@@ -626,7 +631,9 @@ How it behaves:
   the gap. Such a value is returned only when a generator fails, and never past `FailSafeMaxStaleAge`.
 - **`GetOrAddResultAsync`** reports a fallback with `WasGenerated = false` and `Expiration = null`.
 - **Not covered:** batch `GetOrAdd` (a failed batch generator still throws), hash caches and the
-  Redis-only provider; the fields are ignored there.
+  Redis-only provider; the fields are ignored there. A Redis-only cache keeps no value to serve, but
+  a write through it under `FailSafeDistributedEnabled` still stores the window, which a layered
+  cache on the same keys can use.
 
 **Values read from a stale window.** A value that a node stored in Redis with a stale window stays
 bound to its key's life on this node's monotonic clock once it is read. Its local copy stops being a
@@ -661,24 +668,83 @@ var location = await cache.GetOrAddWithExpirationAsync(key, this, static async (
 A generator that signals a transient error by returning `null` instead of throwing gets no
 fallback, and drops the kept value: throw for failures you want fail-safe to cover.
 
-**Telemetry.** `cache.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`) once per
-fallback run, with a warning log; misses served during the cooldown are not counted one by one.
+**Telemetry.** `cache.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`, `source` =
+`local` or `redis`) once per fallback run, with a warning log; misses served during the cooldown are
+not counted one by one. `source` is `redis` when the served value is a copy this node took from Redis,
+and `local` for a value the node held itself.
 `cache.fail_safe.background` (tag `outcome` = `stored`, `discarded` or `failed`) for each generator
 that finished after the soft timeout. `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
 or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
 generator that confirmed the previous value, the value kept by fail-safe included.
 
-### Stale window in Redis
+### Fail-safe from the Redis copy
 
-`FailSafeDistributedEnabled` (default off) keeps each value a policy writes in Redis for a stale
-window past its logical expiration. `FailSafeDistributedMaxStaleAge` sets that window (default `null`:
-`FailSafeMaxStaleAge`, then 1 day). Zero or less is rejected at startup, and a positive value under
-1 s counts as 1 s. Both need `FailSafeEnabled` and `RedisCacheOptions.EntryMetadataEnabled` (default `false`).
+The kept value lives in the memory of one node, so a node that has just started has nothing to serve when a source fails. `FailSafeDistributedEnabled` gives it a second place to look: the copy that Redis still holds past the value's expiry. **Default off**; turn it on per policy, after the rollout below.
 
-Roll out in this order: deploy the build everywhere with `EntryMetadataEnabled` off, turn
-`EntryMetadataEnabled` on, then enable `FailSafeDistributedEnabled`. Roll back in reverse: turn
-`FailSafeDistributedEnabled` off, wait until the longest stale window has passed, then turn
-`EntryMetadataEnabled` off.
+```jsonc
+"Caching": {
+  "Redis": { "EntryMetadataEnabled": true },
+  "Policies": {
+    "request-routing-cache": {
+      "FailSafeEnabled": true,
+      "FailSafeDistributedEnabled": true,
+      "FailSafeDistributedMaxStaleAge": "1.00:00:00"   // the stale window in Redis
+    }
+  }
+}
+```
+
+- **What a write stores.** The value goes into an *entry frame*: the value's bytes behind a short head that holds its logical expiration and the stale window. The key lives in Redis for the lifetime plus the window. The window is `FailSafeDistributedMaxStaleAge`, else `FailSafeMaxStaleAge`, else 1 day, in whole seconds from 1 second up. Zero or less is rejected at startup, and a positive value under 1 second counts as 1 second. A value with no expiration gets no window. A serialized value that starts with the reserved byte `0x0E` or `0x0F` is stored as it is, without a frame, with one warning per cache; give a custom serializer a format header. Each default or named policy that keeps a window logs it at startup. The level is Information when `FailSafeDistributedMaxStaleAge` is set and Warning when it is unset.
+- **What a read does.** A hit is judged by the frame's logical expiration, never by the key's TTL alone: a frame past it is a miss for every caller, whatever the key still holds. On a layered cache, a `GetOrAdd` that misses locally and finds such an expired frame still inside its window carries the copy along with the miss. The generator runs as always. If it throws, or runs past `FailSafeTimeout`, the caller gets the copy, and the node keeps it as it keeps its own value. The caller's `FailSafeMaxStaleAge` counts from the frame's logical expiration, as for a local copy. A node that already keeps a value as new as the copy keeps its own.
+- **What it needs.** Three things, checked when the policies are validated: `FailSafeEnabled` on the policy, `EntryMetadataEnabled` on the Redis provider, and broadcast on the `InMemoryRedis` provider. A topic that resolves to the null provider counts as broadcast off. The broadcast is needed because a copy a node adopted is dropped by the peer event of a removal, like any kept value. A default or named policy that lacks one fails validation. A policy passed at a call site is not validated: the cache ignores the option and logs one warning when it cannot use the copy.
+- **A removal** replaces the frame with a tombstone or deletes the key, so the copy is gone. Peers drop what they adopted on the event. A value a `GetOrAdd` generates and stores under the policy is announced too, so a peer in a cooldown on the copy it replaces drops that copy.
+- **Reading cost.** A read under a policy with a window is not a plain `GET`: it needs the value and the key's TTL from one moment. With `ReadScriptsEnabled` on and a server that has `PEXPIRETIME` (Redis 7.0 or later), that is one script, which may run on a replica. Without it, the read is `MULTI`, `GET`, `PTTL`, `EXEC` on the master: four commands in one round trip, and with `ReadFrom` set to `Replica` these reads still go to the master. The Redis user needs `MULTI` and `EXEC`, or read scripts. A proxy that has neither fails the read like any failed read; there is no weaker form. A layered `GetOrAdd` whose read finds an expired frame reads the key once more to confirm the copy, always as `MULTI`, `GET`, `PTTL`, `EXEC` on the master, whatever `ReadScriptsEnabled` says. That costs one more round trip on such a miss, and the fallback needs `MULTI` and `EXEC` even where read scripts run: without them it never serves the copy. A policy without a window reads with one `GET`, as before.
+- **Memory.** A key lives for its lifetime plus the window. A 5 minute value with a 1 day window stays in Redis about 289 times longer. Set a shorter `FailSafeDistributedMaxStaleAge` to use less memory.
+- **The refresh.** On a node with `EntryMetadataEnabled` on, `RefreshAsync` leaves a value stored with a window as it was. It answers `false`, the value ends at its logical expiration, and the application writes the value again to extend it. Sliding expiration by `RefreshAsync` and a stale window in one key space do not go together. A hash cache writes no frame, so it is not affected. The script leaves the windowed frame and its TTL as they were, regardless of its logical expiration.
+- **The refresh script.** A node with `EntryMetadataEnabled` sends every refresh, for a plain value too, as one script on the server, whatever `ReadScriptsEnabled` says. The script checks the frame header and length and reads the payload only when it needs to unwrap a frame while frame writes are disabled. Once the server and the client know the script, one `EVALSHA` takes the place of one `PEXPIREAT`, still fire-and-forget. Before that the client may send `SCRIPT LOAD` or the script with `EVAL`. The Redis user needs `EVAL` with `GETRANGE`, `STRLEN`, `SET`, `PEXPIREAT` and `PERSIST`. The first refresh of a node, and the first after each pause below, waits for the script's answer even with `AwaitRefresh` off, which costs its caller one round trip.
+- **A server that refuses the script** (a user without `EVAL`, scripting off, a proxy without it) leaves the key as it was, and `RefreshAsync` answers `false`. The node logs one warning that names `EntryMetadataEnabled` and `EVAL`. For `RefreshScriptRetryAfter`, five minutes, its refreshes send nothing. The first refresh after that sends the script again, so a user that gets `EVAL` later needs no restart. The key is not deleted, and a layered cache drops its local entry and tells its peers to drop theirs: the next read on each node asks Redis. A timeout is not a refusal: the script may have run, so the call answers `false` and the key may hold the new life all the same.
+- **The clock.** A node clock that differs from the writer's costs lifetime, up to the skew, and never adds any: a reader that is behind is caught by the key's TTL, which every read of a windowed frame counts from its send on the monotonic clock, and a reader that is ahead misses early. A system clock set back while a read is in flight keeps no frame. A "fresh" verdict comes only from that one read of value and TTL. A read script that runs on a replica uses the replica's clock, and a replica may lag, as for every key; a deployment that needs the bound reads from the master.
+- **Limits.**
+  - A plain `GET` under a policy without a window returns what Redis answers, as it does today, even when its reply is processed after the key's end. Such a read holds no TTL.
+  - A custom serializer whose output can start with `0E 01` and a flags byte from 1 to 7 can be misread as a frame, as one whose output can start with a tombstone head can be today. JSON text and every value with a format header never pass. A value that starts with `0x0E` or `0x0F` is stored without a frame (see above).
+  - A caller's absolute expiration is exact for a framed value. The frame holds the instant, and a write counts its deadline on both clocks from the moment the library first sees it, so a UTC step back before the send adds no life. A plain value keeps today's conversion: the key ends at the instant plus the time between the entry and the `SET`, and a step back adds the size of the step. The same holds for the native writes of a key move.
+  - The library counts an instant from its first reading of it. A caller that wants a deadline counted from the call passes a duration, not an instant it made earlier.
+  - The reported `Expiration` stays the caller's instant. A later read after a step back can show an earlier one. The delay inside the Redis client and on the network after the last callback is not counted.
+  - The deadline of a plain value, and of a value this node wrote, is an instant on the node's UTC clock. A clock set back by S keeps such a local copy S longer, with the option or without it. A value read from a windowed frame is bounded by the monotonic clock (see Values read from a stale window, above).
+
+#### Rollout
+
+Frames are a new wire form, and the library writes them only when every node can read them. A 3.1.x node reads no frame. With the default JSON serializer it misses on one. With `RawByteSerializerProxy` on a byte type, or a custom serializer, it can return the frame's bytes as the value. So no frame may exist while a 3.1.x node reads the key space. A node with the option off, on 3.2.0 or later, still reads and unwraps frames.
+
+1. Deploy the new build everywhere with `EntryMetadataEnabled` off. Nothing changes on the wire. No 3.1.x node may be left on the key space when step 2 starts. Before step 2, check that the Redis user of each node may run a script that writes (the refresh script, above), and that each node can run `MULTI` and `EXEC` against the master, or that read scripts are on.
+2. Turn `EntryMetadataEnabled` on. Each node then advertises `frame1`. Frames are written once every node the transport shows advertises it and `UpgradeHold` has passed. A node that advertises without `frame1`, and a node that advertises nothing but that the transport shows (a 3.1.x node, or a 3.2.0 node with the option off), keeps the frames back. With no transport (broadcast off), frames wait until `FormatNegotiation:AssumeAllNodesCanRead` or `Force` says so; both are your word that every node reads frames, so mean it. See [choosing when a format is written](../concepts.md#choosing-when-a-format-is-written).
+3. Enable `FailSafeDistributedEnabled` on the policies that want it.
+
+#### Rollback
+
+Do the steps in this order.
+
+1. Turn `FailSafeDistributedEnabled` off on every policy, on every node, call sites included. `EntryMetadataEnabled` stays on, so the key commands below keep working. From then on no write stores a window, and every windowed frame ends by its own TTL, since no refresh changes one. Step 1 is complete when every node runs that configuration and the writes that started before it have ended.
+2. Wait until the inventory counts no windowed frame: `format_frame_windowed` in `CountFormatsByReasonAsync`, or `frame_windowed` in `CountFormatsAsync` (see [telling when the old format is gone](../concepts.md#telling-when-the-old-format-is-gone)). Start the scan after step 1 is complete. From then on the set of windowed frames only shrinks, so one full scan that counts none proves there is none. The count is the condition, not a time: a node that still has the option on one policy keeps writing windowed frames for as long as it runs.
+   - A timed wait may replace the count only when all three hold. It runs from the moment step 1 is complete, for the longest lifetime any write used under the option plus the largest window. (a) Step 1 is complete on every node, and you checked it: each default or named policy that still has the option logs one startup line, but a policy passed at a call site logs none, so check the code. (b) No key holds a windowed frame without a TTL, which a `PERSIST` from outside the library makes. Such a key never drains by itself, and every read of it is a miss until a fill replaces the bytes. (c) Nothing outside the library raises a TTL or copies keys: no `EXPIRE`, `PERSIST` or `RESTORE`, from a script or a tool. A windowed frame still counted after that time is a case of (a), (b) or (c): find the writer, then remove the key or write it again.
+   - Step 2 is required. Until it ends, a node without `EntryMetadataEnabled` can break four things on a windowed frame: `ContainsAsync` and the TTL commands answer from the key, so they over-report by up to the window; a refresh sets the TTL and reads nothing, so it ends a fresh value early and can bring an expired one back; a `PERSIST` turns the frame into a miss; and `TryAddAsync` loses to an expired frame until the key leaves. Value reads and fills are right on such a node. It logs one warning per cache when it reads a windowed frame.
+3. Turn `EntryMetadataEnabled` off.
+
+To go back to a 3.1.x binary, do steps 1 to 3 first. Then wait until the inventory counts no `frame` at all, or flush the keyspace, before the older binary starts. The count of `frame` is the condition: a refresh of a frame without a window moves the key's TTL and leaves the bytes, on a node without the option too, so a frame that periodic refreshes keep alive never drains by time. Remove such a key or write it again. A downgrade with frames left behaves as the rollout section says of a 3.1.x node. Turning the option off does not help here: it stops new frames and leaves the stored ones.
+
+#### The key commands
+
+Every key command below judges a frame by its logical expiration on a node that has `EntryMetadataEnabled`. The last column says which ones a node without the option gets wrong, only when it meets a windowed frame (see rollback step 2).
+
+| Command | On a windowed frame | Needs `EntryMetadataEnabled` |
+|---|---|---|
+| `ContainsAsync` | `false` once the frame is expired. | yes |
+| `TimeToLiveAsync`, `ExpireTimeAsync` | The logical life left, or `null` once expired. A plain value gets the key's own TTL. | yes |
+| `RefreshAsync` | `false`; the bytes and the TTL stay as they were. Every other value is refreshed as before, by the script. | yes |
+| `TryAddAsync` | After it loses its `NX`, it reads the winner and replaces an expired frame. | yes |
+| Fills (`GetOrAdd` generators, fenced and batch fills) | An expired frame counts as absent, and the fill replaces exactly the bytes it read, so a newer value, a removal or a tombstone that landed since wins. | no |
+| `SetIfChangedAsync` | An expired frame counts as absent. `Unchanged` reports the logical expiration, not the key's deadline. | no |
+| `IMigrationCache.ReadSnapshotAsync` | An expired frame is absent. | no |
 
 ## Feature decision guide
 

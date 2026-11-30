@@ -41,6 +41,9 @@ internal interface ILayeredShape<TValue, TOptions, TWrite>
 
     ValueTask<ICacheEntry<TValue>> ReadInnerAsync(TOptions options, CachePolicy policy);
 
+    /// <summary>The inner read of a caller that can adopt an expired copy: a miss may carry it as an <see cref="IStaleMiss"/>.</summary>
+    ValueTask<ICacheEntry<TValue>> ReadInnerOrStaleAsync(TOptions options, CachePolicy policy);
+
     /// <summary>The read that decides an adoption: an atomic snapshot of value and lifetime, and a failure thrown rather than answered as a miss; what it saw goes in <paramref name="stamp"/> when the shape can compare against it.</summary>
     ValueTask<ICacheEntry<TValue>> ReadForAdoptionAsync(TOptions options, CachePolicy policy, StampBox stamp);
 

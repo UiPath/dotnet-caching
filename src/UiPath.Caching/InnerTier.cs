@@ -5,8 +5,9 @@ namespace UiPath.Caching;
 /// <summary>What the cache under a multilayer cache is and can do, decided once when that cache is built.</summary>
 internal abstract class InnerTier
 {
-    private protected InnerTier(bool isShared, ISharedTier? shared, ISharedHashTier? versioned, PeerFieldLimits peerLimits, IConnectionState? connection, bool keepsBounds = true)
+    private protected InnerTier(bool isShared, ISharedTier? shared, ISharedHashTier? versioned, PeerFieldLimits peerLimits, IConnectionState? connection, bool keepsBounds = true, bool givesStaleCopies = false)
     {
+        GivesStaleCopies = givesStaleCopies;
         IsShared = isShared;
         KeepsBounds = keepsBounds;
         Shared = shared;
@@ -17,6 +18,9 @@ internal abstract class InnerTier
 
     /// <summary>The tier that holds nothing: the local tier is the only one.</summary>
     public static InnerTier None { get; } = new NoInnerTier();
+
+    /// <summary>Whether a miss from this tier can carry an expired copy.</summary>
+    public bool GivesStaleCopies { get; }
 
     /// <summary>Whether a distributed tier, shared with other nodes, sits below the local one.</summary>
     public bool IsShared { get; }

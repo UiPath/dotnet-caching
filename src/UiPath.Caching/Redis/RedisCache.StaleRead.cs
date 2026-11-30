@@ -1,0 +1,72 @@
+using UiPath.Caching.Serialization;
+using UiPath.Caching.Telemetry;
+
+namespace UiPath.Caching.Redis;
+
+internal sealed partial class RedisCache
+{
+    private interface IReadTelemetry
+    {
+        static abstract bool DeferTelemetry { get; }
+    }
+
+    private interface IReadShape<in T, out TResult> : IReadTelemetry
+    {
+        static abstract TResult Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation);
+    }
+
+    /// <summary>The entry read that runs for one format.</summary>
+    private interface IEntryReader
+    {
+        static abstract ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+            where TFormat : struct, IValueFormat;
+    }
+
+    private ValueTask<StaleEntryRead<T>> GetCacheEntryBeforeConfirmationAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+        where TFormat : struct, IValueFormat =>
+        format.Frame.Window > TimeSpan.Zero
+            ? GetCacheEntryAnchoredAsync<T, TFormat, StaleEntryShape<T>, StaleEntryRead<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token)
+            : GetCacheEntryReadAsync<T, TFormat, StaleEntryShape<T>, StaleEntryRead<T>>(cacheKey, format, nameof(GetCacheEntryInternalAsync), token);
+
+    /// <summary>The entry read under the policy's format, with or without the confirm read of <typeparamref name="TReader"/>.</summary>
+    private ValueTask<ICacheEntry<T?>> ReadEntryAsync<T, TReader>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
+        where TReader : struct, IEntryReader
+    {
+        var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff ? TReader.ReadAsync<T, FramedFormat<ValueFormat>>(this, cacheKey, new(format, frame), token) : TReader.ReadAsync<T, FramedFormat<PlainFormat>>(this, cacheKey, new(default, frame), token);
+        }
+
+        return format.Sniff ? TReader.ReadAsync<T, ValueFormat>(this, cacheKey, format, token) : TReader.ReadAsync<T, PlainFormat>(this, cacheKey, default, token);
+    }
+
+    private readonly struct PlainEntryReader : IEntryReader
+    {
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+            where TFormat : struct, IValueFormat => cache.GetCacheEntryInternalAsync<T, TFormat>(cacheKey, format, token);
+    }
+
+    private readonly struct StaleEntryReader : IEntryReader
+    {
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+            where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, token);
+    }
+
+    private readonly struct EntryShape<T> : IReadShape<T, ICacheEntry<T?>>
+    {
+        public static bool DeferTelemetry => false;
+
+        public static ICacheEntry<T?> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) => entry;
+    }
+
+    private readonly struct StaleEntryShape<T> : IReadShape<T, StaleEntryRead<T>>
+    {
+        public static bool DeferTelemetry => true;
+
+        public static StaleEntryRead<T> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) =>
+            new(entry, expired, key, operation);
+    }
+
+    private readonly record struct StaleEntryRead<T>(ICacheEntry<T?> Entry, bool Expired, RedisKey Key, TelemetryScope Operation);
+}

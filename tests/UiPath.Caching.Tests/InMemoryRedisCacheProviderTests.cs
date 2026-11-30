@@ -212,6 +212,30 @@ public class InMemoryRedisCacheProviderTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_topic_is_resolved_when_built_only_for_a_policy_that_adopts_a_Redis_copy(bool distributed)
+    {
+        _options.Enabled = true;
+        _options.BroadcastEnable = true;
+        _fixture.Inject(Options.Create(new CacheOptions { BroadcastEnabled = true }));
+        InjectDefaultPolicy(distributed ? new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true } : null);
+        var topicFactory = _fixture.Freeze<ITopicFactory>();
+        topicFactory.Get(Arg.Any<string?>()).Returns(Substitute.For<ITopicProvider>());
+
+        _ = Sut;
+
+        if (distributed)
+        {
+            topicFactory.Received(1).Get(Arg.Any<string?>());
+        }
+        else
+        {
+            topicFactory.DidNotReceive().Get(Arg.Any<string?>());
+        }
+    }
+
     [Fact]
     public void Dispose_can_be_called()
     {

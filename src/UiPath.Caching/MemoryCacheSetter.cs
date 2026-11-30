@@ -142,6 +142,9 @@ internal abstract class MemoryCacheSetter(
         }
     }
 
+    /// <summary>The size the tier charges <paramref name="item"/>; zero in a tier with no size limit.</summary>
+    public long SizeOf(ICacheEntry item) => memoryCacheOptions.SizeLimit.HasValue ? SizeProvider.GetSize(EntryValidators.PublicEntry(item)) : 0;
+
     /// <summary>The deadline the tier gives an entry written now.</summary>
     internal DateTimeOffset DeadlineFor(DateTimeOffset expiration, TimeSpan? maxExpiration) => GetCacheExpiration(expiration, maxExpiration);
 

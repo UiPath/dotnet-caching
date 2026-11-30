@@ -18,6 +18,9 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
     // net8.0: plain GET hit 480 B, windowed hit 3968 B. net10.0: plain GET hit 480 B, windowed hit 3968 B.
     private const long PlainHitBytes = 480;
     private const long WindowedHitBytes = 3968;
+
+    // The plain entry read also asks for the TTL. Count only calls whose entry read suspends.
+    private const long PlainEntryHitBytes = 1344;
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(2);
     private static readonly CachePolicy Windowed = new()
     {
@@ -47,6 +50,47 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         output.WriteLine($"{RuntimeTfm()}: plain GET hit {plain} B, windowed hit {windowed} B");
         plain.Should().BeLessThanOrEqualTo(PlainHitBytes, $"a plain hit allocated {plain} B");
         windowed.Should().BeLessThanOrEqualTo(WindowedHitBytes, $"a windowed hit allocated {windowed} B");
+    }
+
+    [Fact]
+    public async Task A_suspending_plain_entry_hit_allocates_its_pinned_bytes()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+#if DEBUG
+        Assert.Skip("Allocation pins are measured in Release.");
+#endif
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("CORECLR_ENABLE_PROFILING") == "1", "A profiler is attached, so the allocation count is not the library's alone.");
+        var cache = Node();
+        CacheKey key = $"alloc:{Guid.NewGuid():N}";
+        (await cache.SetAsync(key, "v", Ttl, null, Ct)).Should().BeTrue();
+
+        var fewest = long.MaxValue;
+        for (var round = 0; round <= Rounds; round++)
+        {
+            var allocated = 0L;
+            var suspended = 0;
+            for (var i = 0; i < PerRound; i++)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                var pending = cache.GetCacheEntryAsync<string>(key, null, Ct);
+                var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (!pending.IsCompleted)
+                {
+                    allocated += bytes;
+                    suspended++;
+                }
+
+                (await pending).Value.Should().Be("v");
+            }
+
+            if (round > 0 && suspended > 0)
+            {
+                fewest = Math.Min(fewest, allocated / suspended);
+            }
+        }
+
+        output.WriteLine($"{RuntimeTfm()}: suspending plain entry hit {fewest} B");
+        fewest.Should().BeLessThanOrEqualTo(PlainEntryHitBytes);
     }
 
     public void Dispose()
