@@ -12,7 +12,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private readonly RouterHashCacheRegistration<T> _registration;
     private readonly GroupPin? _pin;
     private readonly IHashPathClient<T> _source;
-    private readonly ConcurrentDictionary<string, Flight> _flights = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SharedLoad<IDictionary<string, T?>>> _flights = new(StringComparer.Ordinal);
     private readonly CacheEpoch _epoch = new();
     private readonly KeyGates _keys = new();
     private readonly WriteFence _fence = new();
@@ -183,13 +183,6 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     }
 
     private readonly record struct Loaded(HashRead<T> Read, Route Write);
-
-    private sealed class Flight(Task<IDictionary<string, T?>> task, CancellationToken leaderToken)
-    {
-        public Task<IDictionary<string, T?>> Task { get; } = task;
-
-        public CancellationToken LeaderToken { get; } = leaderToken;
-    }
 
     private sealed class LibraryAttachment(RoutedHashCache<T> owner, IHashPathClient<T> library) : IRouterParticipant.IAttachment
     {

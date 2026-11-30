@@ -21,7 +21,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private readonly TopicKey _topic;
     private readonly string _eventName;
     private readonly CacheEpoch _epoch = new();
-    private readonly ConcurrentDictionary<string, Flight> _flights = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SharedLoad<T?>> _flights = new(StringComparer.Ordinal);
     private readonly KeyGates _keys = new();
     private readonly WriteFence _fence = new();
     private readonly PendingMutations _pending;
@@ -723,13 +723,6 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private sealed class Announcement
     {
         public Route? Route { get; set; }
-    }
-
-    private sealed class Flight(Task<T?> task, CancellationToken leaderToken)
-    {
-        public Task<T?> Task { get; } = task;
-
-        public CancellationToken LeaderToken { get; } = leaderToken;
     }
 
     private sealed class LibraryAttachment(RoutedCache<T> owner, IPathClient<T> library, CacheEventPublisher publisher, ITopic<ICacheEvent> topic, IDisposable subscription) : IRouterParticipant.IAttachment
