@@ -7,6 +7,7 @@ internal sealed partial class RedisCache : IValidatedTier
     private static readonly RedisValue[] AnchoredScriptArgs = [1];
 
     private volatile bool _metWindowedFrame;
+    private int _failureFallbackIgnoredWarned;
 
     /// <summary>Set the first time the tier interprets a frame with a window, and never cleared.</summary>
     public bool MetWindowedFrame => _metWindowedFrame;
@@ -119,6 +120,19 @@ internal sealed partial class RedisCache : IValidatedTier
         }
 
         return (value, KeyLife.Of(timeToLive, sentAt));
+    }
+
+    private static async ValueTask<(RedisValue Value, KeyLife Life)> WaitForConfirmationAsync(Task<(RedisValue Value, KeyLife Life)> pending, CancellationToken token)
+    {
+        try
+        {
+            return await pending.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            pending.Observe();
+            throw;
+        }
     }
 
     private async ValueTask<(RedisValue[] Values, KeyLife[] Lives)> ReadManyAtomicCoreAsync(RedisKey[] keys, bool onMaster, CancellationToken token)
@@ -257,6 +271,115 @@ internal sealed partial class RedisCache : IValidatedTier
         }
     }
 
+    private bool WantsFailureFallback(CachePolicy policy)
+    {
+        if (EntryMetadataEnabled && StaleCopy.Wanted(policy))
+        {
+            return true;
+        }
+
+        if (policy.FailSafeDistributedEnabled == true
+            && Volatile.Read(ref _failureFallbackIgnoredWarned) == 0
+            && Interlocked.Exchange(ref _failureFallbackIgnoredWarned, 1) == 0)
+        {
+            LogFailureFallbackIgnored(Name);
+        }
+
+        return false;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cache {Cache} ignores FailSafeDistributedEnabled because Redis-only fallback needs both FailSafeEnabled and EntryMetadataEnabled.")]
+    private partial void LogFailureFallbackIgnored(string cache);
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> OrStaleAsync<T, TFormat>(ValueTask<T?> call, RedisKey redisKey, TFormat format, CachePolicy policy, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        try
+        {
+            return await call.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            if (await ConfirmFailureFallbackAsync<T, TFormat>(redisKey, format, policy, token).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback.Value;
+            }
+
+            throw;
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<CacheResult<T>> OrStaleResultAsync<T, TFormat>(ValueTask<CacheResult<T>> call, RedisKey redisKey, TFormat format, CachePolicy policy, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        try
+        {
+            return await call.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            if (await ConfirmFailureFallbackAsync<T, TFormat>(redisKey, format, policy, token).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
+            throw;
+        }
+    }
+
+    private async ValueTask<CacheResult<T>?> ConfirmFailureFallbackAsync<T, TFormat>(RedisKey redisKey, TFormat format, CachePolicy policy, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        ICacheEntry<T?>? entry = null;
+        try
+        {
+            var operation = StartOperation<T>(nameof(ReadStaleCandidateAsync));
+            try
+            {
+                entry = await ReadStaleCandidateAsync<T, TFormat>(redisKey, format, readOnly: true, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                operation.Cancel();
+                throw;
+            }
+            finally
+            {
+                operation.Stop();
+                TrackRead(operation, entry?.Found == true, redisKey);
+            }
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            LogRedisCacheException(ex);
+            return null;
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (entry.Found)
+        {
+            return new CacheResult<T>(entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration, false);
+        }
+
+        if (entry is not IStaleMiss { Kept: ICacheEntry<T?> kept } stale)
+        {
+            return null;
+        }
+
+        var now = Clock.GetUtcNow();
+        var maxAge = StaleCopy.MaxAge(policy);
+        var timestamp = Clock.GetTimestamp();
+        if (now >= stale.Until || now - stale.LogicalExpiration >= maxAge || !stale.Observed.Kept(timestamp) || stale.Observed.Age(Clock, timestamp) >= maxAge)
+        {
+            return null;
+        }
+
+        Telemetry.TryTrackEvent("cache.fail_safe.served", [new("cache.name", Name), new("reason", "error"), new("source", "redis")]);
+        return new CacheResult<T>(kept.Value, null, false);
+    }
+
     /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read.</summary>
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
@@ -267,7 +390,7 @@ internal sealed partial class RedisCache : IValidatedTier
             if (expired)
             {
                 token.ThrowIfCancellationRequested();
-                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, token).ConfigureAwait(false);
+                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, readOnly: false, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -285,12 +408,20 @@ internal sealed partial class RedisCache : IValidatedTier
     }
 
     /// <summary>Confirms the value and TTL in one anchored transaction on the master.</summary>
-    private async ValueTask<ICacheEntry<T?>> ReadStaleCandidateAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
+    private async ValueTask<ICacheEntry<T?>> ReadStaleCandidateAsync<T, TFormat>(RedisKey redisKey, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         try
         {
-            var (value, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
+            var read = ReadAtomicAsync(redisKey, token, onMaster: true);
+            var (value, life) = readOnly && token.CanBeCanceled && !read.IsCompleted
+                ? await WaitForConfirmationAsync(read.AsTask(), token).ConfigureAwait(false)
+                : await read.ConfigureAwait(false);
+            if (readOnly)
+            {
+                token.ThrowIfCancellationRequested();
+            }
+
             if (!life.IsAnchored || value.IsNull)
             {
                 return DefaultEntry<T>();
@@ -298,15 +429,11 @@ internal sealed partial class RedisCache : IValidatedTier
 
             if (TryReadFrame(value, out var entry) && entry.HasWindow)
             {
-                var deadline = AnchoredDeadline(life, out var now, out var judgedAt);
-                if (entry.LogicalExpiration(deadline) <= now)
-                {
-                    return StaleCandidate<T, TFormat>(redisKey, entry, deadline, now, judgedAt, format);
-                }
+                return await ReadConfirmedWindowAsync<T, TFormat>(redisKey, value, entry, life, format, readOnly, token).ConfigureAwait(false);
             }
 
-            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out var frame);
-            if (unreadable != 0)
+            var (found, deserialized, unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, life, format, out _, out var frame, offerRewrite: !readOnly);
+            if (!readOnly && unreadable != 0)
             {
                 await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
             }
@@ -320,27 +447,29 @@ internal sealed partial class RedisCache : IValidatedTier
         }
     }
 
-    /// <summary>The stale miss of an expired frame, or the default entry when its bounds are past or its inner value does not decode into <typeparamref name="T"/>.</summary>
-    private ICacheEntry<T?> StaleCandidate<T, TFormat>(RedisKey redisKey, in EntryFrame entry, DateTimeOffset? deadline, DateTimeOffset now, long judgedAt, TFormat format)
+    private async ValueTask<ICacheEntry<T?>> ReadConfirmedWindowAsync<T, TFormat>(RedisKey redisKey, RedisValue value, EntryFrame entry, KeyLife life, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        var until = entry.StaleUntil(deadline);
-        if (now >= until)
+        MarkWindowedFrame();
+        var (logical, until, fresh, observed) = JudgeAnchoredWindow(entry, life);
+        if (!observed.IsSet)
         {
             return DefaultEntry<T>();
         }
 
-        var (found, value, _) = DecodeStored<T, TFormat>(redisKey, entry.Inner, format, out _, offerRewrite: false, quiet: true);
+        var (found, decoded, unreadable) = DecodeStored<T, TFormat>(redisKey, entry.Inner, format, out _, offerRewrite: false, quiet: !fresh);
+        if (fresh && !readOnly && unreadable != 0)
+        {
+            await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
+        }
+
         if (!found)
         {
             return DefaultEntry<T>();
         }
 
-        // Use the monotonic timestamp from JudgeFrame so later UTC changes cannot move the bounds.
-        var logical = entry.LogicalExpiration(deadline);
-        var observed = ObservedLife.From(Clock, judgedAt, logical - now, entry.Window);
-        var kept = CacheEntryFactory.CreateObserved<T?>(value, logical, observed, EntryValidators.From(entry.ETag, entry.LastModified));
-        return new StaleMiss<T>(kept, DefaultEntry<T>(), logical, until, observed);
+        var confirmed = CacheEntryFactory.CreateObserved<T?>(decoded, logical, observed, EntryValidators.From(entry.ETag, entry.LastModified));
+        return fresh ? confirmed : new StaleMiss<T>(confirmed, DefaultEntry<T>(), logical, until, observed);
     }
 
     /// <summary>The anchored read that keeps the verdict alone: null for an absent key, for a frame with a window that is not fresh and for any other value whose key ended before the judgment.</summary>
@@ -402,12 +531,7 @@ internal sealed partial class RedisCache : IValidatedTier
             return JudgeUnwindowedFrame(life, validators, out frame);
         }
 
-        // Before any answer that came out of the frame leaves the tier.
-        if (!_metWindowedFrame)
-        {
-            _metWindowedFrame = true;
-        }
-
+        MarkWindowedFrame();
         if (life.IsJudged)
         {
             frame = new FrameRead(true, true, false, false, null, validators);
@@ -416,11 +540,7 @@ internal sealed partial class RedisCache : IValidatedTier
 
         if (life.IsAnchored)
         {
-            var deadline = AnchoredDeadline(life, out var now, out var judgedAt);
-            var logical = entry.LogicalExpiration(deadline);
-            var fresh = logical > now;
-            // The bounds count from the judgment on the monotonic clock, so no later reading of the UTC clock moves them.
-            var observed = fresh || now < entry.StaleUntil(deadline) ? ObservedLife.From(Clock, judgedAt, logical - now, entry.Window) : default;
+            var (logical, _, fresh, observed) = JudgeAnchoredWindow(entry, life);
             frame = new FrameRead(true, true, false, !fresh, fresh ? logical : null, validators, observed);
             return fresh;
         }
@@ -429,6 +549,26 @@ internal sealed partial class RedisCache : IValidatedTier
         var expired = life.IsLate && entry.LogicalExpiration(life.Deadline) <= Clock.GetUtcNow();
         frame = new FrameRead(true, true, !expired, expired, null, validators);
         return false;
+    }
+
+    private void MarkWindowedFrame()
+    {
+        // Before any answer that came out of the frame leaves the tier.
+        if (!_metWindowedFrame)
+        {
+            _metWindowedFrame = true;
+        }
+    }
+
+    private (DateTimeOffset Logical, DateTimeOffset Until, bool Fresh, ObservedLife Observed) JudgeAnchoredWindow(in EntryFrame entry, KeyLife life)
+    {
+        var deadline = AnchoredDeadline(life, out var now, out var judgedAt);
+        var logical = entry.LogicalExpiration(deadline);
+        var fresh = logical > now;
+        var until = fresh ? default : entry.StaleUntil(deadline);
+        // Use the judgment's monotonic timestamp so later UTC changes cannot move the bounds.
+        var observed = fresh || now < until ? ObservedLife.From(Clock, judgedAt, logical - now, entry.Window) : default;
+        return (logical, until, fresh, observed);
     }
 
     private bool JudgeUnwindowedFrame(KeyLife life, EntryValidators? validators, out FrameRead frame)

@@ -104,7 +104,9 @@ internal sealed partial class RedisCache : IResultCache
             static (args, run) => args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run),
             token,
             out var flight);
-        return EntryMetadataEnabled ? AttributeByFrameAsync(shared, flight, recorder, cacheKey, token) : AttributeAsync(shared, flight, recorder, cacheKey, token);
+        var call = EntryMetadataEnabled ? AttributeByFrameAsync(shared, flight, recorder, cacheKey, token) : AttributeAsync(shared, flight, recorder, cacheKey, token);
+        var resolved = policy ?? DefaultPolicy;
+        return WantsFailureFallback(resolved) ? OrStaleResultAsync(call, redisKey, format, resolved, token) : call;
     }
 
     /// <summary>The lifetime a write kept, as the deadline to report; none for an entry without expiry.</summary>

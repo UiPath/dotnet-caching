@@ -56,6 +56,9 @@ internal sealed class FrameWriteRig : IAsyncDisposable
     /// <summary>Runs inside the serializer, after the write took its deadline and before its send.</summary>
     public Action? OnSerialize { get; set; }
 
+    /// <summary>Wraps the next transaction reply before the cache can observe it.</summary>
+    public Func<Task<bool>, Task<bool>>? HoldExecReply { get; set; }
+
     public IDatabase Db => _admin!.GetDatabase();
 
     public static CachePolicy Windowed(TimeSpan? window = null, TimeSpan? distributed = null) =>
@@ -463,7 +466,8 @@ internal sealed class FrameWriteRig : IAsyncDisposable
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var method = targetMethod!;
-            if (Name(method, args) is { } command)
+            var command = Name(method, args);
+            if (command is not null)
             {
                 _log.Add(command, args?.OfType<CommandFlags>().LastOrDefault() ?? CommandFlags.None);
                 _rig.OnCommand?.Invoke(command);
@@ -484,6 +488,12 @@ internal sealed class FrameWriteRig : IAsyncDisposable
             {
                 ExceptionDispatchInfo.Throw(ex.InnerException);
                 throw;
+            }
+
+            if (command == "EXEC" && _rig.HoldExecReply is { } hold)
+            {
+                _rig.HoldExecReply = null;
+                return hold((Task<bool>)result!);
             }
 
             return result switch
