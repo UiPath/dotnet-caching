@@ -49,37 +49,7 @@ internal sealed partial class MultilayerCache
 
         public ValueTask<ICacheEntry<T?>> ReadForAdoptionAsync(AnchoredOptions options, CachePolicy policy, StampBox stamp) => Plain.ReadForAdoptionAsync(options.Options, policy, stamp);
 
-        public async ValueTask<StampedWrite> StoreStampedAsync(AnchoredOptions options, T? value, CachePolicy policy, StampBox stamp)
-        {
-            try
-            {
-                stamp.TryGet(out var seen);
-                return await cache._background.WriteAsync(
-                    options.CacheKey.Name,
-                    (Cache: cache, Shape: Plain, Options: options, Value: value, Policy: policy, Seen: seen),
-                    null,
-                    static (s, _) => s.Cache.WriteInnerStampedAsync(s.Options.Options, s.Value, s.Policy, s.Seen, s.Options.Anchor),
-                    static (s, written, keeper) =>
-                    {
-                        if (written == StampedWrite.Won)
-                        {
-                            s.Cache.KeepAfterInnerWrite(true, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options.Options, x.Value, max, null, 0, x.Policy), s.Options.Token);
-                        }
-
-                        return written;
-                    },
-                    options.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (options.Token.IsCancellationRequested)
-            {
-                return StampedWrite.Failed;
-            }
-            catch (Exception ex)
-            {
-                cache.LogInnerCacheSetError(ex, cache.Logged(options.Options, typeof(T)));
-                return StampedWrite.Failed;
-            }
-        }
+        public ValueTask<StampedWrite> StoreStampedAsync(AnchoredOptions options, T? value, CachePolicy policy, StampBox stamp) => Plain.StoreStampedAsync(options, value, policy, stamp);
 
         public void Adopt(ref AnchoredOptions options, ICacheEntry<T?> fetched)
         {
@@ -107,29 +77,7 @@ internal sealed partial class MultilayerCache
 
         public long Version(bool write) => 0;
 
-        [AsyncMethodBuilder(typeof(Pooled<>))]
-        public async ValueTask<bool> WriteInnerAsync(AnchoredOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper)
-        {
-            try
-            {
-                // A late fail-safe value checks in the key's turn that nothing removed or replaced the key since its generator started.
-                if (!cache.LateStillCurrent(options.Options))
-                {
-                    return false;
-                }
-
-                return await cache.SetInnerValueAsync(options.Options, value, policy, options.Anchor).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
-            {
-                return false;
-            }
-            catch (Exception ex) when (keepRefused && !(ex is OperationCanceledException && options.Token.IsCancellationRequested))
-            {
-                cache.LogInnerCacheSetError(ex, cache.Logged(options.Options, typeof(T)));
-                return false;
-            }
-        }
+        public ValueTask<bool> WriteInnerAsync(AnchoredOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => Plain.WriteInnerAsync(options, value, policy, keepRefused, keeper);
 
         public ValueTask<bool> AnnounceSetAsync(AnchoredOptions options, VersionedWrite counted) => Plain.AnnounceSetAsync(options.Options, counted);
     }

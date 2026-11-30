@@ -1,6 +1,6 @@
 namespace UiPath.Caching;
 
-internal record struct CacheEntryOptions : ILayeredOptions<CacheEntryOptions>
+internal record struct CacheEntryOptions : ILayeredEntryOptions<CacheEntryOptions>
 {
     private readonly CacheKey _callerKey;
 
@@ -20,6 +20,10 @@ internal record struct CacheEntryOptions : ILayeredOptions<CacheEntryOptions>
     public DateTimeOffset Expiration { get; set; }
 
     public IDictionary<string, string?>? Metadata { get; set; }
+
+    public static CacheEntryOptions EntryOf(in CacheEntryOptions options) => options;
+
+    public static WriteAnchor? AnchorOf(in CacheEntryOptions options) => null;
 
     public CacheEntryOptions WithToken(CancellationToken token) => this with { Token = token };
 }
