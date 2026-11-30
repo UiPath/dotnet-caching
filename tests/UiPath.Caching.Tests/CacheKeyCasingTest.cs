@@ -1,5 +1,6 @@
 namespace UiPath.Caching.Tests;
 
+[Collection("CacheKeyDefaultCasing")]
 public class CacheKeyCasingTest
 {
     [Fact]
