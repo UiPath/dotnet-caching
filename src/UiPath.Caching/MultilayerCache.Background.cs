@@ -23,7 +23,7 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
         var watched = fill != BackgroundWrites.Untracked;
         if (watched)
         {
-            _background.RetainFill(name);
+            _background.RetainFill(name, fill);
         }
 
         var queued = _background.RunWithoutEvent(

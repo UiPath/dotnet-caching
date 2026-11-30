@@ -22,6 +22,9 @@ internal interface ILocalEntry
     /// <summary>The deadline of the last local write of the entry; <see cref="DateTimeOffset.MinValue"/> when none.</summary>
     DateTimeOffset LocalDeadline { get; set; }
 
+    /// <summary>Validators and lifetime, including entries without public metadata.</summary>
+    EntryValidators? Validators { get; }
+
     /// <summary>The entry's change token fired: a peer's removal, invalidation or write reached the key while the entry was, or was being, stored.</summary>
     bool TokenChanged { get; }
 

@@ -537,7 +537,7 @@ internal sealed partial class MultilayerCache
             return false;
         }
 
-        item ??= _cacheEntryFactory.Create(value, options.Expiration);
+        item ??= EntryValidators.CreateEntry(_cacheEntryFactory, value, options.Expiration, options.Metadata as EntryValidators);
         var target = RefreshTarget(RefreshReader<T>.Instance, policy, item);
         Track(item, target is not null);
         if (target is not null && read)

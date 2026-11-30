@@ -52,6 +52,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
             DistributedLockSkipReread = false,
         },
     };
+    private static readonly ConditionalWeakTable<CachePolicy, CachePolicy> FailSafeOff = [];
     private readonly PeerWriteGuard? _peerWrites;
     private readonly IDistributedLock _distributedLock;
     private readonly IDistributedLockKeyStrategy _lockKeyStrategy;
@@ -295,6 +296,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
         }
     }
 
+    private protected static CachePolicy WithoutFailSafe(CachePolicy policy) =>
+        policy.FailSafeEnabled != true ? policy : FailSafeOff.GetValue(policy, static p => CachePolicyMerger.Merge(new CachePolicy { FailSafeEnabled = false }, p));
+
     /// <summary>A timeout a cancellation source takes: <c>CancelAfter</c> throws beyond <see cref="int.MaxValue"/> milliseconds, so a misconfigured <c>Lock.LocalSingleFlightTimeout</c> degrades to that.</summary>
     private protected static TimeSpan BoundedTimeout(TimeSpan timeout) =>
         timeout.TotalMilliseconds > int.MaxValue ? TimeSpan.FromMilliseconds(int.MaxValue) : timeout;
@@ -495,7 +499,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
     /// <summary>Returns the key's fail-safe value in place of a generation, and starts its cooldown.</summary>
     /// <param name="late">The generator's own answer when fail-safe stopped waiting for it, for a joined caller that did not opt in.</param>
-    private protected ICacheEntry<T?> ServeStale<T>(LoggedKey key, StaleValue value, ICacheEntry<T?> entry, CachePolicy policy, string reason, Exception? failure, Task<ICacheEntry<T?>>? late = null)
+    private protected ICacheEntry<T?> ServeStale<T>(LoggedKey key, StaleValue value, ICacheEntry<T?> entry, CachePolicy policy, string reason, Exception? failure, Task<ICacheEntry<T?>?>? late = null)
     {
         value.Cool(_clock, policy.FailSafeCooldown ?? StaleValues.DefaultCooldown);
         Telemetry.TryTrackEvent(FailSafeServedEvent, [new(FailSafeTagCache, Name), new(FailSafeTagReason, reason)]);

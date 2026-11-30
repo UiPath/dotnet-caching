@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Telemetry;
@@ -430,6 +431,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>Whether a fill of the key finds a tombstone written after its generator started.</summary>
         public Func<CacheKey, bool>? RemovedWhileLoading { get; set; }
 
+        public Func<CacheKey, (long GraceMilliseconds, TimeSpan? Remaining)?>? ReadTombstone { get; set; }
+
         bool IFencedFillTier.IsFenced => Fenced;
 
         public TestSignal Changed { get; } = new();
@@ -517,7 +520,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             where T : default
         {
             GeneratorAges.Enqueue(generatorElapsed);
-            return RemovedWhileLoading?.Invoke(cacheKey) == true ? new(new FillResult<T>(FillOutcome.Removed, default)) : FillOneAsync(cacheKey, value);
+            return RemovedDuringFill(cacheKey, generatorElapsed) ? new(new FillResult<T>(FillOutcome.Removed, default)) : FillOneAsync(cacheKey, value);
         }
 
         async ValueTask<(SnapshotRead<T> Snapshot, object? Stamp)> IStampedTier.ReadStampedAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
@@ -533,6 +536,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 ? (new SnapshotRead<T>(SnapshotOutcome.Found, entry), new Seen(held))
                 : (new SnapshotRead<T>(SnapshotOutcome.Absent, null), null);
         }
+
+        bool IStampedTier.Holds<T>(object? stamp, T? value, CachePolicy? policy)
+            where T : default =>
+            stamp is Seen seen && Equals(seen.Value, value);
 
         async ValueTask<StampedWrite> IStampedTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, CancellationToken token)
             where T : default
@@ -561,7 +568,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             var results = new FillResult<T>[entries.Length];
             for (var i = 0; i < entries.Length; i++)
             {
-                results[i] = RemovedWhileLoading?.Invoke(entries[i].Key) == true ? new FillResult<T>(FillOutcome.Removed, default) : FillOneAsync(entries[i].Key, entries[i].Value).AsTask().Result;
+                results[i] = RemovedDuringFill(entries[i].Key, generatorElapsed) ? new FillResult<T>(FillOutcome.Removed, default) : FillOneAsync(entries[i].Key, entries[i].Value).AsTask().Result;
             }
 
             return new(results);
@@ -697,6 +704,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 ? new(after.ContinueWith(static _ => new FillResult<string>(FillOutcome.Added, null), TaskScheduler.Default))
                 : new(new FillResult<string>(FillOutcome.Added, null));
         }
+
+        private bool RemovedDuringFill(CacheKey key, TimeSpan? elapsed) =>
+            RemovedWhileLoading?.Invoke(key) == true
+            || (ReadTombstone?.Invoke(key) is { } tombstone
+                && TombstoneValue.Judge(tombstone.GraceMilliseconds, tombstone.Remaining, elapsed is { } age ? (long)Math.Ceiling(age.TotalMilliseconds) : null) != TombstoneVerdict.Replace);
 
         private ValueTask<FillResult<T>> FillOneAsync<T>(CacheKey key, T? value)
         {

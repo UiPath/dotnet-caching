@@ -45,6 +45,33 @@ public class FillWatchesTests
     }
 
     [Fact]
+    public void A_timed_retry_uses_its_own_start_and_retains_it_for_a_queued_write()
+    {
+        var watches = new FillWatches();
+        var first = watches.Begin("k", started: 1);
+        var retry = watches.Begin("k", started: 2, independentTiming: true);
+        var next = watches.Begin("k", started: 3, independentTiming: true);
+        watches.Retain("k", retry);
+        watches.End("k", retry);
+
+        watches.Started("k", first).Should().Be(1);
+        watches.Started("k", retry).Should().Be(2);
+        watches.Started("k", next).Should().Be(3);
+        watches.Intact("k", retry).Should().BeTrue();
+        watches.Changed("k");
+        watches.Intact("k", first).Should().BeFalse();
+        watches.Intact("k", retry).Should().BeFalse();
+        watches.Intact("k", next).Should().BeFalse();
+
+        watches.End("k", retry);
+        watches.Started("k", retry).Should().Be(0);
+        watches.Started("k", next).Should().Be(3);
+        watches.End("k", next);
+        watches.End("k", first);
+        watches.Any.Should().BeFalse();
+    }
+
+    [Fact]
     public void A_token_of_a_finished_watch_is_never_intact_in_a_later_one()
     {
         var watches = new FillWatches();

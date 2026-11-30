@@ -1,7 +1,7 @@
 namespace UiPath.Caching;
 
 [ExcludeFromCodeCoverage]
-public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>
+public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, IConditionalRefreshCache<T>
 {
     private readonly ICache _cache;
     private readonly ISpanKeyCache? _spanCache;
@@ -417,6 +417,10 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>
             ? _resultCache.GetOrAddResultAsync(key, state, generator, expiration, Policy, token)
             : _cache.GetOrAddResultAsync(GetCacheKey(cacheKey), state, generator, expiration, Policy, token);
     }
+
+    // A typed cache can inherit the inner cache’s policy.
+    ValueTask<T?> IConditionalRefreshCache<T>.GetOrAddAsync<TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CancellationToken token) =>
+        _cache.GetOrAddAsync<T, TState>(GetCacheKey(cacheKey), state, generator, Policy!, token);
 
     ValueTask<CacheResult<T>> IResultCache<T>.GetOrAddResultAsync(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, CancellationToken token)
     {

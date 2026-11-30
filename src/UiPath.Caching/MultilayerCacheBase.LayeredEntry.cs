@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace UiPath.Caching;
 
 public abstract partial class MultilayerCacheBase
@@ -32,7 +34,6 @@ public abstract partial class MultilayerCacheBase
         /// <summary>Hands the rehydration to the coordinator; apart from <see cref="TryRehydrate"/> so its early returns do not allocate the closure.</summary>
         public void TriggerRehydrate(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter)
         {
-            // A struct's lambda cannot capture its own members.
             var flow = this;
             cache._rehydrator.TryTrigger(
                 originalCacheKey,
@@ -41,6 +42,20 @@ public abstract partial class MultilayerCacheBase
                 duration,
                 kind: shape.Kind,
                 rehydrateAsync: (run, ct) => flow.RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, ct),
+                entryType: shape.EntryType);
+        }
+
+        public void TriggerRehydrate(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateOverride shaped)
+        {
+            // A struct's lambda cannot capture its own members.
+            var flow = this;
+            cache._rehydrator.TryTrigger(
+                originalCacheKey,
+                entryExpiration,
+                policy,
+                duration,
+                kind: shape.Kind,
+                rehydrateAsync: (run, ct) => flow.RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, ct, shaped),
                 entryType: shape.EntryType);
         }
 
@@ -188,14 +203,17 @@ public abstract partial class MultilayerCacheBase
             return FillFromInnerRead(options, mark, shape.Present(fetched.Value), policy);
         }
 
-        private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, CancellationToken ct)
+        private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, CancellationToken ct, RehydrateOverride? shaped = null)
         {
             // What the adoption read saw, so the store below can refuse to overwrite a write that landed while the generator ran.
             var stamp = new StampBox();
-            if (await TryAdoptInnerAsync(originalCacheKey, entryExpiration, policy, duration, run, stamp, ct).ConfigureAwait(false))
+            var adoption = shaped is null ? null : new StrongBox<(bool Local, ICacheEntry<TValue>? Entry)>();
+            if (await TryAdoptInnerAsync(originalCacheKey, entryExpiration, policy, duration, run, stamp, ct, adoption).ConfigureAwait(false))
             {
                 return;
             }
+
+            var stamped = shaped is not null && SetRehydrateSource(shaped, adoption!.Value, stamp, policy);
 
             var newValue = await generator(ct).ConfigureAwait(false);
             var empty = shape.IsEmpty(newValue);
@@ -203,11 +221,43 @@ public abstract partial class MultilayerCacheBase
             {
                 return;
             }
-            // Factory transitions to empty: preserve the original deadline so the marker doesn't get a fresh TTL window.
-            var rehydrateExpiration = empty
-                ? entryExpiration
-                : cache._clock.ToDateTimeOffset(ApplyJitter(duration, rehydrateJitter));
+            var rehydrateExpiration = RehydrateExpiration(entryExpiration, policy, duration, rehydrateJitter, empty, shaped);
             var rehydrateOptions = shape.BuildOptions(originalCacheKey, rehydrateExpiration, ct);
+            if (shaped is not null)
+            {
+                var validators = EntryValidators.Of(shaped.Metadata);
+                var lifetime = rehydrateExpiration == DateTimeOffset.MaxValue ? (TimeSpan?)null : rehydrateExpiration - cache._clock.GetUtcNow();
+                rehydrateOptions.Metadata = EntryValidators.From(validators?.ETag, validators?.LastModified, lifetime);
+                policy = shaped.SkipFailSafe ? WithoutFailSafe(policy) : policy;
+            }
+
+            var value = shape.Present(newValue);
+            var confirmStamp = stamped ? stamp : null;
+            var stored = shaped?.NotModified == true
+                ? await StoreConfirmedAsync(originalCacheKey, entryExpiration, rehydrateOptions, value, policy, duration, run, confirmStamp, shaped, ct).ConfigureAwait(false)
+                : await StoreRehydratedAsync(originalCacheKey, entryExpiration, rehydrateOptions, value, policy, duration, run, stamp, ct).ConfigureAwait(false);
+            if (!stored)
+            {
+                // A run timeout that ended the store is the coordinator's to report, not a write failure.
+                ct.ThrowIfCancellationRequested();
+                throw new RehydrateWriteFailedException(originalCacheKey.Name);
+            }
+        }
+
+        private DateTimeOffset RehydrateExpiration(DateTimeOffset entryExpiration, CachePolicy policy, TimeSpan duration, TimeSpan? jitter, bool empty, RehydrateOverride? shaped)
+        {
+            // A transition to empty preserves the original deadline. A confirmation renews the observed entry.
+            if (empty && shaped?.NotModified != true)
+            {
+                return entryExpiration;
+            }
+
+            var lifetime = shaped is null ? duration : cache.ResolveDuration(policy);
+            return shaped?.Expiration ?? cache._clock.ToDateTimeOffset(ApplyJitter(lifetime, jitter));
+        }
+
+        private ValueTask<bool> StoreRehydratedAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, TOptions options, TValue value, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox stamp, CancellationToken ct)
+        {
             var disconnected = cache.GetInnerCacheDisconnected();
             // An adoption read that failed or timed out saw nothing to compare against: the value then fills only an absent key.
             if (!disconnected && shape.CanStamp && shape.CanAdopt && !shape.InnerIsNull && !stamp.TryGet(out _))
@@ -215,15 +265,57 @@ public abstract partial class MultilayerCacheBase
                 stamp.Record(null);
             }
 
-            var stored = !disconnected && shape.CanStamp && stamp.TryGet(out _)
-                ? await StoreIfUnchangedAsync(originalCacheKey, entryExpiration, rehydrateOptions, shape.Present(newValue), policy, duration, run, stamp, ct).ConfigureAwait(false)
-                : await StoreAsync(rehydrateOptions, shape.Present(newValue), disconnected, policy).ConfigureAwait(false);
-            if (!stored)
+            return !disconnected && shape.CanStamp && stamp.TryGet(out _)
+                ? StoreIfUnchangedAsync(originalCacheKey, entryExpiration, options, value, policy, duration, run, stamp, ct)
+                : StoreAsync(options, value, disconnected, policy);
+        }
+
+        private bool SetRehydrateSource(RehydrateOverride shaped, (bool Local, ICacheEntry<TValue>? Entry) adoption, StampBox stamp, CachePolicy policy)
+        {
+            if (adoption.Local)
             {
-                // A run timeout that ended the store is the coordinator's to report, not a write failure.
-                ct.ThrowIfCancellationRequested();
-                throw new RehydrateWriteFailedException(originalCacheKey.Name);
+                // Start taking local turns before the generator can overlap a write or removal.
+                cache._background.Track();
+                shaped.Saw(RehydrateSource.Local, null, null, null, policy);
+                return false;
             }
+
+            if (adoption.Entry is { Found: true } seen && shape.StampedTier is { } tier && stamp.TryGet(out var held) && held is not null)
+            {
+                shaped.Saw(RehydrateSource.Stamped, seen, held, tier, policy);
+                return true;
+            }
+
+            shaped.Saw(RehydrateSource.None, null, null, null, policy);
+            return false;
+        }
+
+        private ValueTask<bool> StoreConfirmedAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, TOptions options, TValue value, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox? stamp, RehydrateOverride shaped, CancellationToken ct)
+        {
+            shaped.BeforeConfirmedStore();
+            ct.ThrowIfCancellationRequested();
+            if (shaped.LocalEntry is { } local)
+            {
+                var disconnected = !shape.InnerIsNull || cache.GetInnerCacheDisconnected();
+                var max = disconnected ? cache.DisconnectedLifetime(policy) : cache.ConnectedLifetime(policy);
+                var current = false;
+                var stored = cache.ApplyLocal(options.CacheKey.Name,
+                    (Cache: cache, Shape: shape, Options: options, Value: value, Policy: policy, Max: max, Local: local, Disconnected: disconnected),
+                    s =>
+                    {
+                        current = s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Local);
+                        return !current || (s.Disconnected
+                            ? s.Shape.KeepWhileDisconnected(s.Options, s.Value, s.Max, null, s.Policy)
+                            : s.Shape.KeepLocal(s.Options, s.Value, s.Max, s.Policy));
+                    });
+                return current && stored && !disconnected
+                    ? PublishSetAsync(options)
+                    : new ValueTask<bool>(stored);
+            }
+
+            return stamp is not null
+                ? StoreIfUnchangedAsync(originalCacheKey, entryExpiration, options, value, policy, duration, run, stamp, ct, again: true)
+                : new ValueTask<bool>(true);
         }
 
         /// <summary>Writes the value over what the adoption read saw; when a write has landed since, that one stands and is kept here instead, and nothing is announced.</summary>
@@ -256,9 +348,19 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>Keeps the inner tier's copy when another node already refreshed it, so the generator is not run again; true only when the copy was kept.</summary>
-        private async ValueTask<bool> TryAdoptInnerAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox stamp, CancellationToken ct)
+        private async ValueTask<bool> TryAdoptInnerAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox stamp, CancellationToken ct, StrongBox<(bool Local, ICacheEntry<TValue>? Entry)>? adoption = null)
         {
-            if (shape.InnerIsNull || !shape.CanAdopt || cache.GetInnerCacheDisconnected())
+            if (shape.InnerIsNull || cache.GetInnerCacheDisconnected())
+            {
+                if (adoption is not null)
+                {
+                    adoption.Value = (true, null);
+                }
+
+                return false;
+            }
+
+            if (!shape.CanAdopt)
             {
                 return false;
             }
@@ -282,22 +384,16 @@ public abstract partial class MultilayerCacheBase
             {
                 await read.CancelAsync().ConfigureAwait(false);
                 reading?.Observe();
-                var timedOut = ex is TimeoutException or OperationCanceledException;
-                var logged = LoggedKey.For(cache._masker, originalCacheKey, shape.EntryType);
-                if (timedOut)
-                {
-                    cache.LogRehydrateInnerReadTimedOut(logged);
-                }
-                else
-                {
-                    cache.LogRehydrateInnerReadFailed(ex, logged);
-                }
-
-                cache._rehydrator.TrackAdoptReadFailed(rehydrate, shape.Kind, originalCacheKey, timedOut ? "timeout" : "error");
+                ReportAdoptReadFailed(ex, originalCacheKey, rehydrate);
                 return false;
             }
 
             ct.ThrowIfCancellationRequested();
+            if (adoption is not null)
+            {
+                adoption.Value = (false, fetched);
+            }
+
             if (!fetched.Found || !InnerCopyFreshEnough(fetched.Expiration, cache._clock.GetUtcNow(), rehydrate.Threshold, duration))
             {
                 return false;
@@ -318,6 +414,22 @@ public abstract partial class MultilayerCacheBase
 
             run.Adopt(originalCacheKey);
             return true;
+        }
+
+        private void ReportAdoptReadFailed(Exception ex, CacheKey originalCacheKey, RehydrateOptions rehydrate)
+        {
+            var timedOut = ex is TimeoutException or OperationCanceledException;
+            var logged = LoggedKey.For(cache._masker, originalCacheKey, shape.EntryType);
+            if (timedOut)
+            {
+                cache.LogRehydrateInnerReadTimedOut(logged);
+            }
+            else
+            {
+                cache.LogRehydrateInnerReadFailed(ex, logged);
+            }
+
+            cache._rehydrator.TrackAdoptReadFailed(rehydrate, shape.Kind, originalCacheKey, timedOut ? "timeout" : "error");
         }
     }
 }

@@ -42,6 +42,24 @@ public class StateSiblingTests
         Assert.NotNull(methods.StateSibling(closure, generatorOrdinal: 1));
     }
 
+    [Theory]
+    [InlineData("UiPath.Caching.ICache")]
+    [InlineData("UiPath.Caching.ICache`1")]
+    public void The_conditional_refresh_overload_has_a_state_sibling(string cacheType)
+    {
+        var compilation = CSharpCompilation.Create("conditional_refresh", [], Verify.RuntimeReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var closure = compilation.GetTypeByMetadataName(cacheType)!.GetMembers("GetOrAddAsync").OfType<IMethodSymbol>()
+            .Single(method => method.Parameters[1].Type is INamedTypeSymbol
+                { Name: "Func", TypeArguments: [INamedTypeSymbol { Name: "GeneratorContext" }, _, _] });
+
+        var sibling = CacheMethods.Create(compilation)!.StateSibling(closure, generatorOrdinal: 1);
+
+        Assert.NotNull(sibling);
+        Assert.Equal("state", sibling.ParameterName);
+        Assert.True(sibling.StateTypeIsLast);
+        Assert.True(sibling.IsInterfaceMember);
+    }
+
     private static void AssertSibling(string members, bool onlyTheInterfaceOne)
     {
         var sibling = CacheMethods.Create(Compile(members, out var closure))!.StateSibling(closure, generatorOrdinal: 1);

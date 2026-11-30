@@ -6,7 +6,7 @@ internal sealed partial class MultilayerCache
         watched.TryGetValue(name, out var token) ? token : BackgroundWrites.Untracked;
 
     /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill"/>; none with no inner tier to fill.</summary>
-    private GenerationScope BeginFill(CacheEntryOptions options, GenerationScope scope, bool localOnly)
+    private GenerationScope BeginFill(CacheEntryOptions options, GenerationScope scope, bool localOnly, bool independentTiming = false)
     {
         if (localOnly || !_sharedInner)
         {
@@ -14,7 +14,7 @@ internal sealed partial class MultilayerCache
         }
 
         MarkInnerRead(options.CacheKey.Name, options.TopicKey);
-        return scope with { Fill = _background.BeginFill(options.CacheKey.Name, _fencedInner) };
+        return scope with { Fill = _background.BeginFill(options.CacheKey.Name, _fencedInner, independentTiming) };
     }
 
     private void EndFill(string name, in GenerationScope scope) => EndFill(name, scope.Fill);
@@ -23,7 +23,7 @@ internal sealed partial class MultilayerCache
     {
         if (fill != BackgroundWrites.Untracked)
         {
-            _background.EndFill(name);
+            _background.EndFill(name, fill);
         }
     }
 
@@ -146,7 +146,7 @@ internal sealed partial class MultilayerCache
             case FillOutcome.Removed:
                 // Removed while the generator ran: the value is returned, and no node keeps it.
                 _background.FillSuperseded();
-                return default;
+                return new Filled<T>(null, false) { Removed = true };
             default:
                 // As a refused write is kept: for the disconnected cap, unless the caller left.
                 if (!s.Options.Token.IsCancellationRequested)
@@ -383,5 +383,8 @@ internal sealed partial class MultilayerCache
 
     private readonly record struct FillArgs<T>(MultilayerCache Cache, CacheEntryOptions Options, T? Value, CachePolicy Policy, ICacheEntry<T?>? Entry, long Fill);
 
-    private readonly record struct Filled<T>(ICacheEntry<T?>? Adopted, bool Won);
+    private readonly record struct Filled<T>(ICacheEntry<T?>? Adopted, bool Won)
+    {
+        public bool Removed { get; init; }
+    }
 }

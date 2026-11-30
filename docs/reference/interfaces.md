@@ -31,6 +31,10 @@ public interface ICache<T>
 
     ValueTask<T?> GetOrAddAsync(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CancellationToken token = default);
 
+    ValueTask<T?> GetOrAddAsync(CacheKey cacheKey, Func<GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CancellationToken token = default);
+
+    ValueTask<T?> GetOrAddAsync<TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CancellationToken token = default);
+
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CancellationToken token = default) where TState : notnull;
 
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, TimeSpan expiration, CancellationToken token = default) where TState : notnull;
@@ -130,6 +134,10 @@ public interface ICache : IDisposable
 
     ValueTask<T?> GetOrAddAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default);
 
+    ValueTask<T?> GetOrAddAsync<T>(CacheKey cacheKey, Func<GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CachePolicy policy, CancellationToken token = default);
+
+    ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CachePolicy policy, CancellationToken token = default);
+
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull;
 
@@ -184,6 +192,10 @@ public interface ICache : IDisposable
 ```
 
 `ICache` is the dynamic-key, dynamic-type cache surface. Unlike `ICache<T>`, the value type is specified as a generic type argument on each method call rather than fixed at cache-creation time, and a `CachePolicy` can be supplied per call rather than resolved by `typeof(T).FullName`. It also exposes `GetCacheEntryAsync` for callers that need cache-entry metadata (hit/miss status, expiration) in addition to the value. `ICache` implements `IDisposable`, but instances returned by `ICacheFactory.CreateCache(...)` are provider-owned (typically singletons resolved through a `Lazy<>`); their lifetime is managed by the provider and the DI container, so callers should not dispose them per use.
+
+Both interfaces offer sealed `GetOrAddAsync` overloads for stateful and stateless conditional refresh generators. The `ICache` overloads require a `CachePolicy`. All four carry `[OverloadResolutionPriority(-1)]`. Their generator receives `HasPreviousValue`, `PreviousValue`, `ETag` and `LastModified` on `GeneratorContext<T>`. `Modified` or `NotModified` returns a `GeneratorResult<T>`, whose `Value`, `Expiration`, `ETag`, `LastModified`, `IsNotModified` and `SkipFailSafe` describe the answer. Use the context supplied to the generator to confirm a previous value. `GetCacheEntryAsync` exposes validators through `Metadata` when at least one is present. See [Conditional refresh](../how-to/choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync) for the call pattern, policy recipes and scope limits.
+
+Custom caches can implement the public `IConditionalRefreshCache` or `IConditionalRefreshCache<T>` capability. Implement it explicitly, as `Cache<T>` does: a public `GetOrAddAsync` that implements it implicitly competes with the class's own `GetOrAddAsync` members, and on C# 12 and 13 a `delegate { ... }` call on the class type can bind to it or fail with CS0121. The sealed overloads dispatch to its stateful `GetOrAddAsync` when available and pass the generator unchecked. For each generator call, the implementation creates a fresh context with `GeneratorContext<T>.WithPrevious` from the stored value and validators, or passes `default(GeneratorContext<T>)` when nothing is stored. It calls `GeneratorResult<T>.ValidateContext(context)` on the result outside any fail-safe catch, keeps the previous value and validators on `NotModified`, and stores the new value and its validators on `Modified`. Caches without the capability use an empty context in the fallback. `Cache<T>` hands the call to its inner `ICache`, so over an inner cache without `IConditionalRefreshCache` it uses the same fallback. See [Conditional refresh](../how-to/choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync) for the reasons behind each duty.
 
 ### `IMigrationCache`
 

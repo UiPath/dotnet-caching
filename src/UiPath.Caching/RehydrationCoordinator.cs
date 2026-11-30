@@ -61,6 +61,11 @@ internal sealed class RehydrationCoordinator(
             entryType,
             out _);
 
+    public bool PastThreshold(DateTimeOffset entryExpiration, CachePolicy? policy, TimeSpan duration) =>
+        policy is { RehydrateEnabled: true, Rehydrate: { } rehydrate }
+        && duration > TimeSpan.Zero
+        && PastThreshold(entryExpiration, rehydrate.Threshold, duration);
+
     public bool TryTriggerBatch(
         IReadOnlyList<(CacheKey Key, DateTimeOffset Expiration)> candidates,
         CachePolicy? policy,
@@ -144,6 +149,18 @@ internal sealed class RehydrationCoordinator(
         return TimeSpan.FromTicks(Math.Min(product, maxCooldown.Ticks));
     }
 
+    private bool PastThreshold(DateTimeOffset entryExpiration, double threshold, TimeSpan duration)
+    {
+        var remaining = entryExpiration - clock.GetUtcNow();
+        if (remaining <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var elapsedFraction = (duration - remaining).TotalMilliseconds / duration.TotalMilliseconds;
+        return !(elapsedFraction < threshold);
+    }
+
     /// <summary>Reserves the candidates past <paramref name="threshold"/> that this coordinator can claim.</summary>
     private List<CacheKey> ReserveKeysPastThreshold(
         IReadOnlyList<(CacheKey Key, DateTimeOffset Expiration)> candidates,
@@ -153,13 +170,7 @@ internal sealed class RehydrationCoordinator(
         var reserved = new List<CacheKey>(candidates.Count);
         foreach (var (key, entryExpiration) in candidates)
         {
-            var remaining = entryExpiration - clock.GetUtcNow();
-            if (remaining <= TimeSpan.Zero)
-            {
-                continue;
-            }
-            var elapsedFraction = (duration - remaining).TotalMilliseconds / duration.TotalMilliseconds;
-            if (elapsedFraction < threshold)
+            if (!PastThreshold(entryExpiration, threshold, duration))
             {
                 continue;
             }

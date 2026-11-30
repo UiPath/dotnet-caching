@@ -61,6 +61,13 @@ public class FixSafetyTests
             Verify.Diagnostic(0, "captures 'this' and allocates a delegate", "pass it as the argument and make the lambda static"));
 
     [Fact]
+    public Task The_fix_keeps_the_context_parameter() =>
+        Verify.FixAsync(
+            Fixture.Service("""ValueTask<Item?> Get(int id, CancellationToken token) => _cache.GetOrAddAsync("k", {|#0:async (context, ct) => context.Modified(await LoadStaticAsync(id, ct))|}, token);"""),
+            Fixture.Service("""ValueTask<Item?> Get(int id, CancellationToken token) => _cache.GetOrAddAsync("k", id, static async (id, context, ct) => context.Modified(await LoadStaticAsync(id, ct)), token);"""),
+            Verify.Diagnostic(0, "captures 'id' and allocates a closure", PassIt));
+
+    [Fact]
     public Task Method_group_on_a_possibly_null_target_gets_no_fix()
     {
         // Converting `repo!.LoadAsync` throws on a null repo at the call; as state, a null would surface only on a miss.

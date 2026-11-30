@@ -209,7 +209,7 @@ internal sealed partial class MultilayerCache
 
         return held is ILocalEntry { LocalDeadline: var deadline } && deadline > DateTimeOffset.MinValue && deadline != held.Expiration
             ? (ICacheEntry<T?>)held.NewEntry(deadline, held.Metadata)
-            : held;
+            : EntryValidators.PublicEntry(held);
     }
 
     /// <summary>The options a local-only entry is written with; the expiration is the deadline the local tier gives it.</summary>

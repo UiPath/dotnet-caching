@@ -84,6 +84,8 @@ public sealed class CacheDefaultMemberTests
             ["GetOrAddResultAsync<TState>(ref CacheKeyHandler, TState, Func<TState,CancellationToken,Task<T>>, TimeSpan, CancellationToken)"] = c => { var k = Key(); return c.GetOrAddResultAsync(ref k, 1, Made, span, Ct).AsTask(); },
             ["GetOrAddWithExpirationAsync(ref CacheKeyHandler, Func<CancellationToken,Task<GeneratedValue<T>>>, CancellationToken)"] = c => { var k = Key(); return c.GetOrAddWithExpirationAsync(ref k, MakeExpiring, Ct).AsTask(); },
             ["GetOrAddWithExpirationAsync<TState>(ref CacheKeyHandler, TState, Func<TState,CancellationToken,Task<GeneratedValue<T>>>, CancellationToken)"] = c => { var k = Key(); return c.GetOrAddWithExpirationAsync(ref k, 1, MadeExpiring, Ct).AsTask(); },
+            ["GetOrAddAsync(CacheKey, Func<GeneratorContext<T>,CancellationToken,Task<GeneratorResult<T>>>, CancellationToken)"] = c => c.GetOrAddAsync("k", static (context, _) => Task.FromResult(context.Modified(null)), Ct).AsTask(),
+            ["GetOrAddAsync<TState>(CacheKey, TState, Func<TState,GeneratorContext<T>,CancellationToken,Task<GeneratorResult<T>>>, CancellationToken)"] = c => c.GetOrAddAsync("k", item, static (value, context, _) => Task.FromResult(context.Modified(value)), Ct).AsTask(),
             ["RefreshAsync(ref CacheKeyHandler, CancellationToken)"] = c => { var k = Key(); return c.RefreshAsync(ref k, Ct).AsTask(); },
             ["RefreshAsync(ref CacheKeyHandler, DateTimeOffset, CancellationToken)"] = c => { var k = Key(); return c.RefreshAsync(ref k, at, Ct).AsTask(); },
             ["RefreshAsync(ref CacheKeyHandler, TimeSpan, CancellationToken)"] = c => { var k = Key(); return c.RefreshAsync(ref k, span, Ct).AsTask(); },

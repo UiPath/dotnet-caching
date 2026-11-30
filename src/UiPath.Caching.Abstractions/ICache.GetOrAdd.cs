@@ -158,6 +158,23 @@ public partial interface ICache
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull;
 
+    /// <summary>Gets a cached value or runs a generator that can refresh a previous value conditionally.</summary>
+    [OverloadResolutionPriority(-1)]
+    sealed ValueTask<T?> GetOrAddAsync<T>(CacheKey cacheKey, Func<GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CachePolicy policy, CancellationToken token = default) =>
+        GetOrAddAsync<T, Func<GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>>>(cacheKey, generator, static (g, context, ct) => g(context, ct), policy, token);
+
+    /// <summary>Gets a cached value or runs a stateful generator that can refresh a previous value conditionally.</summary>
+    [OverloadResolutionPriority(-1)]
+    sealed ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CachePolicy policy, CancellationToken token = default) =>
+        this is IConditionalRefreshCache source
+            ? source.GetOrAddAsync(cacheKey, state, generator, policy, token)
+            : GetOrAddWithExpirationAsync<T, (TState State, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> Generator)>(
+                cacheKey,
+                (state, generator),
+                static async (s, ct) => (await s.Generator(s.State, default, ct).ConfigureAwait(false)).ValidateContext(default).ToGenerated(),
+                policy,
+                token);
+
     /// <summary>Reads, and on a miss runs <paramref name="generator"/> as <see cref="GetOrAddAsync{T}(CacheKey, Func{CancellationToken, Task{T}}, CachePolicy, CancellationToken)"/> does, storing the value until the expiration it returns; an expiration that has already passed stores nothing.</summary>
     ValueTask<T?> GetOrAddWithExpirationAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default);
 

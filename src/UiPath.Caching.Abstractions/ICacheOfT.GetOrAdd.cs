@@ -150,6 +150,22 @@ public partial interface ICache<T>
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, DateTimeOffset expiration, CancellationToken token = default)
         where TState : notnull;
 
+    /// <summary>Gets a cached value or runs a generator that can refresh a previous value conditionally.</summary>
+    [OverloadResolutionPriority(-1)]
+    sealed ValueTask<T?> GetOrAddAsync(CacheKey cacheKey, Func<GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CancellationToken token = default) =>
+        GetOrAddAsync(cacheKey, generator, static (g, context, ct) => g(context, ct), token);
+
+    /// <summary>Gets a cached value or runs a stateful generator that can refresh a previous value conditionally.</summary>
+    [OverloadResolutionPriority(-1)]
+    sealed ValueTask<T?> GetOrAddAsync<TState>(CacheKey cacheKey, TState state, Func<TState, GeneratorContext<T>, CancellationToken, Task<GeneratorResult<T>>> generator, CancellationToken token = default) =>
+        this is IConditionalRefreshCache<T> source
+            ? source.GetOrAddAsync(cacheKey, state, generator, token)
+            : GetOrAddWithExpirationAsync(
+                cacheKey,
+                (State: state, Generator: generator),
+                static async (s, ct) => (await s.Generator(s.State, default, ct).ConfigureAwait(false)).ValidateContext(default).ToGenerated(),
+                token);
+
     /// <inheritdoc cref="ICache.GetOrAddWithExpirationAsync{T}(CacheKey, Func{CancellationToken, Task{GeneratedValue{T}}}, CachePolicy, CancellationToken)"/>
     ValueTask<T?> GetOrAddWithExpirationAsync(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CancellationToken token = default);
 
