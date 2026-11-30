@@ -79,7 +79,6 @@ public static class RedisCollectionExtensions
         if (enabled)
         {
             builder.Services.TryAddSingleton<IProfiledCommandProcessor, ProfiledCommandProcessor>();
-            builder.Services.TryAddSingleton<IProfilingSessionCommandReader, ProfilingSessionCommandReader>();
             builder.Services.TryAddSingleton<IRedisProfiler, RedisProfiler>();
         }
         else

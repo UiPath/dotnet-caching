@@ -12,7 +12,6 @@ public class RedisProfilerTests : IAsyncLifetime
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private RedisProfiler? _sut = null;
     private IProfiledCommandProcessor _profiledCommandProcessor = default!;
-    private IProfilingSessionCommandReader _profilingSessionCommandReader = default!;
     private ILogger<RedisProfiler> _logger = default!;
     private RedisConnectionOptions _redisConnectionOptions = default!;
 
@@ -114,10 +113,11 @@ public class RedisProfilerTests : IAsyncLifetime
     public void Processor_throws()
     {
         _profiledCommandProcessor.WhenForAnyArgs(x => x.Process(Arg.Any<IProfiledCommand>(), Arg.Any<string>())).Throw<Exception>();
+        using var sut = Profiler(_profiledCommandProcessor, OneCommandPerSession);
         var sessionId = _fixture.Create<string>();
-        var disposableAction = Sut.CreateSession(sessionId);
+        var disposableAction = sut.CreateSession(sessionId);
         disposableAction.Dispose();
-        Sut.Count.Should().Be(0);
+        sut.Count.Should().Be(0);
         _profiledCommandProcessor.Received().Process(Arg.Any<IProfiledCommand>(), Arg.Any<string>());
     }
 
@@ -146,7 +146,7 @@ public class RedisProfilerTests : IAsyncLifetime
         // Only the session's close processes its commands; no flush runs meanwhile.
         _redisConnectionOptions.ProfilerFlushInterval = TimeSpan.FromHours(1);
         var followerProcessor = Substitute.For<IProfiledCommandProcessor>();
-        using var follower = Follower(followerProcessor);
+        using var follower = Profiler(followerProcessor, OneCommandPerSession);
         Sut.Lead(follower);
         var sessionId = _fixture.Create<string>();
 
@@ -164,7 +164,7 @@ public class RedisProfilerTests : IAsyncLifetime
     [Fact]
     public void A_disposed_follower_opens_no_session()
     {
-        using var follower = Follower(Substitute.For<IProfiledCommandProcessor>());
+        using var follower = Profiler(Substitute.For<IProfiledCommandProcessor>());
         Sut.Lead(follower);
         follower.Dispose();
 
@@ -179,11 +179,35 @@ public class RedisProfilerTests : IAsyncLifetime
     public void A_profiler_leading_itself_opens_and_processes_a_session_once()
     {
         _redisConnectionOptions.ProfilerFlushInterval = TimeSpan.FromHours(1);
-        Sut.Lead(Sut);
+        var reads = 0;
+        using var sut = Profiler(_profiledCommandProcessor, session =>
+        {
+            reads++;
+            return OneCommandPerSession(session);
+        });
+        sut.Lead(sut);
 
-        Sut.CreateSession(_fixture.Create<string>()).Dispose();
+        sut.CreateSession(_fixture.Create<string>()).Dispose();
 
-        _profilingSessionCommandReader.ReceivedWithAnyArgs(1).Get(default!);
+        reads.Should().Be(1);
+    }
+
+    [Fact]
+    public void A_closed_session_without_commands_is_reported_under_its_id_and_processes_nothing()
+    {
+        _redisConnectionOptions.ProfilerFlushInterval = TimeSpan.FromHours(1);
+        var logger = new CapturingLogger();
+        using var sut = new RedisProfiler(
+            _profiledCommandProcessor,
+            Substitute.For<ICachingTelemetryProvider>(),
+            logger,
+            Options.Create(_redisConnectionOptions),
+            _clock);
+
+        sut.CreateSession("test").Dispose();
+
+        logger.Messages.Should().Contain("Disposing profiling session test. Count:0");
+        _profiledCommandProcessor.DidNotReceiveWithAnyArgs().Process(default!, default);
     }
 
     [Fact]
@@ -193,7 +217,6 @@ public class RedisProfilerTests : IAsyncLifetime
 
         var act = () => new RedisProfiler(
             _profiledCommandProcessor,
-            _profilingSessionCommandReader,
             Substitute.For<ICachingTelemetryProvider>(),
             _logger,
             Options.Create(_redisConnectionOptions),
@@ -213,7 +236,6 @@ public class RedisProfilerTests : IAsyncLifetime
     {
         _fixture.Inject<TimeProvider>(_clock);
         _profiledCommandProcessor = _fixture.Freeze<IProfiledCommandProcessor>();
-        _profilingSessionCommandReader = _fixture.Freeze<IProfilingSessionCommandReader>();
         _logger = NullLogger<RedisProfiler>.Instance;
         _fixture.Inject(_logger);
         _redisConnectionOptions = new RedisConnectionOptions
@@ -226,14 +248,29 @@ public class RedisProfilerTests : IAsyncLifetime
         return ValueTask.CompletedTask;
     }
 
-    private RedisProfiler Follower(IProfiledCommandProcessor processor) =>
+    private static ProfileInfo OneCommandPerSession(ProfilingSession? session) =>
+        new(1, session?.UserToken?.ToString(), [Substitute.For<IProfiledCommand>()]);
+
+    private RedisProfiler Profiler(IProfiledCommandProcessor processor, Func<ProfilingSession?, ProfileInfo>? readSession = null) =>
         new(
             processor,
-            _profilingSessionCommandReader,
             Substitute.For<ICachingTelemetryProvider>(),
             _logger,
             Options.Create(_redisConnectionOptions),
-            _clock);
+            _clock,
+            readSession ?? (session => new ProfileInfo(0, session?.UserToken?.ToString(), [])));
+
+    private sealed class CapturingLogger : ILogger<RedisProfiler>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Add(formatter(state, exception));
+    }
 
     private sealed class ImmediateTickTimeProvider : TimeProvider
     {

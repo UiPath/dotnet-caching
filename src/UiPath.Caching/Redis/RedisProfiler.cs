@@ -9,6 +9,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 {
     private const string NoSessionId = "(null)";
     private static readonly AsyncLocal<string?> _currentSessionId = new();
+    private static readonly ProfileInfo _emptyProfileInfo = new(0, null, []);
 
     private readonly RedisConnectionOptions _options;
     private readonly ConcurrentDictionary<string, RedisProfileEntry> _sessions = new();
@@ -17,7 +18,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
     private readonly Task? _flushWorker;
     private readonly TimeProvider _clock;
     private readonly IProfiledCommandProcessor _profiledCommandProcessor;
-    private readonly IProfilingSessionCommandReader _profilingSessionCommandReader;
+    private readonly Func<ProfilingSession?, ProfileInfo> _readSession;
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly ILogger<RedisProfiler> _logger;
 
@@ -28,15 +29,25 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 
     public RedisProfiler(
         IProfiledCommandProcessor profiledCommandProcessor,
-        IProfilingSessionCommandReader profilingSessionCommandReader,
         ICachingTelemetryProvider telemetryProvider,
         ILogger<RedisProfiler> logger,
         IOptions<RedisConnectionOptions> optionsAccessor,
         TimeProvider clock)
+        : this(profiledCommandProcessor, telemetryProvider, logger, optionsAccessor, clock, ReadSession)
+    {
+    }
+
+    internal RedisProfiler(
+        IProfiledCommandProcessor profiledCommandProcessor,
+        ICachingTelemetryProvider telemetryProvider,
+        ILogger<RedisProfiler> logger,
+        IOptions<RedisConnectionOptions> optionsAccessor,
+        TimeProvider clock,
+        Func<ProfilingSession?, ProfileInfo> readSession)
     {
         _clock = clock;
         _profiledCommandProcessor = profiledCommandProcessor;
-        _profilingSessionCommandReader = profilingSessionCommandReader;
+        _readSession = readSession;
         _telemetryProvider = telemetryProvider;
         _logger = logger;
         _options = optionsAccessor.Value;
@@ -166,6 +177,17 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         follower._leader = this;
     }
 
+    private static ProfileInfo ReadSession(ProfilingSession? session)
+    {
+        if (session is null)
+        {
+            return _emptyProfileInfo;
+        }
+
+        var commands = session.FinishProfiling();
+        return new(commands.Count(), session.UserToken?.ToString(), commands);
+    }
+
     private void Open(string sessionId) =>
         _sessions.TryAdd(sessionId, new RedisProfileEntry(new ProfilingSession(sessionId), _clock.GetTimestamp()));
 
@@ -173,7 +195,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
     {
         if (_sessions.TryRemove(sessionId, out var entry))
         {
-            Process(_profilingSessionCommandReader.Get(entry.Session));
+            Process(_readSession(entry.Session));
         }
     }
 
@@ -192,7 +214,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
             return;
         }
 
-        var profileInfo = _profilingSessionCommandReader.Get(_defaultSession);
+        var profileInfo = _readSession(_defaultSession);
 
         if (profileInfo.Count > 0)
         {
@@ -209,7 +231,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         DrainDefaultSession();
         foreach (var entry in _sessions)
         {
-            var profileInfo = _profilingSessionCommandReader.Get(entry.Value.Session);
+            var profileInfo = _readSession(entry.Value.Session);
             var remove = _disposed;
 
             if (!remove && _options.ProfilerSessionMaxLifespan.HasValue)
