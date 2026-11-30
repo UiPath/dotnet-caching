@@ -4,9 +4,9 @@ public class ResiliencePoliciesOptions
 {
     public bool Enabled { get; set; } = true;
 
-    public TimeSpan DurationOfBreak { get; set; } = TimeSpan.FromMinutes(1);
+    public TimeSpan DurationOfBreak { get; set; } = TimeSpan.FromSeconds(10);
 
-    public int ExceptionsAllowedBeforeBreaking { get; set; } = 500;
+    public int ExceptionsAllowedBeforeBreaking { get; set; } = 200;
 
     public TimeSpan? RequestTimeout { get; set; } = TimeSpan.FromSeconds(1);
 

@@ -295,8 +295,8 @@ via `ResiliencePoliciesOptions`:
 | Property | Default | Notes |
 |---|---|---|
 | `Enabled` | `true` | Master switch for the Polly pipeline. |
-| `DurationOfBreak` | `1m` | Circuit-breaker open duration. |
-| `ExceptionsAllowedBeforeBreaking` | `500` | Failures inside `DurationOfBreak` before tripping. |
+| `DurationOfBreak` | `10s` | Circuit-breaker open duration. |
+| `ExceptionsAllowedBeforeBreaking` | `200` | Minimum calls in the 30 s sampling window before the breaker can trip at a 10% failure rate. |
 | `RequestTimeout` | `1s` | Per-op timeout (wraps the SE.Redis call). |
 | `RetryCount` | `1` | Retries before failing the op. |
 | `TelemetryEnabled` | `true` | Emit Polly events on `ICachingTelemetryProvider`. |
@@ -359,24 +359,28 @@ control of the Polly strategy chain (beyond what `ResiliencePoliciesOptions` exp
 `ResiliencePipelineFactory`, override `Create`/`GetBuilder`, and register your factory after
 `AddResilienceStrategies`.
 
-### Why exception count, not error rate
+### When the breaker trips
 
-The circuit-breaker counts absolute failures inside a sliding `DurationOfBreak` window
-rather than tracking an error rate percentage. This is intentional for caching workloads: at
-high RPS a small error percentage still translates to a very large absolute count, and
-percentage-based breakers become hard to reason about when baseline traffic fluctuates.
+The breaker is a failure-rate breaker. It opens when a 30 s sampling window holds at least
+`ExceptionsAllowedBeforeBreaking` calls and 10% or more of them failed. It stays open for
+`DurationOfBreak`, then lets one call through: a success closes it, a failure opens it again
+for another `DurationOfBreak`. Each pipeline (read, write) has its own breaker per process.
 
-Absolute counting is predictable — 500 failures in 60 seconds means the breaker trips
-regardless of how many successes happened alongside them. Tune `ExceptionsAllowedBeforeBreaking`
-based on your traffic:
+`ExceptionsAllowedBeforeBreaking` is therefore a minimum call count, not a failure count. A
+process that never makes that many Redis calls in 30 s never trips, however many of them
+fail. Tune it to your traffic per process:
 
-- A service doing 10,000 cache ops/sec hits the default threshold of 500 in 3 seconds at a
-  0.5% failure rate — likely too sensitive for a healthy Redis cluster experiencing brief
-  timeouts.
-- A value of 2,000–5,000 is more appropriate for high-throughput services where you want the
-  breaker to trip only on a sustained fault, not a momentary spike.
-- A value of 50–100 is appropriate for lower-volume services where even a handful of
-  failures signals a genuine Redis problem worth backing off from.
+- The default of 200 trips on a process doing about 7 calls a second or more. It ignores the
+  short failure bursts of a rollout or a failover, which rarely reach that volume at 10%.
+- Raise it when a process's normal failure rate sits near 10% at low volume and the breaker
+  trips without a Redis problem.
+- Lower it for a low-volume process whose callers cannot afford a 1 s timeout per call while
+  Redis is down. Below about 100, a brief burst of failures starts to open it.
+
+`DurationOfBreak` trades origin load for latency. While the breaker is open, reads that would
+have succeeded become misses too, so each second open adds loads on the source of truth.
+A short break recovers within seconds once Redis is back and costs one test call per break
+per process during a long outage.
 
 ### What happens when the circuit is open
 
@@ -400,8 +404,8 @@ cache support.
 "Caching": {
   "ResiliencePolicies": {
     "Enabled": true,
-    "DurationOfBreak": "0:01:00",
-    "ExceptionsAllowedBeforeBreaking": 2000,
+    "DurationOfBreak": "0:00:10",
+    "ExceptionsAllowedBeforeBreaking": 200,
     "RequestTimeout": "0:00:01",
     "RetryCount": 1,
     "TelemetryEnabled": true,
@@ -705,12 +709,11 @@ A `JitterMaxDuration` of, say, `1:00:00` on a policy whose `DistributedExpiratio
 a maximum staleness bound, the effective bound is now `DistributedExpiration + JitterMaxDuration`,
 not `DistributedExpiration` alone. Keep `JitterMaxDuration` to 10–30% of `DistributedExpiration`.
 
-**Circuit-breaker threshold too low at high RPS.**
-With `ExceptionsAllowedBeforeBreaking: 500` and a service doing 50,000 ops/sec, a 1%
-transient blip (500 errors/sec) trips the breaker in under one second. While the breaker is
-open the service runs without the cache, hammering the source of truth. Tune the threshold
-to match your expected failure characteristics — start with `DurationOfBreak / (acceptable
-downtime fraction * RPS)` as a rough calculation.
+**Circuit-breaker minimum above the process's traffic.**
+`ExceptionsAllowedBeforeBreaking` is the minimum number of calls in the 30 s window. A process
+that makes fewer Redis calls than that in 30 s never trips, and during an outage each of its
+calls waits for `RequestTimeout`. Compare the value with the busiest process's calls per 30 s,
+not the whole service's.
 
 **`RehydrateEnabled: true` without a `Rehydrate` block.**
 `CachePolicy.RehydrateEnabled` is a separate master switch from `CachePolicy.Rehydrate`.

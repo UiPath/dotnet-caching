@@ -67,6 +67,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **The circuit breaker defaults are 200 calls and a 10 s break** (were 500 and 1 minute). `ExceptionsAllowedBeforeBreaking` is the minimum number of calls in the 30 s window, and the breaker opens when 10% or more of them fail; at 500 a process with fewer calls than that never tripped. Replayed against production Redis traffic, 200 cut more timeouts during a sustained outage and opened on no rollout or normal-traffic window, and a 10 s break added fewer source-of-truth loads per timeout it cut than 1 minute and recovers within seconds. Apps that set both values are unchanged. The resilience docs now describe the failure-rate breaker.
+
 - **`IEventSourceMatcherProvider` is removed.** `CreateSourceMatcher` is now a member of `IEventFormatterProxy<T>`, so a custom formatter implements it (return null when it cannot tell the source).
 
 - **The server version is a hint, not a gate.** Redis-compatible servers misreport it (Valkey always reports `7.2.4`, Dragonfly `7.4.0`, Kvrocks `7.0.0` or `4.0.0`). A cache whose server refuses `EXPIRETIME` (unknown command or `NOPERM`) answers that read and every later one from the TTL, turns read scripts off, and logs one warning. `RedisStreamHealthMaintainer` stops trimming by `MINID` after one refusal (unknown command, `NOPERM` or `syntax error`) and logs one warning; other errors propagate as before. A consumer group that already exists is recognized by its `BUSYGROUP` code whatever text follows it, and a missing stream by `no such key` with or without the `ERR` prefix.
