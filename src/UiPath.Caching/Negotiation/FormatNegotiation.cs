@@ -123,11 +123,11 @@ internal sealed class FormatNegotiation
         var (streams, pubSub) = BroadcastTopics(services, cacheOptions.BroadcastEnabled);
         WarnForcedPolicies(options, policies, logger);
 
-        DesiredEvents? desiredEvents = events?.WriteToken is { } writeToken ? new DesiredEvents([writeToken]) : null;
-        DesiredFrames? desiredFrames = redisOptions.EntryMetadataEnabled ? new DesiredFrames([NodeAdvertisement.Frame1]) : null;
+        IReadOnlyList<string>? eventTokens = events?.WriteToken is { } writeToken ? [writeToken] : null;
+        IReadOnlyList<string>? frameTokens = redisOptions.EntryMetadataEnabled ? [NodeAdvertisement.Frame1] : null;
         var decides = options.Mode != FormatNegotiationMode.Force &&
-            (!registry.IsEmpty || desiredEvents is not null || desiredFrames is not null);
-        var writeGate = decides || desiredFrames is not null ? services.GetService<IFormatWriteGate>() : null;
+            (!registry.IsEmpty || eventTokens is not null || frameTokens is not null);
+        var writeGate = decides || frameTokens is not null ? services.GetService<IFormatWriteGate>() : null;
         var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
         return new()
         {
@@ -138,9 +138,9 @@ internal sealed class FormatNegotiation
                     clock,
                     services.GetRequiredService<ICachingTelemetryProvider>(),
                     loggers.CreateLogger<FormatNegotiator>(),
-                    desiredEvents,
-                    writeGate,
-                    desiredFrames)
+                    eventTokens: eventTokens,
+                    writeGate: writeGate,
+                    frameTokens: frameTokens)
                 : null,
             Advertisement = NegotiationPlan.Advertisement(
                 registry,
@@ -201,7 +201,7 @@ internal sealed class FormatNegotiation
         {
             Negotiator = options.Mode == FormatNegotiationMode.Force || writeToken is null
                 ? null
-                : new FormatNegotiator([], options, clock, services.GetRequiredService<ICachingTelemetryProvider>(), loggers.CreateLogger<FormatNegotiator>(), new DesiredEvents([writeToken])),
+                : new FormatNegotiator([], options, clock, services.GetRequiredService<ICachingTelemetryProvider>(), loggers.CreateLogger<FormatNegotiator>(), eventTokens: [writeToken]),
             Options = options,
             Clock = clock,
             Logger = logger,

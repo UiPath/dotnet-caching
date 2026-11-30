@@ -457,6 +457,8 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
         public bool KeepsBounds => true;
 
+        public TimeProvider? ObservedClock => null;
+
         public bool IsConnected
         {
             get => _connected;

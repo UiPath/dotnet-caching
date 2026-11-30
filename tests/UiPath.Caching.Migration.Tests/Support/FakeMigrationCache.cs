@@ -40,6 +40,8 @@ internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigratio
 
     public bool KeepsBounds => true;
 
+    public TimeProvider? ObservedClock => null;
+
     public Func<CacheKey, CancellationToken, Task<object?>> Read { get; set; } = (_, _) => Task.FromResult<object?>(null);
 
     public Func<CacheKey, CancellationToken, Task<StoreOutcome>> Write { get; set; } = (_, _) => Task.FromResult(StoreOutcome.Committed);

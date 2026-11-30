@@ -10,5 +10,5 @@ internal interface IFrameTier
     bool KeepsBounds { get; }
 
     /// <summary>The clock that measures observed bounds when the tier can establish it.</summary>
-    TimeProvider? ObservedClock => null;
+    TimeProvider? ObservedClock { get; }
 }

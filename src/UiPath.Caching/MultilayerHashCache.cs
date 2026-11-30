@@ -68,6 +68,8 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
     /// <summary>The answer of its inner tier, fixed when the cache was built.</summary>
     public bool KeepsBounds => _innerTier.KeepsBounds;
 
+    public TimeProvider? ObservedClock => null;
+
     /// <summary>The tier told of received invalidations: the inner cache when it tracks them; tests check the wiring.</summary>
     internal ISharedTier? Invalidations => _localMemorySetter.Invalidations;
 

@@ -323,27 +323,30 @@ internal sealed partial class MultilayerCache
     {
         private GeneratorContext<T> _context;
 
-        public override void Saw(RehydrateSource source, ICacheEntry? seen, object? stamp, IStampedTier? tier, CachePolicy policy)
+        public override void SawLocal()
         {
-            if (source == RehydrateSource.Local)
-            {
-                LocalEntry = local;
-                var validators = EntryValidators.OfEntry(local);
-                _context = new GeneratorContext<T>(local.Value, validators?.ETag, validators?.LastModified, this);
-            }
-            else if (source == RehydrateSource.Stamped && seen is ICacheEntry<T?> entry)
-            {
-                var validators = EntryValidators.OfEntry(entry);
-                if (validators is null or { ETag: null, LastModified: null }
-                    && EntryValidators.OfEntry(local) is { } localValidators
-                    && (localValidators.ETag is not null || localValidators.LastModified is not null)
-                    && tier!.Holds(stamp, local.Value, policy))
-                {
-                    validators = localValidators;
-                }
+            LocalEntry = local;
+            var validators = EntryValidators.OfEntry(local);
+            _context = new GeneratorContext<T>(local.Value, validators?.ETag, validators?.LastModified, this);
+        }
 
-                _context = new GeneratorContext<T>(entry.Value, validators?.ETag, validators?.LastModified, this);
+        public override void SawStamped(ICacheEntry seen, object stamp, IStampedTier tier, CachePolicy policy)
+        {
+            if (seen is not ICacheEntry<T?> entry)
+            {
+                return;
             }
+
+            var validators = EntryValidators.OfEntry(entry);
+            if (validators is null or { ETag: null, LastModified: null }
+                && EntryValidators.OfEntry(local) is { } localValidators
+                && (localValidators.ETag is not null || localValidators.LastModified is not null)
+                && tier.Holds(stamp, local.Value, policy))
+            {
+                validators = localValidators;
+            }
+
+            _context = new GeneratorContext<T>(entry.Value, validators?.ETag, validators?.LastModified, this);
         }
 
         public override void BeforeConfirmedStore() => cache.ConfirmedStoreStarting?.Invoke();

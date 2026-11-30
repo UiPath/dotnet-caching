@@ -436,10 +436,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
             return null;
         }
 
-        var now = Clock.GetUtcNow();
-        var maxAge = StaleCopy.MaxAge(policy);
-        var timestamp = Clock.GetTimestamp();
-        if (now >= stale.Until || now - stale.LogicalExpiration >= maxAge || !stale.Observed.Kept(timestamp) || stale.Observed.Age(Clock, timestamp) >= maxAge)
+        if (!StaleRead.Serves(stale, policy, Clock))
         {
             return null;
         }

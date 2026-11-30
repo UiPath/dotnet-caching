@@ -782,6 +782,8 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
 
         public bool KeepsBounds => true;
 
+        public TimeProvider? ObservedClock => null;
+
         /// <summary>Runs after the store acted and before it answers.</summary>
         public Action? During { get; set; }
 
