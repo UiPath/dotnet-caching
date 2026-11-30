@@ -1,5 +1,6 @@
 using System.Globalization;
 using StackExchange.Redis;
+using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Migration;
 
@@ -8,25 +9,6 @@ namespace UiPath.Caching.Migration;
 internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask<IDatabase>> database, RedisKey key)
 {
     private const char StampSeparator = '|';
-
-    private const string WriteScript = """
-        local t = redis.call('TIME')
-        local ms = t[1] * 1000 + math.floor(t[2] / 1000)
-        redis.call('HSET', KEYS[1], ARGV[1], string.format('%d', ms) .. '|' .. ARGV[2])
-        return ms
-        """;
-
-    private const string PruneScript = """
-        local removed = 0
-        for i = 1, #ARGV, 2 do
-            local value = redis.call('HGET', KEYS[1], ARGV[i])
-            if value and string.sub(value, 1, #ARGV[i + 1] + 1) == ARGV[i + 1] .. '|' then
-                redis.call('HDEL', KEYS[1], ARGV[i])
-                removed = removed + 1
-            end
-        end
-        return removed
-        """;
 
     private volatile bool _scriptsRefused;
     private Task<IDatabase>? _acquiring;
@@ -41,10 +23,10 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
         {
             try
             {
-                await db.ScriptEvaluateAsync(WriteScript, [Key], [field, text], CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+                await db.ScriptEvaluateAsync(NodeListStore.WriteScript, [Key], [field, text], CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (IsScriptRefusal(ex))
+            catch (Exception ex) when (NodeListStore.IsScriptRefusal(ex))
             {
                 _scriptsRefused = true;
             }
@@ -114,10 +96,10 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
             try
             {
                 RedisValue[] arguments = [.. stale.SelectMany(s => new RedisValue[] { s.Field, s.Stamp.ToString(CultureInfo.InvariantCulture) })];
-                await db.ScriptEvaluateAsync(PruneScript, [Key], arguments, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+                await db.ScriptEvaluateAsync(NodeListStore.PruneScript, [Key], arguments, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (IsScriptRefusal(ex))
+            catch (Exception ex) when (NodeListStore.IsScriptRefusal(ex))
             {
                 _scriptsRefused = true;
             }
@@ -125,14 +107,6 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
 
         // Without a script the compare and the delete are two commands, and a router that wrote in between would lose its entry; readers age it out instead.
     }
-
-    private static bool IsScriptRefusal(Exception ex) =>
-        ex is RedisCommandException
-        || (ex is RedisServerException server
-            && (server.Message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase)
-                || server.Message.StartsWith("NOSCRIPT", StringComparison.OrdinalIgnoreCase)
-                || server.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
-                || server.Message.Contains("disabled", StringComparison.OrdinalIgnoreCase)));
 
     private static async Task<long> ServerMillisecondsAsync(IDatabase db, CancellationToken cancellationToken)
     {
