@@ -538,8 +538,9 @@ Single-flight and rehydration keep a value fresh while its source answers. **Fai
 moment it does not: once an entry has expired in both tiers and the `GetOrAdd` generator throws (or
 runs past a soft timeout), the cache returns the value this node last held for the key instead of
 failing or waiting. **Default off**; turn it on per policy. It works on the `InMemoryRedis` and
-`InMemory` providers. With `FailSafeDistributedEnabled` a value also stays in Redis past its expiry,
-so a node that holds nothing of its own can fall back to it
+`InMemory` providers. With `FailSafeDistributedEnabled` a value also stays in Redis past its expiry.
+A layered node can use that copy when it holds nothing locally, and a Redis-only single-key call
+can use it after its generator fails
 ([Fail-safe from the Redis copy](#fail-safe-from-the-redis-copy)).
 
 ```jsonc
@@ -630,10 +631,7 @@ How it behaves:
   value is kept locally, is not seen by that write: the node may keep a value a peer overwrote during
   the gap. Such a value is returned only when a generator fails, and never past `FailSafeMaxStaleAge`.
 - **`GetOrAddResultAsync`** reports a fallback with `WasGenerated = false` and `Expiration = null`.
-- **Not covered:** batch `GetOrAdd` (a failed batch generator still throws), hash caches and the
-  Redis-only provider; the fields are ignored there. A Redis-only cache keeps no value to serve, but
-  a write through it under `FailSafeDistributedEnabled` still stores the window, which a layered
-  cache on the same keys can use.
+- **Not covered:** batch `GetOrAdd` and hash caches. A failed batch generator still throws.
 
 **Values read from a stale window.** A value that a node stored in Redis with a stale window stays
 bound to its key's life on this node's monotonic clock once it is read. Its local copy stops being a
@@ -696,6 +694,12 @@ The kept value lives in the memory of one node, so a node that has just started 
 
 - **What a write stores.** The value goes into an *entry frame*: the value's bytes behind a short head that holds its logical expiration and the stale window. The key lives in Redis for the lifetime plus the window. The window is `FailSafeDistributedMaxStaleAge`, else `FailSafeMaxStaleAge`, else 1 day, in whole seconds from 1 second up. Zero or less is rejected at startup, and a positive value under 1 second counts as 1 second. A value with no expiration gets no window. A serialized value that starts with the reserved byte `0x0E` or `0x0F` is stored as it is, without a frame, with one warning per cache; give a custom serializer a format header. Each default or named policy that keeps a window logs it at startup. The level is Information when `FailSafeDistributedMaxStaleAge` is set and Warning when it is unset.
 - **What a read does.** A hit is judged by the frame's logical expiration, never by the key's TTL alone: a frame past it is a miss for every caller, whatever the key still holds. On a layered cache, a `GetOrAdd` that misses locally and finds such an expired frame still inside its window carries the copy along with the miss. The generator runs as always. If it throws, or runs past `FailSafeTimeout`, the caller gets the copy, and the node keeps it as it keeps its own value. The caller's `FailSafeMaxStaleAge` counts from the frame's logical expiration, as for a local copy. A node that already keeps a value as new as the copy keeps its own.
+- **Redis-only caches.** After a single-key generator fails, each caller that enables distributed fail-safe
+  reads the value and its TTL together in a transaction on the master. A fresh replacement is returned as a
+  hit. An expired copy can be served within the window and the caller's own `FailSafeMaxStaleAge` counted
+  from the frame's logical expiry. A removal, tombstone or failed confirm read leaves the caller with the
+  original error. Fallback writes nothing and the next miss runs the generator again.
+  `FactoryTimeout` cancels the generator's token and waits for the generator to finish. The Redis-only provider has no soft timeout, cooldown or late store.
 - **What it needs.** Three things, checked when the policies are validated: `FailSafeEnabled` on the policy, `EntryMetadataEnabled` on the Redis provider, and broadcast on the `InMemoryRedis` provider. A topic that resolves to the null provider counts as broadcast off. The broadcast is needed because a copy a node adopted is dropped by the peer event of a removal, like any kept value. A default or named policy that lacks one fails validation. A policy passed at a call site is not validated: the cache ignores the option and logs one warning when it cannot use the copy.
 - **A removal** replaces the frame with a tombstone or deletes the key, so the copy is gone. Peers drop what they adopted on the event. A value a `GetOrAdd` generates and stores under the policy is announced too, so a peer in a cooldown on the copy it replaces drops that copy.
 - **Reading cost.** A read under a policy with a window is not a plain `GET`: it needs the value and the key's TTL from one moment. With `ReadScriptsEnabled` on and a server that has `PEXPIRETIME` (Redis 7.0 or later), that is one script, which may run on a replica. Without it, the read is `MULTI`, `GET`, `PTTL`, `EXEC` on the master: four commands in one round trip, and with `ReadFrom` set to `Replica` these reads still go to the master. The Redis user needs `MULTI` and `EXEC`, or read scripts. A proxy that has neither fails the read like any failed read; there is no weaker form. A layered `GetOrAdd` whose read finds an expired frame reads the key once more to confirm the copy, always as `MULTI`, `GET`, `PTTL`, `EXEC` on the master, whatever `ReadScriptsEnabled` says. That costs one more round trip on such a miss, and the fallback needs `MULTI` and `EXEC` even where read scripts run: without them it never serves the copy. A policy without a window reads with one `GET`, as before.

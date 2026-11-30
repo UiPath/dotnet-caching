@@ -69,7 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   `local` or `redis`. With `SizeLimit`, the one limit covers the local entries and these values: a value takes its entry's size
   when that entry expires, at low priority, and a full cache does not keep it. Once a cache has used fail-safe, the local tier's statistics (entry
   count, hits, misses) include these values and their lookups, and a custom `IMemoryCacheFactory` cache receives keys that are not strings. Batch
-  `GetOrAdd`, hash caches and the Redis-only provider ignore it. See
+  `GetOrAdd` and hash caches ignore it. On the Redis-only provider, each opted-in single-key caller reads through a transaction on the master after a generator fails and can serve the copy within its stale age. See
   [Resilience](docs/how-to/resilience.md#fail-safe).
 
 ### Changed

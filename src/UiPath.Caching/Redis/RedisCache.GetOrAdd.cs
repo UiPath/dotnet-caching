@@ -178,24 +178,25 @@ internal sealed partial class RedisCache
         {
             frame = frame with { Until = until, Anchor = anchor };
             return format.IsDefault
-                ? GetOrAddInternalAsync(cacheKey, redisKey, state, generator, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, new FramedFormat<PlainFormat>(default, frame), token)
-                : GetOrAddInternalAsync(cacheKey, redisKey, state, generator, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, new FramedFormat<ValueFormat>(format, frame), token);
+                ? GetOrAddInternalAsync(cacheKey, redisKey, state, generator, policy ?? DefaultPolicy, duration, new FramedFormat<PlainFormat>(default, frame), token)
+                : GetOrAddInternalAsync(cacheKey, redisKey, state, generator, policy ?? DefaultPolicy, duration, new FramedFormat<ValueFormat>(format, frame), token);
         }
 
         return format.IsDefault
-            ? GetOrAddInternalAsync(cacheKey, redisKey, state, generator, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, default(PlainFormat), token)
-            : GetOrAddInternalAsync(cacheKey, redisKey, state, generator, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, format, token);
+            ? GetOrAddInternalAsync(cacheKey, redisKey, state, generator, policy ?? DefaultPolicy, duration, default(PlainFormat), token)
+            : GetOrAddInternalAsync(cacheKey, redisKey, state, generator, policy ?? DefaultPolicy, duration, format, token);
     }
 
-    private ValueTask<T?> GetOrAddInternalAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, TimeSpan? factoryTimeout, TimeSpan expiration, TFormat format, CancellationToken token)
+    private ValueTask<T?> GetOrAddInternalAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy policy, TimeSpan expiration, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        return ShareGenerationAsync<T, (RedisCache Cache, CacheKey Key, RedisKey RedisKey, TState State, Func<TState, CancellationToken, Task<T?>> Generator, TimeSpan? FactoryTimeout, TimeSpan Expiration, TFormat Format)>(
+        var shared = ShareGenerationAsync<T, (RedisCache Cache, CacheKey Key, RedisKey RedisKey, TState State, Func<TState, CancellationToken, Task<T?>> Generator, TimeSpan? FactoryTimeout, TimeSpan Expiration, TFormat Format)>(
             redisKey,
-            (this, cacheKey, redisKey, state, generator, factoryTimeout, expiration, format),
+            (this, cacheKey, redisKey, state, generator, policy.FactoryTimeout, expiration, format),
             static (args, run) => args.Cache.GenerateAndStoreAsync(args.Key, args.RedisKey, args.State, args.Generator, args.FactoryTimeout, args.Expiration, args.Format, run),
             token);
+        return WantsFailureFallback(policy) ? OrStaleAsync(shared, redisKey, format, policy, token) : shared;
     }
 
     /// <summary>The work of a shared run, which ends the run itself (see <see cref="IInFlightEnd{TResult}"/>): out of the table with its result or failure before its task completes.</summary>
@@ -308,12 +309,16 @@ internal sealed partial class RedisCache
         (InFlight<HashedRedisKey, T?>)_generations.GetOrAdd(typeof(T), static _ => new InFlight<HashedRedisKey, T?>());
 
     private ValueTask<T?> GetOrAddGeneratedAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, TFormat format, CancellationToken token)
-        where TFormat : struct, IValueFormat =>
-        ShareGenerationAsync<T, (RedisCache Cache, CacheKey Key, RedisKey RedisKey, TState State, Func<TState, CancellationToken, Task<GeneratedValue<T>>> Generator, CachePolicy? Policy, TFormat Format)>(
+        where TFormat : struct, IValueFormat
+    {
+        var shared = ShareGenerationAsync<T, (RedisCache Cache, CacheKey Key, RedisKey RedisKey, TState State, Func<TState, CancellationToken, Task<GeneratedValue<T>>> Generator, CachePolicy? Policy, TFormat Format)>(
             redisKey,
             (this, cacheKey, redisKey, state, generator, policy, format),
             static (args, run) => args.Cache.GenerateExpiringAndStoreAsync(args.Key, args.RedisKey, args.State, args.Generator, args.Policy, args.Format, run),
             token);
+        var resolved = policy ?? DefaultPolicy;
+        return WantsFailureFallback(resolved) ? OrStaleAsync(shared, redisKey, format, resolved, token) : shared;
+    }
 
     /// <summary>As <see cref="GenerateAndStoreAsync{T, TState, TFormat}"/>, for a generator that returns the value's deadline; ends the run itself.</summary>
     private async ValueTask<T?> GenerateExpiringAndStoreAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, TFormat format, IInFlightEnd<T?> run)
