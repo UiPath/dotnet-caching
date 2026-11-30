@@ -16,5 +16,8 @@ public interface ICacheEntry
     /// </summary>
     bool Found => Expiration > DateTimeOffset.MinValue;
 
+    /// <summary>True when fail-safe returned this value in place of a live one.</summary>
+    bool IsStale => false;
+
     ICacheEntry NewEntry(DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null);
 }

@@ -33,11 +33,11 @@ internal static class TelemetrySafeguards
     }
 
     /// <summary>Records an event, reporting a sink that refuses rather than abandoning what follows.</summary>
-    public static bool TryTrackEvent(this ICachingTelemetryProvider telemetryProvider, string eventName, TelemetryTags<string> properties = default)
+    public static bool TryTrackEvent(this ICachingTelemetryProvider telemetryProvider, string eventName, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
     {
         try
         {
-            telemetryProvider.TrackEvent(eventName, properties);
+            telemetryProvider.TrackEvent(eventName, properties, metrics);
             return true;
         }
         catch (Exception ex)

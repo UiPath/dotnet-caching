@@ -66,6 +66,16 @@ public class MockableInterfaceTests
         overloads.Should().HaveCount(2).And.OnlyContain(method => !method.IsAbstract && !method.IsVirtual);
     }
 
+    [Fact]
+    public void IsStale_is_an_overridable_default_member()
+    {
+        var getter = typeof(ICacheEntry).GetProperty(nameof(ICacheEntry.IsStale))!.GetMethod!;
+
+        getter.IsVirtual.Should().BeTrue();
+        getter.IsAbstract.Should().BeFalse();
+        getter.IsFinal.Should().BeFalse();
+    }
+
     private static bool IsRefStruct(Type type) => (type.IsByRef ? type.GetElementType()! : type).IsByRefLike;
 
     private static IEnumerable<Assembly> LibraryAssemblies() =>

@@ -463,6 +463,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public int SingleReads => Volatile.Read(ref _singleReads);
 
+        /// <summary>While <see cref="RecordsPolicies"/> is set, each call that took a policy, in order: the member and the policy instance it was given.</summary>
+        public ConcurrentQueue<(string Call, CachePolicy? Policy)> Policies { get; } = new();
+
+        /// <summary>Whether calls are recorded in <see cref="Policies"/>; off by default, so tests that measure allocations measure the cache.</summary>
+        public bool RecordsPolicies { get; set; }
+
         public int BatchReads => Volatile.Read(ref _batchReads);
 
         /// <summary>The keys a fill command reached, whether it wrote them or found them held.</summary>
@@ -544,12 +550,16 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         /// <summary>The read of a caller that can adopt a copy: only it gets the expired copies of <see cref="SharedStore.Stale"/>.</summary>
         async ValueTask<ICacheEntry<T?>> IStaleCopyTier.GetCacheEntryOrStaleAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
-            where T : default =>
-            (await ReadOneStampedAsync<T>(cacheKey, token, stale: true)).Entry;
+            where T : default
+        {
+            Record(nameof(IStaleCopyTier.GetCacheEntryOrStaleAsync), policy);
+            return (await ReadOneStampedAsync<T>(cacheKey, token, stale: true)).Entry;
+        }
 
         async ValueTask<SnapshotRead<T>> IMigrationCache.ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
             where T : default
         {
+            Record(nameof(IMigrationCache.ReadSnapshotAsync), policy);
             var entry = await ReadOneAsync<T>(cacheKey, token);
             return entry.Found ? new SnapshotRead<T>(SnapshotOutcome.Found, entry) : new SnapshotRead<T>(SnapshotOutcome.Absent, null);
         }
@@ -557,12 +567,14 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         ValueTask<FillResult<T>> IFencedFillTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
             where T : default
         {
+            Record(nameof(IFencedFillTier.TryFillAfterAsync), policy);
             GeneratorAges.Enqueue(generatorElapsed);
             return RemovedDuringFill(cacheKey, generatorElapsed) ? new(new FillResult<T>(FillOutcome.Removed, default)) : FillOneAsync(cacheKey, value);
         }
 
         async ValueTask<(SnapshotRead<T> Snapshot, object? Stamp)> IStampedTier.ReadStampedAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
         {
+            Record(nameof(IStampedTier.ReadStampedAsync), policy);
             var (entry, seen) = await ReadOneStampedAsync<T>(cacheKey, token);
             if (ReferenceEquals(seen, SharedStore.Unreadable))
             {
@@ -582,6 +594,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         async ValueTask<StampedWrite> IStampedTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, CancellationToken token)
             where T : default
         {
+            Record(nameof(IStampedTier.WriteIfStampAsync), policy);
             if (BeforeStampedWrite is { } before)
             {
                 await before();
@@ -597,6 +610,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         ValueTask<FillResult<T>[]> IFillManyTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed)
             where T : default
         {
+            Record(nameof(IFillManyTier.TryFillManyAsync), policy);
             Interlocked.Increment(ref _fillBatches);
             if (generatorElapsed is { } age)
             {
@@ -667,6 +681,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             try
             {
+                RecordPolicy(targetMethod!, args);
                 switch (targetMethod!.Name)
                 {
                     case "get_Name":
@@ -713,6 +728,28 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             {
                 store.Values[key.Name] = value;
                 store.Changes.Pulse();
+            }
+        }
+
+        private void Record(string call, CachePolicy? policy)
+        {
+            if (RecordsPolicies)
+            {
+                Policies.Enqueue((call, policy));
+            }
+        }
+
+        private void RecordPolicy(MethodInfo method, object?[]? args)
+        {
+            if (!RecordsPolicies)
+            {
+                return;
+            }
+
+            var index = Array.FindIndex(method.GetParameters(), static p => p.ParameterType == typeof(CachePolicy));
+            if (index >= 0)
+            {
+                Policies.Enqueue((method.Name, (CachePolicy?)args![index]));
             }
         }
 

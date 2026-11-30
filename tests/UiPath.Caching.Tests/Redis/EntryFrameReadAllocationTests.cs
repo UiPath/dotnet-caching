@@ -21,6 +21,9 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
 
     // The plain entry read also asks for the TTL. Count only calls whose entry read suspends.
     private const long PlainEntryHitBytes = 1344;
+
+    // The same entry read under distributed fail-safe with stale reads off: net8.0 and net10.0 3832 B, as on the base without the option.
+    private const long WindowedEntryHitBytes = 3832;
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(2);
     private static readonly CachePolicy Windowed = new()
     {
@@ -60,9 +63,43 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         Assert.Skip("Allocation pins are measured in Release.");
 #endif
         Assert.SkipWhen(Environment.GetEnvironmentVariable("CORECLR_ENABLE_PROFILING") == "1", "A profiler is attached, so the allocation count is not the library's alone.");
-        var cache = Node();
+        var fewest = await PerSuspendingEntryHitAsync(Node(), null);
+
+        output.WriteLine($"{RuntimeTfm()}: suspending plain entry hit {fewest} B");
+        fewest.Should().BeLessThanOrEqualTo(PlainEntryHitBytes);
+    }
+
+    [Fact]
+    public async Task A_suspending_windowed_entry_hit_without_stale_reads_allocates_its_pinned_bytes()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+#if DEBUG
+        Assert.Skip("Allocation pins are measured in Release.");
+#endif
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("CORECLR_ENABLE_PROFILING") == "1", "A profiler is attached, so the allocation count is not the library's alone.");
+        var fewest = await PerSuspendingEntryHitAsync(Node(), Windowed);
+
+        output.WriteLine($"{RuntimeTfm()}: suspending windowed entry hit {fewest} B");
+        fewest.Should().BeLessThanOrEqualTo(WindowedEntryHitBytes);
+    }
+
+    public void Dispose()
+    {
+        foreach (var node in _nodes)
+        {
+            node.Dispose();
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    private static string RuntimeTfm() => Environment.Version.Major.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The fewest bytes per entry hit whose read suspends, over the rounds after the first.</summary>
+    private static async Task<long> PerSuspendingEntryHitAsync(ICache cache, CachePolicy? policy)
+    {
         CacheKey key = $"alloc:{Guid.NewGuid():N}";
-        (await cache.SetAsync(key, "v", Ttl, null, Ct)).Should().BeTrue();
+        (await cache.SetAsync(key, "v", Ttl, policy, Ct)).Should().BeTrue();
 
         var fewest = long.MaxValue;
         for (var round = 0; round <= Rounds; round++)
@@ -72,7 +109,7 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
             for (var i = 0; i < PerRound; i++)
             {
                 var before = GC.GetAllocatedBytesForCurrentThread();
-                var pending = cache.GetCacheEntryAsync<string>(key, null, Ct);
+                var pending = cache.GetCacheEntryAsync<string>(key, policy, Ct);
                 var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
                 if (!pending.IsCompleted)
                 {
@@ -89,21 +126,8 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
             }
         }
 
-        output.WriteLine($"{RuntimeTfm()}: suspending plain entry hit {fewest} B");
-        fewest.Should().BeLessThanOrEqualTo(PlainEntryHitBytes);
+        return fewest;
     }
-
-    public void Dispose()
-    {
-        foreach (var node in _nodes)
-        {
-            node.Dispose();
-        }
-
-        GC.SuppressFinalize(this);
-    }
-
-    private static string RuntimeTfm() => Environment.Version.Major.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static async Task<long> PerHitAsync(ICache cache, CachePolicy? policy)
     {

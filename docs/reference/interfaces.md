@@ -197,6 +197,13 @@ Both interfaces offer sealed `GetOrAddAsync` overloads for stateful and stateles
 
 Custom caches can implement the public `IConditionalRefreshCache` or `IConditionalRefreshCache<T>` capability. Implement it explicitly, as `Cache<T>` does: a public `GetOrAddAsync` that implements it implicitly competes with the class's own `GetOrAddAsync` members, and on C# 12 and 13 a `delegate { ... }` call on the class type can bind to it or fail with CS0121. The sealed overloads dispatch to its stateful `GetOrAddAsync` when available and pass the generator unchecked. For each generator call, the implementation creates a fresh context with `GeneratorContext<T>.WithPrevious` from the stored value and validators, or passes `default(GeneratorContext<T>)` when nothing is stored. It calls `GeneratorResult<T>.ValidateContext(context)` on the result outside any fail-safe catch, keeps the previous value and validators on `NotModified`, and stores the new value and its validators on `Modified`. Caches without the capability use an empty context in the fallback. `Cache<T>` hands the call to its inner `ICache`, so over an inner cache without `IConditionalRefreshCache` it uses the same fallback. See [Conditional refresh](../how-to/choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync) for the reasons behind each duty.
 
+### `ICacheEntry`
+
+`ICacheEntry.IsStale` defaults to `false`, including for custom entries that use the default
+implementation. A single-key `GetCacheEntryAsync` that serves an expired fail-safe value returns
+`Found == true` and `IsStale == true`, with the expired deadline in `Expiration` and the original
+`Value` and `Metadata`. See [Stale values on plain reads](../how-to/resilience.md#stale-values-on-plain-reads).
+
 ### `IMigrationCache`
 
 ```csharp

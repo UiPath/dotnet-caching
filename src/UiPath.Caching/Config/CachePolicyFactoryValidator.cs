@@ -24,7 +24,7 @@ public static class CachePolicyFactoryValidator
     public static void Validate(
         ICachePolicyFactory factory,
         TimeSpan distributedLockPollInterval) =>
-        ValidatePolicies(factory, distributedLockPollInterval, setsDistributed: null);
+        ValidatePolicies(factory, distributedLockPollInterval, configured: null);
 
     /// <summary>
     /// Validates the full effective default policy of a cache instance (provider-specific defaults
@@ -58,11 +58,11 @@ public static class CachePolicyFactoryValidator
         }
     }
 
-    /// <summary>Per-policy validation that knows which named policies set the distributed fail-safe switch themselves.</summary>
+    /// <summary>Per-policy validation that knows which fail-safe switches the named policies set themselves.</summary>
     /// <param name="factory">The factory to validate.</param>
     /// <param name="distributedLockPollInterval">Used to cross-check <c>DistributedLockTimeout</c> against the cache-wide poll interval.</param>
-    /// <param name="setsDistributed">Whether a named policy sets <see cref="CachePolicy.FailSafeDistributedEnabled"/> itself; <c>null</c> when the factory cannot tell.</param>
-    internal static void ValidatePolicies(ICachePolicyFactory factory, TimeSpan distributedLockPollInterval, Func<string, bool>? setsDistributed)
+    /// <param name="configured">A named policy as configured, before the default is merged in; <c>null</c> when the factory cannot tell.</param>
+    internal static void ValidatePolicies(ICachePolicyFactory factory, TimeSpan distributedLockPollInterval, Func<string, CachePolicy?>? configured)
     {
         ArgumentNullException.ThrowIfNull(factory);
 
@@ -71,14 +71,18 @@ public static class CachePolicyFactoryValidator
             ValidatePolicy("DefaultCachePolicy", defaultPolicy, distributedLockPollInterval);
         }
 
-        // A named policy that turns fail-safe off and leaves the distributed switch unset may inherit it: it then keeps no window, and the default was checked above.
+        // A named policy that turns fail-safe off and leaves a fail-safe switch unset may inherit it: the switch then does nothing, and the default was checked above.
         var defaultDistributed = factory.Default?.FailSafeDistributedEnabled == true;
+        var defaultStaleReads = factory.Default?.FailSafeAllowStaleReads == true;
         foreach (var name in factory.Keys)
         {
             if (factory.Resolve(name) is { } merged)
             {
-                var inheritsDistributed = defaultDistributed && setsDistributed?.Invoke(name) != true;
-                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inheritsDistributed);
+                var own = configured?.Invoke(name);
+                var inherits = new InheritedSwitches(
+                    defaultDistributed && own?.FailSafeDistributedEnabled is null,
+                    defaultStaleReads && own?.FailSafeAllowStaleReads is null);
+                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inherits);
             }
         }
     }
@@ -86,6 +90,7 @@ public static class CachePolicyFactoryValidator
     /// <summary>Requires peer events for layered policies that adopt a Redis copy, so a removal on another node clears it; <paramref name="broadcastEnabled"/> runs only when a policy asks for one.</summary>
     internal static void ValidateDistributedFailSafeBroadcast(ICachePolicyFactory factory, Func<bool> broadcastEnabled)
     {
+        ValidateStaleReadsWithRedis(factory);
         if (factory.Default?.FailSafeDistributedEnabled == true && !broadcastEnabled())
         {
             Throw(ValidateOptionsResult.Fail($"DefaultCachePolicy.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs broadcast on the InMemoryRedis provider."));
@@ -103,6 +108,7 @@ public static class CachePolicyFactoryValidator
     /// <summary>Refuses a default or named policy with <see cref="CachePolicy.FailSafeDistributedEnabled"/> on a Redis tier without entry metadata, which cannot write the window.</summary>
     internal static void ValidateDistributedFailSafe(ICachePolicyFactory factory, bool entryMetadataEnabled)
     {
+        ValidateStaleReadsWithRedis(factory);
         if (entryMetadataEnabled)
         {
             return;
@@ -122,7 +128,24 @@ public static class CachePolicyFactoryValidator
         }
     }
 
-    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval, bool inheritsDistributed = false)
+    private static void ValidateStaleReadsWithRedis(ICachePolicyFactory factory)
+    {
+        // A policy with fail-safe off serves no stale value; the per-policy pass refuses it when it sets the option itself.
+        if (StaleReadsWithoutDistributed(factory.Default))
+        {
+            Throw(StaleReadsNeedDistributedFailSafe("DefaultCachePolicy"));
+        }
+
+        foreach (var name in factory.Keys.Where(name => StaleReadsWithoutDistributed(factory.Resolve(name))))
+        {
+            Throw(StaleReadsNeedDistributedFailSafe($"Policies['{name}']"));
+        }
+    }
+
+    private static bool StaleReadsWithoutDistributed(CachePolicy? policy) =>
+        policy is { FailSafeEnabled: true, FailSafeAllowStaleReads: true, FailSafeDistributedEnabled: not true };
+
+    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval, InheritedSwitches inherits = default)
     {
         if (policy.LocalExpiration is { } local
             && policy.LocalExpirationDisconnected is { } localDisconnected
@@ -155,9 +178,25 @@ public static class CachePolicyFactoryValidator
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedMaxStaleAge)} must be greater than zero. Actual: {distributedAge}."));
         }
-        if (policy.FailSafeDistributedEnabled == true && policy.FailSafeEnabled != true && !inheritsDistributed)
+        ValidateFailSafeSwitches(scope, policy, inherits);
+    }
+
+    private static void ValidateFailSafeSwitches(string scope, CachePolicy policy, InheritedSwitches inherits)
+    {
+        if (policy is { FailSafeAllowStaleReads: true, FailSafeEnabled: not true } && !inherits.StaleReads)
+        {
+            Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeAllowStaleReads)} needs {nameof(CachePolicy.FailSafeEnabled)}."));
+        }
+
+        if (policy.FailSafeDistributedEnabled == true && policy.FailSafeEnabled != true && !inherits.Distributed)
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs {nameof(CachePolicy.FailSafeEnabled)}."));
+        }
+
+        // Checked on the merged chain, as the window is: an unset distributed age takes this one, which the window would round up to 1 second.
+        if (policy is { FailSafeEnabled: true, FailSafeDistributedEnabled: true, FailSafeDistributedMaxStaleAge: null, FailSafeMaxStaleAge: { } staleAge } && staleAge <= TimeSpan.Zero)
+        {
+            Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeMaxStaleAge)} must be greater than zero while {nameof(CachePolicy.FailSafeDistributedEnabled)} is on and {nameof(CachePolicy.FailSafeDistributedMaxStaleAge)} is unset, since it sets the stale window in Redis. Actual: {staleAge}."));
         }
     }
 
@@ -201,6 +240,12 @@ public static class CachePolicyFactoryValidator
         }
     }
 
+    private static ValidateOptionsResult StaleReadsNeedDistributedFailSafe(string scope) =>
+        ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeAllowStaleReads)} needs {nameof(CachePolicy.FailSafeDistributedEnabled)} on a provider with a Redis tier.");
+
     private static ValidateOptionsResult DistributedNeedsMetadata(string scope) =>
         ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs RedisCacheOptions.EntryMetadataEnabled.");
+
+    /// <summary>The fail-safe switches a named policy takes from the default without setting them itself.</summary>
+    private readonly record struct InheritedSwitches(bool Distributed, bool StaleReads);
 }
