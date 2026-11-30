@@ -3,12 +3,12 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Negotiation;
 
 /// <summary>
-/// Turns what the node list shows into which serializers, and whether the event format, are written now, whatever policy asks for them. A format
+/// Turns what the node list shows into which serializers, events and frames are written now, whatever policy asks for them. A format
 /// is written only while every advertisement lists it and no live node is unaccounted for, and only after that has held for
 /// <see cref="FormatNegotiationOptions.UpgradeHold"/> since the reading nodes last gained a member. The first node that cannot read it stops the
 /// writes at once; a node that leaves never does.
 /// </summary>
-internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
+internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryFrameWrites
 {
     public const string ReasonUnaccountedGroup = "unaccounted_group";
     public const string ReasonMissingFormat = "missing_format";
@@ -24,6 +24,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
 
     private readonly Slot[] _slots;
     private readonly int _eventSlot;
+    private readonly int _frameSlot;
     private readonly FormatNegotiationOptions _options;
     private readonly TimeProvider _clock;
     private readonly ICachingTelemetryProvider _telemetry;
@@ -51,12 +52,23 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         ICachingTelemetryProvider? telemetry = null,
         ILogger? logger = null,
         DesiredEvents? events = null,
-        IFormatWriteGate? writeGate = null)
+        IFormatWriteGate? writeGate = null,
+        DesiredFrames? frames = null)
     {
         options.Validate();
         _writeGate = writeGate;
-        _slots = [.. desired.Select(d => new Slot(d.Writer, d.Tokens, d.Policies, d.Others)), .. events is null ? [] : new[] { new Slot(null, events.Tokens, [], []) }];
-        _eventSlot = events is null ? -1 : _slots.Length - 1;
+        _slots =
+        [
+            .. desired.Select(d => new Slot(d.Writer, d.Tokens, d.Policies, d.Others)),
+            .. events is null ? [] : new[] { new Slot(null, events.Tokens, [], []) },
+            .. frames is null ? [] : new[] { new Slot(null, frames.Tokens, [], [], IsFrame: true) },
+        ];
+        _frameSlot = frames is null ? -1 : _slots.Length - 1;
+        _eventSlot = -1;
+        if (events is not null)
+        {
+            _eventSlot = (frames is null ? _slots.Length : _frameSlot) - 1;
+        }
         _options = options;
         _clock = clock;
         _telemetry = telemetry ?? NullTelemetryProvider.Instance;
@@ -79,7 +91,19 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         }
     }
 
+    public bool WritesFrames
+    {
+        get
+        {
+            var snapshot = _snapshot;
+            return _frameSlot >= 0 && snapshot.Writers[_frameSlot].Allowed &&
+                _clock.GetElapsedTime(snapshot.Stamp) <= _options.MaxViewAge && GateOpen(_frameSlot, snapshot.Generation);
+        }
+    }
+
     public bool Gated => _writeGate is not null;
+
+    bool IEntryFrameWrites.Allowed => WritesFrames;
 
     public bool Allows(ICacheValueSerializer writer)
     {
@@ -181,20 +205,25 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
             return true;
         }
 
-        return ad.Strict.Any(entry => entry.Value.Contains(NodeAdvertisement.NoSniff) || (!want.Others.Contains(entry.Key) && !want.Tokens.All(entry.Value.Contains)));
+        return !want.IsFrame && ad.Strict.Any(entry => entry.Value.Contains(NodeAdvertisement.NoSniff) || (!want.Others.Contains(entry.Key) && !want.Tokens.All(entry.Value.Contains)));
     }
 
-    private static string? SubscriberReason(NodeListView view, bool attested) =>
-        view.Subscribers is { } subscribers && !attested
-            ? subscribers switch
-            {
-                { Known: false } => ReasonTransportUnknown,
-                { Unaccounted: true } => ReasonUnaccountedSubscriber,
-                { Short: true } => ReasonSubscriberDeficit,
-                { Settled: false } => ReasonSettling,
-                _ => null,
-            }
-            : null;
+    private static string? SubscriberReason(NodeListView view, bool attested, bool frame)
+    {
+        if (view.Subscribers is not { } subscribers || (attested && !frame))
+        {
+            return null;
+        }
+
+        return subscribers switch
+        {
+            { Known: false } => attested ? null : ReasonTransportUnknown,
+            { Unaccounted: true } => ReasonUnaccountedSubscriber,
+            { Short: true } => ReasonSubscriberDeficit,
+            { Settled: false } => ReasonSettling,
+            _ => null,
+        };
+    }
 
     // A closure seen here lasts until a view restarts the hold and publishes its snapshot, so reopening before that never resumes the write: the closure is recorded against the newest snapshot, under the lock the view takes, so it is either counted by that view or stands for the snapshot it publishes.
     private bool GateOpen(int slot, long generation)
@@ -209,7 +238,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
             return false;
         }
 
-        if (HoldOf(_writeGate) is null)
+        if (GatedFrameWrites.HoldOf(_writeGate, _logger) is null)
         {
             return true;
         }
@@ -222,20 +251,6 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         return false;
     }
 
-    // A gate that throws is a closed gate.
-    private string? HoldOf(IFormatWriteGate gate)
-    {
-        try
-        {
-            return gate.Hold();
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            _logger.LogWarning(ex, "The format write gate threw; treated as closed.");
-            return "gate_error";
-        }
-    }
-
     private string? Block(Slot want, NodeListView view)
     {
         // What an advertisement says it cannot read comes first: no grace after an outage and no attestation excuses it.
@@ -245,7 +260,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         }
 
         // An outside condition on the format, asked on every view and again on every write, so a gate that closes stops writes at once and one that opens still waits out the hold.
-        if (!want.IsEvent && _writeGate is not null && HoldOf(_writeGate) is not null)
+        if (!want.IsEvent && _writeGate is not null && GatedFrameWrites.HoldOf(_writeGate, _logger) is not null)
         {
             return ReasonGated;
         }
@@ -263,13 +278,13 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
             return ReasonNoView;
         }
 
-        // The attestation covers nodes that say nothing; a node that advertises without the format is not one of them.
-        if (view.Blockers.Count > 0 && !attested)
+        // The attestation covers silent nodes for the serializer and event slots.
+        if (view.Blockers.Count > 0 && (!attested || want.IsFrame))
         {
             return ReasonUnaccountedGroup;
         }
 
-        return SubscriberReason(view, attested);
+        return SubscriberReason(view, attested, want.IsFrame);
     }
 
     private bool Decide(int i, bool wasAllowed, bool joined, bool grace, long now)
@@ -341,17 +356,24 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         for (var i = 0; i < allowed.Length; i++)
         {
             var slot = _slots[i];
-            var kind = slot.IsEvent ? "event" : "value";
+            var kind = slot.Kind;
             var format = string.Join('+', slot.Tokens);
             if (previous[i].Allowed && !allowed[i])
             {
                 _telemetry.TrackMetric(
                     Metrics.FormatFallback,
                     1,
-                    slot.IsEvent
+                    slot.Writer is null
                         ? [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind)]
                         : [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind), new("policy", string.Join(',', slot.Policies))]);
-                _logger.LogWarning("The {Kind} format {Format} falls back to JSON: {Reason}.", kind, format, _reasons[i]);
+                if (slot.IsFrame)
+                {
+                    _logger.LogWarning("Entry frame writes stopped: {Reason}.", _reasons[i]);
+                }
+                else
+                {
+                    _logger.LogWarning("The {Kind} format {Format} falls back to JSON: {Reason}.", kind, format, _reasons[i]);
+                }
             }
             else if (!previous[i].Allowed && allowed[i])
             {
@@ -375,9 +397,9 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
             _telemetry.TrackMetric(
                 Metrics.FormatEffective,
                 current[i].Allowed ? 1 : 0,
-                slot.IsEvent
-                    ? [new("kind", "event"), format]
-                    : [new("kind", "value"), new("policy", string.Join(',', slot.Policies)), format]);
+                slot.Writer is null
+                    ? [new("kind", slot.Kind), format]
+                    : [new("kind", slot.Kind), new("policy", string.Join(',', slot.Policies)), format]);
         }
     }
 
@@ -447,10 +469,27 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites
         return new(writers, stamp, ++_generation);
     }
 
-    /// <summary>A serializer, or the event format when <paramref name="Writer"/> is <see langword="null"/>, with what a node must read to be sent it.</summary>
-    private sealed record Slot(ICacheValueSerializer? Writer, IReadOnlyList<string> Tokens, IReadOnlyCollection<string> Policies, IReadOnlyCollection<string> Others)
+    private sealed record Slot(
+        ICacheValueSerializer? Writer,
+        IReadOnlyList<string> Tokens,
+        IReadOnlyCollection<string> Policies,
+        IReadOnlyCollection<string> Others,
+        bool IsFrame = false)
     {
-        public bool IsEvent => Writer is null;
+        public bool IsEvent => Writer is null && !IsFrame;
+
+        public string Kind
+        {
+            get
+            {
+                if (IsFrame)
+                {
+                    return "frame";
+                }
+
+                return IsEvent ? "event" : "value";
+            }
+        }
     }
 
     private sealed record WriterState(ICacheValueSerializer? Writer, bool Allowed);

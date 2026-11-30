@@ -79,7 +79,9 @@ internal sealed partial class MultilayerCache
             duration,
             kind: "cache",
             rehydrateAsync: (rehydrateKeys, run, ct) =>
-                RehydrateReservedAsync<T, TState>(rehydrateKeys, stateByCallerKey, byState, generator, policy, duration, rehydrateJitter, run, ct),
+                TakesAnchor
+                    ? RehydrateReservedAsync<T, TState, AnchoredRehydrate>(rehydrateKeys, stateByCallerKey, byState, generator, policy, duration, rehydrateJitter, run, default, ct)
+                    : RehydrateReservedAsync<T, TState, PlainRehydrate>(rehydrateKeys, stateByCallerKey, byState, generator, policy, duration, rehydrateJitter, run, default, ct),
             entryType: typeof(T));
     }
 
@@ -104,8 +106,8 @@ internal sealed partial class MultilayerCache
         return (candidates, stateByCallerKey, byState);
     }
 
-    /// <summary>Rehydrates the subset of caller keys the coordinator reserved.</summary>
-    private async ValueTask RehydrateReservedAsync<T, TState>(
+    /// <summary>Rehydrates the subset of caller keys the coordinator reserved; <typeparamref name="TRehydrate"/> makes the fresh deadline after the generator and writes it.</summary>
+    private async ValueTask RehydrateReservedAsync<T, TState, TRehydrate>(
         CacheKey[] reservedKeys,
         Dictionary<CacheKey, TState> stateByCallerKey,
         Dictionary<TState, RehydrateTarget> byState,
@@ -114,8 +116,10 @@ internal sealed partial class MultilayerCache
         TimeSpan duration,
         TimeSpan? rehydrateJitter,
         RehydrateRun run,
+        TRehydrate rehydrate,
         CancellationToken token)
         where TState : notnull
+        where TRehydrate : struct, IRehydrateWrite
     {
         var rehydrateStates = MapReservedKeysToStates(reservedKeys, stateByCallerKey);
         rehydrateStates = await AdoptFreshInnerAsync<T, TState>(rehydrateStates, byState, policy, duration, run, token).ConfigureAwait(false);
@@ -126,13 +130,14 @@ internal sealed partial class MultilayerCache
 
         var produced = await generator(rehydrateStates, token).ConfigureAwait(false);
 
-        var groups = GroupRehydratedByExpiration<T, TState>(produced, rehydrateStates, byState, duration, rehydrateJitter);
+        var (freshExpiration, anchor) = rehydrate.Fresh(this, duration, rehydrateJitter);
+        var groups = GroupRehydratedAt<T, TState>(produced, rehydrateStates, byState, freshExpiration);
         if (groups.Count == 0)
         {
             return;
         }
 
-        await WriteRehydrateGroupsAsync(groups, policy, token).ConfigureAwait(false);
+        await WriteRehydrateGroupsAsync(groups, freshExpiration, anchor, rehydrate, policy, token).ConfigureAwait(false);
     }
 
     /// <summary>Keeps the inner copies another node already refreshed and returns the states still to generate: those not fresh, not kept, or all of them when the read fails.</summary>
@@ -240,55 +245,22 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>Groups the produced pairs by target expiration, which <c>InternalSetAsync</c> applies per write.</summary>
-    private Dictionary<DateTimeOffset, List<(CacheEntryValue<T> Entry, CacheKey CallerKey)>> GroupRehydratedByExpiration<T, TState>(
-        KeyValuePair<TState, T?>[]? produced,
-        TState[] rehydrateStates,
-        Dictionary<TState, RehydrateTarget> byState,
-        TimeSpan duration,
-        TimeSpan? rehydrateJitter)
-        where TState : notnull
-    {
-        var requested = new HashSet<TState>(rehydrateStates);
-        var seen = new HashSet<TState>(rehydrateStates.Length);
-
-        var freshExpiration = _clock.ToDateTimeOffset(ApplyJitter(duration, rehydrateJitter));
-        var groups = new Dictionary<DateTimeOffset, List<(CacheEntryValue<T> Entry, CacheKey CallerKey)>>();
-        foreach (var pair in produced ?? [])
-        {
-            if (!requested.Contains(pair.Key) || !seen.Add(pair.Key))
-            {
-                continue;
-            }
-            if (pair.Value is null && !_multiLayerCacheOptions.CacheNullValues)
-            {
-                continue;
-            }
-            var (options, originalExpiration, callerKey) = byState[pair.Key];
-            var target = pair.Value is null ? originalExpiration : freshExpiration;
-            options.Expiration = target;
-            if (!groups.TryGetValue(target, out var group))
-            {
-                group = [];
-                groups[target] = group;
-            }
-            group.Add((new CacheEntryValue<T>(options, pair.Value), callerKey));
-        }
-        return groups;
-    }
-
-    /// <summary>Writes then announces one expiration group at a time, reporting every caller key that failed.</summary>
-    private async ValueTask WriteRehydrateGroupsAsync<T>(
+    /// <summary>Writes then announces one expiration group at a time, reporting every caller key that failed; the group that holds the fresh deadline gets its anchor.</summary>
+    private async ValueTask WriteRehydrateGroupsAsync<T, TRehydrate>(
         Dictionary<DateTimeOffset, List<(CacheEntryValue<T> Entry, CacheKey CallerKey)>> groups,
+        DateTimeOffset freshExpiration,
+        WriteAnchor anchor,
+        TRehydrate rehydrate,
         CachePolicy policy,
         CancellationToken token)
+        where TRehydrate : struct, IRehydrateWrite
     {
         var failed = new List<string>();
         var innerCacheDisconnected = GetInnerCacheDisconnected();
-        foreach (var group in groups.Values)
+        foreach (var (expiration, group) in groups)
         {
             var entries = group.ConvertAll(e => e.Entry);
-            var (written, kept) = await SetInnerAsync<T>(entries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, token).ConfigureAwait(false);
+            var (written, kept) = await rehydrate.SetAsync(this, entries.ToArray(), expiration == freshExpiration ? anchor : default, innerCacheDisconnected, policy, token).ConfigureAwait(false);
 
             // Written before the events, so a node they wake reads the new value; announced even when the write reports
             // failure, since across Redis Cluster slots it can have written some keys.

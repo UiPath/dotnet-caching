@@ -58,11 +58,16 @@ public class CachingBuilder(IServiceCollection services, IConfiguration? configu
             ServiceDescriptor.Singleton<IValidateOptions<CacheOptions>, CacheKeyCasingSeeder>());
         Services.TryAddSingleton<ISerializerProxy<byte[]>>(sp => new SystemJsonByteSerializerProxy(sp.GetService<JsonSerializerOptions>()));
         Services.TryAddSingleton(ValueSerializerRegistration.BuildRegistry);
-        if (Services.Any(d => d.ServiceType == typeof(ValueSerializerRegistration) || d.ServiceType == typeof(EventFormatRegistry)))
+        var hasRegisteredFormats = Services.Any(d => d.ServiceType == typeof(ValueSerializerRegistration) || d.ServiceType == typeof(EventFormatRegistry));
+        if (hasRegisteredFormats || Services.Any(d => d.ServiceType == typeof(IEntryFrameWrites)))
         {
             Services.TryAddSingleton(FormatNegotiation.Create);
-            Services.TryAddSingleton(sp => ValueMigration.Create(sp)!);
             Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, FormatNegotiationService>());
+        }
+
+        if (hasRegisteredFormats)
+        {
+            Services.TryAddSingleton(sp => ValueMigration.Create(sp)!);
         }
 
         Services.TryAddSingleton<IResiliencePipelineProvider>(EmptyResiliencePipelineProvider.Instance);

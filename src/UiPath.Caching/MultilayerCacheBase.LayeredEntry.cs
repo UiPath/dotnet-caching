@@ -41,7 +41,7 @@ public abstract partial class MultilayerCacheBase
                 policy,
                 duration,
                 kind: shape.Kind,
-                rehydrateAsync: (run, ct) => flow.RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, ct),
+                rehydrateAsync: (run, ct) => flow.RunRehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped: null, ct),
                 entryType: shape.EntryType);
         }
 
@@ -55,9 +55,15 @@ public abstract partial class MultilayerCacheBase
                 policy,
                 duration,
                 kind: shape.Kind,
-                rehydrateAsync: (run, ct) => flow.RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, ct, shaped),
+                rehydrateAsync: (run, ct) => flow.RunRehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct),
                 entryType: shape.EntryType);
         }
+
+        /// <summary>Runs rehydration using the write anchor when the inner tier takes one.</summary>
+        public ValueTask RunRehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct) =>
+            shape.RehydrateAnchored(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct) is { } anchored
+                ? anchored
+                : RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct);
 
         /// <summary>Reads the inner tier and keeps a hit locally; concurrent reads of one key share one inner read. The null inner tier has nothing to share or keep.</summary>
         public ValueTask<ICacheEntry<TValue>> FetchInnerAsync(TOptions options, CachePolicy policy) =>
@@ -234,7 +240,7 @@ public abstract partial class MultilayerCacheBase
             return KeepFetched(options, mark, fetched, policy);
         }
 
-        private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, CancellationToken ct, RehydrateOverride? shaped = null)
+        private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct)
         {
             // What the adoption read saw, so the store below can refuse to overwrite a write that landed while the generator ran.
             var stamp = new StampBox();
@@ -252,8 +258,8 @@ public abstract partial class MultilayerCacheBase
             {
                 return;
             }
-            var rehydrateExpiration = RehydrateExpiration(entryExpiration, policy, duration, rehydrateJitter, empty, shaped);
-            var rehydrateOptions = shape.BuildOptions(originalCacheKey, rehydrateExpiration, ct);
+            var rehydrateOptions = BuildRehydrateOptions(originalCacheKey, entryExpiration, policy, duration, rehydrateJitter, empty, shaped, ct);
+            var rehydrateExpiration = rehydrateOptions.Expiration;
             if (shaped is not null)
             {
                 var validators = EntryValidators.Of(shaped.Metadata);
@@ -275,16 +281,21 @@ public abstract partial class MultilayerCacheBase
             }
         }
 
-        private DateTimeOffset RehydrateExpiration(DateTimeOffset entryExpiration, CachePolicy policy, TimeSpan duration, TimeSpan? jitter, bool empty, RehydrateOverride? shaped)
+        private TOptions BuildRehydrateOptions(CacheKey originalCacheKey, DateTimeOffset entryExpiration, CachePolicy policy, TimeSpan duration, TimeSpan? jitter, bool empty, RehydrateOverride? shaped, CancellationToken ct)
         {
             // A transition to empty preserves the original deadline. A confirmation renews the observed entry.
             if (empty && shaped?.NotModified != true)
             {
-                return entryExpiration;
+                return shape.BuildOptions(originalCacheKey, entryExpiration, ct);
+            }
+
+            if (shaped?.Expiration is { } own)
+            {
+                return shape.BuildOwn(originalCacheKey, own, ct);
             }
 
             var lifetime = shaped is null ? duration : cache.ResolveDuration(policy);
-            return shaped?.Expiration ?? cache._clock.ToDateTimeOffset(ApplyJitter(lifetime, jitter));
+            return shape.BuildJittered(originalCacheKey, lifetime, jitter, ct);
         }
 
         private ValueTask<bool> StoreRehydratedAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, TOptions options, TValue value, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox stamp, CancellationToken ct)

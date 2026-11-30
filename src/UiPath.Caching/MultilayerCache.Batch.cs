@@ -119,7 +119,7 @@ internal sealed partial class MultilayerCache
         return false;
     }
 
-    private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchInternalAsync<T, TState, TArg>(
+    private ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchInternalAsync<T, TState, TArg>(
         KeyValuePair<CacheKey, TState>[] entries,
         TArg argument,
         Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
@@ -128,7 +128,23 @@ internal sealed partial class MultilayerCache
         TimeSpan? rehydrateJitter,
         CachePolicy policy,
         CancellationToken token)
+        where TState : notnull =>
+        GetOrAddBatchCoreAsync<T, TState, TArg, PlainBatchStore>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, default, token);
+
+    /// <summary>The batch get-or-add; <paramref name="store"/> is how the generated values reach the inner tier: today's fill, or the anchored fill.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "A struct store keeps the fill free of virtual calls and boxing, and the argument type keeps the caller's state unboxed.")]
+    private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchCoreAsync<T, TState, TArg, TStore>(
+        KeyValuePair<CacheKey, TState>[] entries,
+        TArg argument,
+        Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
+        DateTimeOffset? expiration,
+        TimeSpan effectiveDuration,
+        TimeSpan? rehydrateJitter,
+        CachePolicy policy,
+        TStore store,
+        CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentNullException.ThrowIfNull(entries);
@@ -147,46 +163,16 @@ internal sealed partial class MultilayerCache
         var seen = _localMemorySetter.Writes;
         var probe = await GetCacheEntriesInnerAsync<T>(options, policy, token).ConfigureAwait(false);
 
-        var values = new T?[options.Length];
-        var missIndices = new List<int>();
-        var hits = new List<(CacheKey CallerKey, TState State, CacheEntryOptions Options, DateTimeOffset Expiration, T? Value)>();
-        for (var i = 0; i < probe.Length; i++)
-        {
-            var entry = probe[i].Value;
-            if (entry.Found)
-            {
-                values[i] = entry.Value;
-                hits.Add((callerKeys[i], states[firstStateOfKey[i]], options[i], entry.Expiration, entry.Value));
-                continue;
-            }
-            missIndices.Add(i);
-        }
-
-        if (hits.Count > 0 && policy.RehydrateEnabled == true && policy.Rehydrate is not null)
-        {
-            TryRehydrateBatch(hits, BindBatch(argument, generator), policy, effectiveDuration, rehydrateJitter);
-        }
-
+        var (values, missIndices, missOptions, missStates, missProbe) = SplitBatch(probe, states, callerKeys, options, firstStateOfKey, argument, generator, policy, effectiveDuration, rehydrateJitter);
         if (missIndices.Count == 0)
         {
             return Project(states, keyIndexOfState, values);
         }
 
-        var missOptions = new CacheEntryOptions[missIndices.Count];
-        var missStates = new TState[missIndices.Count];
-        var missProbe = new KeyValuePair<CacheKey, ICacheEntry<T?>>[missIndices.Count];
-        for (var i = 0; i < missIndices.Count; i++)
-        {
-            var index = missIndices[i];
-            missOptions[i] = options[index];
-            missStates[i] = states[firstStateOfKey[index]];
-            missProbe[i] = probe[index];
-        }
-
         var bound = BindBatch(argument, generator);
         var resolved = SharesRuns(policy.Lock)
-            ? await RunBatchSharedAsync(missOptions, missStates, missProbe, bound, policy, seen, token).ConfigureAwait(false)
-            : await RunBatchGuardedAsync(missOptions, missStates, missProbe, bound, policy, token).ConfigureAwait(false);
+            ? await RunBatchSharedAsync(missOptions, missStates, missProbe, bound, policy, seen, store, token).ConfigureAwait(false)
+            : await RunBatchGuardedAsync(missOptions, missStates, missProbe, bound, policy, store, token).ConfigureAwait(false);
 
         for (var i = 0; i < missIndices.Count; i++)
         {
@@ -197,35 +183,39 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>One batch generator for the keys given, under the distributed lock over them when one is enabled: the lock is taken, the keys read again in both tiers, and the generator run for those still missing.</summary>
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGuardedAsync<T, TState>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGuardedAsync<T, TState, TStore>(
         CacheEntryOptions[] options,
         TState[] states,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
+        TStore store,
         CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         if (!DistributedLockOn(policy.Lock))
         {
-            return await RunBatchGeneratorAndStoreAsync(options, states, probe, generator, policy, token).ConfigureAwait(false);
+            return await RunBatchGeneratorAndStoreAsync(options, states, probe, generator, policy, store, token).ConfigureAwait(false);
         }
 
         await using var lease = await AcquireDistributedLockAsync(CompositeCacheKey.For(Array.ConvertAll(options, o => o.CacheKey)), policy.Lock, token).ConfigureAwait(false);
         var latest = await GetCacheEntriesInnerAsync<T>(options, policy, token).ConfigureAwait(false);
-        return await RunBatchGeneratorAndStoreAsync(options, states, latest, generator, policy, token).ConfigureAwait(false);
+        return await RunBatchGeneratorAndStoreAsync(options, states, latest, generator, policy, store, token).ConfigureAwait(false);
     }
 
     /// <summary>Joins the keys whose generator run is in flight, a single-key run or another batch, and runs one batch generator for the rest, which others in turn can join.</summary>
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchSharedAsync<T, TState>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchSharedAsync<T, TState, TStore>(
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
         long seen,
+        TStore store,
         CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         var result = (KeyValuePair<CacheKey, ICacheEntry<T?>>[])probe.Clone();
         var owned = new List<BatchRun>();
@@ -235,7 +225,7 @@ internal sealed partial class MultilayerCache
             ReserveBatchKeys(missOptions, probe, owned, joined, token);
             if (owned.Count > 0)
             {
-                await RunOwnedAsync(owned, missOptions, missStates, probe, generator, policy, seen, result, token).ConfigureAwait(false);
+                await RunOwnedAsync(owned, missOptions, missStates, probe, generator, policy, seen, result, store, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -254,7 +244,7 @@ internal sealed partial class MultilayerCache
         var abandoned = await AwaitJoinedAsync(joined, missOptions, result).ConfigureAwait(false);
         if (abandoned.Count > 0)
         {
-            await RetryAbandonedAsync(abandoned, missOptions, missStates, generator, policy, result, token).ConfigureAwait(false);
+            await RetryAbandonedAsync(abandoned, missOptions, missStates, generator, policy, result, store, token).ConfigureAwait(false);
         }
 
         return result;
@@ -276,7 +266,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Runs one batch generator for the keys this call took, and ends each reservation with its entry.</summary>
-    private async ValueTask RunOwnedAsync<T, TState>(
+    private async ValueTask RunOwnedAsync<T, TState, TStore>(
         List<BatchRun> owned,
         CacheEntryOptions[] missOptions,
         TState[] missStates,
@@ -285,8 +275,10 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         long seen,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] result,
+        TStore store,
         CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         // A write in this process since the caller probed may have left values in the local tier, which a run writes before it leaves the table.
         var rewritten = _localMemorySetter.Writes != seen;
@@ -298,7 +290,7 @@ internal sealed partial class MultilayerCache
         var current = all && !rewritten
             ? probe
             : owned.Select(o => rewritten && TryGetLocalEntry<T>(missOptions[o.Index], out var local) ? new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[o.Index].CacheKey, local) : probe[o.Index]).ToArray();
-        var produced = await RunBatchGuardedAsync(ownedOptions, ownedStates, current, generator, policy, token).ConfigureAwait(false);
+        var produced = await RunBatchGuardedAsync(ownedOptions, ownedStates, current, generator, policy, store, token).ConfigureAwait(false);
         for (var i = 0; i < owned.Count; i++)
         {
             result[owned[i].Index] = produced[i];
@@ -306,20 +298,22 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask RetryAbandonedAsync<T, TState>(
+    private async ValueTask RetryAbandonedAsync<T, TState, TStore>(
         List<int> abandoned,
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] result,
+        TStore store,
         CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         var retryOptions = abandoned.Select(i => missOptions[i]).ToArray();
         var freshSeen = _localMemorySetter.Writes;
         var fresh = await GetCacheEntriesInnerAsync<T>(retryOptions, policy, token).ConfigureAwait(false);
-        var again = await RunBatchSharedAsync(retryOptions, abandoned.Select(i => missStates[i]).ToArray(), fresh, generator, policy, freshSeen, token).ConfigureAwait(false);
+        var again = await RunBatchSharedAsync(retryOptions, abandoned.Select(i => missStates[i]).ToArray(), fresh, generator, policy, freshSeen, store, token).ConfigureAwait(false);
         for (var i = 0; i < abandoned.Count; i++)
         {
             result[abandoned[i]] = again[i];
@@ -347,14 +341,16 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGeneratorAndStoreAsync<T, TState>(
+    private async ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> RunBatchGeneratorAndStoreAsync<T, TState, TStore>(
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
+        TStore store,
         CancellationToken token)
         where TState : notnull
+        where TStore : struct, IBatchStore
     {
         var stillMissing = new List<int>();
         for (var i = 0; i < missOptions.Length; i++)
@@ -406,7 +402,7 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
-                    adopted = await FillBatchAsync(toStore.ToArray(), watched, policy, token).ConfigureAwait(false);
+                    adopted = await store.FillAsync(this, toStore.ToArray(), watched, policy, token).ConfigureAwait(false);
                 }
             }
 
@@ -508,6 +504,54 @@ internal sealed partial class MultilayerCache
 
         results = found;
         return true;
+    }
+
+    /// <summary>The hits of a batch probe, with the rehydration they may start, and the misses to generate, in key order; shared by the batch and its anchored twin.</summary>
+    private (T?[] Values, List<int> MissIndices, CacheEntryOptions[] MissOptions, TState[] MissStates, KeyValuePair<CacheKey, ICacheEntry<T?>>[] MissProbe) SplitBatch<T, TState, TArg>(
+        KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
+        TState[] states,
+        CacheKey[] callerKeys,
+        CacheEntryOptions[] options,
+        int[] firstStateOfKey,
+        TArg argument,
+        Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
+        CachePolicy policy,
+        TimeSpan effectiveDuration,
+        TimeSpan? rehydrateJitter)
+        where TState : notnull
+    {
+        var values = new T?[options.Length];
+        var missIndices = new List<int>();
+        var hits = new List<(CacheKey CallerKey, TState State, CacheEntryOptions Options, DateTimeOffset Expiration, T? Value)>();
+        for (var i = 0; i < probe.Length; i++)
+        {
+            var entry = probe[i].Value;
+            if (entry.Found)
+            {
+                values[i] = entry.Value;
+                hits.Add((callerKeys[i], states[firstStateOfKey[i]], options[i], entry.Expiration, entry.Value));
+                continue;
+            }
+            missIndices.Add(i);
+        }
+
+        if (hits.Count > 0 && policy.RehydrateEnabled == true && policy.Rehydrate is not null)
+        {
+            TryRehydrateBatch(hits, BindBatch(argument, generator), policy, effectiveDuration, rehydrateJitter);
+        }
+
+        var missOptions = new CacheEntryOptions[missIndices.Count];
+        var missStates = new TState[missIndices.Count];
+        var missProbe = new KeyValuePair<CacheKey, ICacheEntry<T?>>[missIndices.Count];
+        for (var i = 0; i < missIndices.Count; i++)
+        {
+            var index = missIndices[i];
+            missOptions[i] = options[index];
+            missStates[i] = states[firstStateOfKey[index]];
+            missProbe[i] = probe[index];
+        }
+
+        return (values, missIndices, missOptions, missStates, missProbe);
     }
 
     /// <summary>Splits entries into state space and mapped-key space, both in first-occurrence order.</summary>

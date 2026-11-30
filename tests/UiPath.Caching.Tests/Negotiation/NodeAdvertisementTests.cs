@@ -13,6 +13,22 @@ public class NodeAdvertisementTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public void An_advertisement_with_frame1_parses_on_a_node_that_does_not_know_it()
+    {
+        var ad = new NodeAdvertisement(
+            "3.2.0",
+            "node",
+            ["json", NodeAdvertisement.Frame1, "10"],
+            new Dictionary<string, IReadOnlyList<string>>());
+
+        var encoded = ad.Encode();
+
+        encoded.Should().Contain(";vr=json,frame1,10");
+        NodeAdvertisement.TryParse(encoded, out var parsed).Should().BeTrue();
+        parsed!.ValueReads.Should().Equal("json", "frame1", "10");
+    }
+
+    [Fact]
     public void Ad_round_trips_formats_version_and_strict_lists()
     {
         var ad = new NodeAdvertisement(

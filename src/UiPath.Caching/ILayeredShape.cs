@@ -30,6 +30,15 @@ internal interface ILayeredShape<TValue, TOptions, TWrite>
 
     TOptions BuildOptions(CacheKey cacheKey, DateTimeOffset expiration, CancellationToken token);
 
+    /// <summary>The options under a deadline made here from <paramref name="duration"/> and the jitter, as a rehydrate makes its fresh deadline; a shape that anchors its writes takes the anchor there.</summary>
+    TOptions BuildJittered(CacheKey cacheKey, TimeSpan duration, TimeSpan? jitter, CancellationToken token);
+
+    /// <summary>The options under an instant the generator named, which the library first validates here; a shape that anchors its writes takes the anchor of that reading.</summary>
+    TOptions BuildOwn(CacheKey cacheKey, DateTimeOffset expiration, CancellationToken token);
+
+    /// <summary>The rehydrate run under the shape that takes the anchor of its fresh deadline, when the inner tier takes one; null when this shape's own flow runs it.</summary>
+    ValueTask? RehydrateAnchored(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? jitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct);
+
     ValueTask<ICacheEntry<TValue>> ReadInnerAsync(TOptions options, CachePolicy policy);
 
     /// <summary>The read that decides an adoption: an atomic snapshot of value and lifetime, and a failure thrown rather than answered as a miss; what it saw goes in <paramref name="stamp"/> when the shape can compare against it.</summary>

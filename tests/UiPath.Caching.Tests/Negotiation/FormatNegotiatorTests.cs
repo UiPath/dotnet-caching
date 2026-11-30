@@ -537,6 +537,161 @@ public class FormatNegotiatorTests
         best.Should().Be(0);
     }
 
+    [Fact]
+    public void The_slot_opens_when_every_node_advertises_frame1_and_the_hold_has_passed()
+    {
+        var sut = FrameNegotiator();
+        var view = View(FrameNode("a"), FrameNode("b"));
+
+        sut.Observe(view);
+        sut.WritesFrames.Should().BeFalse();
+        _clock.Advance(_options.UpgradeHold);
+        sut.Observe(view);
+        sut.WritesFrames.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_node_that_advertises_without_frame1_blocks_the_slot_even_when_attested()
+    {
+        _options.AssumeAllNodesCanRead = true;
+        var sut = FrameNegotiator();
+
+        Settle(sut, View(FrameNode("a"), Node("older", Binary)));
+
+        sut.WritesFrames.Should().BeFalse();
+        sut.Allows(_writer).Should().BeTrue();
+    }
+
+    [Fact]
+    public void An_older_node_that_advertises_0E_for_its_own_serializer_does_not_open_the_slot()
+    {
+        var sut = FrameNegotiator();
+
+        Settle(sut, View(FrameNode("a"), Node("older", ["0E"])));
+
+        sut.WritesFrames.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false, FormatNegotiator.ReasonUnaccountedGroup)]
+    [InlineData(true, FormatNegotiator.ReasonUnaccountedSubscriber)]
+    public void A_node_the_transport_shows_that_advertises_nothing_blocks_the_frame_slot_even_when_attested(
+        bool pubSub, string reason)
+    {
+        _options.AssumeAllNodesCanRead = true;
+        var sut = FrameNegotiator();
+        var view = View(FrameNode("a"));
+        Settle(sut, view);
+        sut.WritesFrames.Should().BeTrue();
+
+        sut.Observe(pubSub
+            ? view with { Subscribers = new(true, true, false, 1, ["channel"]) }
+            : view with { Blockers = ["older"] });
+
+        sut.WritesFrames.Should().BeFalse();
+        sut.Allows(_writer).Should().BeTrue();
+        _telemetry.Metrics.Should().Contain(m => m.Name == Metrics.FormatFallback &&
+            m.Properties!["kind"] == "frame" && m.Properties["reason"] == reason);
+    }
+
+    [Theory]
+    [InlineData("no transport")]
+    [InlineData("incomplete view")]
+    [InlineData("uncountable subscribers")]
+    public void The_attestation_opens_the_frame_slot_only_where_the_transport_shows_no_node(string scenario)
+    {
+        var view = scenario switch
+        {
+            "no transport" => new NodeListView([], [], false),
+            "incomplete view" => View([FrameNode("a")], [], complete: false),
+            _ => View(FrameNode("a")) with { Subscribers = SubscriberReading.Unknown },
+        };
+        var sut = FrameNegotiator();
+        Settle(sut, view);
+        sut.WritesFrames.Should().BeFalse();
+
+        _options.AssumeAllNodesCanRead = true;
+        Settle(sut, view);
+        sut.WritesFrames.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_node_that_joins_without_frame1_closes_the_slot_again()
+    {
+        var sut = FrameNegotiator();
+        Settle(sut, View(FrameNode("a")));
+        sut.WritesFrames.Should().BeTrue();
+
+        sut.Observe(View(FrameNode("a"), Node("joined", [])));
+
+        sut.WritesFrames.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_key_move_hold_closes_the_frame_slot()
+    {
+        var gate = new FakeGate(null);
+        var sut = FrameNegotiator(gate);
+        var view = View(FrameNode("a"));
+        Settle(sut, view);
+        sut.WritesFrames.Should().BeTrue();
+
+        gate.Reason = "key move";
+        sut.WritesFrames.Should().BeFalse();
+        gate.Reason = null;
+        sut.WritesFrames.Should().BeFalse();
+        Settle(sut, view);
+        sut.WritesFrames.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_frame_view_that_stops_refreshing_decays_to_no_frames_on_its_own()
+    {
+        var sut = FrameNegotiator();
+        Settle(sut, View(FrameNode("a")));
+        sut.WritesFrames.Should().BeTrue();
+
+        _clock.Advance(_options.MaxViewAge);
+        sut.WritesFrames.Should().BeTrue("a view as old as MaxViewAge still counts");
+        _clock.Advance(TimeSpan.FromSeconds(1));
+
+        sut.WritesFrames.Should().BeFalse();
+    }
+
+    [Fact]
+    public void After_an_outage_the_frame_slot_stays_open_while_peers_advertise_again_and_then_closes()
+    {
+        var sut = FrameNegotiator();
+        Settle(sut, View(FrameNode("a"), FrameNode("b")));
+        _clock.Advance(TimeSpan.FromSeconds(60));
+        sut.ObservationFailed();
+
+        sut.Observe(View([], ["b"]));
+        sut.WritesFrames.Should().BeTrue("peers get two advertise intervals to say what they read");
+        sut.Observe(View([FrameNode("a")], ["b"]));
+        sut.WritesFrames.Should().BeTrue();
+
+        _clock.Advance(TimeSpan.FromTicks(_options.AdvertiseInterval.Ticks * 2));
+        sut.Observe(View([FrameNode("a")], ["b"]));
+
+        sut.WritesFrames.Should().BeFalse("a node still unaccounted for once the grace is over");
+    }
+
+    [Fact]
+    public void The_fallback_metric_names_the_frame_slot()
+    {
+        var sut = FrameNegotiator();
+        Settle(sut, View(FrameNode("a")));
+
+        sut.Observe(View(FrameNode("a"), Node("joined", Binary)));
+
+        _telemetry.Metrics.Should().ContainSingle(m => m.Name == Metrics.FormatFallback &&
+            m.Properties!["kind"] == "frame" && m.Properties["reason"] == FormatNegotiator.ReasonMissingFormat);
+    }
+
+    private static (string Id, NodeAdvertisement Ad) FrameNode(string id) =>
+        Node(id, ["10", NodeAdvertisement.Frame1], new Dictionary<string, IReadOnlyList<string>> { ["plain"] = ["json", "10"] });
+
     private static (string Id, NodeAdvertisement Ad) Node(string id, string[] formats, IReadOnlyDictionary<string, IReadOnlyList<string>>? strict = null, string? instance = null) =>
         (id, new("3.2.0", instance ?? id, ["json", .. formats], strict ?? new Dictionary<string, IReadOnlyList<string>>()));
 
@@ -544,6 +699,15 @@ public class FormatNegotiatorTests
 
     private static NodeListView View((string Id, NodeAdvertisement Ad)[] nodes, string[] blockers, bool complete = true) =>
         new([.. nodes.Select(n => new StoredAdvertisement(n.Id, n.Ad, TimeSpan.Zero))], blockers, complete);
+
+    private FormatNegotiator FrameNegotiator(IFormatWriteGate? gate = null) =>
+        new(
+            [new DesiredWrite(_writer, Binary, ["default"], [])],
+            _options,
+            _clock,
+            _telemetry,
+            writeGate: gate,
+            frames: new DesiredFrames([NodeAdvertisement.Frame1]));
 
     private FormatNegotiator Negotiator(string[]? policies = null, string[]? others = null) =>
         new([new DesiredWrite(_writer, Binary, policies ?? ["default"], others ?? [])], _options, _clock, _telemetry);

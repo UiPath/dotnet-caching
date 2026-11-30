@@ -89,23 +89,32 @@ internal sealed class FrameHarness : IAsyncDisposable
         return new FrameHarness(provider, mux, admin, time, log, scripts == Scripts.On);
     }
 
-    /// <summary>The reads sent: a transaction counts once, as does a plain GET or MGET with its PTTL, and a read script.</summary>
+    /// <summary>Counts each read transaction once, along with each standalone value read and read script.</summary>
     public static int ReadSends(List<string> commands)
     {
         var sends = 0;
         var inTransaction = false;
+        var transactionRead = false;
         foreach (var command in commands)
         {
             switch (command)
             {
                 case "MULTI":
                     inTransaction = true;
+                    transactionRead = false;
                     break;
-                case "EXEC":
+                case "EXEC" when inTransaction:
+                    if (transactionRead)
+                    {
+                        sends++;
+                    }
+
                     inTransaction = false;
-                    sends++;
                     break;
-                case "GET" or "MGET" or "EVAL_RO" or "EVALSHA_RO" when !inTransaction:
+                case "GET" or "MGET" or "EVAL_RO" or "EVALSHA_RO" when inTransaction:
+                    transactionRead = true;
+                    break;
+                case "GET" or "MGET" or "EVAL_RO" or "EVALSHA_RO":
                     sends++;
                     break;
             }
@@ -113,9 +122,6 @@ internal sealed class FrameHarness : IAsyncDisposable
 
         return sends;
     }
-
-    /// <summary>The commands up to the first write, which a generator's fill sends after the read.</summary>
-    public static List<string> ReadsOf(List<string> commands) => [.. commands.TakeWhile(c => c is not ("SET" or "EVAL" or "EVALSHA" or "DEL" or "UNLINK" or "PUBLISH"))];
 
     public async ValueTask DisposeAsync()
     {

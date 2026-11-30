@@ -9,6 +9,9 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
 
     private readonly bool _fencedInner;
 
+    /// <summary>The shared tier when it takes the anchor of a write; whether it does is asked per call through <see cref="TakesAnchor"/>.</summary>
+    private readonly IAnchoredTier? _anchoredInner;
+
     private readonly bool _sharedInner;
 
     private readonly bool _sharesObservedClock;
@@ -45,6 +48,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
         _innerCache = innerCache;
         _sharesObservedClock = ReferenceEquals((innerCache as IFrameTier)?.ObservedClock, clock);
         _fencedInner = innerCache is IFencedFillTier { IsFenced: true };
+        _anchoredInner = innerCache as IAnchoredTier;
         var cacheKeyStrategy = _multiLayerCacheOptions.CacheKeyStrategy ?? new DefaultCacheKeyStrategy();
         var topicKeyStrategy = _multiLayerCacheOptions.TopicKeyStrategy ?? new DefaultTopicKeyStrategy(cacheOptions.Separator);
         _entryBuilder = new CacheEntryBuilder(cacheKeyStrategy, topicKeyStrategy, _clock);

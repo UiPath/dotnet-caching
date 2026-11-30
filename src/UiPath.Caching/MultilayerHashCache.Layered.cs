@@ -25,6 +25,13 @@ internal sealed partial class MultilayerHashCache
         public InternalHashCacheEntryOptions BuildOptions(CacheKey cacheKey, DateTimeOffset expiration, CancellationToken token) =>
             cache._entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, HashCacheSetOption.KeyReplace, token);
 
+        public InternalHashCacheEntryOptions BuildJittered(CacheKey cacheKey, TimeSpan duration, TimeSpan? jitter, CancellationToken token) =>
+            BuildOptions(cacheKey, cache._clock.ToDateTimeOffset(ApplyJitter(duration, jitter)), token);
+
+        public InternalHashCacheEntryOptions BuildOwn(CacheKey cacheKey, DateTimeOffset expiration, CancellationToken token) => BuildOptions(cacheKey, expiration, token);
+
+        public ValueTask? RehydrateAnchored(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? jitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct) => null;
+
         public ValueTask<ICacheEntry<IDictionary<string, T?>>> ReadInnerAsync(InternalHashCacheEntryOptions options, CachePolicy policy) =>
             cache._innerCache.GetCacheEntryAsync<T>(options.CacheKey, policy, options.Token);
 

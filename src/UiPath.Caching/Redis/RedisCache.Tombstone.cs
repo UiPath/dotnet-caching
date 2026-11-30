@@ -10,6 +10,13 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Sets the key's deadline (ARGV[1], Unix milliseconds) unless it holds a tombstone, in one step.</summary>
     private const string ExpireUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PEXPIREAT', KEYS[1], ARGV[1])";
 
+    /// <summary>How long a frame-aware node sends no refresh after the server refused its script.</summary>
+    private static readonly TimeSpan RefreshScriptRetryAfter = TimeSpan.FromMinutes(5);
+
+    private int _refreshScriptAnswered;
+    private int _refreshScriptRefused;
+    private long _refreshScriptRefusedAt;
+
     private enum UnreadableReplace
     {
         Stored,
@@ -19,11 +26,17 @@ internal sealed partial class RedisCache : IFencedFillTier
 
     public bool IsFenced => _tombstoneGrace is not null;
 
-    /// <summary>Runs after a fill has judged a tombstone replaceable and before it swaps it; tests land a removal there.</summary>
+    /// <summary>Runs after a fill has judged a tombstone replaceable, or found an expired frame, and before it swaps it; tests land a write or a removal there.</summary>
     internal Func<Task>? BeforeTombstoneSwap { get; set; }
 
     /// <summary>Runs after a refresh without scripts has inspected the key and before it changes it; tests land a removal there.</summary>
     internal Func<Task>? BeforeRefreshChange { get; set; }
+
+    /// <summary>Runs after a frame-aware refresh has built its arguments and before it sends the script; tests change the key or move a clock there.</summary>
+    internal Func<Task>? BeforeRefreshSend { get; set; }
+
+    /// <summary>The refresh script a frame-aware node sends; a test gives it another option word for the unwrap.</summary>
+    internal string RefreshScript { get; set; } = FrameScripts.Refresh;
 
     /// <summary>Runs after a fill has read a value it cannot read and before it replaces those bytes; tests land a removal there.</summary>
     internal Func<Task>? BeforeUnreadableReplace { get; set; }
@@ -31,11 +44,25 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Runs when a fill's read has been answered with a tombstone and before the age is judged; tests let time pass there, as it does while the answer is in flight.</summary>
     internal Action? AfterFillRead { get; set; }
 
-    private protected override Task<TimeSpan?> TimeToLiveOfAsync(RedisKey key) =>
-        _tombstoneGrace is null ? base.TimeToLiveOfAsync(key) : TimeToLiveUnlessTombstoneAsync(key);
+    private protected override Task<TimeSpan?> TimeToLiveOfAsync(RedisKey key)
+    {
+        if (EntryMetadataEnabled)
+        {
+            return TimeToLiveByFrameAsync(key);
+        }
 
-    private protected override Task<DateTime?> ExpireTimeOfAsync(RedisKey key) =>
-        _tombstoneGrace is null ? base.ExpireTimeOfAsync(key) : ExpireTimeUnlessTombstoneAsync(key);
+        return _tombstoneGrace is null ? base.TimeToLiveOfAsync(key) : TimeToLiveUnlessTombstoneAsync(key);
+    }
+
+    private protected override Task<DateTime?> ExpireTimeOfAsync(RedisKey key)
+    {
+        if (EntryMetadataEnabled)
+        {
+            return ExpireTimeByFrameAsync(key);
+        }
+
+        return _tombstoneGrace is null ? base.ExpireTimeOfAsync(key) : ExpireTimeUnlessTombstoneAsync(key);
+    }
 
     /// <summary>A refresh that is not awaited answers nothing.</summary>
     private static bool IsOne(RedisResult? reply) => reply is { IsNull: false } && (long)reply == 1;
@@ -126,8 +153,15 @@ internal sealed partial class RedisCache : IFencedFillTier
         return await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false) ? keys.Length : -1;
     }
 
-    private Task<bool> ExistsAsync(RedisKey key) =>
-        _tombstoneGrace is null ? Database.KeyExistsAsync(key, ReadFlagsFor(key)) : ExistsUnlessTombstoneAsync(key);
+    private Task<bool> ExistsAsync(RedisKey key)
+    {
+        if (EntryMetadataEnabled)
+        {
+            return ExistsUnlessExpiredAsync(key);
+        }
+
+        return _tombstoneGrace is null ? Database.KeyExistsAsync(key, ReadFlagsFor(key)) : ExistsUnlessTombstoneAsync(key);
+    }
 
     private async Task<bool> ExistsUnlessTombstoneAsync(RedisKey key)
     {
@@ -212,6 +246,54 @@ internal sealed partial class RedisCache : IFencedFillTier
 
         return await transaction.ExecuteAsync(RefreshFlags).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The refresh of a frame-aware node: the refresh script and no other command, whatever <c>ReadScriptsEnabled</c> says. It never changes a frame with a window; every other value
+    /// gets the command of today, in one step on the server. The gate is asked here, at the send, and the arguments are built again for each attempt of the write pipeline.
+    /// </summary>
+    private async ValueTask<bool> ExpireFrameAwareAsync(RedisKey key, DateTime? expiration)
+    {
+        if (Volatile.Read(ref _refreshScriptRefused) != 0 && Clock.GetElapsedTime(Volatile.Read(ref _refreshScriptRefusedAt)) < RefreshScriptRetryAfter)
+        {
+            return false;
+        }
+
+        RedisValue[] arguments =
+        [
+            expiration is { } at ? Math.Max(1, new DateTimeOffset(at.ToUniversalTime()).ToUnixTimeMilliseconds()) : FrameScripts.Never,
+            FrameWrites.Allowed ? 1 : 0,
+        ];
+        if (BeforeRefreshSend is { } hook)
+        {
+            await hook().ConfigureAwait(false);
+        }
+
+        // Until a refresh script has answered, and for the first call after a pause, the caller awaits it: a refusal is not seen on a fire-and-forget send.
+        var primed = Volatile.Read(ref _refreshScriptAnswered) != 0;
+        try
+        {
+            var reply = await Database.ScriptEvaluateAsync(RefreshScript, [key], arguments, primed ? RefreshFlags : CommandFlags.DemandMaster).ConfigureAwait(false);
+            if (primed)
+            {
+                return IsOne(reply);
+            }
+
+            Volatile.Write(ref _refreshScriptAnswered, 1);
+            return (RefreshFlags & CommandFlags.FireAndForget) == 0 && IsOne(reply);
+        }
+        catch (Exception ex) when (RedisUtils.RefusesScript(ex))
+        {
+            Volatile.Write(ref _refreshScriptAnswered, 0);
+            Volatile.Write(ref _refreshScriptRefusedAt, Clock.GetTimestamp());
+            Volatile.Write(ref _refreshScriptRefused, 1);
+            LogRefreshScriptRefused(ex, Name);
+            return false;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The server refused the refresh script of the {CacheName} cache. With EntryMetadataEnabled the refresh runs only as a script, so its user needs EVAL, and RefreshAsync changes nothing until the server accepts it; the script is sent again in five minutes.")]
+    private partial void LogRefreshScriptRefused(Exception ex, string cacheName);
+
     private async ValueTask<bool> HoldsTombstoneAsync(RedisKey key) =>
         IsTombstoneHead(await Database.StringGetRangeAsync(key, 0, 1, CommandFlags.DemandMaster).ConfigureAwait(false));
 
@@ -294,8 +376,16 @@ internal sealed partial class RedisCache : IFencedFillTier
     }
 
     /// <summary>Replaces the unreadable bytes the key holds, and only those: a removal or write that landed since has changed the key, which is <see cref="UnreadableReplace.Changed"/> for the fill to decide again.</summary>
-    private async ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, CancellationToken token)
+    private ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, CancellationToken token)
+        where TFormat : struct, IValueFormat =>
+        NeverFramed<TFormat>()
+            ? ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainSend(deadline), format, token)
+            : ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredSend(deadline, format.Frame.Anchor), format, token);
+
+    /// <summary>As the overload above, with the deadline whose anchor its replace evaluates after the read.</summary>
+    private async ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TDeadline : struct, IFillDeadline
     {
         token.ThrowIfCancellationRequested();
         NoteWritten(redisKey);
@@ -329,9 +419,14 @@ internal sealed partial class RedisCache : IFencedFillTier
             var isNull = IsDefault(value);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
+            if (!NeverFramed<TFormat>())
+            {
+                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
+            }
+
             using (payload)
             {
-                return await FormatRewriteScripts.ReplaceStringAsync(Database, redisKey, held, serialized, () => RemainingOrZero(deadline), RewriteScriptsOn, _rewriteScriptRefused).ConfigureAwait(false) switch
+                return await ReplaceUntilAsync(redisKey, held, serialized, deadline).ConfigureAwait(false) switch
                 {
                     true => UnreadableReplace.Stored,
                     false => UnreadableReplace.Changed,

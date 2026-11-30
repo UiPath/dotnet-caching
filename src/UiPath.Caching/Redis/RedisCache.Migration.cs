@@ -18,6 +18,7 @@ internal sealed partial class RedisCache
                 return StoreOutcome.NotSent;
             }
 
+            // The migration seam writes plain values, so it asks for no frame and keeps today's conversion of the instant.
             format = FormatFor(policy, forWrite: true);
             duration = CallerDuration(expiration);
         }

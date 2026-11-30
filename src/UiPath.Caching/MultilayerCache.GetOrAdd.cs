@@ -15,6 +15,12 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
+        if (TakesAnchor)
+        {
+            var (anchoredExpiration, anchoredDuration, anchor) = CallerWriteAnchored(expiration);
+            return GetOrAddInternalAnchoredAsync(cacheKey, generator, anchoredExpiration, anchor, anchoredDuration, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        }
+
         var (writeExpiration, duration) = CallerWrite(expiration);
         return GetOrAddInternalAsync(cacheKey, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
     }
@@ -23,6 +29,12 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
+        if (TakesAnchor)
+        {
+            var (anchoredExpiration, anchoredDuration, anchor) = CallerWriteAnchored(expiration);
+            return GetOrAddInternalAnchoredAsync(cacheKey, generator, anchoredExpiration, anchor, anchoredDuration, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        }
+
         var (writeExpiration, duration) = CallerWrite(expiration);
         return GetOrAddInternalAsync(cacheKey, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
     }
@@ -40,23 +52,13 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        var seen = _localMemorySetter.Writes;
-        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
-        return probe == LocalProbe.Hit
-            ? new ValueTask<T?>(value)
-            : GetOrAddInternalAsync(new CacheKey(cacheKey), generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+        return GetOrAddAtAsync(cacheKey, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        var seen = _localMemorySetter.Writes;
-        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
-        return probe == LocalProbe.Hit
-            ? new ValueTask<T?>(value)
-            : GetOrAddInternalAsync(new CacheKey(cacheKey), generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+        return GetOrAddAtAsync(cacheKey, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -69,15 +71,13 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddInternalAsync(cacheKey, state, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        return GetOrAddAtAsync(cacheKey, state, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddInternalAsync(cacheKey, state, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        return GetOrAddAtAsync(cacheKey, state, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -93,23 +93,13 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        var seen = _localMemorySetter.Writes;
-        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
-        return probe == LocalProbe.Hit
-            ? new ValueTask<T?>(value)
-            : GetOrAddInternalAsync(new CacheKey(cacheKey), state, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+        return GetOrAddAtAsync(cacheKey, state, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        var seen = _localMemorySetter.Writes;
-        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
-        return probe == LocalProbe.Hit
-            ? new ValueTask<T?>(value)
-            : GetOrAddInternalAsync(new CacheKey(cacheKey), state, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+        return GetOrAddAtAsync(cacheKey, state, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -120,6 +110,12 @@ internal sealed partial class MultilayerCache
         policy ??= _defaultPolicy;
         // One floored resolution for the write and the rehydrate threshold; only the write is jittered.
         var duration = ResolveDuration(policy);
+        if (TakesAnchor)
+        {
+            var (anchoredExpiration, anchor) = JitteredAnchored(duration, policy.JitterMaxDuration);
+            return GetOrAddBatchInternalAnchoredAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, anchoredExpiration, anchor, duration, policy.JitterMaxDuration, policy, token);
+        }
+
         var writeExpiration = _clock.ToDateTimeOffset(ApplyJitter(duration, policy.JitterMaxDuration));
         return GetOrAddBatchInternalAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, writeExpiration, duration, policy.JitterMaxDuration, policy, token);
     }
@@ -129,8 +125,7 @@ internal sealed partial class MultilayerCache
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddBatchInternalAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, token);
+        return GetOrAddBatchAtAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
@@ -138,8 +133,7 @@ internal sealed partial class MultilayerCache
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddBatchInternalAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, token);
+        return GetOrAddBatchAtAsync<T, TState, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>>(entries, generator, DirectBatch<T, TState>.Invoke, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -150,6 +144,12 @@ internal sealed partial class MultilayerCache
         policy ??= _defaultPolicy;
         // One floored resolution for the write and the rehydrate threshold; only the write is jittered.
         var duration = ResolveDuration(policy);
+        if (TakesAnchor)
+        {
+            var (anchoredExpiration, anchor) = JitteredAnchored(duration, policy.JitterMaxDuration);
+            return GetOrAddBatchInternalAnchoredAsync<T, TState, TArg>(entries, argument, generator, anchoredExpiration, anchor, duration, policy.JitterMaxDuration, policy, token);
+        }
+
         var writeExpiration = _clock.ToDateTimeOffset(ApplyJitter(duration, policy.JitterMaxDuration));
         return GetOrAddBatchInternalAsync<T, TState, TArg>(entries, argument, generator, writeExpiration, duration, policy.JitterMaxDuration, policy, token);
     }
@@ -159,8 +159,7 @@ internal sealed partial class MultilayerCache
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddBatchInternalAsync<T, TState, TArg>(entries, argument, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, token);
+        return GetOrAddBatchAtAsync<T, TState, TArg>(entries, argument, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
@@ -168,8 +167,7 @@ internal sealed partial class MultilayerCache
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(generator);
-        var (writeExpiration, duration) = CallerWrite(expiration);
-        return GetOrAddBatchInternalAsync<T, TState, TArg>(entries, argument, generator, writeExpiration, duration, rehydrateJitter: null, policy ?? _defaultPolicy, token);
+        return GetOrAddBatchAtAsync<T, TState, TArg>(entries, argument, generator, TakesAnchor ? CallerWriteAnchored(expiration) : Unanchored(CallerWrite(expiration)), policy, token);
     }
 
     public ValueTask<T?> GetOrAddWithExpirationAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -206,8 +204,52 @@ internal sealed partial class MultilayerCache
         return GetOrAddGeneratedAsync(cacheKey, state, generator, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
     }
 
+    /// <summary>The write of today's path in the shape of an anchored one; the anchor stays default.</summary>
+    private static (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) Unanchored((DateTimeOffset Expiration, TimeSpan Duration) write) => (write.Expiration, write.Duration, default);
+
     private static Func<CancellationToken, Task<T?>> Bind<T, TState>(TState state, Func<TState, CancellationToken, Task<T?>> generator) =>
         token => generator(state, token);
+
+    /// <summary>A span-key call with a caller's expiration: the local probe, then the miss with the deadline and, where the tier takes it, its anchor.</summary>
+    private ValueTask<T?> GetOrAddAtAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
+    {
+        var seen = _localMemorySetter.Writes;
+        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
+        if (probe == LocalProbe.Hit)
+        {
+            return new ValueTask<T?>(value);
+        }
+
+        return TakesAnchor
+            ? GetOrAddInternalAnchoredAsync(new CacheKey(cacheKey), generator, write.Expiration, write.Anchor, write.Duration, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token)
+            : GetOrAddInternalAsync(new CacheKey(cacheKey), generator, write.Expiration, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+    }
+
+    private ValueTask<T?> GetOrAddAtAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token) =>
+        TakesAnchor
+            ? GetOrAddInternalAnchoredAsync(cacheKey, state, generator, write.Expiration, write.Anchor, write.Duration, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token)
+            : GetOrAddInternalAsync(cacheKey, state, generator, write.Expiration, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+
+    private ValueTask<T?> GetOrAddAtAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
+    {
+        var seen = _localMemorySetter.Writes;
+        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
+        if (probe == LocalProbe.Hit)
+        {
+            return new ValueTask<T?>(value);
+        }
+
+        return TakesAnchor
+            ? GetOrAddInternalAnchoredAsync(new CacheKey(cacheKey), state, generator, write.Expiration, write.Anchor, write.Duration, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token)
+            : GetOrAddInternalAsync(new CacheKey(cacheKey), state, generator, write.Expiration, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, seen, probe == LocalProbe.Miss, token);
+    }
+
+    /// <summary>A batch call with a caller's expiration: the deadline and, where the tier takes it, its anchor.</summary>
+    private ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchAtAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
+        where TState : notnull =>
+        TakesAnchor
+            ? GetOrAddBatchInternalAnchoredAsync<T, TState, TArg>(entries, argument, generator, write.Expiration, write.Anchor, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, token)
+            : GetOrAddBatchInternalAsync<T, TState, TArg>(entries, argument, generator, write.Expiration, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, token);
 
     private ValueTask<T?> GetOrAddResolvedAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, CachePolicy? policy, long seen, bool localMissed, CancellationToken token)
     {
@@ -279,6 +321,12 @@ internal sealed partial class MultilayerCache
     private ValueTask<T?> GetOrAddCoreAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset? expiration, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         // Not async: a miss that never waits builds no state machine, and one that waits builds one, where an async method here would build one for the wait at every step.
+        // The miss of a policy call makes its deadline here, so it is where the tier is asked whether it takes the anchor.
+        if (expiration is null && TakesAnchor)
+        {
+            return GetOrAddCoreAnchoredAsync(cacheKey, generator, null, default, effectiveDuration, rehydrateJitter, policy, seen, localMissed, token);
+        }
+
         try
         {
             var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration ?? _clock.ToDateTimeOffset(ApplyJitter(effectiveDuration, rehydrateJitter)), token);

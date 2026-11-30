@@ -262,4 +262,18 @@ public class CachePolicyMergerTests
         // Names json: the default's slot must not leak back in.
         CachePolicyMerger.WriteSerializerOf(CachePolicyMerger.Merge(new CachePolicy { Serializer = new SerializerPolicy { Write = "json" } }, resolvedDefault)!).Should().BeNull();
     }
+
+    [Fact]
+    public void FailSafeDistributed_options_merge_like_the_other_fail_safe_options()
+    {
+        var defaults = new CachePolicy { FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromHours(1) };
+
+        var named = CachePolicyMerger.Merge(new CachePolicy { FailSafeDistributedEnabled = false, FailSafeDistributedMaxStaleAge = TimeSpan.FromMinutes(5) }, defaults)!;
+        var inherited = CachePolicyMerger.Merge(new CachePolicy(), defaults)!;
+
+        named.FailSafeDistributedEnabled.Should().BeFalse();
+        named.FailSafeDistributedMaxStaleAge.Should().Be(TimeSpan.FromMinutes(5));
+        inherited.FailSafeDistributedEnabled.Should().BeTrue();
+        inherited.FailSafeDistributedMaxStaleAge.Should().Be(TimeSpan.FromHours(1));
+    }
 }

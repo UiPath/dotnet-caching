@@ -31,11 +31,14 @@ public static class CachePolicyFactoryValidator
         {
             ValidatePolicy("DefaultCachePolicy", defaultPolicy, distributedLockPollInterval);
         }
+
+        // A named policy that turns fail-safe off may inherit the distributed switch: it then keeps no window, and the default was checked above.
+        var inheritsDistributed = factory.Default?.FailSafeDistributedEnabled == true;
         foreach (var name in factory.Keys)
         {
             if (factory.Resolve(name) is { } merged)
             {
-                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval);
+                ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inheritsDistributed);
             }
         }
     }
@@ -72,7 +75,29 @@ public static class CachePolicyFactoryValidator
         }
     }
 
-    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval)
+    /// <summary>Refuses a default or named policy with <see cref="CachePolicy.FailSafeDistributedEnabled"/> on a Redis tier without entry metadata, which cannot write the window.</summary>
+    internal static void ValidateDistributedFailSafe(ICachePolicyFactory factory, bool entryMetadataEnabled)
+    {
+        if (entryMetadataEnabled)
+        {
+            return;
+        }
+
+        if (factory.Default?.FailSafeDistributedEnabled == true)
+        {
+            Throw(DistributedNeedsMetadata("DefaultCachePolicy"));
+        }
+
+        foreach (var name in factory.Keys)
+        {
+            if (factory.Resolve(name)?.FailSafeDistributedEnabled == true)
+            {
+                Throw(DistributedNeedsMetadata($"Policies['{name}']"));
+            }
+        }
+    }
+
+    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval, bool inheritsDistributed = false)
     {
         if (policy.LocalExpiration is { } local
             && policy.LocalExpirationDisconnected is { } localDisconnected
@@ -101,6 +126,11 @@ public static class CachePolicyFactoryValidator
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeMaxStaleAge), policy.FailSafeMaxStaleAge);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeCooldown), policy.FailSafeCooldown);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeTimeout), policy.FailSafeTimeout);
+        ValidateNonNegative(scope, nameof(CachePolicy.FailSafeDistributedMaxStaleAge), policy.FailSafeDistributedMaxStaleAge);
+        if (policy.FailSafeDistributedEnabled == true && policy.FailSafeEnabled != true && !inheritsDistributed)
+        {
+            Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs {nameof(CachePolicy.FailSafeEnabled)}."));
+        }
     }
 
     private static void ValidateNonNegative(string scope, string field, TimeSpan? value)
@@ -142,4 +172,7 @@ public static class CachePolicyFactoryValidator
             throw new OptionsValidationException(nameof(CacheOptions), typeof(CacheOptions), result.Failures);
         }
     }
+
+    private static ValidateOptionsResult DistributedNeedsMetadata(string scope) =>
+        ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs RedisCacheOptions.EntryMetadataEnabled.");
 }

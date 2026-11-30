@@ -9,21 +9,20 @@ internal sealed partial class RedisCache : IStampedTier
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff
+                ? ReadStampedCoreAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token)
+                : ReadStampedCoreAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token);
+        }
+
         return format.Sniff
             ? ReadStampedCoreAsync<T, ValueFormat>(cacheKey, format, token)
             : ReadStampedCoreAsync<T, PlainFormat>(cacheKey, default, token);
     }
 
-    public ValueTask<StampedWrite> WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, CancellationToken token)
-    {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        var redisKey = ToRedisKey(cacheKey, token);
-        var format = FormatFor(policy, forWrite: true, alsoReads: true);
-        var expected = stamp is RedisValue seen ? seen : RedisValue.Null;
-        return format.IsDefault
-            ? WriteIfStampCoreAsync(cacheKey, redisKey, value, expiration, expected, default(PlainFormat), token)
-            : WriteIfStampCoreAsync(cacheKey, redisKey, value, expiration, expected, format, token);
-    }
+    public ValueTask<StampedWrite> WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, CancellationToken token) =>
+        WriteIfStampAsync(cacheKey, value, expiration, policy, stamp, default, token);
 
     public bool Holds<T>(object? stamp, T? value, CachePolicy? policy)
     {
@@ -57,16 +56,45 @@ internal sealed partial class RedisCache : IStampedTier
         }
     }
 
+    /// <summary>The stamped write with the anchor of its deadline; a caller without one has its instant anchored here when a frame is written.</summary>
+    internal ValueTask<StampedWrite> WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, object? stamp, WriteAnchor anchor, CancellationToken token)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var redisKey = ToRedisKey(cacheKey, token);
+        var format = FormatFor(policy, forWrite: true, alsoReads: true);
+        var expected = stamp is RedisValue seen ? seen : RedisValue.Null;
+        var frame = FrameFor(policy);
+        if (!frame.IsNone)
+        {
+            // Both branches of the stamped write take the one anchor of the deadline; a step back that already happened is the boundary.
+            if (!anchor.IsSet && expiration != DateTimeOffset.MaxValue && WriteAnchor.Validate(Clock, expiration, out anchor) is null)
+            {
+                return new ValueTask<StampedWrite>(StampedWrite.Failed);
+            }
+
+            var anchored = new AnchoredSend(expiration, anchor);
+            return format.IsDefault
+                ? WriteIfStampCoreAsync(cacheKey, redisKey, value, anchored, expected, new FramedFormat<PlainFormat>(default, frame), token)
+                : WriteIfStampCoreAsync(cacheKey, redisKey, value, anchored, expected, new FramedFormat<ValueFormat>(format, frame), token);
+        }
+
+        return format.IsDefault
+            ? WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainSend(expiration), expected, default(PlainFormat), token)
+            : WriteIfStampCoreAsync(cacheKey, redisKey, value, new PlainSend(expiration), expected, format, token);
+    }
+
     private async ValueTask<(SnapshotRead<T> Snapshot, object? Stamp)> ReadStampedCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         var raw = new StrongBox<RedisValue>();
         var snapshot = await ReadSnapshotInternalAsync<T, TFormat>(cacheKey, format, token, raw).ConfigureAwait(false);
-        return (snapshot, snapshot.Outcome is SnapshotOutcome.Found or SnapshotOutcome.Unreadable ? (object)raw.Value : null);
+        // An expired frame is absent, and its bytes are the stamp, so the write replaces exactly them.
+        return (snapshot, snapshot.Outcome is SnapshotOutcome.Found or SnapshotOutcome.Unreadable || (snapshot.Outcome == SnapshotOutcome.Absent && TryReadFrame(raw.Value, out _)) ? (object)raw.Value : null);
     }
 
-    private async ValueTask<StampedWrite> WriteIfStampCoreAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, RedisValue expected, TFormat format, CancellationToken token)
+    private async ValueTask<StampedWrite> WriteIfStampCoreAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, RedisValue expected, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TDeadline : struct, IFillDeadline
     {
         token.ThrowIfCancellationRequested();
         if (!IsConnected)
@@ -88,20 +116,25 @@ internal sealed partial class RedisCache : IStampedTier
             NoteWritten(redisKey);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
+            if (!NeverFramed<TFormat>())
+            {
+                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
+            }
+
             using (payload)
             {
                 var written = await _write.ExecuteAsync(static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    var remaining = s.Self.RemainingOrZero(s.Deadline);
-                    if (remaining <= TimeSpan.Zero)
+                    if (!s.Expected.IsNull)
                     {
-                        return null;
+                        // The compare-and-set asks for the send form at the send of the command it picks.
+                        return await s.Self.ReplaceIfUnchangedAsync(s.Key, s.Expected, s.Serialized, s.Deadline, new ChangeRun()).ConfigureAwait(false);
                     }
 
-                    return s.Expected.IsNull
-                        ? await s.Self.StoreIfAbsentAsync(s.Key, s.Serialized, remaining).ConfigureAwait(false)
-                        : await s.Self.ReplaceIfUnchangedAsync(s.Key, s.Expected, s.Serialized, s.Deadline, new ChangeRun()).ConfigureAwait(false);
+                    return s.Deadline.Send(s.Self, s.Serialized) is { } send
+                        ? await s.Self.StoreIfAbsentAsync(s.Key, send.Bytes, send.Ttl).ConfigureAwait(false)
+                        : null;
                 },
                 (Self: this, Key: redisKey, Serialized: serialized, Deadline: deadline, Expected: expected),
                 null,

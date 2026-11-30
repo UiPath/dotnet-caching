@@ -1,3 +1,4 @@
+using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Serialization;
@@ -22,6 +23,7 @@ public sealed class RedisCacheProvider : ICacheProvider
     private readonly ValueSerializerRegistry _valueSerializers;
     private readonly IEffectiveFormat? _effectiveFormat;
     private readonly ValueMigration? _migration;
+    private readonly IEntryFrameWrites _frameWrites;
     private readonly Lazy<RedisCache> _cache;
     private readonly Lazy<RedisHashCache> _hashCache;
 
@@ -64,11 +66,13 @@ public sealed class RedisCacheProvider : ICacheProvider
         IKeyMaskingPolicy? keyMaskingPolicy,
         ValueSerializerRegistry valueSerializers,
         IEffectiveFormat? effectiveFormat = null,
-        ValueMigration? migration = null)
+        ValueMigration? migration = null,
+        IEntryFrameWrites? frameWrites = null)
     {
         _valueSerializers = valueSerializers;
         _effectiveFormat = effectiveFormat;
         _migration = migration;
+        _frameWrites = frameWrites ?? GatedFrameWrites.Never;
         _keyMaskingPolicy = keyMaskingPolicy;
         _clock = clock;
         _redisCacheOptions = redisCacheOptions.Value;
@@ -206,7 +210,8 @@ public sealed class RedisCacheProvider : ICacheProvider
             services.GetService<IKeyMaskingPolicy>(),
             services.GetRequiredService<ValueSerializerRegistry>(),
             services.GetService<FormatNegotiation>()?.Negotiator,
-            services.GetService<ValueMigration>());
+            services.GetService<ValueMigration>(),
+            services.GetService<IEntryFrameWrites>());
 
     private FormatInventory NewInventory()
     {
@@ -222,6 +227,8 @@ public sealed class RedisCacheProvider : ICacheProvider
     private RedisCache BuildCache()
     {
         _valueSerializers.ValidateWriteNames(_policyFactory);
+        CachePolicyFactoryValidator.ValidateDistributedFailSafe(_policyFactory, _redisCacheOptions.EntryMetadataEnabled);
+        FailSafeLifetimeWarning.LogRedisWindows(_loggerFactory.CreateLogger(Name), _policyFactory);
         return new(
             _redis,
             _serializerProxy,
@@ -237,6 +244,7 @@ public sealed class RedisCacheProvider : ICacheProvider
             ValueSerializers = _valueSerializers,
             EffectiveFormat = _effectiveFormat,
             Migration = _migration,
+            FrameWrites = _frameWrites,
         };
     }
 

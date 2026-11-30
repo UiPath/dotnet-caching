@@ -7,5 +7,7 @@ internal readonly record struct ValueFormat(ICacheValueSerializer? Writer, Reada
 
     public bool IsDefault => Writer is null && Readable is null;
 
+    public FrameSpec Frame => default;
+
     public bool Handles(Exception exception) => exception is not OutOfMemoryException;
 }

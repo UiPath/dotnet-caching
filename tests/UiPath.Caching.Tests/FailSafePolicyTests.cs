@@ -47,6 +47,7 @@ public class FailSafePolicyTests
             FactoryTimeout = TimeSpan.FromSeconds(1), BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = true, RefreshLocalRetryWindow = TimeSpan.FromSeconds(1),
             JitterMaxDuration = TimeSpan.FromSeconds(1), RehydrateEnabled = true, Rehydrate = new RehydrateOptions(), Lock = new LockProfile(),
             FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.FromSeconds(1), FailSafeCooldown = TimeSpan.FromSeconds(1), FailSafeTimeout = TimeSpan.FromSeconds(1),
+            FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(1),
             Serializer = new SerializerPolicy(),
         });
 
@@ -74,6 +75,65 @@ public class FailSafePolicyTests
         var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
 
         act.Should().Throw<OptionsValidationException>().WithMessage($"*Policies['p'].{field}*");
+    }
+
+    [Fact]
+    public void FailSafeDistributedEnabled_needs_FailSafeEnabled()
+    {
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = new() { FailSafeDistributedEnabled = true } }, null);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedEnabled*FailSafeEnabled*");
+    }
+
+    [Fact]
+    public void A_named_policy_that_turns_fail_safe_off_may_inherit_FailSafeDistributedEnabled()
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true };
+
+        var factory = new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["off"] = new() { FailSafeEnabled = false } }, defaults);
+
+        FailSafeLifetimeWarning.RedisWindow(factory.Resolve("off")!).Should().Be(TimeSpan.Zero, "a policy without fail-safe keeps no window, whatever it inherits");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public void A_named_policy_that_sets_FailSafeDistributedEnabled_needs_FailSafeEnabled_in_its_chain(bool? defaultFailSafe)
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = defaultFailSafe };
+
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = new() { FailSafeDistributedEnabled = true } }, defaults);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedEnabled*FailSafeEnabled*");
+    }
+
+    [Fact]
+    public void A_default_policy_with_FailSafeDistributedEnabled_needs_FailSafeEnabled()
+    {
+        var act = () => new DefaultCachePolicyFactory(null, new CachePolicy { FailSafeDistributedEnabled = true });
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*DefaultCachePolicy.FailSafeDistributedEnabled*FailSafeEnabled*");
+    }
+
+    [Fact]
+    public void FailSafeDistributedEnabled_needs_EntryMetadataEnabled()
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true };
+        var factory = new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
+
+        var refused = () => CachePolicyFactoryValidator.ValidateDistributedFailSafe(factory, entryMetadataEnabled: false);
+        var accepted = () => CachePolicyFactoryValidator.ValidateDistributedFailSafe(factory, entryMetadataEnabled: true);
+
+        refused.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedEnabled*EntryMetadataEnabled*");
+        accepted.Should().NotThrow();
+    }
+
+    [Fact]
+    public void A_negative_FailSafeDistributedMaxStaleAge_is_refused()
+    {
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = new() { FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(-1) } }, null);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedMaxStaleAge*");
     }
 
     [Fact]

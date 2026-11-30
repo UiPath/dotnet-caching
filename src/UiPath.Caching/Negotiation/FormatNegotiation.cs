@@ -5,12 +5,12 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>Everything one stack needs to advertise what it reads and, in <see cref="FormatNegotiationMode.Auto"/>, to decide what it writes; <see cref="Inactive"/> for an app with no serializer registered: then nothing is written, read or scheduled.</summary>
+/// <summary>Everything one stack needs to advertise what it reads and, in <see cref="FormatNegotiationMode.Auto"/>, to decide what it writes.</summary>
 internal sealed class FormatNegotiation
 {
     public static FormatNegotiation Inactive { get; } = new();
 
-    /// <summary>Null in <see cref="FormatNegotiationMode.Force"/>: the node advertises, and writes exactly what its policies say.</summary>
+    /// <summary>Null in <see cref="FormatNegotiationMode.Force"/>, when the node advertises without consulting the node list.</summary>
     public FormatNegotiator? Negotiator { get; init; }
 
     public NodeAdvertisement? Advertisement { get; init; }
@@ -40,67 +40,34 @@ internal sealed class FormatNegotiation
     /// <summary>The node reads the node list off a transport it can see; otherwise only the operator's word can switch a format.</summary>
     public bool HasTransport => StreamKeys is not null || PubSub is not null;
 
+    private IFormatWriteGate? WriteGate { get; init; }
+
     public static FormatNegotiation Create(IServiceProvider services)
     {
         var redisOptions = services.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
         var options = redisOptions.FormatNegotiation;
         var registry = services.GetRequiredService<ValueSerializerRegistry>();
         var events = services.GetService<EventFormatRegistry>();
-        if (registry.IsEmpty && events is null)
+        if (registry.IsEmpty && events is null && !redisOptions.EntryMetadataEnabled)
         {
             return Inactive;
         }
 
+        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger<FormatNegotiationService>();
+        if (redisOptions.EntryMetadataEnabled && (options.Mode == FormatNegotiationMode.Force || options.AssumeAllNodesCanRead))
+        {
+            logger.LogWarning(
+                "EntryMetadataEnabled with Force or AssumeAllNodesCanRead relies on every reader supporting entry frames. A 3.1.x reader on the same key space misses every frame with the default JSON proxy and can return the frame bytes as the value with RawByteSerializerProxy or a custom serializer.");
+        }
+
         if (services.GetService<IRedisConnector>() is not { } connector)
         {
-            return events?.WriteToken is { } token ? WithoutNodeList(services, options, token) : Inactive;
+            return events?.WriteToken is not null || redisOptions.EntryMetadataEnabled
+                ? WithoutNodeList(services, redisOptions, events?.WriteToken, logger)
+                : Inactive;
         }
 
-        options.Validate();
-        var policies = services.GetRequiredService<ICachePolicyFactory>();
-        var cacheOptions = services.GetRequiredService<IOptions<CacheOptions>>().Value;
-        var loggers = services.GetRequiredService<ILoggerFactory>();
-        var clock = services.GetRequiredService<TimeProvider>();
-        var streams = cacheOptions.BroadcastEnabled
-            ? services.GetServices<ITopicProvider>().OfType<RedisStreamsTopicProvider>().FirstOrDefault(p => p.Enabled)
-            : null;
-        // The one selected, else the one Streams falls back to: it is registered but not selected, and its topics are the ones to count after a switch.
-        var pubSub = cacheOptions.BroadcastEnabled
-            ? services.GetServices<ITopicProvider>().OfType<RedisPubSubTopicProvider>().FirstOrDefault(p => p.Enabled) ?? streams?.PubSubFallback as RedisPubSubTopicProvider
-            : null;
-        if (options.Mode == FormatNegotiationMode.Force && NegotiationPlan.ReadingNoJson(policies) is { Count: > 0 } readingNoJson)
-        {
-            loggers.CreateLogger<FormatNegotiationService>().LogWarning(
-                "Serializer.Read of {Policies} leaves out json, and FormatNegotiation.Mode is Force. A node still in Auto writes JSON until every node reads its format, and this node reads those values as misses. Keep every node on the shared keys in Force, or add json to Read.",
-                string.Join(", ", readingNoJson.Select(name => $"'{name}'")));
-        }
-
-        DesiredEvents? desiredEvents = events?.WriteToken is { } writeToken ? new DesiredEvents([writeToken]) : null;
-        var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
-        return new()
-        {
-            // A node with nothing to decide, in Force or with no serializer and no event format to write, only advertises.
-            Negotiator = options.Mode == FormatNegotiationMode.Force || (registry.IsEmpty && events?.WriteToken is null)
-                ? null
-                : new FormatNegotiator(
-                    NegotiationPlan.Desired(registry, policies),
-                    options,
-                    clock,
-                    services.GetRequiredService<ICachingTelemetryProvider>(),
-                    loggers.CreateLogger<FormatNegotiator>(),
-                    desiredEvents,
-                    services.GetService<IFormatWriteGate>()),
-            Advertisement = NegotiationPlan.Advertisement(registry, policies, new ValueReader(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry), library, eventTokens: events?.ReadTokens),
-            NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),
-            Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)),
-            NodeList = new StreamNodeList(new RedisStreamGroupSource(connector), options),
-            StreamKeys = streams is null ? null : streams.StreamKeys,
-            PubSub = pubSub,
-            Subscribers = pubSub is null ? null : new PubSubNodeList(new RedisSubscriberSource(connector, clock, loggers.CreateLogger<RedisSubscriberSource>())),
-            Options = options,
-            Clock = clock,
-            Logger = loggers.CreateLogger<FormatNegotiationService>(),
-        };
+        return WithNodeList(services, redisOptions, options, registry, events, connector, logger);
     }
 
     /// <summary>
@@ -122,20 +89,123 @@ internal sealed class FormatNegotiation
         return IsActive || Options.Mode == FormatNegotiationMode.Force ? FixedEventWrites.Always : FixedEventWrites.Never;
     }
 
-    // No Redis connection, so no node list and nothing to advertise to: the node writes JSON events until the operator attests, or forces them.
-    private static FormatNegotiation WithoutNodeList(IServiceProvider services, FormatNegotiationOptions options, string writeToken)
+    public IEntryFrameWrites FrameWrites(RedisCacheOptions options)
     {
+        if (!options.EntryMetadataEnabled)
+        {
+            return GatedFrameWrites.Never;
+        }
+
+        if (IsActive && Negotiator is { } negotiator)
+        {
+            return negotiator;
+        }
+
+        var negotiation = options.FormatNegotiation;
+        var configured = negotiation.Mode == FormatNegotiationMode.Force || negotiation.AssumeAllNodesCanRead;
+        return new GatedFrameWrites(configured, WriteGate, Logger);
+    }
+
+    private static FormatNegotiation WithNodeList(
+        IServiceProvider services,
+        RedisCacheOptions redisOptions,
+        FormatNegotiationOptions options,
+        ValueSerializerRegistry registry,
+        EventFormatRegistry? events,
+        IRedisConnector connector,
+        ILogger logger)
+    {
+        options.Validate();
+        var policies = services.GetRequiredService<ICachePolicyFactory>();
+        var cacheOptions = services.GetRequiredService<IOptions<CacheOptions>>().Value;
+        var loggers = services.GetRequiredService<ILoggerFactory>();
+        var clock = services.GetRequiredService<TimeProvider>();
+        var (streams, pubSub) = BroadcastTopics(services, cacheOptions.BroadcastEnabled);
+        WarnForcedPolicies(options, policies, logger);
+
+        DesiredEvents? desiredEvents = events?.WriteToken is { } writeToken ? new DesiredEvents([writeToken]) : null;
+        DesiredFrames? desiredFrames = redisOptions.EntryMetadataEnabled ? new DesiredFrames([NodeAdvertisement.Frame1]) : null;
+        var decides = options.Mode != FormatNegotiationMode.Force &&
+            (!registry.IsEmpty || desiredEvents is not null || desiredFrames is not null);
+        var writeGate = decides || desiredFrames is not null ? services.GetService<IFormatWriteGate>() : null;
+        var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
+        return new()
+        {
+            Negotiator = decides
+                ? new FormatNegotiator(
+                    NegotiationPlan.Desired(registry, policies),
+                    options,
+                    clock,
+                    services.GetRequiredService<ICachingTelemetryProvider>(),
+                    loggers.CreateLogger<FormatNegotiator>(),
+                    desiredEvents,
+                    writeGate,
+                    desiredFrames)
+                : null,
+            Advertisement = NegotiationPlan.Advertisement(
+                registry,
+                policies,
+                new ValueReader(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry),
+                library,
+                eventTokens: events?.ReadTokens,
+                entryMetadataEnabled: redisOptions.EntryMetadataEnabled),
+            NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),
+            Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)),
+            NodeList = new StreamNodeList(new RedisStreamGroupSource(connector), options),
+            StreamKeys = streams is null ? null : streams.StreamKeys,
+            PubSub = pubSub,
+            Subscribers = pubSub is null ? null : new PubSubNodeList(new RedisSubscriberSource(connector, clock, loggers.CreateLogger<RedisSubscriberSource>())),
+            Options = options,
+            Clock = clock,
+            Logger = logger,
+            WriteGate = writeGate,
+        };
+    }
+
+    private static (RedisStreamsTopicProvider? Streams, RedisPubSubTopicProvider? PubSub) BroadcastTopics(IServiceProvider services, bool enabled)
+    {
+        if (!enabled)
+        {
+            return (null, null);
+        }
+
+        var streams = services.GetServices<ITopicProvider>().OfType<RedisStreamsTopicProvider>().FirstOrDefault(p => p.Enabled);
+        // Topics follow the selected Pub/Sub provider, or the fallback that Streams switches to.
+        var pubSub = services.GetServices<ITopicProvider>().OfType<RedisPubSubTopicProvider>().FirstOrDefault(p => p.Enabled)
+            ?? streams?.PubSubFallback as RedisPubSubTopicProvider;
+        return (streams, pubSub);
+    }
+
+    private static void WarnForcedPolicies(FormatNegotiationOptions options, ICachePolicyFactory policies, ILogger logger)
+    {
+        if (options.Mode == FormatNegotiationMode.Force && NegotiationPlan.ReadingNoJson(policies) is { Count: > 0 } readingNoJson)
+        {
+            logger.LogWarning(
+                "Serializer.Read of {Policies} leaves out json, and FormatNegotiation.Mode is Force. A node still in Auto writes JSON until every node reads its format, and this node reads those values as misses. Keep every node on the shared keys in Force, or add json to Read.",
+                string.Join(", ", readingNoJson.Select(name => $"'{name}'")));
+        }
+    }
+
+    private static FormatNegotiation WithoutNodeList(
+        IServiceProvider services,
+        RedisCacheOptions redisOptions,
+        string? writeToken,
+        ILogger logger)
+    {
+        var options = redisOptions.FormatNegotiation;
         options.Validate();
         var clock = services.GetRequiredService<TimeProvider>();
         var loggers = services.GetRequiredService<ILoggerFactory>();
+        var writeGate = redisOptions.EntryMetadataEnabled ? services.GetService<IFormatWriteGate>() : null;
         return new()
         {
-            Negotiator = options.Mode == FormatNegotiationMode.Force
+            Negotiator = options.Mode == FormatNegotiationMode.Force || writeToken is null
                 ? null
                 : new FormatNegotiator([], options, clock, services.GetRequiredService<ICachingTelemetryProvider>(), loggers.CreateLogger<FormatNegotiator>(), new DesiredEvents([writeToken])),
             Options = options,
             Clock = clock,
-            Logger = loggers.CreateLogger<FormatNegotiationService>(),
+            Logger = logger,
+            WriteGate = writeGate,
         };
     }
 }

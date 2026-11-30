@@ -34,6 +34,11 @@ internal static class RegistrationValidator
             violations.Add($"Redis.{nameof(RedisCacheOptions.EntryFactory)} is set: the entry must be the value the source writes.");
         }
 
+        if (redisOptions.EntryMetadataEnabled)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.EntryMetadataEnabled)} is on: the source must receive values in its own format.");
+        }
+
         if (redisOptions.RemoveUnreadable)
         {
             violations.Add($"Redis.{nameof(RedisCacheOptions.RemoveUnreadable)} is on: a value only the source can read would be deleted.");

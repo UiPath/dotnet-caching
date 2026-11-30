@@ -104,7 +104,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             }
         }
 
-        return new ValueTask<bool>(true);
+        return from.PublishGate is { } gate ? new(gate) : new(true);
     }
 
     internal sealed class SharedStore
@@ -184,6 +184,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         /// <summary>Runs inside every event the node publishes, before it is delivered.</summary>
         public Action? OnPublish { get; set; }
+
+        /// <summary>When set, a publish awaits this reply after delivering its event.</summary>
+        public Task<bool>? PublishGate { get; set; }
 
         /// <summary>Every observer that subscribed to the node's topic, in order: the change tokens of its local entries.</summary>
         public List<IObserver<ICacheEvent>> Subscribers { get; } = [];
@@ -498,6 +501,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, a single-key write reaches the store and then waits for it before it answers.</summary>
         public Task? AfterWrite { get; set; }
 
+        /// <summary>When set, the reply to a compare-and-set for strings.</summary>
+        public Task<ChangeResult<string>>? ChangeGate { get; set; }
+
         /// <summary>How many times the connection state was read.</summary>
         public int ConnectedReads => Volatile.Read(ref _connectedReads);
 
@@ -654,6 +660,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         Store.Values[key.Name] = args[1];
                         Store.Changes.Pulse();
                         return AfterWrite is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
+                    case nameof(ICache.SetIfChangedAsync) when targetMethod.ReturnType == typeof(ValueTask<ChangeResult<string>>) && ChangeGate is { } change:
+                        return new ValueTask<ChangeResult<string>>(change);
                     case nameof(ICache.TryFillAsync) when targetMethod.ReturnType == typeof(ValueTask<FillResult<string>>):
                         // The common shape without reflection, so a test that measures allocations measures the cache.
                         return FillString((CacheKey)args![0]!, (string?)args[1]);

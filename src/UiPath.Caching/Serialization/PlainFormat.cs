@@ -9,5 +9,7 @@ internal readonly struct PlainFormat : IValueFormat
 
     public ReadableFormats? Readable => null;
 
+    public FrameSpec Frame => default;
+
     public bool Handles(Exception exception) => true;
 }

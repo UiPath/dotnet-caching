@@ -12,7 +12,7 @@ internal sealed partial class RedisCache : IByteCodecCache
         ArgumentNullException.ThrowIfNull(value);
         NotCacheableException.ThrowIfNotCacheable<T>();
 
-        // The same format choice as WriteAsync, and the same SerializeValue behind it.
+        // The same format choice as WriteAsync, and the same SerializeValue behind it. No frame: the seam's bytes are a value, not a stored entry.
         var format = FormatFor(policy, forWrite: true);
         return format.IsDefault ? Stored(value, default(PlainFormat)) : Stored(value, format);
     }

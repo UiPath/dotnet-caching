@@ -91,6 +91,7 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
         _redisKeyStrategy = RedisKeyStrategies.Resolve(redisCacheOptions, cacheOptions, GetType());
         _cacheEntryFactory = redisCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _cacheNullValues = redisCacheOptions.CacheNullValues;
+        EntryMetadataEnabled = redisCacheOptions.EntryMetadataEnabled;
 
         if (cacheOptions.AuditEnabled && _largeValueThreshold > 0)
         {
@@ -99,6 +100,8 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
     }
 
     public string Name => KnownCacheProviderNames.Redis;
+
+    internal IEntryFrameWrites FrameWrites { get; init; } = GatedFrameWrites.Never;
 
     internal ValueSerializerRegistry ValueSerializers
     {
