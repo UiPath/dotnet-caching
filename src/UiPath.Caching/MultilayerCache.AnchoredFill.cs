@@ -4,7 +4,7 @@ namespace UiPath.Caching;
 internal sealed partial class MultilayerCache
 {
     /// <summary>How a layered fill or compare-and-set asks the inner tier.</summary>
-    private interface IInnerCall
+    private interface IInnerWriter
     {
         ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill);
 
@@ -23,10 +23,10 @@ internal sealed partial class MultilayerCache
 
     // The anchor the tier is handed is the one the call took at its origin; the builder hands it back unchanged.
     private ValueTask<FillResult<T>> TryFillCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>
-        TryFillCoreAsync<T, AnchoredInnerCall>(cacheKey, value, expiration, policy, new AnchoredInnerCall(handed), token);
+        TryFillCoreAsync<T, AnchoredInnerWriter>(cacheKey, value, expiration, policy, new AnchoredInnerWriter(handed), token);
 
     private ValueTask<ChangeResult<T>> SetIfChangedCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>
-        SetIfChangedCoreAsync<T, AnchoredInnerCall>(cacheKey, value, comparer, expiration, policy, new AnchoredInnerCall(handed), token);
+        SetIfChangedCoreAsync<T, AnchoredInnerWriter>(cacheKey, value, comparer, expiration, policy, new AnchoredInnerWriter(handed), token);
 
     /// <summary>As <see cref="FillInnerAsync{T}"/>, with the anchor of the deadline handed to the tier.</summary>
     private async ValueTask<Filled<T>> FillInnerAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill)
@@ -135,7 +135,7 @@ internal sealed partial class MultilayerCache
             name,
             (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry, Fill: fill),
             static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy),
-            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerCall(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
+            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerWriter(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill)) is not null;
         if (!queued && watched)
         {
@@ -146,7 +146,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>Today's inner writes.</summary>
-    private readonly struct PlainInnerCall : IInnerCall
+    private readonly struct PlainInnerWriter : IInnerWriter
     {
         public ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill) =>
             cache.TryFillOrReplaceAsync(options, value, policy, fill);
@@ -171,7 +171,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The inner fill and compare-and-set that hand the anchor of the deadline to the tier.</summary>
-    private readonly struct AnchoredInnerCall(WriteAnchor anchor) : IInnerCall
+    private readonly struct AnchoredInnerWriter(WriteAnchor anchor) : IInnerWriter
     {
         public ValueTask<FillResult<T>> FillOrReplaceAsync<T>(MultilayerCache cache, CacheEntryOptions options, T? value, CachePolicy policy, long fill) =>
             cache.TryFillOrReplaceAnchoredAsync(options, anchor, value, policy, fill);

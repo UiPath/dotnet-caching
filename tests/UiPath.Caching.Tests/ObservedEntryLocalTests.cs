@@ -73,7 +73,7 @@ public class ObservedEntryLocalTests
         await harness.Cache.SetAsync(ObservedHarness.Key, "v", Local, Ct);
 
         plain.Store.TryGetValue(ObservedHarness.Key, out var stored).Should().BeTrue();
-        ((ILocalEntry)stored!).Observed.Should().Be(default(ObservedLife));
+        ((ILocalEntry)stored!).Observed.Should().Be(default(ObservedBounds));
         plain.Store.TokensOf(ObservedHarness.Key).Should().Be(0);
 
         var factory = new CacheEntryFactory();
@@ -123,7 +123,7 @@ public class ObservedEntryLocalTests
     [Fact]
     public void NewEntry_of_an_observed_entry_keeps_its_bounds()
     {
-        var observed = new ObservedLife(100, 300);
+        var observed = new ObservedBounds(100, 300);
         var entry = CacheEntryFactory.CreateObserved("A", DateTimeOffset.UnixEpoch.AddDays(1), observed);
 
         var rebuilt = entry.NewEntry(DateTimeOffset.UnixEpoch.AddDays(2));

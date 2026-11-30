@@ -2,7 +2,7 @@ using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : IValidatedTier
+internal sealed partial class RedisCache : IValidatorWriteTier
 {
     private static readonly RedisValue[] AnchoredScriptArgs = [1];
 
@@ -28,13 +28,13 @@ internal sealed partial class RedisCache : IValidatedTier
     /// <summary>Runs before a fill reads again the unreadable bytes it is about to replace; tests write the key there.</summary>
     internal Func<Task>? BeforeUnreadableReread { get; set; }
 
-    ValueTask<bool> IValidatedTier.SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, CancellationToken token)
+    ValueTask<bool> IValidatorWriteTier.SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, CancellationToken token)
         where T : default =>
         CanUseValidatedDeadline(expiration, anchor)
             ? SetCoreAsync(cacheKey, value, null, policy, token, expiration, anchor, validators)
             : new(false);
 
-    ValueTask<FillResult<T>> IValidatedTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, TimeSpan? generatorElapsed, CachePolicy? policy, CancellationToken token)
+    ValueTask<FillResult<T>> IValidatorWriteTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, TimeSpan? generatorElapsed, CachePolicy? policy, CancellationToken token)
         where T : default
     {
         if (!CanUseValidatedDeadline(expiration, anchor))
@@ -46,7 +46,7 @@ internal sealed partial class RedisCache : IValidatedTier
         return TryFillCoreAsync(cacheKey, value, expiration, policy, fence, token, anchor, validators);
     }
 
-    ValueTask<StampedWrite> IValidatedTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, object? stamp, CancellationToken token)
+    ValueTask<StampedWrite> IValidatorWriteTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, object? stamp, CancellationToken token)
         where T : default =>
         CanUseValidatedDeadline(expiration, anchor)
             ? WriteIfStampAsync(cacheKey, value, expiration, policy, stamp, anchor, token, validators)
@@ -330,7 +330,7 @@ internal sealed partial class RedisCache : IValidatedTier
         }
 
         meter.Served("redis");
-        return new StaleRead<T>(EntryValidators.PublicEntry(miss.Kept), miss.LogicalExpiration);
+        return new StaleReadEntry<T>(EntryValidators.PublicEntry(miss.Kept), miss.LogicalExpiration);
     }
 
     private async ValueTask<T?> GetOrStaleReadAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
@@ -628,14 +628,14 @@ internal sealed partial class RedisCache : IValidatedTier
         }
     }
 
-    private (DateTimeOffset Logical, DateTimeOffset Until, bool Fresh, ObservedLife Observed) JudgeAnchoredWindow(in EntryFrame entry, KeyLife life)
+    private (DateTimeOffset Logical, DateTimeOffset Until, bool Fresh, ObservedBounds Observed) JudgeAnchoredWindow(in EntryFrame entry, KeyLife life)
     {
         var deadline = AnchoredDeadline(life, out var now, out var judgedAt);
         var logical = entry.LogicalExpiration(deadline);
         var fresh = logical > now;
         var until = fresh ? default : entry.StaleUntil(deadline);
         // Use the judgment's monotonic timestamp so later UTC changes cannot move the bounds.
-        var observed = fresh || now < until ? ObservedLife.From(Clock, judgedAt, logical - now, entry.Window) : default;
+        var observed = fresh || now < until ? ObservedBounds.From(Clock, judgedAt, logical - now, entry.Window) : default;
         return (logical, until, fresh, observed);
     }
 

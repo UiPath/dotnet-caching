@@ -22,7 +22,7 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         CancellationToken token)
         where TState : notnull =>
-        GetOrAddBatchCoreAsync<T, TState, TArg, AnchoredInnerCall>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, new AnchoredInnerCall(anchor), token);
+        GetOrAddBatchCoreAsync<T, TState, TArg, AnchoredInnerWriter>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, new AnchoredInnerWriter(anchor), token);
 
     private async ValueTask<Dictionary<string, ICacheEntry<T?>>?> FillBatchAnchoredAsync<T>(CacheEntryValue<T>[] entries, Dictionary<string, long> watched, WriteAnchor anchor, CachePolicy policy, CancellationToken token)
     {
@@ -153,6 +153,6 @@ internal sealed partial class MultilayerCache
             cache.JitteredAnchored(duration, jitter);
 
         public ValueTask<(bool Written, bool Kept)> SetAsync<T>(MultilayerCache cache, CacheEntryValue<T>[] entries, WriteAnchor anchor, bool innerCacheDisconnected, CachePolicy policy, CancellationToken token) =>
-            cache.SetInnerCoreAsync(entries, innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerCall(anchor), token);
+            cache.SetInnerCoreAsync(entries, innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerWriter(anchor), token);
     }
 }

@@ -106,11 +106,11 @@ internal sealed partial class MultilayerCache
     }
 
     private ValueTask<List<CacheKey>?> SetChunkAsync<T>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, CancellationToken token) =>
-        SetChunkCoreAsync(chunk, count, expiration, policy, announce, default(PlainInnerCall), token);
+        SetChunkCoreAsync(chunk, count, expiration, policy, announce, default(PlainInnerWriter), token);
 
-    /// <summary>One chunk of a many-key set; <typeparamref name="TCall"/> is today's inner write or the one that hands the anchor.</summary>
-    private async ValueTask<List<CacheKey>?> SetChunkCoreAsync<T, TCall>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    /// <summary>One chunk of a many-key set; <typeparamref name="TWriter"/> is today's inner write or the one that hands the anchor.</summary>
+    private async ValueTask<List<CacheKey>?> SetChunkCoreAsync<T, TWriter>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         var (keys, entries, entryCount, removals) = Partition(chunk, count, expiration, token);
         List<CacheKey>? failed = null;
@@ -199,8 +199,8 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The turn is released before the events.</summary>
-    private ValueTask<(bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T, TCall>(CacheEntryValue<T>[] entries, int entryCount, DateTimeOffset expiration, CachePolicy policy, bool announce, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall =>
+    private ValueTask<(bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T, TWriter>(CacheEntryValue<T>[] entries, int entryCount, DateTimeOffset expiration, CachePolicy policy, bool announce, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter =>
         _background.WriteAsync(
             entries.Take(entryCount).Select(e => e.CacheEntry.CacheKey.Name),
             (Cache: this, Entries: entries, Count: entryCount, Expiration: expiration, Policy: policy, Announce: announce, Call: call, Token: token),

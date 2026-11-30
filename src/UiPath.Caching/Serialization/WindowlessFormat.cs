@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Serialization;
 
 /// <summary>A format whose frame keeps no stale window, for a value that skips fail-safe; the instant and its anchor stay.</summary>
-internal readonly struct WithoutWindow<TInner>(TInner inner) : IValueFormat
+internal readonly struct WindowlessFormat<TInner>(TInner inner) : IValueFormat
     where TInner : struct, IValueFormat
 {
     public ICacheValueSerializer? Writer => inner.Writer;

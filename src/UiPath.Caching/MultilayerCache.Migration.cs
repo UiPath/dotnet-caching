@@ -133,11 +133,11 @@ internal sealed partial class MultilayerCache
 
     /// <summary>The ordered inner write of <c>SetAsync</c> with the sink handed to the inner store call only.</summary>
     private ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink) =>
-        SetRecordedAsync(options, value, policy, sink, default(PlainInnerCall));
+        SetRecordedAsync(options, value, policy, sink, default(PlainInnerWriter));
 
-    /// <summary>The recorded store write and its local keep; <typeparamref name="TCall"/> is today's write through the seam or the one that hands the anchor.</summary>
-    private async ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TCall call)
-        where TCall : struct, IInnerCall
+    /// <summary>The recorded store write and its local keep; <typeparamref name="TWriter"/> is today's write through the seam or the one that hands the anchor.</summary>
+    private async ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TWriter call)
+        where TWriter : struct, IInnerWriter
     {
         try
         {
@@ -161,8 +161,8 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> WriteRecordedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TCall call)
-        where TCall : struct, IInnerCall
+    private async ValueTask<bool> WriteRecordedAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TWriter call)
+        where TWriter : struct, IInnerWriter
     {
         try
         {

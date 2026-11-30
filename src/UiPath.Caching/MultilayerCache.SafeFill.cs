@@ -125,7 +125,7 @@ internal sealed partial class MultilayerCache
     private ValueTask<FillResult<T>> TryInnerFillAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill, WriteAnchor? anchor = null)
     {
         var elapsed = _fencedInner ? _background.FillElapsed(options.CacheKey.Name, fill) ?? LateGeneratorElapsed() : null;
-        if (options.Metadata is EntryValidators validators && _innerCache is IValidatedTier validated)
+        if (options.Metadata is EntryValidators validators && _innerCache is IValidatorWriteTier validated)
         {
             return validated.TryFillAsync<T>(options.CacheKey, value, options.Expiration, anchor.GetValueOrDefault(), validators, elapsed, policy, options.Token);
         }
@@ -333,11 +333,11 @@ internal sealed partial class MultilayerCache
     }
 
     private ValueTask<bool> FillDetachedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, CancellationToken token) =>
-        FillDetachedCoreAsync(options, value, policy, entry, fill, default(PlainInnerCall), token);
+        FillDetachedCoreAsync(options, value, policy, entry, fill, default(PlainInnerWriter), token);
 
-    /// <summary>The detached fill of a background write; <typeparamref name="TCall"/> is today's fill or the one that hands the anchor.</summary>
-    private async ValueTask<bool> FillDetachedCoreAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    /// <summary>The detached fill of a background write; <typeparamref name="TWriter"/> is today's fill or the one that hands the anchor.</summary>
+    private async ValueTask<bool> FillDetachedCoreAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         try
         {

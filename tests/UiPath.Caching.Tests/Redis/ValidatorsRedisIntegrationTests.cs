@@ -45,7 +45,7 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
         var node = await NodeAsync();
         var probe = new Probe();
         var cache = write == Write.Set
-            ? node.LayeredOver(UnstampedValidationForwarder.Wrap(node.Redis, probe), "unstamped", telemetry: _telemetry)
+            ? node.LayeredOver(UnstampedValidatorWriteForwarder.Wrap(node.Redis, probe), "unstamped", telemetry: _telemetry)
             : node.Layered;
         var sentTtls = new List<TimeSpan>();
         _rig.KeepWrittenKeysAlive(sentTtls.Add);
@@ -381,15 +381,15 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
         _telemetry.Events.Should().Contain(e => e.Name == expected);
     }
 
-    private class UnstampedValidationForwarder : DispatchProxy
+    private class UnstampedValidatorWriteForwarder : DispatchProxy
     {
         private RedisCache _inner = null!;
         private Probe _probe = null!;
 
-        public static IUnstampedValidationTier Wrap(RedisCache inner, Probe probe)
+        public static IUnstampedValidatorWriteTier Wrap(RedisCache inner, Probe probe)
         {
-            var proxy = Create<IUnstampedValidationTier, UnstampedValidationForwarder>();
-            var forwarder = (UnstampedValidationForwarder)(object)proxy;
+            var proxy = Create<IUnstampedValidatorWriteTier, UnstampedValidatorWriteForwarder>();
+            var forwarder = (UnstampedValidatorWriteForwarder)(object)proxy;
             forwarder._inner = inner;
             forwarder._probe = probe;
             return proxy;

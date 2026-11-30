@@ -2,7 +2,7 @@ namespace UiPath.Caching;
 
 /// <summary>
 /// The writes of a layered cache whose shared tier takes the anchor. Each builds its options with the anchor and hands the instant and the anchor to the tier; the batch, chunk, add and
-/// recorded writes share the bodies of today's path through <see cref="AnchoredInnerCall"/>, whose wrappers keep today's methods as they were, so their allocation pins hold.
+/// recorded writes share the bodies of today's path through <see cref="AnchoredInnerWriter"/>, whose wrappers keep today's methods as they were, so their allocation pins hold.
 /// </summary>
 internal sealed partial class MultilayerCache
 {
@@ -61,7 +61,7 @@ internal sealed partial class MultilayerCache
         }
 
         var innerCacheDisconnected = GetInnerCacheDisconnected();
-        var (written, kept) = await SetInnerCoreAsync(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerCall(anchor), token).ConfigureAwait(false);
+        var (written, kept) = await SetInnerCoreAsync(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, new AnchoredInnerWriter(anchor), token).ConfigureAwait(false);
         if (innerCacheDisconnected)
         {
             if (kept && _logger.IsEnabled(LogLevel.Trace))
@@ -108,7 +108,7 @@ internal sealed partial class MultilayerCache
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
             var (options, anchor) = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, handed, token);
-            return TryAddCheckedAsync(options, value, policy, new AnchoredInnerCall(anchor));
+            return TryAddCheckedAsync(options, value, policy, new AnchoredInnerWriter(anchor));
         }
         catch (Exception ex)
         {
@@ -141,7 +141,7 @@ internal sealed partial class MultilayerCache
             keyValues,
             (Cache: this, Expiration: expiration, Anchor: anchor, Policy: policy, Token: token),
             static kv => kv.Key,
-            static (s, chunk, count, announce) => s.Cache.SetChunkCoreAsync(chunk, count, s.Expiration, s.Policy, announce, new AnchoredInnerCall(s.Anchor), s.Token),
+            static (s, chunk, count, announce) => s.Cache.SetChunkCoreAsync(chunk, count, s.Expiration, s.Policy, announce, new AnchoredInnerWriter(s.Anchor), s.Token),
             static (s, first) => s.Cache._eventPublisher.TopicInvalidatedAsync(s.Cache._entryBuilder.BuildEntryOptions<T>(first, default, CancellationToken.None).TopicKey),
             token);
     }
@@ -162,7 +162,7 @@ internal sealed partial class MultilayerCache
             else
             {
                 LogReplacingCachedKey(Logged(options, typeof(T)));
-                var (written, counted) = await SetRecordedAsync(options, value, policy ?? _defaultPolicy, sink, new AnchoredInnerCall(anchor)).ConfigureAwait(false);
+                var (written, counted) = await SetRecordedAsync(options, value, policy ?? _defaultPolicy, sink, new AnchoredInnerWriter(anchor)).ConfigureAwait(false);
                 if (written)
                 {
                     await Layered<T>().PublishSetAsync(options, counted).ConfigureAwait(false);

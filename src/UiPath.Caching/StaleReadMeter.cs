@@ -9,14 +9,14 @@ internal sealed partial class StaleReadMeter(string cacheName, ICachingTelemetry
 {
     private const string StaleReadEvent = "cache.fail_safe.stale_read";
 
-    private readonly ConcurrentDictionary<string, Counter> _sources = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SourceCounter> _sources = new(StringComparer.Ordinal);
     private readonly ILogger _logger = logger;
     private readonly long _interval = (long)(StaleValues.DefaultCooldown.TotalSeconds * clock.TimestampFrequency);
 
     /// <summary>Counts one stale read from <paramref name="source"/>, and reports the count since the last report once the interval has passed.</summary>
     public void Served(string source)
     {
-        var counter = _sources.GetOrAdd(source, static _ => new Counter());
+        var counter = _sources.GetOrAdd(source, static _ => new SourceCounter());
         Interlocked.Increment(ref counter.Pending);
         var now = clock.GetTimestamp();
         var due = Volatile.Read(ref counter.Due);
@@ -50,7 +50,7 @@ internal sealed partial class StaleReadMeter(string cacheName, ICachingTelemetry
     [LoggerMessage(Level = LogLevel.Information, Message = "Cache {Cache} returned {Count} expired values from {Source} to reads that allow stale values.")]
     private partial void LogStaleReads(string cache, long count, string source);
 
-    private sealed class Counter
+    private sealed class SourceCounter
     {
         public long Pending;
         public long Due = long.MinValue;

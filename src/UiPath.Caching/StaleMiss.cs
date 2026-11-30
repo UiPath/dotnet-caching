@@ -4,7 +4,7 @@ namespace UiPath.Caching;
 /// <param name="kept">The copy, built with its logical expiration and validators.</param>
 /// <param name="miss">The plain miss this entry stands for.</param>
 /// <param name="observed">The monotonic bounds of the confirm read.</param>
-internal sealed class StaleMiss<T>(ICacheEntry<T?> kept, ICacheEntry<T?> miss, DateTimeOffset logicalExpiration, DateTimeOffset until, ObservedLife observed) : ICacheEntry<T?>, IStaleMiss
+internal sealed class StaleMiss<T>(ICacheEntry<T?> kept, ICacheEntry<T?> miss, DateTimeOffset logicalExpiration, DateTimeOffset until, ObservedBounds observed) : ICacheEntry<T?>, IStaleMiss
 {
     public T? Value => default;
 
@@ -22,7 +22,7 @@ internal sealed class StaleMiss<T>(ICacheEntry<T?> kept, ICacheEntry<T?> miss, D
 
     public DateTimeOffset Until => until;
 
-    public ObservedLife Observed => observed;
+    public ObservedBounds Observed => observed;
 
     object? ICacheEntry.Value => null;
 

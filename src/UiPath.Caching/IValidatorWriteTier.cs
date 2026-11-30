@@ -1,6 +1,6 @@
 namespace UiPath.Caching;
 
-internal interface IValidatedTier
+internal interface IValidatorWriteTier
 {
     ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, EntryValidators validators, CachePolicy? policy, CancellationToken token);
 

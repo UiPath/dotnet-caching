@@ -18,7 +18,7 @@ public class StaleReadEntryTests
     public void A_stale_read_entry_is_found_and_stale()
     {
         var kept = new CacheEntryFactory().Create<string?>(null, Expiration);
-        ICacheEntry entry = new StaleRead<string>(kept, Expiration);
+        ICacheEntry entry = new StaleReadEntry<string>(kept, Expiration);
 
         entry.Found.Should().BeTrue();
         entry.IsStale.Should().BeTrue();
@@ -29,7 +29,7 @@ public class StaleReadEntryTests
     {
         var metadata = new Dictionary<string, string?> { ["ETag"] = "v1" };
         var kept = new CacheEntryFactory().Create("v", Expiration + WriterWindow, metadata);
-        var entry = new StaleRead<string>(kept, Expiration);
+        var entry = new StaleReadEntry<string>(kept, Expiration);
 
         entry.Expiration.Should().Be(Expiration);
         entry.Value.Should().Be("v");
@@ -41,7 +41,7 @@ public class StaleReadEntryTests
     public void NewEntry_answers_an_entry_that_is_not_stale()
     {
         var kept = new CacheEntryFactory().Create("v", Expiration);
-        var entry = new StaleRead<string>(kept, Expiration);
+        var entry = new StaleReadEntry<string>(kept, Expiration);
         var newExpiration = Expiration + WriterWindow;
         var metadata = new Dictionary<string, string?> { ["ETag"] = "v2" };
 
@@ -120,7 +120,7 @@ public class StaleReadEntryTests
 
     private static StaleMiss<string> CreateMiss(TimeProvider clock)
     {
-        var observed = ObservedLife.From(clock, clock.GetTimestamp(), TimeSpan.Zero, WriterWindow);
+        var observed = ObservedBounds.From(clock, clock.GetTimestamp(), TimeSpan.Zero, WriterWindow);
         var kept = CacheEntryFactory.CreateObserved<string?>("v", Expiration, observed);
         return new(kept, Miss, Expiration, Expiration + WriterWindow, observed);
     }

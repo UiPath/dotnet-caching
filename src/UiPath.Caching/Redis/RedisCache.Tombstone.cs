@@ -379,13 +379,13 @@ internal sealed partial class RedisCache : IFencedFillTier
     private ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
-            ? ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainSend(deadline), format, token)
-            : ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredSend(deadline, format.Frame.Anchor), format, token);
+            ? ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, token)
+            : ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, token);
 
     /// <summary>As the overload above, with the deadline whose anchor its replace evaluates after the read.</summary>
     private async ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
         NoteWritten(redisKey);

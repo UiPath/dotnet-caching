@@ -23,7 +23,7 @@ internal sealed partial class RedisCache : IFillManyTier
     }
 
     private static async ValueTask<FillRaw?[]?> FillSlotOnceAsync<TDeadline>(RedisCache self, RedisKey[] keys, RedisValue[] serialized, bool[] storable, int[] group, TDeadline deadline, FillFence fence, CancellationToken token)
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
         var raws = new FillRaw?[group.Length];
@@ -130,12 +130,12 @@ internal sealed partial class RedisCache : IFillManyTier
     private ValueTask<FillResult<T>[]> TryFillManyInternalAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
-            ? FillManyInternalAsync(entries, new PlainSend(deadline), format, fence, token)
-            : FillManyInternalAsync(entries, new AnchoredSend(deadline, format.Frame.Anchor), format, fence, token);
+            ? FillManyInternalAsync(entries, new PlainWriteDeadline(deadline), format, fence, token)
+            : FillManyInternalAsync(entries, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, fence, token);
 
     private async ValueTask<FillResult<T>[]> FillManyInternalAsync<T, TFormat, TDeadline>(KeyValuePair<CacheKey, T?>[] entries, TDeadline deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         token.ThrowIfCancellationRequested();
         var results = new FillResult<T>[entries.Length];
@@ -229,7 +229,7 @@ internal sealed partial class RedisCache : IFillManyTier
         FillResult<T>[] results,
         CancellationToken token)
         where TFormat : struct, IValueFormat
-        where TDeadline : struct, IFillDeadline
+        where TDeadline : struct, IWriteDeadline
     {
         var positions = again.ToArray();
         var (values, lives) = await ReadManyAtomicAsync(Pick(redisKeys, positions), token, onMaster: true).ConfigureAwait(false);

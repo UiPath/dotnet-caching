@@ -116,7 +116,7 @@ internal abstract class MemoryCacheSetter(
                     if (recorded.Observed is { IsSet: true } observed)
                     {
                         // Every store of the item carries it again, so the copy leaves at its bound however often it is rewritten.
-                        entry.ExpirationTokens.Add(new BoundToken(Clock, observed.FreshUntil));
+                        entry.ExpirationTokens.Add(new FreshUntilToken(Clock, observed.FreshUntil));
                     }
                 }
 

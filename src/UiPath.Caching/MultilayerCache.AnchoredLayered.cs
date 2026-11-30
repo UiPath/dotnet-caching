@@ -92,7 +92,7 @@ internal sealed partial class MultilayerCache
 
         public bool KeepLocal(AnchoredOptions options, T? value, TimeSpan? maxExpiration, CachePolicy policy) => Plain.KeepLocal(options.Options, value, maxExpiration, policy);
 
-        public bool KeepObserved(AnchoredOptions options, T? value, ObservedLife observed, TimeSpan? maxExpiration, CachePolicy policy) =>
+        public bool KeepObserved(AnchoredOptions options, T? value, ObservedBounds observed, TimeSpan? maxExpiration, CachePolicy policy) =>
             Plain.KeepObserved(options.Options, value, observed, maxExpiration, policy);
 
         public bool KeepWhileDisconnected(AnchoredOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, CachePolicy policy) =>

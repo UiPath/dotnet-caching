@@ -129,7 +129,7 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         CancellationToken token)
         where TState : notnull =>
-        GetOrAddBatchCoreAsync<T, TState, TArg, PlainInnerCall>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, default, token);
+        GetOrAddBatchCoreAsync<T, TState, TArg, PlainInnerWriter>(entries, argument, generator, expiration, effectiveDuration, rehydrateJitter, policy, default, token);
 
     /// <summary>The batch get-or-add; <paramref name="store"/> is how the generated values reach the inner tier: today's fill, or the anchored fill.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "A struct store keeps the fill free of virtual calls and boxing, and the argument type keeps the caller's state unboxed.")]
@@ -144,7 +144,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentNullException.ThrowIfNull(entries);
@@ -192,7 +192,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         if (!DistributedLockOn(policy.Lock))
         {
@@ -215,7 +215,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         var result = (KeyValuePair<CacheKey, ICacheEntry<T?>>[])probe.Clone();
         var owned = new List<BatchRun>();
@@ -278,7 +278,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         // A write in this process since the caller probed may have left values in the local tier, which a run writes before it leaves the table.
         var rewritten = _localMemorySetter.Writes != seen;
@@ -308,7 +308,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         var retryOptions = abandoned.Select(i => missOptions[i]).ToArray();
         var freshSeen = _localMemorySetter.Writes;
@@ -350,7 +350,7 @@ internal sealed partial class MultilayerCache
         TInner store,
         CancellationToken token)
         where TState : notnull
-        where TInner : struct, IInnerCall
+        where TInner : struct, IInnerWriter
     {
         var stillMissing = new List<int>();
         for (var i = 0; i < missOptions.Length; i++)

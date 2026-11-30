@@ -79,7 +79,7 @@ public static class CachePolicyFactoryValidator
             if (factory.Resolve(name) is { } merged)
             {
                 var own = configured?.Invoke(name);
-                var inherits = new InheritedSwitches(
+                var inherits = new InheritedFailSafeSwitches(
                     defaultDistributed && own?.FailSafeDistributedEnabled is null,
                     defaultStaleReads && own?.FailSafeAllowStaleReads is null);
                 ValidatePolicy($"Policies['{name}']", merged, distributedLockPollInterval, inherits);
@@ -145,7 +145,7 @@ public static class CachePolicyFactoryValidator
     private static bool StaleReadsWithoutDistributed(CachePolicy? policy) =>
         policy is { FailSafeEnabled: true, FailSafeAllowStaleReads: true, FailSafeDistributedEnabled: not true };
 
-    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval, InheritedSwitches inherits = default)
+    private static void ValidatePolicy(string scope, CachePolicy policy, TimeSpan pollInterval, InheritedFailSafeSwitches inherits = default)
     {
         if (policy.LocalExpiration is { } local
             && policy.LocalExpirationDisconnected is { } localDisconnected
@@ -181,7 +181,7 @@ public static class CachePolicyFactoryValidator
         ValidateFailSafeSwitches(scope, policy, inherits);
     }
 
-    private static void ValidateFailSafeSwitches(string scope, CachePolicy policy, InheritedSwitches inherits)
+    private static void ValidateFailSafeSwitches(string scope, CachePolicy policy, InheritedFailSafeSwitches inherits)
     {
         if (policy is { FailSafeAllowStaleReads: true, FailSafeEnabled: not true } && !inherits.StaleReads)
         {
@@ -247,5 +247,5 @@ public static class CachePolicyFactoryValidator
         ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedEnabled)} needs RedisCacheOptions.EntryMetadataEnabled.");
 
     /// <summary>The fail-safe switches a named policy takes from the default without setting them itself.</summary>
-    private readonly record struct InheritedSwitches(bool Distributed, bool StaleReads);
+    private readonly record struct InheritedFailSafeSwitches(bool Distributed, bool StaleReads);
 }

@@ -83,11 +83,11 @@ internal sealed partial class MultilayerCache
     }
 
     private ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token) =>
-        TryFillCoreAsync<T, PlainInnerCall>(cacheKey, value, expiration, policy, default, token);
+        TryFillCoreAsync<T, PlainInnerWriter>(cacheKey, value, expiration, policy, default, token);
 
     /// <summary>The layered fill; <paramref name="call"/> is how the inner tier is asked: today's call, or the anchored call.</summary>
-    private async ValueTask<FillResult<T>> TryFillCoreAsync<T, TCall>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    private async ValueTask<FillResult<T>> TryFillCoreAsync<T, TWriter>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         token.ThrowIfCancellationRequested();
@@ -155,11 +155,11 @@ internal sealed partial class MultilayerCache
     }
 
     private ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, CancellationToken token) =>
-        SetIfChangedCoreAsync<T, PlainInnerCall>(cacheKey, value, comparer, expiration, policy, default, token);
+        SetIfChangedCoreAsync<T, PlainInnerWriter>(cacheKey, value, comparer, expiration, policy, default, token);
 
     /// <summary>The layered compare-and-set; <paramref name="call"/> is how the inner tier is asked.</summary>
-    private async ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T, TCall>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, TCall call, CancellationToken token)
-        where TCall : struct, IInnerCall
+    private async ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T, TWriter>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, TWriter call, CancellationToken token)
+        where TWriter : struct, IInnerWriter
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentNullException.ThrowIfNull(comparer);

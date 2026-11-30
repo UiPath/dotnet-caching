@@ -282,7 +282,7 @@ public class ObservedEntryHashTests
         var telemetry = new RecordingTelemetryProvider();
         var (a, b) = (cluster.Add("a"), cluster.Add("b", telemetry: telemetry));
         b.Inner.Shape = entry => entry.Found
-            ? CacheEntryFactory.CreateObserved(entry.Value!, entry.Expiration, new ObservedLife(long.MaxValue - 1, long.MaxValue), entry.Metadata)
+            ? CacheEntryFactory.CreateObserved(entry.Value!, entry.Expiration, new ObservedBounds(long.MaxValue - 1, long.MaxValue), entry.Metadata)
             : entry;
         var policy = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30) };
         (await b.Cache.SetAsync<string>(Key, new Dictionary<string, string?> { ["a"] = "1", ["b"] = "2" }, policy, Ct)).Should().BeTrue();
@@ -461,7 +461,7 @@ public class ObservedEntryHashTests
             CacheEntryFactory.CreateObserved<IDictionary<string, string?>>(
                 new Dictionary<string, string?> { ["f"] = "A-f" },
                 Clock.GetUtcNow() + utcLeft,
-                ObservedLife.From(Clock, Clock.GetTimestamp(), fresh, window),
+                ObservedBounds.From(Clock, Clock.GetTimestamp(), fresh, window),
                 EntryValidators.From("A-tag", null));
 
         /// <summary>Has the string cache hold an observed entry under the key, and returns the entry the store holds.</summary>

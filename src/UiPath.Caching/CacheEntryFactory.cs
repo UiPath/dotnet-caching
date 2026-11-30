@@ -8,7 +8,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         new CacheEntry<T>(value, expiration, properties);
 
     /// <summary>The library's own entry for a value that came out of a frame with a window; a custom factory is never asked for one, since only this entry holds the bounds.</summary>
-    internal static ICacheEntry<T> CreateObserved<T>(T value, DateTimeOffset expiration, ObservedLife observed, IDictionary<string, string?>? properties = null) =>
+    internal static ICacheEntry<T> CreateObserved<T>(T value, DateTimeOffset expiration, ObservedBounds observed, IDictionary<string, string?>? properties = null) =>
         new ObservedCacheEntry<T>(value, expiration, observed, properties);
 
     private struct Marks : IEquatable<Marks>
@@ -119,7 +119,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         // Not part of the entry's value: every copy of an entry equals the others.
         private Marks _marks;
 
-        public ObservedCacheEntry(T? value, DateTimeOffset expiration, ObservedLife observed, IDictionary<string, string?>? metadata)
+        public ObservedCacheEntry(T? value, DateTimeOffset expiration, ObservedBounds observed, IDictionary<string, string?>? metadata)
             : base(observed)
         {
             Value = value;
@@ -161,7 +161,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
 
         bool ILocalEntry.TokenChanged => Volatile.Read(ref _marks.TokenChanged) == 1;
 
-        ObservedLife ILocalEntry.Observed => Observed;
+        ObservedBounds ILocalEntry.Observed => Observed;
 
         void ILocalEntry.MarkTokenChanged() => Volatile.Write(ref _marks.TokenChanged, 1);
 
