@@ -317,7 +317,12 @@ internal sealed partial class MultilayerCache
         return adopted;
     }
 
-    private async ValueTask<bool> FillDetachedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, CancellationToken token)
+    private ValueTask<bool> FillDetachedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, CancellationToken token) =>
+        FillDetachedCoreAsync(options, value, policy, entry, fill, default(PlainInnerCall), token);
+
+    /// <summary>The detached fill of a background write; <typeparamref name="TCall"/> is today's fill or the one that hands the anchor.</summary>
+    private async ValueTask<bool> FillDetachedCoreAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         try
         {
@@ -328,7 +333,7 @@ internal sealed partial class MultilayerCache
                 return false;
             }
 
-            var filled = await TryFillOrReplaceAsync(options, value, policy, fill).ConfigureAwait(false);
+            var filled = await call.FillOrReplaceAsync(this, options, value, policy, fill).ConfigureAwait(false);
             switch (filled.Outcome)
             {
                 case FillOutcome.Added:

@@ -68,4 +68,51 @@ public class FormatRewriteTransactionTests
         Condition.HashEqual("k", "a", Old).ToString().Should().NotBe(Condition.HashEqual("k", "b", Old).ToString());
         Condition.HashEqual("k", "a", Old).ToString().Should().NotBe(Condition.HashExists("k", "a").ToString());
     }
+
+    [Fact]
+    public async Task The_form_is_asked_again_before_the_transaction()
+    {
+        byte[] frame = [0x0E, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 60, 0, 0, 0, (byte)'v'];
+        byte[] plain = [(byte)'v'];
+        var forms = new Queue<(RedisValue, TimeSpan)>([(frame, TimeSpan.FromSeconds(70)), (plain, TimeSpan.FromSeconds(9))]);
+        _db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns<RedisResult>(_ => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval' command"));
+
+        var replaced = await FormatRewriteScripts.ReplaceStringAsync(_db, "k", Old, () => forms.Dequeue(), useScripts: true);
+
+        replaced.Should().BeTrue();
+        forms.Should().BeEmpty();
+        _ = _transaction.Received(1).StringSetAsync("k", Arg.Is<RedisValue>(v => ((byte[]?)v)!.SequenceEqual(plain)), TimeSpan.FromSeconds(9), When.Always, CommandFlags.DemandMaster);
+    }
+
+    // The form reads the gate and the anchor, so each command that is sent asks for it once, at its send.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_form_is_asked_once_per_command_that_is_sent(bool useScripts)
+    {
+        var asked = 0;
+        _db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(1));
+
+        (RedisValue, TimeSpan) Form()
+        {
+            asked++;
+            return (Rewritten, TimeSpan.FromSeconds(9));
+        }
+
+        var replaced = await FormatRewriteScripts.ReplaceStringAsync(_db, "k", Old, Form, useScripts);
+
+        replaced.Should().BeTrue();
+        asked.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task The_fixed_value_overload_sends_what_it_sent_before()
+    {
+        var replaced = await FormatRewriteScripts.ReplaceStringAsync(_db, "k", Old, Rewritten, () => TimeSpan.FromSeconds(5), useScripts: false);
+
+        replaced.Should().BeTrue();
+        _transaction.Received(1).AddCondition(Arg.Is<Condition>(c => c.ToString() == Condition.StringEqual("k", Old).ToString()));
+        _ = _transaction.Received(1).StringSetAsync("k", Arg.Is<RedisValue>(v => ((byte[]?)v)!.SequenceEqual(Rewritten)), TimeSpan.FromSeconds(5), When.Always, CommandFlags.DemandMaster);
+    }
 }

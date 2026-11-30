@@ -13,6 +13,7 @@ using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
+using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Negotiation;
 
@@ -221,6 +222,51 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task With_a_3_1_node_on_the_stream_no_frame_is_written_even_when_attested()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        var app = $"fn{Guid.NewGuid():N}"[..12];
+        var topic = new TopicKey($"orders-{Guid.NewGuid():N}");
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var db = raw.GetDatabase();
+        _now = DateTimeOffset.FromUnixTimeMilliseconds(ServerMs(await db.ExecuteAsync("TIME")));
+        var telemetry = new RecordingTelemetryProvider();
+        using var node = Node(app, "node-a", registerSerializer: false, entryMetadata: true, telemetry: telemetry);
+        var service = node.GetServices<IHostedService>().OfType<FormatNegotiationService>().Single();
+        var writes = node.GetRequiredService<IEntryFrameWrites>();
+        var cache = (RedisCache)node.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+        cache.FrameWrites.Should().BeSameAs(writes);
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { AppShortName = app }).GetRedisKey(topic);
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+
+        try
+        {
+            var subscribed = node.GetRequiredService<ITopicFactory>().Get(KnownTopicNames.RedisStreams).Create(topic);
+            await BroadcastNodeSignals.ReadyAsync(subscribed, Clock(node));
+            await service.TickAsync(Ct);
+            Clock(node).Advance(TimeSpan.FromSeconds(2));
+            await service.TickAsync(Ct);
+            writes.Allowed.Should().BeTrue();
+
+            await db.StreamAddAsync(streamKey, "f", "v");
+            await db.StreamCreateConsumerGroupAsync(streamKey, "urn:node-old", "0-0");
+            await db.StreamReadGroupAsync(streamKey, "urn:node-old", "urn:node-old", ">", 1);
+            await service.TickAsync(Ct);
+
+            writes.Allowed.Should().BeFalse();
+            telemetry.Metrics.Should().ContainSingle(m => m.Name == Metrics.FormatFallback &&
+                m.Properties!["kind"] == "frame" && m.Properties["reason"] == FormatNegotiator.ReasonUnaccountedGroup);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+            await db.KeyDeleteAsync(streamKey);
+            await db.KeyDeleteAsync(nodeListKey);
+        }
+    }
+
+    [Fact]
     public async Task A_node_that_stops_gracefully_never_makes_the_rest_fall_back()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -285,9 +331,15 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
 
     private static ManualTimeProvider Clock(ServiceProvider node) => (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
 
-    private ServiceProvider Node(string app, string source, bool registerSerializer = true) =>
+    private ServiceProvider Node(
+        string app,
+        string source,
+        bool registerSerializer = true,
+        bool entryMetadata = false,
+        ICachingTelemetryProvider? telemetry = null) =>
         new ServiceCollection()
             .AddLogging()
+            .AddSingleton(telemetry ?? NullTelemetryProvider.Instance)
             .AddSingleton<TimeProvider>(new ManualTimeProvider(_now))
             .AddCaching(
                 b =>
@@ -295,6 +347,8 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(o =>
                     {
+                        o.EntryMetadataEnabled = entryMetadata;
+                        o.FormatNegotiation.AssumeAllNodesCanRead = entryMetadata;
                         o.FormatNegotiation.AdvertiseInterval = TimeSpan.FromSeconds(1);
                         o.FormatNegotiation.ViewInterval = TimeSpan.FromSeconds(1);
                         o.FormatNegotiation.LivenessWindow = TimeSpan.FromSeconds(3);

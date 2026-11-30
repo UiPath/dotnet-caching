@@ -1,0 +1,78 @@
+namespace UiPath.Caching.Redis;
+
+/// <summary>The server-side scripts of a node that reads entry frames. The refresh runs for every key such a node refreshes, because only the server knows what the key holds when the command lands.</summary>
+internal static partial class FrameScripts
+{
+    /// <summary>The <c>SET</c> option that gives the unwrapped value the requested instant; a server before 6.2 does not know it.</summary>
+    internal const string UnwrapOption = "PXAT";
+
+    /// <summary>The mark in <c>ARGV[1]</c> that asks for no expiration.</summary>
+    internal const string Never = "-1";
+
+    internal const string RefreshTemplate = """
+        local at = ARGV[1]
+        local function today()
+          if at == '-1' then return redis.call('PERSIST', KEYS[1]) end
+          return redis.call('PEXPIREAT', KEYS[1], at)
+        end
+        local function says(e, word)
+          if type(e) == 'table' then e = e.err end
+          return string.find(tostring(e), word, 1, true) ~= nil
+        end
+        local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1)
+        if not ok then
+          if says(h, 'WRONGTYPE') then return today() end
+          error(h)
+        end
+        local a, b = string.byte(h, 1, 2)
+        if a == 15 and b and b >= 48 and b <= 57 then return 0 end
+        if a ~= 14 or b ~= 1 then return today() end
+        local v = redis.call('GET', KEYS[1])
+        local n = #v
+        if n < 3 then return today() end
+        local f = string.byte(v, 3)
+        if f == 0 or f > 7 then return today() end
+        local windowed = f % 2 == 1
+        local o = 4
+        if windowed then
+          if n < 15 then return today() end
+          if string.byte(v, 12) + string.byte(v, 13) + string.byte(v, 14) + string.byte(v, 15) == 0 then return today() end
+          o = 16
+        end
+        if f % 4 >= 2 then
+          if n - o + 1 < 8 then return today() end
+          o = o + 8
+        end
+        if f >= 4 then
+          if n - o + 1 < 2 then return today() end
+          local len = string.byte(v, o) + string.byte(v, o + 1) * 256
+          o = o + 2
+          if len == 0 or len > 1024 or len > n - o + 1 then return today() end
+          o = o + len
+        end
+        local c = string.byte(v, o)
+        if c == 14 or c == 15 then return today() end
+        if windowed then return 0 end
+        if ARGV[2] == '1' then return today() end
+        local set
+        if at == '-1' then
+          set = { pcall(redis.call, 'SET', KEYS[1], string.sub(v, o)) }
+        else
+          set = { pcall(redis.call, 'SET', KEYS[1], string.sub(v, o), '@OPTION@', at) }
+        end
+        if set[1] then return 1 end
+        if says(set[2], 'syntax') then return 0 end
+        error(set[2])
+        """;
+
+    /// <summary>The refresh script, for a server that knows <see cref="UnwrapOption"/>.</summary>
+    internal static readonly string Refresh = BuildRefresh(UnwrapOption);
+
+    /// <summary>
+    /// The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows.
+    /// ARGV[1] is the requested expiration in Unix milliseconds, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open.
+    /// Every path ends in one command that writes, or in none, and nothing runs after it.
+    /// </summary>
+    internal static string BuildRefresh(string setOption) =>
+        RefreshTemplate.Replace("@OPTION@", setOption, StringComparison.Ordinal);
+}

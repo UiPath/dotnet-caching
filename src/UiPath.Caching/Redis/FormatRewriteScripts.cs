@@ -53,17 +53,29 @@ internal static class FormatRewriteScripts
     }
 
     /// <summary>Replaces the value only if the key still holds <paramref name="expected"/>; null with nothing sent once the lifetime is not positive.</summary>
-    public static async Task<bool?> ReplaceStringAsync(
-        IDatabase db, RedisKey key, RedisValue expected, RedisValue value, Func<TimeSpan> remaining, bool useScripts = true, Action<Exception>? scriptRefused = null)
-    {
-        var expiration = remaining();
-        if (expiration <= TimeSpan.Zero)
-        {
-            return null;
-        }
+    public static Task<bool?> ReplaceStringAsync(
+        IDatabase db, RedisKey key, RedisValue expected, RedisValue value, Func<TimeSpan> remaining, bool useScripts = true, Action<Exception>? scriptRefused = null) =>
+        ReplaceStringAsync(db, key, expected, (Value: value, Remaining: remaining), static s => (s.Value, s.Remaining()), useScripts, scriptRefused);
 
+    /// <summary>As the fixed-value overload, with the bytes and the life asked of <paramref name="form"/> right before each command that is sent: the script, and the transaction after a refused script or without scripts.</summary>
+    public static Task<bool?> ReplaceStringAsync(
+        IDatabase db, RedisKey key, RedisValue expected, Func<(RedisValue Value, TimeSpan Remaining)> form, bool useScripts = true, Action<Exception>? scriptRefused = null) =>
+        ReplaceStringAsync(db, key, expected, form, static f => f(), useScripts, scriptRefused);
+
+    /// <summary>As the function overload, with the state handed to <paramref name="form"/> so a caller needs no closure.</summary>
+    public static async Task<bool?> ReplaceStringAsync<TState>(
+        IDatabase db, RedisKey key, RedisValue expected, TState state, Func<TState, (RedisValue Value, TimeSpan Remaining)> form, bool useScripts = true, Action<Exception>? scriptRefused = null)
+    {
+        RedisValue value;
+        TimeSpan expiration;
         if (useScripts)
         {
+            (value, expiration) = form(state);
+            if (expiration <= TimeSpan.Zero)
+            {
+                return null;
+            }
+
             try
             {
                 var milliseconds = expiration == TimeSpan.MaxValue ? 0 : Math.Max(1, (long)Math.Ceiling(expiration.TotalMilliseconds));
@@ -80,8 +92,8 @@ internal static class FormatRewriteScripts
             }
         }
 
-        // A refused script cost a round trip, so the lifetime is worked out again.
-        expiration = remaining();
+        // A refused script cost a round trip, so the form and the lifetime are worked out again.
+        (value, expiration) = form(state);
         if (expiration <= TimeSpan.Zero)
         {
             return null;

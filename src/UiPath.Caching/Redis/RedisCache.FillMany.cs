@@ -5,16 +5,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache : IFillManyTier
 {
-    public ValueTask<FillResult<T>[]> TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed = null)
-    {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        var format = FormatFor(policy, forWrite: true, alsoReads: true);
-        var deadline = GetExpiration(expiration);
-        var fence = generatorElapsed is { } elapsed ? NewFence(elapsed) : default;
-        return format.IsDefault
-            ? TryFillManyInternalAsync(entries, deadline, default(PlainFormat), fence, token)
-            : TryFillManyInternalAsync(entries, deadline, format, fence, token);
-    }
+    public ValueTask<FillResult<T>[]> TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed = null) =>
+        TryFillManyCoreAsync(entries, expiration, policy, generatorElapsed, default, token);
 
     private static List<int> StorableSlotPositions(bool[] storable, int[] group)
     {
@@ -30,7 +22,8 @@ internal sealed partial class RedisCache : IFillManyTier
         return open;
     }
 
-    private static async ValueTask<FillRaw?[]?> FillSlotOnceAsync(RedisCache self, RedisKey[] keys, RedisValue[] serialized, bool[] storable, int[] group, DateTimeOffset deadline, FillFence fence, CancellationToken token)
+    private static async ValueTask<FillRaw?[]?> FillSlotOnceAsync<TDeadline>(RedisCache self, RedisKey[] keys, RedisValue[] serialized, bool[] storable, int[] group, TDeadline deadline, FillFence fence, CancellationToken token)
+        where TDeadline : struct, IFillDeadline
     {
         token.ThrowIfCancellationRequested();
         var raws = new FillRaw?[group.Length];
@@ -47,7 +40,8 @@ internal sealed partial class RedisCache : IFillManyTier
             return raws;
         }
 
-        var remaining = self.RemainingOrZero(deadline);
+        // One remainder and one gate answer for every key of the slot attempt.
+        var remaining = deadline.Left(self);
         if (remaining <= TimeSpan.Zero)
         {
             foreach (var j in open)
@@ -59,12 +53,14 @@ internal sealed partial class RedisCache : IFillManyTier
         }
 
         // One flush for the slot: every key is sent before any reply is awaited.
+        var gate = !NeverFramedDeadline<TDeadline>() && self.FrameWrites.Allowed;
         var batch = self.Database.CreateBatch();
         var sets = new Task<bool>[open.Count];
         for (var k = 0; k < open.Count; k++)
         {
             var i = group[open[k]];
-            sets[k] = batch.StringSetAsync(keys[i], serialized[i], remaining, When.NotExists, CommandFlags.DemandMaster);
+            var (bytes, ttl) = deadline.Form(serialized[i], remaining, gate);
+            sets[k] = batch.StringSetAsync(keys[i], bytes, ttl, When.NotExists, CommandFlags.DemandMaster);
         }
 
         batch.Execute();
@@ -96,6 +92,27 @@ internal sealed partial class RedisCache : IFillManyTier
         return raws;
     }
 
+    private ValueTask<FillResult<T>[]> TryFillManyCoreAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, TimeSpan? generatorElapsed, WriteAnchor anchor, CancellationToken token)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var format = FormatFor(policy, forWrite: true, alsoReads: true);
+        var frame = FrameFor(policy);
+        // A caller of the Redis tier itself takes the anchor of its instant here; a layered caller hands its own.
+        var deadline = !frame.IsNone && !anchor.IsSet ? ExpirationAnchored(expiration, out anchor) : GetExpiration(expiration);
+        var fence = generatorElapsed is { } elapsed ? NewFence(elapsed) : default;
+        if (!frame.IsNone)
+        {
+            frame = frame with { Anchor = anchor };
+            return format.IsDefault
+                ? TryFillManyInternalAsync(entries, deadline, new FramedFormat<PlainFormat>(default, frame), fence, token)
+                : TryFillManyInternalAsync(entries, deadline, new FramedFormat<ValueFormat>(format, frame), fence, token);
+        }
+
+        return format.IsDefault
+            ? TryFillManyInternalAsync(entries, deadline, default(PlainFormat), fence, token)
+            : TryFillManyInternalAsync(entries, deadline, format, fence, token);
+    }
+
     /// <summary>The command's answer, or none when it failed; a cancellation is not a failure of the key.</summary>
     private async ValueTask<(bool Answered, TResult? Value)> SettleAsync<TResult>(Task<TResult> command)
     {
@@ -110,8 +127,15 @@ internal sealed partial class RedisCache : IFillManyTier
         }
     }
 
-    private async ValueTask<FillResult<T>[]> TryFillManyInternalAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
+    private ValueTask<FillResult<T>[]> TryFillManyInternalAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
+        where TFormat : struct, IValueFormat =>
+        NeverFramed<TFormat>()
+            ? FillManyInternalAsync(entries, new PlainSend(deadline), format, fence, token)
+            : FillManyInternalAsync(entries, new AnchoredSend(deadline, format.Frame.Anchor), format, fence, token);
+
+    private async ValueTask<FillResult<T>[]> FillManyInternalAsync<T, TFormat, TDeadline>(KeyValuePair<CacheKey, T?>[] entries, TDeadline deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TDeadline : struct, IFillDeadline
     {
         token.ThrowIfCancellationRequested();
         var results = new FillResult<T>[entries.Length];
@@ -140,6 +164,10 @@ internal sealed partial class RedisCache : IFillManyTier
                 storable[i] = true;
                 (serialized[i], payloads[i]) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(entries[i].Value, format);
                 _auditKeySize?.Invoke(Logged(entries[i].Key, redisKeys[i], typeof(T)), serialized[i]);
+                if (!NeverFramed<TFormat>())
+                {
+                    serialized[i] = FramedUntil(serialized[i], deadline.At, format.Frame).Stored;
+                }
             }
 
             await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
@@ -155,7 +183,7 @@ internal sealed partial class RedisCache : IFillManyTier
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
 
-            var again = ReadFillSlotResults(entries, redisKeys, storable, groups, slots, deadline, format, results, ref ok);
+            var again = ReadFillSlotResults(entries, redisKeys, storable, groups, slots, deadline.At, format, results, ref ok);
             if (again is not null)
             {
                 ok &= await ExistingManyAgainAsync(entries, redisKeys, serialized, again, deadline, format, fence, results, token).ConfigureAwait(false);
@@ -189,29 +217,30 @@ internal sealed partial class RedisCache : IFillManyTier
         return results;
     }
 
-    /// <summary>Anchors the winners at the primary. A vanished winner allows one more fill attempt.</summary>
-    private async ValueTask<bool> ExistingManyAgainAsync<T, TFormat>(
+    /// <summary>Anchors the winners at the primary. An expired or vanished winner allows one more fill attempt.</summary>
+    private async ValueTask<bool> ExistingManyAgainAsync<T, TFormat, TDeadline>(
         KeyValuePair<CacheKey, T?>[] entries,
         RedisKey[] redisKeys,
         RedisValue[] serialized,
         List<int> again,
-        DateTimeOffset deadline,
+        TDeadline deadline,
         TFormat format,
         FillFence fence,
         FillResult<T>[] results,
         CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TDeadline : struct, IFillDeadline
     {
         var positions = again.ToArray();
         var (values, lives) = await ReadManyAtomicAsync(Pick(redisKeys, positions), token, onMaster: true).ConfigureAwait(false);
-        List<int>? retries = null;
+        List<(int Index, RedisValue? Expired)>? retries = null;
         for (var k = 0; k < positions.Length; k++)
         {
             var i = positions[k];
-            results[i] = ReadAnchoredFillWinner<T, TFormat>(redisKeys[i], values[k], lives[k], format, out var retry);
+            results[i] = ReadAnchoredFillWinner<T, TFormat>(redisKeys[i], values[k], lives[k], format, out var retry, out var expired);
             if (retry)
             {
-                (retries ??= []).Add(i);
+                (retries ??= []).Add((i, expired));
             }
         }
 
@@ -222,9 +251,10 @@ internal sealed partial class RedisCache : IFillManyTier
 
         return Array.TrueForAll(positions, i => results[i].Outcome is not (FillOutcome.Failed or FillOutcome.Unreadable));
 
-        async Task RetryAsync(int i)
+        async Task RetryAsync((int Index, RedisValue? Expired) retry)
         {
-            var fill = FillAfterNxAsync<T, TFormat>(entries[i].Key, redisKeys[i], serialized[i], deadline, lost: false, format, fence, token, reread: false);
+            var (i, expired) = retry;
+            var fill = RetryAnchoredFillAsync<T, TFormat, TDeadline>(entries[i].Key, redisKeys[i], serialized[i], deadline, format, fence, expired, token);
             results[i] = (await SettleAsync(fill.AsTask()).ConfigureAwait(false)).Value;
         }
     }

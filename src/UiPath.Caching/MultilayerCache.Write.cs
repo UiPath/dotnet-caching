@@ -5,14 +5,36 @@ internal sealed partial class MultilayerCache
     public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default)
     {
         policy ??= _defaultPolicy;
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(policy);
+            return SetCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy, token);
+        }
+
         return SetCoreAsync(cacheKey, value, GetExpiration(policy), policy, token);
     }
 
-    public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
 
-    public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return SetCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
+
+    public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return SetCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     public ValueTask<bool> SetAsync<T>(Span<char> cacheKey, T? value, CachePolicy? policy, CancellationToken token = default) =>
         SetAsync(new CacheKey(cacheKey), value, policy, token);
@@ -26,14 +48,36 @@ internal sealed partial class MultilayerCache
     public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, CachePolicy? policy, CancellationToken token = default)
     {
         policy ??= _defaultPolicy;
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(policy);
+            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy, token);
+        }
+
         return SetCoreAsync(keyValues, GetExpiration(policy), policy, token);
     }
 
-    public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
 
-    public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
+
+    public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     /// <summary>
     /// One path for every provider: take the local lock, probe the local tier, let the L2 decide,
@@ -50,16 +94,38 @@ internal sealed partial class MultilayerCache
     public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default)
     {
         policy ??= _defaultPolicy;
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(policy);
+            return TryAddCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy, token);
+        }
+
         return TryAddCoreAsync(cacheKey, value, GetExpiration(policy), policy, token);
     }
 
     /// <inheritdoc cref="TryAddAsync{T}(CacheKey, T, CachePolicy, CancellationToken)"/>
-    public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        TryAddCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return TryAddCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return TryAddCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     /// <inheritdoc cref="TryAddAsync{T}(CacheKey, T, CachePolicy, CancellationToken)"/>
-    public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        TryAddCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return TryAddCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return TryAddCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     public ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
@@ -86,35 +152,49 @@ internal sealed partial class MultilayerCache
     public ValueTask<bool> RefreshAsync<T>(CacheKey cacheKey, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
         RefreshCoreAsync<T>(cacheKey, GetExpiration(expiration), policy ?? _defaultPolicy, token);
 
-    private async ValueTask<bool> TryAddCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    // Not async, so the add has one state machine; a refusal before it starts still faults the task.
+    private ValueTask<bool> TryAddCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
     {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            return TryAddCheckedAsync(_entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token), value, policy, default(PlainInnerCall));
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<bool>(ex);
+        }
+    }
 
+    /// <summary>The add after its options are built: the refusals, then the add under the key's run; <typeparamref name="TCall"/> is today's inner add or the one that hands the anchor.</summary>
+    private ValueTask<bool> TryAddCheckedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TCall call)
+        where TCall : struct, IInnerCall
+    {
         if (value is null && !_multiLayerCacheOptions.CacheNullValues)
         {
             LogTryAddSkippedUnrepresentableValue(Logged(options, typeof(T)));
-            return false;
+            return new ValueTask<bool>(false);
         }
 
         if (options.Expiration <= _clock.GetUtcNow())
         {
             LogTryAddSkippedExpiredEntry(Logged(options, typeof(T)), options.Expiration);
-            return false;
+            return new ValueTask<bool>(false);
         }
 
         var localMaxExpiration = policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
         if (localMaxExpiration is { } max && max <= TimeSpan.Zero)
         {
             LogTryAddSkippedNonPositiveLocalRetention(Logged(options, typeof(T)), max);
-            return false;
+            return new ValueTask<bool>(false);
         }
 
-        return await TryAddUnderRunAsync(options, value, policy, localMaxExpiration).ConfigureAwait(false);
+        return TryAddUnderRunAsync(options, value, policy, localMaxExpiration, call);
     }
 
     /// <summary>Takes the key's run for the add, so a miss does not generate the key, and a generator does not store over the added value, between the add's check and its write. A run that holds the key is waited for as long as the local lock would have been; one that still holds it then makes the add lose, as a lock not acquired in time did.</summary>
-    private async ValueTask<bool> TryAddUnderRunAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration)
+    private async ValueTask<bool> TryAddUnderRunAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TCall call)
+        where TCall : struct, IInnerCall
     {
         var key = new InFlightKey(options.CacheKey.Name, typeof(T), null, null);
         if (!_generations.TryReserve(key, out var reservation)
@@ -127,7 +207,7 @@ internal sealed partial class MultilayerCache
         var added = false;
         try
         {
-            added = await TryAddUnderLocalLockAsync(options, value, policy, localMaxExpiration).ConfigureAwait(false);
+            added = await TryAddUnderLocalLockAsync(options, value, policy, localMaxExpiration, call).ConfigureAwait(false);
             return added;
         }
         finally
@@ -193,7 +273,8 @@ internal sealed partial class MultilayerCache
     /// granted, when the local copy outlived the shared one; that is the fail-closed direction the
     /// ambiguous <c>false</c> already covers.
     /// </summary>
-    private async ValueTask<bool> TryAddUnderLocalLockAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration)
+    private async ValueTask<bool> TryAddUnderLocalLockAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TCall call)
+        where TCall : struct, IInnerCall
     {
         if (_memoryCache.TryGetValue(options.CacheKey.Name, out var held) && Live(held))
         {
@@ -203,13 +284,13 @@ internal sealed partial class MultilayerCache
         // Released before the event, so a slow one does not hold the key's background writes.
         var added = await _background.WriteAsync(
             options.CacheKey.Name,
-            (Cache: this, Options: options, Value: value, Policy: policy, Max: localMaxExpiration),
+            (Cache: this, Options: options, Value: value, Policy: policy, Max: localMaxExpiration, Call: call),
             null,
             [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool> (s, _) =>
             {
                 try
                 {
-                    return await s.Cache._innerCache.TryAddAsync<T?>(s.Options.CacheKey, s.Value, s.Options.Expiration, s.Policy, s.Options.Token).ConfigureAwait(false);
+                    return await s.Call.TryAddAsync(s.Cache._innerCache, s.Options, s.Value, s.Policy).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!(ex is OperationCanceledException && s.Options.Token.IsCancellationRequested))
                 {
@@ -217,22 +298,7 @@ internal sealed partial class MultilayerCache
                     return false;
                 }
             },
-            static (s, added, keeper) =>
-            {
-                if (added)
-                {
-                    try
-                    {
-                        keeper.Local(s.Options.CacheKey.Name, s, static x => x.Cache.MemorySet(x.Options, x.Value, x.Max, null, x.Policy));
-                    }
-                    catch (Exception ex)
-                    {
-                        s.Cache.LogTryAddLocalPropagationFailed(ex, s.Cache.Logged(s.Options, typeof(T)));
-                    }
-                }
-
-                return added;
-            },
+            static (s, added, keeper) => s.Cache.KeepAdded(s.Options, s.Value, s.Max, s.Policy, added, keeper),
             options.Token).ConfigureAwait(false);
         if (!added)
         {
@@ -431,7 +497,12 @@ internal sealed partial class MultilayerCache
     private async ValueTask<bool> InternalSetAsync<T>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, CancellationToken token) =>
         (await SetInnerAsync(cacheEntries, innerCacheDisconnected, policy, keepRefused, token).ConfigureAwait(false)).Kept;
 
-    private async ValueTask<(bool Written, bool Kept)> SetInnerAsync<T>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, CancellationToken token)
+    private ValueTask<(bool Written, bool Kept)> SetInnerAsync<T>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, CancellationToken token) =>
+        SetInnerCoreAsync(cacheEntries, innerCacheDisconnected, policy, keepRefused, default(PlainInnerCall), token);
+
+    /// <summary>The batch write of the inner tier and its local keep; <typeparamref name="TCall"/> is today's inner write or the one that hands the anchor.</summary>
+    private async ValueTask<(bool Written, bool Kept)> SetInnerCoreAsync<T, TCall>(CacheEntryValue<T>[] cacheEntries, bool innerCacheDisconnected, CachePolicy policy, bool keepRefused, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         try
         {
@@ -448,9 +519,9 @@ internal sealed partial class MultilayerCache
 
             return await _background.WriteAsync(
                 cacheEntries.Select(c => c.CacheEntry.CacheKey.Name),
-                (Cache: this, Entries: cacheEntries, Pairs: cacheKeyValuePairs, Policy: policy, KeepRefused: keepRefused, Token: token),
+                (Cache: this, Entries: cacheEntries, Pairs: cacheKeyValuePairs, Policy: policy, KeepRefused: keepRefused, Call: call, Token: token),
                 null,
-                static (s, _) => s.Cache.SetBatchAsync(s.Entries, s.Pairs, s.Policy, s.KeepRefused, s.Token),
+                static (s, _) => s.Cache.SetBatchAsync(s.Entries, s.Pairs, s.Policy, s.KeepRefused, s.Call, s.Token),
                 static (s, set, keeper) =>
                 {
                     // Across Redis Cluster slots a write that reports failure can have written some keys, and this node does not hear
@@ -475,7 +546,8 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> SetBatchAsync<T>(CacheEntryValue<T>[] entries, KeyValuePair<CacheKey, T?>[] pairs, CachePolicy policy, bool keepRefused, CancellationToken token)
+    private async ValueTask<bool> SetBatchAsync<T, TCall>(CacheEntryValue<T>[] entries, KeyValuePair<CacheKey, T?>[] pairs, CachePolicy policy, bool keepRefused, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         try
         {
@@ -483,7 +555,7 @@ internal sealed partial class MultilayerCache
             // built from the same resolved expiration. With no entries there is nothing to date,
             // so the write inherits the policy.
             return entries.Length > 0
-                ? await _innerCache.SetAsync<T?>(pairs, entries[0].CacheEntry.Expiration, policy, token).ConfigureAwait(false)
+                ? await call.SetAsync(_innerCache, pairs, entries[0].CacheEntry.Expiration, policy, token).ConfigureAwait(false)
                 : await _innerCache.SetAsync<T?>(pairs, policy, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!keepRefused && token.IsCancellationRequested)

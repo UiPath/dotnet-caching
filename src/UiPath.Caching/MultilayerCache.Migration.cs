@@ -15,6 +15,12 @@ internal sealed partial class MultilayerCache
             return await WriteLocallyAsync(cacheKey, value, expiration, policy, token).ConfigureAwait(false);
         }
 
+        // The seam of an inner tier that has one is plain; the inner set beside it hands its anchor on.
+        if (_innerCache is not IMigrationCache && TakesAnchor)
+        {
+            return await WriteAnchoredAsync(cacheKey, value, expiration, policy, token).ConfigureAwait(false);
+        }
+
         var sink = new StoreSink();
         try
         {
@@ -126,15 +132,20 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The ordered inner write of <c>SetAsync</c> with the sink handed to the inner store call only.</summary>
-    private async ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink)
+    private ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink) =>
+        SetRecordedAsync(options, value, policy, sink, default(PlainInnerCall));
+
+    /// <summary>The recorded store write and its local keep; <typeparamref name="TCall"/> is today's write through the seam or the one that hands the anchor.</summary>
+    private async ValueTask<(bool Written, VersionedWrite Counted)> SetRecordedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TCall call)
+        where TCall : struct, IInnerCall
     {
         try
         {
             var (written, _, counted) = await _background.WriteAsync(
                 options.CacheKey.Name,
-                (Cache: this, Shape: new CacheShape<T>(this), Options: options, Value: value, Policy: policy, Sink: sink),
+                (Cache: this, Shape: new CacheShape<T>(this), Options: options, Value: value, Policy: policy, Sink: sink, Call: call),
                 null,
-                static (s, keeper) => s.Cache.WriteRecordedAsync(s.Options, s.Value, s.Policy, s.Sink),
+                static (s, keeper) => s.Cache.WriteRecordedAsync(s.Options, s.Value, s.Policy, s.Sink, s.Call),
                 static (s, written, keeper) => (written, s.Cache.KeepAfterInnerWrite(written, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, null, x.Shape.Version(x.Written), x.Policy), s.Options.Token), s.Shape.Counted(written)),
                 options.Token).ConfigureAwait(false);
             return (written, counted);
@@ -150,7 +161,8 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> WriteRecordedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink)
+    private async ValueTask<bool> WriteRecordedAsync<T, TCall>(CacheEntryOptions options, T? value, CachePolicy policy, StoreSink sink, TCall call)
+        where TCall : struct, IInnerCall
     {
         try
         {
@@ -166,7 +178,7 @@ internal sealed partial class MultilayerCache
             }
             else
             {
-                outcome = await _innerCache.SetAsync<T?>(options.CacheKey, value, options.Expiration, policy, options.Token).ConfigureAwait(false) ? StoreOutcome.Committed : StoreOutcome.Unknown;
+                outcome = await call.SetAsync(_innerCache, options.CacheKey, value, options.Expiration, policy, options.Token).ConfigureAwait(false) ? StoreOutcome.Committed : StoreOutcome.Unknown;
             }
 
             sink.Record(outcome);

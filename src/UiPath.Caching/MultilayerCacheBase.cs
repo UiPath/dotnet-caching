@@ -644,6 +644,55 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected DateTimeOffset GetExpiration(DateTimeOffset expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null) =>
         CacheExpiration.ThrowIfNotFuture(expiration, _clock.GetUtcNow(), paramName);
 
+    /// <summary><see cref="CallerWrite(TimeSpan, string)"/> for a tier that takes the anchor: the timestamp, then the one UTC reading that makes the deadline.</summary>
+    private protected (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) CallerWriteAnchored(TimeSpan expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null)
+    {
+        var duration = CacheExpiration.ThrowIfNotPositive(expiration, paramName);
+        var anchor = WriteAnchor.Capture(_clock, duration, out var deadline);
+        return (deadline, duration, anchor);
+    }
+
+    /// <summary><see cref="CallerWrite(DateTimeOffset, string)"/> for a tier that takes the anchor: the timestamp, then the one UTC reading that validates the instant and gives its life.</summary>
+    private protected (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) CallerWriteAnchored(DateTimeOffset expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null)
+    {
+        if (expiration == DateTimeOffset.MaxValue)
+        {
+            return (expiration, TimeSpan.MaxValue, default);
+        }
+
+        var stamp = _clock.GetTimestamp();
+        var duration = CacheExpiration.ToDuration(expiration, _clock.GetUtcNow(), paramName);
+        return (expiration, duration, new WriteAnchor(stamp, duration));
+    }
+
+    /// <summary><see cref="GetExpiration(CachePolicy)"/> with its anchor: the jitter is drawn first, then the timestamp and the UTC reading that makes the deadline.</summary>
+    private protected (DateTimeOffset Expiration, WriteAnchor Anchor) GetExpirationAnchored(CachePolicy policy)
+    {
+        var anchor = WriteAnchor.Capture(_clock, ResolveWriteDuration(policy), out var deadline);
+        return (deadline, anchor);
+    }
+
+    /// <summary><see cref="GetExpiration(TimeSpan, string)"/> with the anchor of <see cref="CallerWriteAnchored(TimeSpan, string)"/>.</summary>
+    private protected (DateTimeOffset Expiration, WriteAnchor Anchor) GetExpirationAnchored(TimeSpan expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null)
+    {
+        var (deadline, _, anchor) = CallerWriteAnchored(expiration, paramName);
+        return (deadline, anchor);
+    }
+
+    /// <summary><see cref="GetExpiration(DateTimeOffset, string)"/> with its anchor: the instant is validated on the one UTC reading that gives its life.</summary>
+    private protected (DateTimeOffset Expiration, WriteAnchor Anchor) GetExpirationAnchored(DateTimeOffset expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null)
+    {
+        var (deadline, _, anchor) = CallerWriteAnchored(expiration, paramName);
+        return (deadline, anchor);
+    }
+
+    /// <summary>A jittered duration made a deadline with its anchor: the jitter, then the timestamp and the UTC reading that makes the deadline.</summary>
+    private protected (DateTimeOffset Expiration, WriteAnchor Anchor) JitteredAnchored(TimeSpan duration, TimeSpan? maxJitter)
+    {
+        var anchor = WriteAnchor.Capture(_clock, ApplyJitter(duration, maxJitter), out var deadline);
+        return (deadline, anchor);
+    }
+
     /// <summary>
     /// One place for the in-process policy: a per-call <see cref="LockProfile"/> wins over the
     /// options. <c>Enabled</c> turns the shared run per key on; <c>Timeout</c> is how long a

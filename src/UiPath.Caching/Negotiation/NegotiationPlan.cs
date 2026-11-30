@@ -25,12 +25,24 @@ internal static class NegotiationPlan
     }
 
     /// <param name="eventTokens">The tokens of the registered event formats; a node without any still lists the JSON events it reads.</param>
-    public static NodeAdvertisement Advertisement(ValueSerializerRegistry registry, ICachePolicyFactory policies, ValueReader reader, string library, IReadOnlyList<string>? eventTokens = null)
+    /// <param name="entryMetadataEnabled">Whether this node advertises frame support.</param>
+    public static NodeAdvertisement Advertisement(
+        ValueSerializerRegistry registry,
+        ICachePolicyFactory policies,
+        ValueReader reader,
+        string library,
+        IReadOnlyList<string>? eventTokens = null,
+        bool entryMetadataEnabled = false)
     {
         var reads = new List<string> { NodeAdvertisement.Json };
         foreach (var (_, serializer, _) in registry.Entries)
         {
             reads.AddRange(registry.FormatIdsOf(serializer).ToArray().Select(NodeAdvertisement.Token));
+        }
+
+        if (entryMetadataEnabled)
+        {
+            reads.Add(NodeAdvertisement.Frame1);
         }
 
         var strict = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

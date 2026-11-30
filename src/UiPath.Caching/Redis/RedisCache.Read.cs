@@ -10,6 +10,11 @@ internal sealed partial class RedisCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
         var redisKey = ToRedisKey(cacheKey, token);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff ? GetAsync<T, FramedFormat<ValueFormat>>(redisKey, new(format, frame), token) : GetAsync<T, FramedFormat<PlainFormat>>(redisKey, new(default, frame), token);
+        }
+
         return format.Sniff ? GetAsync<T, ValueFormat>(redisKey, format, token) : GetAsync<T, PlainFormat>(redisKey, default, token);
     }
 
@@ -17,6 +22,11 @@ internal sealed partial class RedisCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff ? GetAsyncInternal<T, FramedFormat<ValueFormat>>(cacheKeys, new(format, frame), token) : GetAsyncInternal<T, FramedFormat<PlainFormat>>(cacheKeys, new(default, frame), token);
+        }
+
         return format.Sniff ? GetAsyncInternal<T, ValueFormat>(cacheKeys, format, token) : GetAsyncInternal<T, PlainFormat>(cacheKeys, default, token);
     }
 
@@ -24,6 +34,11 @@ internal sealed partial class RedisCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff ? GetCacheEntryInternalAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token) : GetCacheEntryInternalAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token);
+        }
+
         return format.Sniff ? GetCacheEntryInternalAsync<T, ValueFormat>(cacheKey, format, token) : GetCacheEntryInternalAsync<T, PlainFormat>(cacheKey, default, token);
     }
 
@@ -31,6 +46,13 @@ internal sealed partial class RedisCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff
+                ? ReadSnapshotInternalAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token)
+                : ReadSnapshotInternalAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token);
+        }
+
         return format.Sniff
             ? ReadSnapshotInternalAsync<T, ValueFormat>(cacheKey, format, token)
             : ReadSnapshotInternalAsync<T, PlainFormat>(cacheKey, default, token);
@@ -40,6 +62,11 @@ internal sealed partial class RedisCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff ? GetCacheEntriesInternalAsync<T, FramedFormat<ValueFormat>>(cacheKeys, new(format, frame), token) : GetCacheEntriesInternalAsync<T, FramedFormat<PlainFormat>>(cacheKeys, new(default, frame), token);
+        }
+
         return format.Sniff ? GetCacheEntriesInternalAsync<T, ValueFormat>(cacheKeys, format, token) : GetCacheEntriesInternalAsync<T, PlainFormat>(cacheKeys, default, token);
     }
 
@@ -120,6 +147,9 @@ internal sealed partial class RedisCache
 
     private static bool StartsLikeFrame(in RedisValue value) =>
         !value.IsNull && value.Length() > 0 && ((ReadOnlyMemory<byte>)value).Span[0] == EntryFrame.Header;
+
+    private static KeyLife FirstReadLife(TimeSpan window) =>
+        window > TimeSpan.Zero ? KeyLife.Judged : KeyLife.Unknown;
 
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
     private static async Task ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
@@ -222,6 +252,11 @@ internal sealed partial class RedisCache
 
         if (TryReadFrame(value, out var entry))
         {
+            if (entry.HasWindow && !EntryMetadataEnabled)
+            {
+                WarnWindowedFrameWithOptionOff();
+            }
+
             // A frame is never offered for a rewrite; an expired one, or one that cannot be judged here, is no unreadable value.
             return JudgeFrame(entry, life, out frame)
                 ? DecodeStored<T, TFormat>(key, entry.Inner, format, out undecoded, offerRewrite: false, quiet)
@@ -235,6 +270,17 @@ internal sealed partial class RedisCache
 
         return DecodeStored<T, TFormat>(key, value, format, out undecoded, offerRewrite, quiet);
     }
+
+    private void WarnWindowedFrameWithOptionOff()
+    {
+        if (Interlocked.Exchange(ref _windowedFrameWarned, 1) == 0)
+        {
+            LogWindowedFrameWithOptionOff(Name);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The {CacheName} cache has EntryMetadataEnabled off and read a windowed frame: EntryMetadataEnabled was turned off before every windowed frame had expired. Turn FailSafeDistributedEnabled off first and turn EntryMetadataEnabled off only after the longest stale window has passed. Its reads and fills judge the frame, but ContainsAsync, the TTL commands and RefreshAsync answer from the key and can over-report or end a value early.")]
+    private partial void LogWindowedFrameWithOptionOff(string cacheName);
 
     /// <summary>The bytes of a value as today's read decodes them.</summary>
     private (bool Found, T? Value, int Unreadable) DecodeStored<T, TFormat>(RedisKey key, RedisValue value, TFormat format, out bool undecoded, bool offerRewrite, bool quiet)
@@ -354,6 +400,16 @@ internal sealed partial class RedisCache
         RedisValue.Null,
         token);
 
+    private ValueTask<RedisValue> ReadValueForWindowAsync(RedisKey redisKey, TimeSpan window, CancellationToken token)
+    {
+        if (window > TimeSpan.Zero)
+        {
+            return ReadJudgedAsync(redisKey, token);
+        }
+
+        return ReadStringAsync(redisKey, token);
+    }
+
     // GenerateAndStoreAsync carries an inlined copy of this read; a change to one goes in both.
     /// <returns>Windowed: the value came out of a frame with a window, which a run reports with no deadline.</returns>
     private async ValueTask<(bool Found, T? Value, bool Windowed)> ReadGetOrAddProbeAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
@@ -372,8 +428,9 @@ internal sealed partial class RedisCache
         var windowed = false;
         try
         {
-            var value = await ReadStringAsync(redisKey, token).ConfigureAwait(false);
-            (found, deserialized, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Unknown, format, out _, out var frame);
+            // Under a format with a window the first read is the judged one, so a hit costs one round trip.
+            var value = await ReadValueForWindowAsync(redisKey, format.Frame.Window, token).ConfigureAwait(false);
+            (found, deserialized, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, FirstReadLife(format.Frame.Window), format, out _, out var frame);
             if (frame.ReadAgain)
             {
                 value = await ReadJudgedAsync(redisKey, token).ConfigureAwait(false);
@@ -422,8 +479,9 @@ internal sealed partial class RedisCache
 
         try
         {
-            var value = await ReadStringAsync(redisKey, token).ConfigureAwait(false);
-            (found, ret, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, KeyLife.Unknown, format, out _, out var frame);
+            // Under a format with a window the first read is the judged one, so a hit costs one round trip.
+            var value = await ReadValueForWindowAsync(redisKey, format.Frame.Window, token).ConfigureAwait(false);
+            (found, ret, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, FirstReadLife(format.Frame.Window), format, out _, out var frame);
             if (frame.ReadAgain)
             {
                 value = await ReadJudgedAsync(redisKey, token).ConfigureAwait(false);
@@ -476,8 +534,9 @@ internal sealed partial class RedisCache
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
             var groups = SlotGroups(redisKeys, _logger);
+            // Under a format with a window no MGET is sent: every key goes to the judged read.
             var groupValues = await PerSlotAsync(
-                groups,
+                format.Frame.Window > TimeSpan.Zero ? [] : groups,
                 (Self: this, Keys: redisKeys, Token: token),
                 static (s, group) => s.Self._read.ExecuteAsync(static (r, token) =>
                 {
@@ -490,7 +549,9 @@ internal sealed partial class RedisCache
                 [],
                 LogRedisCacheException).ConfigureAwait(false);
             retValues = GetDefaultValues<T>(keys);
-            var again = RecordValueGroups(keys, redisKeys, groups, groupValues, reads, retValues, format, ref unreadableKeys);
+            List<int>? again = format.Frame.Window > TimeSpan.Zero
+                ? [.. Enumerable.Range(0, keys.Length)]
+                : RecordValueGroups(keys, redisKeys, groups, groupValues, reads, retValues, format, ref unreadableKeys);
 
             if (again is not null)
             {
@@ -562,7 +623,11 @@ internal sealed partial class RedisCache
         return again;
     }
 
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))
+    private ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))
+        where TFormat : struct, IValueFormat =>
+        format.Frame.Window > TimeSpan.Zero ? GetCacheEntryAnchoredAsync<T, TFormat>(cacheKey, format, methodName, token) : GetCacheEntryReadAsync<T, TFormat>(cacheKey, format, methodName, token);
+
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryReadAsync<T, TFormat>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         token.ThrowIfCancellationRequested();
@@ -634,6 +699,7 @@ internal sealed partial class RedisCache
         return ret;
     }
 
+    /// <summary>The snapshot read: the plain pair, then the anchored read when the frame asks for it. Under a format with a window the anchored read on the master answers alone, with no plain pair first.</summary>
     private async ValueTask<SnapshotRead<T>> ReadSnapshotInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, StrongBox<RedisValue>? raw = null)
         where TFormat : struct, IValueFormat
     {
@@ -658,26 +724,34 @@ internal sealed partial class RedisCache
         var found = false;
         try
         {
-            var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
-            var committed = await _read.ExecuteAsync(static async (s, token) =>
+            RedisValue value = default;
+            SnapshotRead<T> snapshot = default;
+            var anchoredOnly = format.Frame.Window > TimeSpan.Zero;
+            if (!anchoredOnly)
             {
-                token.ThrowIfCancellationRequested();
-                await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true).ConfigureAwait(false);
-                return true;
-            },
-            (Self: this, Key: redisKey, Read: read),
-            default,
-            token).ConfigureAwait(false);
+                var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+                var committed = await _read.ExecuteAsync(static async (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true).ConfigureAwait(false);
+                    return true;
+                },
+                (Self: this, Key: redisKey, Read: read),
+                default,
+                token).ConfigureAwait(false);
 
-            if (!committed || read.Value is not { } result)
-            {
-                operation.Stop();
-                return default;
+                if (!committed || read.Value is not { } result)
+                {
+                    operation.Stop();
+                    return default;
+                }
+
+                (value, var expiration) = result.Value;
+                snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, KeyLife.Late(expiration), Clock.ToDateTimeOffset(expiration), format, out var frame);
+                anchoredOnly = frame.ReadAgain;
             }
 
-            var (value, expiration) = result.Value;
-            var snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, KeyLife.Late(expiration), Clock.ToDateTimeOffset(expiration), format, out var frame);
-            if (frame.ReadAgain)
+            if (anchoredOnly)
             {
                 // The answer comes from the anchored read alone: its value, its bytes and its deadline.
                 (value, var life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);
@@ -783,8 +857,9 @@ internal sealed partial class RedisCache
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
             var groups = SlotGroups(redisKeys, _logger);
+            // Under a format with a window no pair is sent: every key goes to the anchored read.
             var groupReads = await PerSlotAsync(
-                groups,
+                format.Frame.Window > TimeSpan.Zero ? [] : groups,
                 (Self: this, Keys: redisKeys, Token: token),
                 static async (s, group) =>
                 {
@@ -799,7 +874,9 @@ internal sealed partial class RedisCache
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
 
-            var again = RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
+            List<int>? again = format.Frame.Window > TimeSpan.Zero
+                ? [.. Enumerable.Range(0, keys.Length)]
+                : RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
 
             if (again is not null)
             {

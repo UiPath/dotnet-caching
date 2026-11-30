@@ -11,7 +11,9 @@ internal sealed partial class RedisCache : IResultCache
         => GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(generator), CallerDuration(expiration), policy, token);
 
     public ValueTask<CacheResult<T>> GetOrAddResultAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
-        => GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(generator), CallerDuration(expiration), policy, token);
+        => EntryMetadataEnabled
+            ? GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(generator), CallerDurationAnchored(expiration, out var anchor), policy, token, expiration, anchor)
+            : GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(generator), CallerDuration(expiration), policy, token);
 
     public ValueTask<CacheResult<T>> GetOrAddResultAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy? policy, CancellationToken token = default)
         => GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(state, generator), PolicyDuration(policy), policy, token);
@@ -20,7 +22,9 @@ internal sealed partial class RedisCache : IResultCache
         => GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(state, generator), CallerDuration(expiration), policy, token);
 
     public ValueTask<CacheResult<T>> GetOrAddResultAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
-        => GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(state, generator), CallerDuration(expiration), policy, token);
+        => EntryMetadataEnabled
+            ? GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(state, generator), CallerDurationAnchored(expiration, out var anchor), policy, token, expiration, anchor)
+            : GetOrAddResultCoreAsync(cacheKey, GeneratorRecorder<T>.For(state, generator), CallerDuration(expiration), policy, token);
 
     ValueTask<CacheResult<T>> IResultCache.GetOrAddResultAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, CachePolicy? policy, CancellationToken token)
         where T : default
@@ -32,7 +36,9 @@ internal sealed partial class RedisCache : IResultCache
 
     ValueTask<CacheResult<T>> IResultCache.GetOrAddResultAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
         where T : default
-        => GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(generator), CallerDuration(expiration), policy, token);
+        => EntryMetadataEnabled
+            ? GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(generator), CallerDurationAnchored(expiration, out var anchor), policy, token, expiration, anchor)
+            : GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(generator), CallerDuration(expiration), policy, token);
 
     ValueTask<CacheResult<T>> IResultCache.GetOrAddResultAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy? policy, CancellationToken token)
         where T : default
@@ -44,12 +50,22 @@ internal sealed partial class RedisCache : IResultCache
 
     ValueTask<CacheResult<T>> IResultCache.GetOrAddResultAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
         where T : default
-        => GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(state, generator), CallerDuration(expiration), policy, token);
+        => EntryMetadataEnabled
+            ? GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(state, generator), CallerDurationAnchored(expiration, out var anchor), policy, token, expiration, anchor)
+            : GetOrAddResultCoreAsync(new CacheKey(cacheKey), GeneratorRecorder<T>.For(state, generator), CallerDuration(expiration), policy, token);
 
     private async ValueTask<CacheResult<T>> AttributeAsync<T>(ValueTask<T?> shared, IInFlightRun run, GeneratorRecorder<T> recorder, CacheKey cacheKey, CancellationToken token)
     {
         var value = await shared.ConfigureAwait(false);
         var expiration = run.ExpirationUnread ? await ReadDeadlineAsync<T>(cacheKey, token).ConfigureAwait(false) : run.Expiration;
+        return new CacheResult<T>(value, expiration, recorder.Ran);
+    }
+
+    /// <summary>As <see cref="AttributeAsync{T}"/>, on a node that reads entry frames: the deadline is read by <see cref="ReadDeadlineByFrameAsync{T}"/>, and never belongs to another value than the joined one.</summary>
+    private async ValueTask<CacheResult<T>> AttributeByFrameAsync<T>(ValueTask<T?> shared, IInFlightRun run, GeneratorRecorder<T> recorder, CacheKey cacheKey, CancellationToken token)
+    {
+        var value = await shared.ConfigureAwait(false);
+        var expiration = run.ExpirationUnread ? await ReadDeadlineByFrameAsync<T>(cacheKey, token).ConfigureAwait(false) : run.Expiration;
         return new CacheResult<T>(value, expiration, recorder.Ran);
     }
 
@@ -60,10 +76,19 @@ internal sealed partial class RedisCache : IResultCache
         return left is { } lifetime ? StoredDeadline(lifetime) : null;
     }
 
-    private ValueTask<CacheResult<T>> GetOrAddResultCoreAsync<T>(CacheKey cacheKey, GeneratorRecorder<T> recorder, TimeSpan duration, CachePolicy? policy, CancellationToken token)
+    private ValueTask<CacheResult<T>> GetOrAddResultCoreAsync<T>(CacheKey cacheKey, GeneratorRecorder<T> recorder, TimeSpan duration, CachePolicy? policy, CancellationToken token, DateTimeOffset? until = null, WriteAnchor anchor = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: true, alsoReads: true);
+        var frame = FrameFor(policy);
+        if (!frame.IsNone)
+        {
+            frame = frame with { Until = until, Anchor = anchor };
+            return format.IsDefault
+                ? GetOrAddResultCoreAsync(cacheKey, recorder, duration, policy, new FramedFormat<PlainFormat>(default, frame), token)
+                : GetOrAddResultCoreAsync(cacheKey, recorder, duration, policy, new FramedFormat<ValueFormat>(format, frame), token);
+        }
+
         return format.IsDefault
             ? GetOrAddResultCoreAsync(cacheKey, recorder, duration, policy, default(PlainFormat), token)
             : GetOrAddResultCoreAsync(cacheKey, recorder, duration, policy, format, token);
@@ -79,7 +104,7 @@ internal sealed partial class RedisCache : IResultCache
             static (args, run) => args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run),
             token,
             out var flight);
-        return AttributeAsync(shared, flight, recorder, cacheKey, token);
+        return EntryMetadataEnabled ? AttributeByFrameAsync(shared, flight, recorder, cacheKey, token) : AttributeAsync(shared, flight, recorder, cacheKey, token);
     }
 
     /// <summary>The lifetime a write kept, as the deadline to report; none for an entry without expiry.</summary>
@@ -108,11 +133,11 @@ internal sealed partial class RedisCache : IResultCache
             else
             {
                 LogCacheMissed(Logged(cacheKey, redisKey, typeof(T)));
-                ret = await (_tombstoneGrace is null
-                    ? RunGeneratorAsync(cacheKey, recorder.Generator, static (g, ct) => g(ct), factoryTimeout, token)
-                    : GenerateAndFillAsync(cacheKey, redisKey, recorder.Generator, static (g, ct) => g(ct), factoryTimeout, duration, format, run)).ConfigureAwait(false);
+                ret = await GenerateOrFillAsync(cacheKey, redisKey, recorder.Generator, static (g, ct) => g(ct), factoryTimeout, duration, format, run, token).ConfigureAwait(false);
                 // Only a value that was written has an expiration to report.
-                if (_tombstoneGrace is null && (!IsDefault(ret) || _cacheNullValues) && await SetInternalAsync(cacheKey, redisKey, ret, duration, format, token).ConfigureAwait(false))
+                if (ShouldStoreGenerated(ret)
+                    && await StoreGeneratedForFormatAsync(cacheKey, redisKey, ret, duration, format, run, token).ConfigureAwait(false)
+                    && NeverFramed<TFormat>())
                 {
                     run.Expiration = StoredDeadline(duration);
                 }

@@ -95,6 +95,12 @@ public sealed class CachePolicy
     /// <summary>With fail-safe and a value to fall back to, how long the generator runs before that value is returned; the generator then finishes in the background and its value is stored. <see cref="FactoryTimeout"/> still cancels it. <c>null</c> or zero waits for the generator (default).</summary>
     public TimeSpan? FailSafeTimeout { get; init; }
 
+    /// <summary>With <see cref="FailSafeEnabled"/>, writes keep an expired copy in Redis for <see cref="FailSafeDistributedMaxStaleAge"/>. Needs <c>RedisCacheOptions.EntryMetadataEnabled</c>. <c>null</c> inherits (default off).</summary>
+    public bool? FailSafeDistributedEnabled { get; init; }
+
+    /// <summary>How long past its logical expiration a value stays in Redis, in whole seconds from 1 second to <see cref="uint.MaxValue"/> seconds. <c>null</c> inherits, then takes <see cref="FailSafeMaxStaleAge"/>, then 1 day.</summary>
+    public TimeSpan? FailSafeDistributedMaxStaleAge { get; init; }
+
     /// <summary>
     /// Lock settings. Merged field-level against the default policy's <see cref="LockProfile"/> —
     /// a named policy can override individual fields (e.g. <see cref="LockProfile.LocalSingleFlightEnabled"/>)

@@ -23,6 +23,8 @@ UiPath.Caching.Redis.FormatNegotiationOptions.ViewInterval.get -> System.TimeSpa
 UiPath.Caching.Redis.FormatNegotiationOptions.ViewInterval.set -> void
 UiPath.Caching.Redis.IFormatWriteGate
 UiPath.Caching.Redis.IFormatWriteGate.Hold() -> string?
+UiPath.Caching.Redis.RedisCacheOptions.EntryMetadataEnabled.get -> bool
+UiPath.Caching.Redis.RedisCacheOptions.EntryMetadataEnabled.set -> void
 UiPath.Caching.Redis.RedisCacheOptions.FormatNegotiation.get -> UiPath.Caching.Redis.FormatNegotiationOptions!
 UiPath.Caching.Redis.RedisCacheOptions.FormatNegotiation.set -> void
 const UiPath.Caching.Metrics.FormatBlockers = "Caching.Stats.FormatBlockers" -> string!

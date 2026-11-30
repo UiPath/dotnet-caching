@@ -309,8 +309,8 @@ public sealed partial class EntryFrameReadIntegrationTests
         results[0].Outcome.Should().Be(FillOutcome.Existed);
         results[0].Existing.Should().Be("A");
         results[0].Expiration!.Value.Should().BeCloseTo(_time.GetUtcNow().AddMinutes(1), Slack);
-        results[1].Outcome.Should().Be(FillOutcome.Failed, "nothing is stored over an expired frame in PR 2");
-        TryReadFrame(await Db.StringGetAsync(expiredRaw), out _).Should().BeTrue();
+        results[1].Outcome.Should().Be(FillOutcome.Added, "an expired frame is absent, so the fill replaces it");
+        TryReadFrame(await Db.StringGetAsync(expiredRaw), out _).Should().BeFalse();
     }
 
     [Theory]

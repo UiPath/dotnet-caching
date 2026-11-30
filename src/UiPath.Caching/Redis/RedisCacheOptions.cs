@@ -76,6 +76,9 @@ public class RedisCacheOptions : ICacheOptions
     /// </remarks>
     public TimeSpan? RemoveTombstone { get; set; }
 
+    /// <summary>Enables entry frame writes when format negotiation allows them. Off by default.</summary>
+    public bool EntryMetadataEnabled { get; set; }
+
     public FormatNegotiationOptions FormatNegotiation { get; set; } = new();
 
     /// <summary>The format of the node list and the stream maintainer's keys while a format move runs; null follows <see cref="KeyFormat"/>.</summary>

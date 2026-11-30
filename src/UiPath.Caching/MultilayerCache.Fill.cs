@@ -12,17 +12,49 @@ internal sealed partial class MultilayerCache
         Lapsed,
     }
 
-    public ValueTask<FillResult<T>> TryFillAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        TryFillCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<FillResult<T>> TryFillAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return TryFillCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
 
-    public ValueTask<FillResult<T>> TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        TryFillCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return TryFillCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
-    public ValueTask<ChangeResult<T>> SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetIfChangedCoreAsync(cacheKey, value, comparer, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<FillResult<T>> TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return TryFillCoreAnchoredAsync(cacheKey, value, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
 
-    public ValueTask<ChangeResult<T>> SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetIfChangedCoreAsync(cacheKey, value, comparer, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return TryFillCoreAsync(cacheKey, value, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
+
+    public ValueTask<ChangeResult<T>> SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetIfChangedCoreAnchoredAsync(cacheKey, value, comparer, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return SetIfChangedCoreAsync(cacheKey, value, comparer, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
+
+    public ValueTask<ChangeResult<T>> SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetIfChangedCoreAnchoredAsync(cacheKey, value, comparer, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return SetIfChangedCoreAsync(cacheKey, value, comparer, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     public ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
@@ -50,7 +82,12 @@ internal sealed partial class MultilayerCache
         };
     }
 
-    private async ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    private ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token) =>
+        TryFillCoreAsync<T, PlainInnerCall>(cacheKey, value, expiration, policy, default, token);
+
+    /// <summary>The layered fill; <paramref name="call"/> is how the inner tier is asked: today's call, or the anchored call.</summary>
+    private async ValueTask<FillResult<T>> TryFillCoreAsync<T, TCall>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         token.ThrowIfCancellationRequested();
@@ -78,7 +115,7 @@ internal sealed partial class MultilayerCache
         FillResult<T> filled;
         try
         {
-            filled = await _innerCache.TryFillAsync<T>(options.CacheKey, value, options.Expiration, policy, token).ConfigureAwait(false);
+            filled = await call.TryFillAsync(_innerCache, options, value, policy, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
         {
@@ -86,6 +123,12 @@ internal sealed partial class MultilayerCache
             filled = default;
         }
 
+        return AfterFill(filled, options, mark, value, policy);
+    }
+
+    /// <summary>What the layered cache keeps locally of an inner fill's answer.</summary>
+    private FillResult<T> AfterFill<T>(FillResult<T> filled, CacheEntryOptions options, long mark, T? value, CachePolicy policy)
+    {
         switch (filled.Outcome)
         {
             case FillOutcome.Added:
@@ -111,7 +154,12 @@ internal sealed partial class MultilayerCache
         return filled with { Expiration = null };
     }
 
-    private async ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    private ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, CancellationToken token) =>
+        SetIfChangedCoreAsync<T, PlainInnerCall>(cacheKey, value, comparer, expiration, policy, default, token);
+
+    /// <summary>The layered compare-and-set; <paramref name="call"/> is how the inner tier is asked.</summary>
+    private async ValueTask<ChangeResult<T>> SetIfChangedCoreAsync<T, TCall>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, CachePolicy policy, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentNullException.ThrowIfNull(comparer);
@@ -141,7 +189,7 @@ internal sealed partial class MultilayerCache
         var guarded = new ThrowRecordingComparer<T>(comparer);
         try
         {
-            changed = await _innerCache.SetIfChangedAsync<T>(options.CacheKey, value, guarded, options.Expiration, policy, token).ConfigureAwait(false);
+            changed = await call.SetIfChangedAsync(_innerCache, options, value, guarded, policy, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (guarded.Thrown is null && !(ex is OperationCanceledException && token.IsCancellationRequested))
         {

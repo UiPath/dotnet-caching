@@ -337,6 +337,43 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
     }
 
     [Fact]
+    public async Task An_anchored_late_generation_reports_a_successful_store()
+    {
+        var inner = Substitute.For<ICache, IAnchoredTier>();
+        var anchored = (IAnchoredTier)inner;
+        anchored.TakesAnchor.Returns(true);
+#pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Found = false }));
+        var fills = 0;
+        anchored.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<WriteAnchor>(), Arg.Any<CachePolicy>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref fills);
+                return new ValueTask<FillResult<string>>(new FillResult<string>(FillOutcome.Added, default));
+            });
+#pragma warning restore CA2012
+        using var cache = Build(new InMemoryCacheOptions(), inner: inner);
+        var timeout = TimeSpan.FromSeconds(2);
+        var policy = Merge(new CachePolicy { FailSafeTimeout = timeout });
+        (await cache.GetOrAddAsync(Key, Producing("old"), Lifetime, policy, Ct)).Should().Be("old");
+        _clock.Advance(Lifetime * 2);
+        var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = cache.GetOrAddAsync(Key, _ => release.Task, Lifetime, policy, Ct).AsTask();
+        await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(timeout));
+        _clock.Advance(timeout);
+        (await pending).Should().Be("old");
+
+        release.SetResult("new");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        (await cache.GetAsync<string>(Key, policy, Ct)).Should().Be("new");
+        fills.Should().Be(2, "both generated values were stored by the shared tier");
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.background")
+            .Which.Properties.Should().Contain("outcome", "stored");
+    }
+
+    [Fact]
     public async Task Before_the_soft_timeout_the_generator_is_waited_for()
     {
         var policy = Merge(new CachePolicy { FailSafeTimeout = TimeSpan.FromSeconds(2) });
@@ -613,12 +650,12 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         return Task.FromResult(value);
     };
 
-    private MultilayerCache Build(InMemoryCacheOptions options, Microsoft.Extensions.Logging.ILogger? logger = null, IDistributedLock? distributedLock = null)
+    private MultilayerCache Build(InMemoryCacheOptions options, Microsoft.Extensions.Logging.ILogger? logger = null, IDistributedLock? distributedLock = null, ICache? inner = null)
     {
         options.TrackStatistics = false;
         return RunTables.Track(new MultilayerCache(
             KnownCacheProviderNames.InMemory,
-            NullCache.Instance,
+            inner ?? NullCache.Instance,
             new MemoryCacheFactory(_clock, NullLoggerFactory.Instance),
             NullChangeTokenFactory.Instance,
             NullTopicFactory.Instance,

@@ -16,7 +16,7 @@ public sealed class RegistrationTests
     private static readonly string[] Defaults =
     [
         "Redis.AwaitRefresh=false", "Redis.CacheKeyStrategy=none", "Redis.CacheNullValues=false", "Redis.ConnectionMonitorEnabled=none",
-        "Redis.DefaultExpiration=01:00:00", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.FormatNegotiation=FormatNegotiationOptions",
+        "Redis.DefaultExpiration=01:00:00", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions",
         "Redis.HashFieldBatchSize=1000", "Redis.KeyFormat=none", "Redis.KeyPrefix=", "Redis.KeyReadTelemetryEnabled=false", "Redis.MasterReadWindow=00:00:01",
         "Redis.ReadFrom=Master", "Redis.ReadScriptsEnabled=false", "Redis.RedisKeyStrategyFactory=none", "Redis.RemoveTombstone=none", "Redis.RemoveUnreadable=true", "Redis.Timeout=00:00:01",
         "Redis.FormatNegotiation.AdvertiseInterval=00:00:15", "Redis.FormatNegotiation.AssumeAllNodesCanRead=false", "Redis.FormatNegotiation.LivenessWindow=00:02:00",
@@ -27,7 +27,7 @@ public sealed class RegistrationTests
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
         "Caching.KeyCasing=Insensitive", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
         "Caching.TelemetryEnabled=true",
-        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeCooldown=none",
+        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
         "Policy.LocalExpirationDisconnected=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",
         "Policy.Rehydrate=none", "Policy.RehydrateEnabled=none", "Policy.Serializer=none",
@@ -52,6 +52,18 @@ public sealed class RegistrationTests
         var stack = new RedisCacheOptions();
         RouterServiceCollectionExtensions.ConfigureStackRedis(stack);
         RegistrationValidator.Violations(new CacheOptions(), stack).Should().BeEmpty("a library default that breaks a rule would show here");
+    }
+
+    [Fact]
+    public void EntryMetadataEnabled_is_refused_on_the_router_stack()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack);
+        stack.EntryMetadataEnabled = true;
+
+        var act = () => RegistrationValidator.ThrowIfInvalid(new CacheOptions(), stack);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Redis.EntryMetadataEnabled*");
     }
 
     [Fact]

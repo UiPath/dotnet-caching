@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Hosting;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Config;
@@ -22,6 +23,8 @@ public static class RedisCollectionExtensions
         {
             return builder;
         }
+        builder.Services.TryAddSingleton<IEntryFrameWrites>(sp =>
+            sp.GetRequiredService<FormatNegotiation>().FrameWrites(sp.GetRequiredService<IOptions<RedisCacheOptions>>().Value));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ICacheProvider, RedisCacheProvider>(RedisCacheProvider.Create));
         return builder;
     }

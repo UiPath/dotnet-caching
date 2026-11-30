@@ -493,7 +493,9 @@ public sealed partial class EntryFrameReadIntegrationTests
         freshLog.Count(anchored).Should().Be(plainLog.Count(anchored) + 1, "a fresh frame is read again through the anchored read");
         if (read != Read.Change)
         {
-            expiredLog.Count(anchored).Should().Be(plainLog.Count(anchored), "an expired frame is a miss on the first answer");
+            // A fill over an expired frame replaces it by compare-and-set, which is one more transaction where scripts are off.
+            var replaced = read == Read.Fill && scripts == Scripts.Off ? 1 : 0;
+            expiredLog.Count(anchored).Should().Be(plainLog.Count(anchored) + replaced, "an expired frame is a miss on the first answer");
         }
     }
 
@@ -546,7 +548,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         var ended = await ReadAsync(node, read, key);
 
         ended.Found.Should().BeFalse();
-        ended.Generated.Should().Be(read is Read.Probe or Read.Change);
+        ended.Generated.Should().Be(read is Read.Probe or Read.Change or Read.Fill, "the generator, the change and the fill each store over the frame that ended");
         if (read is Read.Layered or Read.LayeredBatch)
         {
             (await HoldsLocalCopyAsync(node, key, raw)).Should().BeFalse();

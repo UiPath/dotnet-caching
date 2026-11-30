@@ -46,6 +46,19 @@ internal sealed class FakeRedisConnector : IRedisConnector
     /// <summary>GETs sent so far.</summary>
     public long Gets => Volatile.Read(ref _store.GetCount);
 
+    /// <summary>The key whose commands <see cref="WatchedCommands"/> counts, whatever they are; null counts nothing.</summary>
+    public RedisKey? Watched
+    {
+        get => _store.Watched;
+        set => _store.Watched = value;
+    }
+
+    /// <summary>Every command so far that names <see cref="Watched"/>, so a benchmark can check that its measured calls sent none for that key.</summary>
+    public long WatchedCommands => Volatile.Read(ref _store.WatchedCount);
+
+    /// <summary>The key of the last write, so a benchmark can check that its measured calls sent none.</summary>
+    public RedisKey? LastSet => _store.LastSet;
+
     /// <summary>Stores a hash for HGETALL to answer.</summary>
     public void SeedHash(RedisKey key, HashEntry[] entries) => _store.Hashes[key] = entries;
 
@@ -83,6 +96,8 @@ internal sealed class FakeRedisStore : IDisposable
     public readonly ConcurrentDictionary<RedisKey, HashEntry[]> Hashes = new();
     public readonly ConcurrentDictionary<RedisKey, TimeSpan> TimeToLives = new();
     public long GetCount;
+    public long WatchedCount;
+    public RedisKey? Watched;
     public RedisKey? LastSet;
     private readonly BlockingCollection<(TaskCompletionSource<RedisValue> Reply, RedisValue Value)> _replies = [];
 
@@ -98,6 +113,24 @@ internal sealed class FakeRedisStore : IDisposable
         var reply = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
         _replies.Add((reply, Values.TryGetValue(key, out var v) ? v : RedisValue.Null));
         return reply.Task;
+    }
+
+    /// <summary>Counts a command whose arguments name the watched key.</summary>
+    public void Count(object?[]? args)
+    {
+        if (Watched is not { } watched || args is null)
+        {
+            return;
+        }
+
+        foreach (var arg in args)
+        {
+            if ((arg is RedisKey key && key == watched) || (arg is RedisKey[] keys && Array.IndexOf(keys, watched) >= 0))
+            {
+                Interlocked.Increment(ref WatchedCount);
+                return;
+            }
+        }
     }
 
     public void Dispose() => _replies.CompleteAdding();
@@ -130,6 +163,7 @@ internal class FakeProxy<T> : DispatchProxy
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         var method = targetMethod!;
+        _store.Count(args);
         if (method.Name == "StringGetAsync" && args is [RedisKey key, ..])
         {
             return _store.Get(key);

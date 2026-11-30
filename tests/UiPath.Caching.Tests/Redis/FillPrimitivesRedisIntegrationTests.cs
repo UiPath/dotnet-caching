@@ -424,22 +424,25 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
     [InlineData(true)]
     public async Task A_deadline_that_lapses_after_the_last_lost_compare_and_set_writes_nothing_and_fails(bool scripts)
     {
-        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var clock = new LapsingClock(_time);
-        var node = RedisOnly("a", scripts, clock);
+        await using var rig = new FrameWriteRig(fixture);
+        var node = (await rig.NodeAsync(o => o.ReadScriptsEnabled = scripts, metadata: false)).Cache;
         var key = Unique();
         (await node.SetAsync(key, "base", TimeSpan.FromHours(1), Ct)).Should().BeTrue();
-        var redisKey = await FindAsync(key);
-        var deadline = clock.GetUtcNow().AddMinutes(10);
+        var redisKey = rig.Raw(key);
+        var deadline = rig.Clock.GetUtcNow().AddMinutes(10);
         var calls = 0;
         var comparer = new DelegateComparer(() =>
         {
-            var n = Interlocked.Increment(ref calls);
-            Raw.StringSet(redisKey, $"\"racer-{n}\"", Ttl);
-            if (n == 3)
+            var attempt = ++calls;
+            rig.Db.StringSet(redisKey, $"\"racer-{attempt}\"", Ttl);
+            if (attempt == 3)
             {
-                // The lost compare-and-set reads the clock twice with scripts, three times without; the fallback write is the next read.
-                clock.LapseAfter(scripts ? 2 : 3);
+                rig.Log.Take();
+                rig.Pipelines.AfterWrite = () =>
+                {
+                    rig.Manual.StepUtc(TimeSpan.FromMinutes(11));
+                    return Task.CompletedTask;
+                };
             }
 
             return false;
@@ -448,7 +451,9 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
         (await node.SetIfChangedAsync(key, "mine", comparer, deadline, Ct)).Outcome.Should().Be(ChangeOutcome.Failed);
 
         calls.Should().Be(3);
-        (await Raw.StringGetAsync(redisKey)).ToString().Should().Contain("racer-3");
+        rig.Log.Take().Select(c => c.Command).Where(c => c is "EVAL" or "SET" or "EXEC")
+            .Should().Equal(scripts ? ["EVAL"] : ["SET", "EXEC"]);
+        (await rig.Db.StringGetAsync(redisKey)).ToString().Should().Be("\"racer-3\"");
     }
 
     [Fact]
@@ -856,16 +861,6 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
         public bool Equals(TestDto? x, TestDto? y) => x is not null && y is not null && x.Id == y.Id && x.Name == y.Name;
 
         public int GetHashCode(TestDto obj) => obj.Id;
-    }
-
-    /// <summary>The supplied clock until a set number of reads has passed, and eleven minutes ahead of it after.</summary>
-    private sealed class LapsingClock(TimeProvider clock) : TimeProvider
-    {
-        private int _reads = int.MaxValue;
-
-        public void LapseAfter(int reads) => Volatile.Write(ref _reads, reads);
-
-        public override DateTimeOffset GetUtcNow() => Interlocked.Decrement(ref _reads) < 0 ? clock.GetUtcNow().AddMinutes(11) : clock.GetUtcNow();
     }
 
     /// <summary>The supplied clock plus an offset a test moves.</summary>

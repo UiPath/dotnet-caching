@@ -2,7 +2,7 @@ using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>With fail-safe off, a miss that generates and stores allocates what it did before fail-safe existed.</summary>
+/// <summary>Allocation limits for ordinary layered stores and generated misses.</summary>
 [Collection(AllocationCollection.Name)]
 public class GeneratedValueStoreAllocationTests
 {
@@ -13,10 +13,81 @@ public class GeneratedValueStoreAllocationTests
     private const long PlainBytes = 4072 + 56;
     private const long GeneratedBytes = 4200 + 56;
 
+    // Includes the fake tier and the layered store up to the pending inner reply.
+    private const long StoreWriteBytes = 1432;
+
+    // Includes keeping the replacement and preparing its pending announcement after the inner reply.
+    private const long ChangeAnnouncementBytes = 2736;
+
     private static readonly Task<string?> Plain = Task.FromResult<string?>("v");
     private static readonly Task<GeneratedValue<string>> Generated = Task.FromResult(new GeneratedValue<string>("v"));
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task An_unframed_store_adds_no_async_wrapper_to_the_inner_write()
+    {
+        using var peers = new CachePeers { AutoDeliver = false };
+        var node = peers.Add("a");
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.Inner.MigrationGate = written.Task;
+        var expiration = DateTimeOffset.UnixEpoch.AddMinutes(5);
+        var pending = new List<Task<StoreOutcome>>();
+        var bytes = long.MaxValue;
+        var token = Ct;
+
+        for (var round = 0; round < 100; round++)
+        {
+            CacheKey key = $"write:{round:D3}";
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var write = node.Cache.WriteAsync(key, "v", expiration, null, token);
+            // Convert to a task outside the measurement, since the caller only needs to await the ValueTask.
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+            write.IsCompleted.Should().BeFalse();
+            pending.Add(write.AsTask());
+        }
+
+        written.SetResult();
+        (await Task.WhenAll(pending)).Should().OnlyContain(outcome => outcome == StoreOutcome.Committed);
+        bytes.Should().BeLessThanOrEqualTo(StoreWriteBytes);
+    }
+
+    [Fact]
+    public async Task An_unframed_compare_and_set_adds_no_async_wrapper_to_the_announcement()
+    {
+        using var peers = new CachePeers { AutoDeliver = false };
+        var node = peers.Add("a");
+        var expiration = DateTimeOffset.UnixEpoch.AddMinutes(5);
+        var token = Ct;
+        var bytes = await Task.Run(MeasureAsync, token);
+
+        bytes.Should().BeLessThanOrEqualTo(ChangeAnnouncementBytes);
+
+        async Task<long> MeasureAsync()
+        {
+            var minimum = long.MaxValue;
+            for (var round = 0; round < 100; round++)
+            {
+                var changed = new TaskCompletionSource<ChangeResult<string>>();
+                var published = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                node.Inner.ChangeGate = changed.Task;
+                node.PublishGate = published.Task;
+                CacheKey key = $"change:{round:D3}";
+                var write = node.Cache.SetIfChangedAsync(key, "v", StringComparer.Ordinal, expiration, null, token);
+                write.IsCompleted.Should().BeFalse();
+
+                // Resume the inner reply inline, stopping at the pending announcement.
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                changed.SetResult(new(ChangeOutcome.Replaced, "v"));
+                minimum = Math.Min(minimum, GC.GetAllocatedBytesForCurrentThread() - before);
+                node.Published.Should().HaveCount(round + 1);
+                published.SetResult(true);
+                (await write).Outcome.Should().Be(ChangeOutcome.Replaced);
+            }
+
+            return minimum;
+        }
+    }
 
     [Fact]
     public async Task A_miss_that_waits_for_its_inner_write_allocates_no_more_than_before_fail_safe()

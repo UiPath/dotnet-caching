@@ -253,7 +253,8 @@ internal sealed partial class MultilayerCache
         bool localOnly,
         ICacheEntry<T?> entry,
         out CacheEntryOptions store,
-        out bool disconnected)
+        out bool disconnected,
+        WriteAnchor? anchor = null)
     {
         store = default;
         disconnected = false;
@@ -287,7 +288,7 @@ internal sealed partial class MultilayerCache
         }
 
         // A peer that takes the distributed lock next must find the value; a late fail-safe value checks in its foreground turn that it is still current.
-        var detached = !disconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && !InLateStore && _background.TryReserve(options.CacheKey.Name, false) && FillInBackground(store, value, policy, entry, scope.Fill);
+        var detached = !disconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && !InLateStore && _background.TryReserve(options.CacheKey.Name, false) && (anchor is { } held ? FillInBackgroundAnchored(store, held, value, policy, entry, scope.Fill) : FillInBackground(store, value, policy, entry, scope.Fill));
         return !detached;
     }
 
@@ -321,7 +322,18 @@ internal sealed partial class MultilayerCache
         return found;
     }
 
-    private async ValueTask<T?> GetOrAddGeneratedAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
+    // Not async: the cache whose shared tier takes the anchor makes the deadline of the call with its anchor; the run of today is untouched.
+    private ValueTask<T?> GetOrAddGeneratedAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token) =>
+        TakesAnchor
+            ? GetOrAddGeneratedAnchoredAsync(cacheKey, generator, policy, seen, localMissed, token)
+            : GetOrAddGeneratedCoreAsync(cacheKey, generator, policy, seen, localMissed, token);
+
+    private ValueTask<T?> GetOrAddGeneratedAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token) =>
+        TakesAnchor
+            ? GetOrAddGeneratedAnchoredAsync(cacheKey, state, generator, policy, seen, localMissed, token)
+            : GetOrAddGeneratedCoreAsync(cacheKey, state, generator, policy, seen, localMissed, token);
+
+    private async ValueTask<T?> GetOrAddGeneratedCoreAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         if (!localMissed && !_sharedInner && !token.IsCancellationRequested && ProbeMemoryOnly<T>(cacheKey, token, out var hit, out localMissed))
@@ -353,7 +365,7 @@ internal sealed partial class MultilayerCache
         return result.Value;
     }
 
-    private async ValueTask<T?> GetOrAddGeneratedAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
+    private async ValueTask<T?> GetOrAddGeneratedCoreAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         // As the closure form above; the state is bound to a delegate only for the miss, so a hit builds no closure.
         NotCacheableException.ThrowIfNotCacheable<T>();

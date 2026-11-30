@@ -522,7 +522,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         got.Found.Should().BeFalse("the key has 56 seconds left, inside the window");
         got.Generated.Should().Be(read is Reading.Probe or Reading.BatchProbe);
         // Today's read first; the anchored read follows only when that one cannot end the frame (Task 2.3, G3).
-        FrameHarness.ReadSends(FrameHarness.ReadsOf(log)).Should().BeInRange(1, 2, "the local entry was not a hit: {0}", string.Join(",", log));
+        FrameHarness.ReadSends(log).Should().BeInRange(1, 2, "the local entry was not a hit: {0}", string.Join(",", log));
     }
 
     private static Got Of(ICacheEntry<string?> entry) => new(entry.Found, entry.Value, false, entry.Found ? entry.Expiration : null);

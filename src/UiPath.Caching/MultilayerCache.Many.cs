@@ -17,14 +17,36 @@ internal sealed partial class MultilayerCache
     public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, CachePolicy? policy, CancellationToken token = default)
     {
         policy ??= _defaultPolicy;
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(policy);
+            return SetManyCoreAnchoredAsync(keyValues, deadline, anchor, policy, token);
+        }
+
         return SetManyCoreAsync(keyValues, GetExpiration(policy), policy, token);
     }
 
-    public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetManyCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetManyCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
 
-    public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
-        SetManyCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+        return SetManyCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
+
+    public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        if (TakesAnchor)
+        {
+            var (deadline, anchor) = GetExpirationAnchored(expiration);
+            return SetManyCoreAnchoredAsync(keyValues, deadline, anchor, policy ?? _defaultPolicy, token);
+        }
+
+        return SetManyCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, token);
+    }
 
     private ValueTask<IReadOnlyList<CacheKey>> SetManyCoreAsync<T>(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
     {
@@ -83,7 +105,12 @@ internal sealed partial class MultilayerCache
         return failed;
     }
 
-    private async ValueTask<List<CacheKey>?> SetChunkAsync<T>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, CancellationToken token)
+    private ValueTask<List<CacheKey>?> SetChunkAsync<T>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, CancellationToken token) =>
+        SetChunkCoreAsync(chunk, count, expiration, policy, announce, default(PlainInnerCall), token);
+
+    /// <summary>One chunk of a many-key set; <typeparamref name="TCall"/> is today's inner write or the one that hands the anchor.</summary>
+    private async ValueTask<List<CacheKey>?> SetChunkCoreAsync<T, TCall>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall
     {
         var (keys, entries, entryCount, removals) = Partition(chunk, count, expiration, token);
         List<CacheKey>? failed = null;
@@ -103,7 +130,7 @@ internal sealed partial class MultilayerCache
             return failed;
         }
 
-        var (written, kept, toAnnounce, announceIndex, announceCount, cancelled) = await WriteChunkAsync(entries, entryCount, expiration, policy, announce, token).ConfigureAwait(false);
+        var (written, kept, toAnnounce, announceIndex, announceCount, cancelled) = await WriteChunkAsync(entries, entryCount, expiration, policy, announce, call, token).ConfigureAwait(false);
         var published = announce && announceCount > 0
             ? await AllAsync(toAnnounce, announceCount, this, static (c, o) => c.Layered<T>().PublishSetAsync(o), static (c, o, ex) => c.LogSetEventError(ex, c.Logged(o, typeof(T)))).ConfigureAwait(false)
             : [];
@@ -172,16 +199,17 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The turn is released before the events.</summary>
-    private ValueTask<(bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T>(CacheEntryValue<T>[] entries, int entryCount, DateTimeOffset expiration, CachePolicy policy, bool announce, CancellationToken token) =>
+    private ValueTask<(bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T, TCall>(CacheEntryValue<T>[] entries, int entryCount, DateTimeOffset expiration, CachePolicy policy, bool announce, TCall call, CancellationToken token)
+        where TCall : struct, IInnerCall =>
         _background.WriteAsync(
             entries.Take(entryCount).Select(e => e.CacheEntry.CacheKey.Name),
-            (Cache: this, Entries: entries, Count: entryCount, Expiration: expiration, Policy: policy, Announce: announce, Token: token),
+            (Cache: this, Entries: entries, Count: entryCount, Expiration: expiration, Policy: policy, Announce: announce, Call: call, Token: token),
             null,
             static (s, _) => IssueAsync(
                 s.Entries,
                 s.Count,
-                (s.Cache, s.Expiration, s.Policy),
-                static (x, e) => x.Cache._innerCache.SetAsync<T?>(e.CacheEntry.CacheKey, e.Value, x.Expiration, x.Policy, e.CacheEntry.Token),
+                (s.Cache, s.Expiration, s.Policy, s.Call),
+                static (x, e) => x.Call.SetAsync(x.Cache._innerCache, e.CacheEntry.CacheKey, e.Value, x.Expiration, x.Policy, e.CacheEntry.Token),
                 static (x, e, ex) => x.Cache.LogInnerCacheSetError(ex, x.Cache.Logged(e.CacheEntry, typeof(T))),
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),

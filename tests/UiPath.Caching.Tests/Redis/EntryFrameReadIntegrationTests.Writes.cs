@@ -74,7 +74,7 @@ public sealed partial class EntryFrameReadIntegrationTests
                 break;
             case Held.ExpiredByFrame or Held.ExpiredByKey:
                 comparer.Calls.Should().Be(0, "an expired frame counts as absent");
-                result.Outcome.Should().Be(ChangeOutcome.Replaced);
+                result.Outcome.Should().Be(ChangeOutcome.Filled, "an expired frame counts as absent");
                 after.Should().Equal(node.Encode(value!, null));
                 break;
             case not Held.FreshWindowed when equal:
@@ -146,7 +146,7 @@ public sealed partial class EntryFrameReadIntegrationTests
 
         unchanged.Outcome.Should().Be(ChangeOutcome.Unchanged);
         unchanged.Expiration!.Value.Should().BeCloseTo(sent + TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1));
-        expired.Outcome.Should().Be(ChangeOutcome.Replaced, "the frame was expired at the judgment, so the new value is stored");
+        expired.Outcome.Should().Be(ChangeOutcome.Filled, "the frame was expired at the judgment, so the new value is stored");
         ((byte[]?)await Db.StringGetAsync(raw)).Should().Equal(node.Encode("A", null));
     }
 
@@ -259,7 +259,7 @@ public sealed partial class EntryFrameReadIntegrationTests
     [Theory]
     [InlineData(Generated.Single)]
     [InlineData(Generated.Batch)]
-    public async Task An_unreadable_fill_loser_that_became_an_expired_frame_is_not_replaced_as_unreadable(Generated shape)
+    public async Task An_unreadable_fill_loser_that_became_an_expired_frame_is_replaced_as_an_expired_frame(Generated shape)
     {
         var (node, key, raw) = await UnreadableLoserAsync();
         byte[]? expired = null;
@@ -273,7 +273,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         await GenerateOverUnreadableAsync(node, key, raw, shape);
 
         expired.Should().NotBeNull("the fill read the unreadable bytes and went to repair them");
-        ((byte[]?)await Db.StringGetAsync(raw)).Should().Equal(expired);
+        ((byte[]?)await Db.StringGetAsync(raw)).Should().Equal(node.Encode("generated", null), "an expired frame is absent, so the fill replaced exactly the frame it read");
     }
 
     private static bool TryReadFrame(RedisValue value, out EntryFrame frame) => EntryFrame.TryRead((byte[]?)value ?? [], out frame);
