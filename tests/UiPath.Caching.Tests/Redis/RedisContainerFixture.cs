@@ -1,3 +1,4 @@
+using System.Globalization;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -6,7 +7,7 @@ public sealed class RedisContainerFixture : IAsyncLifetime
 {
     public const string StreamsSkipReason = "Needs the Redis Streams commands, which this server lacks or runs differently (no stream commands, or a deleted stream that keeps its groups).";
 
-    private ConnectionMultiplexer? _clockConnection;
+    private IConnectionMultiplexer? _clockConnection;
 
     public bool Enabled { get; private set; }
 
@@ -58,26 +59,84 @@ public sealed class RedisContainerFixture : IAsyncLifetime
     /// <summary>Redis or Valkey, which every probe must pass on.</summary>
     public bool IsReferenceServer { get; private set; }
 
-    public async ValueTask InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("RUN_REDIS_INTEGRATION_TESTS"), "1", StringComparison.Ordinal))
         {
-            return;
+            return ValueTask.CompletedTask;
         }
 
         var connectionString = Environment.GetEnvironmentVariable("REDIS_CONNECTION_STRING");
-        ConnectionString = string.IsNullOrWhiteSpace(connectionString) ? "localhost:6379" : connectionString;
-        Enabled = true;
-        var connection = await ConnectionMultiplexer.ConnectAsync(ConnectionString);
-        _clockConnection = connection;
-        var server = connection.GetServer(connection.GetEndPoints()[0]);
-        ServerVersion = server.Version;
-        SupportsAcl = await CanSetAclUserAsync(server);
+        return InitializeAsync(
+            string.IsNullOrWhiteSpace(connectionString) ? "127.0.0.1:6379" : connectionString,
+            static async options => await ConnectionMultiplexer.ConnectAsync(options));
+    }
+
+    public ValueTask DisposeAsync() => _clockConnection?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+    internal static async Task<bool> TryAsync(Func<Task<RedisResult>> command)
+    {
+        try
+        {
+            await command();
+            return true;
+        }
+        catch (RedisServerException ex) when (Unsupported(ex))
+        {
+            return false;
+        }
+    }
+
+    internal static async Task<bool> ReportsCommandStatsAsync(IConnectionMultiplexer admin)
+    {
+        try
+        {
+            var key = (RedisKey)$"it-probe:{Guid.NewGuid():N}";
+            var server = admin.GetServer(key, flags: CommandFlags.DemandMaster);
+            var directBefore = GetCalls(await server.ExecuteAsync("INFO", "commandstats"));
+
+            // EXEC keeps other clients' GETs out of the measured interval.
+            var transaction = admin.GetDatabase().CreateTransaction();
+            var before = transaction.ExecuteAsync("INFO", "commandstats");
+            var read = transaction.StringGetAsync(key);
+            var after = transaction.ExecuteAsync("INFO", "commandstats");
+            if (!await transaction.ExecuteAsync(CommandFlags.DemandMaster))
+            {
+                return false;
+            }
+
+            await Task.WhenAll(before, read, after);
+            var beforeRead = GetCalls(await before);
+            var afterRead = GetCalls(await after);
+
+            // Tests use INFO on the server directly. Check that its count brackets the transaction's
+            // snapshots to check that it sees the same counter update immediately.
+            var directAfter = GetCalls(await server.ExecuteAsync("INFO", "commandstats"));
+            return afterRead - beforeRead == 1 && directBefore <= beforeRead && directAfter >= afterRead;
+        }
+        catch (Exception ex) when (ex is RedisCommandException || ex is RedisServerException serverError && Unsupported(serverError))
+        {
+            return false;
+        }
+    }
+
+    internal async ValueTask InitializeAsync(string connectionString, Func<ConfigurationOptions, Task<IConnectionMultiplexer>> connect)
+    {
+        ConnectionString = connectionString;
         var options = ConfigurationOptions.Parse(ConnectionString);
         options.AllowAdmin = true;
-        await using var admin = await ConnectionMultiplexer.ConnectAsync(options);
-        var adminServer = admin.GetServer(admin.GetEndPoints()[0]);
+        options.AbortOnConnectFail = false;
+        var admin = await connect(options);
+        _clockConnection = admin;
         var db = admin.GetDatabase();
+
+        // The multiplexer may finish its initial connect while Redis is unavailable.
+        // Its backlog holds this ping until a connection is ready, within the configured command timeout.
+        await db.PingAsync();
+        Enabled = true;
+        var adminServer = admin.GetServer(admin.GetEndPoints()[0]);
+        ServerVersion = adminServer.Version;
+        SupportsAcl = await CanSetAclUserAsync(adminServer);
         var scratch = $"it-probe:{Guid.NewGuid():N}";
         try
         {
@@ -107,19 +166,11 @@ public sealed class RedisContainerFixture : IAsyncLifetime
         }
     }
 
-    public ValueTask DisposeAsync() => _clockConnection?.DisposeAsync() ?? ValueTask.CompletedTask;
-
-    internal static async Task<bool> TryAsync(Func<Task<RedisResult>> command)
+    private static long GetCalls(RedisResult info)
     {
-        try
-        {
-            await command();
-            return true;
-        }
-        catch (RedisServerException ex) when (Unsupported(ex))
-        {
-            return false;
-        }
+        const string prefix = "cmdstat_get:calls=";
+        var stat = ((string?)info)?.Split('\n').FirstOrDefault(line => line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        return stat is null ? 0 : long.Parse(stat.Split(',')[0].AsSpan(prefix.Length), CultureInfo.InvariantCulture);
     }
 
     // A server reply is a definite answer, unless the server says it is in a temporary state.
@@ -129,7 +180,7 @@ public sealed class RedisContainerFixture : IAsyncLifetime
           || error.Message.Contains("TRYAGAIN", StringComparison.Ordinal)
           || error.Message.Contains("MASTERDOWN", StringComparison.Ordinal));
 
-    private static async Task<bool> CountsSubscribersPerClientAsync(ConnectionMultiplexer admin)
+    private static async Task<bool> CountsSubscribersPerClientAsync(IConnectionMultiplexer admin)
     {
         var channel = RedisChannel.Literal($"it-probe:{Guid.NewGuid():N}");
         var subscriber = admin.GetSubscriber();
@@ -182,29 +233,6 @@ public sealed class RedisContainerFixture : IAsyncLifetime
             await db.ExecuteAsync("XGROUP", "CREATE", key, "g", "$", "ENTRIESREAD", "1");
             var group = Array.Find(await db.StreamGroupInfoAsync(key), g => g.Name == "g");
             return group.EntriesRead == 1;
-        }
-        catch (RedisServerException ex) when (Unsupported(ex))
-        {
-            return false;
-        }
-    }
-
-    private static async Task<bool> ReportsCommandStatsAsync(ConnectionMultiplexer admin)
-    {
-        try
-        {
-            // The count must move at once, by what was sent, on the one node that ran it. A proxy such as Azure Managed Redis reports the whole
-            // cluster on every endpoint, seconds late, so a test that reads a delta right after a call would see nothing or a multiple.
-            var db = admin.GetDatabase();
-            await db.PingAsync();
-            var before = await RedisTestKeys.CommandCallsAsync(admin, "cmdstat_get");
-            for (var i = 0; i < 3; i++)
-            {
-                await db.StringGetAsync("it-probe:stats");
-            }
-
-            var delta = await RedisTestKeys.CommandCallsAsync(admin, "cmdstat_get") - before;
-            return delta is >= 3 and < 6;
         }
         catch (RedisServerException ex) when (Unsupported(ex))
         {
