@@ -128,18 +128,18 @@ internal sealed partial class RedisHashCache
             transaction.AddCondition(Condition.HashLengthGreaterThan(redisKey, 0));
         }
 
-        var commands = new List<Task>();
+        var commands = trace is null ? null : new List<Task>();
         if (expiration < now)
         {
             var deleted = transaction.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster);
             deleted.Forget();
-            commands.Add(deleted);
+            commands?.Add(deleted);
             return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
 
         using (expiryOnly ? default : QueueMetadataWrite(transaction, Logged(cacheKey, redisKey, typeof(T)), redisKey, options.Metadata, writer, commands))
         {
-            QueueExpirationUpdate(transaction, redisKey, expiration, trace is null ? null : commands);
+            QueueExpirationUpdate(transaction, redisKey, expiration, commands);
             return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
     }
