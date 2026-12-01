@@ -109,25 +109,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     public ValueTask<T?> GetOrAddAsync(string key, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry = default, CancellationToken cancellationToken = default) =>
         GetOrAddCoreAsync(key, factory, InvokeFactory, null, expiry, cancellationToken);
 
-    public async ValueTask<T?> TryGetAsync(string key, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        using var admission = Admit(out var route);
-        var local = new LocalKey(_registration.Name, key);
-        if (TryLocal(local, route, out var hit))
-        {
-            return hit;
-        }
-
-        var mark = _core.Tier.Capture(local, _epoch);
-        var read = await ReadAsync(key, local, route, mark, cancellationToken).ConfigureAwait(false);
-        if (!read.Found)
-        {
-            RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
-        }
-
-        return read.Value;
-    }
+    public ValueTask<T?> TryGetAsync(string key, CancellationToken cancellationToken = default) => TryGetCoreAsync(key, null, cancellationToken);
 
     public async ValueTask<WriteOutcome> SetAsync(string key, T value, CacheExpiry expiry = default, CancellationToken cancellationToken = default)
     {
@@ -412,7 +394,34 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return false;
     }
 
-    private async Task<T?> LoadAsync(string key, LocalKey local, Route route, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry, Func<CacheExpiry>? lateExpiry, CancellationToken cancellationToken)
+    /// <summary>A read of the key, from the local tier or from Redis.</summary>
+    /// <param name="budget">A blocking caller's budget, started once the local tier has missed; null for an async caller.</param>
+    private async ValueTask<T?> TryGetCoreAsync(string key, SyncBudget? budget, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        using var admission = Admit(out var route);
+        var local = new LocalKey(_registration.Name, key);
+        if (TryLocal(local, route, out var hit))
+        {
+            return hit;
+        }
+
+        if (budget is not null)
+        {
+            cancellationToken = budget.Start(route);
+        }
+
+        var mark = _core.Tier.Capture(local, _epoch);
+        var read = await ReadAsync(key, local, route, mark, cancellationToken).ConfigureAwait(false);
+        if (!read.Found)
+        {
+            RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
+        }
+
+        return read.Value;
+    }
+
+    private async Task<T?> LoadAsync(string key, LocalKey local, Route route, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry, Func<CacheExpiry>? lateExpiry, SharedLoad<T?> flight, SyncBudget? budget, CancellationToken cancellationToken)
     {
         var state = _keys.Acquire(key);
         try
@@ -426,8 +435,24 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             }
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
+            if (budget is not null && !budget.TryClaim())
+            {
+                // The blocking caller is no longer waiting and answers for itself: the load must not generate behind it.
+                throw new OperationCanceledException(cancellationToken);
+            }
+
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
-            var value = await factory(cancellationToken).ConfigureAwait(false);
+            T? value;
+            flight.GeneratorStarted();
+            try
+            {
+                value = await factory(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                flight.GeneratorEnded();
+                budget?.Resume();
+            }
 
             // Checked under the key's lock and the write fence, where this node's writes and clears of the key cannot slip in before the send.
             if (value is not null)

@@ -73,6 +73,9 @@ internal sealed partial class RouterCore
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
 
+    /// <summary>Test seam: sees the budget of each blocking read that missed the local tier, as it is made.</summary>
+    internal Action<SyncBudget>? SyncBudgetMade { get; set; }
+
     private bool WantBypass => Volatile.Read(ref _requested) == 1 || Volatile.Read(ref _flagSeen) == 1 || !LibraryStarted;
 
     /// <summary>Admits one operation and decides its path, or throws before anything is sent when the router is stopped.</summary>

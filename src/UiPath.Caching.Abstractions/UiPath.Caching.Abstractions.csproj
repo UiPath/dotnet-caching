@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="UiPath.Caching" />
+    <InternalsVisibleTo Include="UiPath.Caching.Migration" />
   </ItemGroup>
   <!-- The analyzers ship in this package, so every UiPath.Caching consumer gets them. Their paths come from the analyzer
        project references (Directory.Build.props), so a custom OutputPath or artifacts path packs the same files. -->

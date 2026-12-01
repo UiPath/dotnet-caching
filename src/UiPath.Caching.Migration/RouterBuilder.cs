@@ -184,7 +184,12 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The longest a source-path call runs, which bounds a mode change's waits; default 30 seconds.</summary>
+    /// <summary>
+    /// The longest a source-path call runs, which bounds a mode change's waits; default 30 seconds. It is also the budget of a blocking
+    /// <c>Get</c> and <c>GetOrAdd</c> without an expiration (<see cref="CacheSyncExtensions"/>) for its Redis work, the retry on the other
+    /// client included and the generator excluded: a value shorter than a slow library read makes that blocking read throw
+    /// <see cref="CacheUnavailableException"/>, where the source path answers a miss.
+    /// </summary>
     public RouterBuilder UseSourceTimeout(TimeSpan timeout)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);

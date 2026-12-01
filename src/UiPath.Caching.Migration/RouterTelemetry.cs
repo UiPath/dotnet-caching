@@ -23,6 +23,7 @@ internal static class RouterTelemetry
     private static readonly Counter<long> Miss = RouterMeter.CreateCounter<long>("miss");
     private static readonly Counter<long> FactoryRuns = RouterMeter.CreateCounter<long>("factory_runs");
     private static readonly Counter<long> Unavailable = RouterMeter.CreateCounter<long>("unavailable");
+    private static readonly Counter<long> SyncBudgetExhausted = RouterMeter.CreateCounter<long>("sync_budget_exhausted");
     private static readonly Counter<long> Unreadable = RouterMeter.CreateCounter<long>("unreadable");
     private static readonly Counter<long> PublishFailed = RouterMeter.CreateCounter<long>("publish_failed");
     private static readonly Counter<long> Pending = RouterMeter.CreateCounter<long>("pending");
@@ -40,6 +41,8 @@ internal static class RouterTelemetry
     public static void CountMiss(string cache, string group, Route route) => Add(Miss, cache, group, route.Path, route.Reason);
 
     public static void CountFactoryRun(string cache, string group, Route route) => Add(FactoryRuns, cache, group, route.Path, route.Reason);
+
+    public static void CountSyncBudgetExhausted(string cache, string group, Route route) => Add(SyncBudgetExhausted, cache, group, route.Path, route.Reason);
 
     public static void CountUnavailable(string cache, string group, RoutePath path, string reason) => Add(Unavailable, cache, group, path, reason);
 

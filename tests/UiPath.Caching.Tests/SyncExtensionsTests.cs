@@ -66,4 +66,15 @@ public class SyncExtensionsTests
         cache.GetOrAdd(["k"], keys => [.. keys.Select(k => new KeyValuePair<CacheKey, string?>(k, "m"))], Ct).Single().Value.Should().Be("m");
         hash.GetOrAdd("k", () => new Dictionary<string, string?> { ["f"] = "v" }, Ct)["f"].Should().Be("v");
     }
+
+    [Fact]
+    public void A_cache_without_its_own_blocking_reads_answers_the_sync_get_from_its_async_member()
+    {
+        using var inner = InMemoryMultilayer.Cache(clock: Clock);
+        var cache = new Cache<string>(inner);
+
+        cache.Get("a", Ct).Should().BeNull();
+        cache.Set("a", "v", Ct).Should().BeTrue();
+        cache.Get("a", Ct).Should().Be("v");
+    }
 }

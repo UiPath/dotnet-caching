@@ -3,7 +3,8 @@ namespace UiPath.Caching;
 /// <summary>
 /// Blocking forwarders over the <see cref="ICache{T}"/> async API. Each blocks on the underlying
 /// call via <c>.AsTask().GetAwaiter().GetResult()</c> — use only from sync call sites that can
-/// tolerate the thread-blocking cost.
+/// tolerate the thread-blocking cost. <c>Get</c> and <c>GetOrAdd</c> without an expiration let a
+/// cache that answers blocking reads itself do so, as the migration router does within its source timeout.
 /// </summary>
 // Excluded from coverage — forwarders with no behavior of their own; the async impls are what
 // tests exercise.
@@ -11,13 +12,13 @@ namespace UiPath.Caching;
 public static class CacheSyncExtensions
 {
     public static T? Get<T>(this ICache<T> cache, CacheKey cacheKey, CancellationToken token = default)
-        => cache.GetAsync(cacheKey, token).AsTask().GetAwaiter().GetResult();
+        => SyncReads.Get(cache, cacheKey, token);
 
     public static KeyValuePair<CacheKey, T?>[] Get<T>(this ICache<T> cache, CacheKey[] cacheKeys, CancellationToken token = default)
         => cache.GetAsync(cacheKeys, token).AsTask().GetAwaiter().GetResult();
 
     public static T? GetOrAdd<T>(this ICache<T> cache, CacheKey cacheKey, Func<T?> generator, CancellationToken token = default)
-        => cache.GetOrAddAsync(cacheKey, generator, static (g, _) => Task.FromResult(g()), token).AsTask().GetAwaiter().GetResult();
+        => SyncReads.GetOrAdd(cache, cacheKey, generator, token);
 
     public static T? GetOrAdd<T>(this ICache<T> cache, CacheKey cacheKey, Func<T?> generator, TimeSpan expiration, CancellationToken token = default)
         => cache.GetOrAddAsync(cacheKey, generator, static (g, _) => Task.FromResult(g()), expiration, token).AsTask().GetAwaiter().GetResult();
