@@ -31,6 +31,32 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     private IDatabase Db => _redis!.GetDatabase();
 
     [Fact]
+    public async Task The_expiry_assertion_uses_server_time_when_the_fake_clock_is_stale()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var clock = new ManualTimeProvider(_serverTime.AddSeconds(-5));
+        var deadline = clock.GetUtcNow() + Life;
+        var key = RedisKeyOf("key");
+        await Db.HashSetAsync(key, "kept", "1");
+        Assert.True(await Db.KeyExpireAsync(key, deadline.UtcDateTime));
+
+        await RedisFixture.AssertExpiryAsync(Db, key, deadline);
+    }
+
+    [Fact]
+    public async Task The_expiry_assertion_rejects_a_missing_key_when_persistence_is_expected()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var key = RedisKeyOf("missing");
+
+        var failure = await Record.ExceptionAsync(() => RedisFixture.AssertExpiryAsync(Db, key, DateTimeOffset.MaxValue));
+
+        Assert.NotNull(failure);
+        Assert.Contains(key.ToString(), failure.Message, StringComparison.Ordinal);
+        Assert.Contains("should exist", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task An_empty_merge_preserves_the_fields_and_expiry()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
@@ -44,7 +70,11 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         (await cache.SetAsync("key", Fields(), new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct)).Should().BeTrue();
 
         (await cache.GetAsync("key", Ct)).Should().BeEquivalentTo(original);
-        (await cache.ExpireTimeAsync("key", Ct)).Should().BeCloseTo(deadline, TimeSpan.FromSeconds(1));
+        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("key"), deadline);
+        if (fixture.SupportsAbsoluteExpiry)
+        {
+            (await cache.ExpireTimeAsync("key", Ct)).Should().BeCloseTo(deadline, TimeSpan.FromSeconds(1));
+        }
     }
 
     [Fact]
@@ -110,7 +140,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
                 (await cache.SetAsync("key", Fields(("added", "2")), merge, Ct)).Should().BeTrue();
 
                 var expected = expiration ?? (hasDefault ? Clock.GetUtcNow() + Life : DateTimeOffset.MaxValue);
-                (await Db.KeyExpireTimeAsync(key)).Should().Be(expected == DateTimeOffset.MaxValue ? null : expected.UtcDateTime);
+                await RedisFixture.AssertExpiryAsync(Db, key, expected);
             }
         }
     }
@@ -174,7 +204,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         _library = true;
         await cache.SetAsync("vialibrary", fields, deadline, Ct);
 
-        await SameHashAsync("viasource", "vialibrary");
+        await SameHashAsync("viasource", "vialibrary", deadline);
         _library = false;
         (await cache.GetAsync("vialibrary", Ct)).Should().BeEquivalentTo(fields, "the source reads what the library wrote");
     }
@@ -199,10 +229,10 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
             (await Db.HashLengthAsync(RedisKeyOf(key))).Should().Be(3, "after remove " + key);
         }
 
-        await SameHashAsync("viasource", "vialibrary");
+        await SameHashAsync("viasource", "vialibrary", deadline);
         _library = true;
         (await cache.RefreshAsync("vialibrary", later, Ct)).Should().BeTrue();
-        (await Db.KeyExpireTimeAsync(RedisKeyOf("vialibrary"))).Should().Be(later.UtcDateTime);
+        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("vialibrary"), later);
         (await cache.GetAsync("vialibrary", Ct)).Keys.Should().BeEquivalentTo("b", "c", "d");
     }
 
@@ -297,7 +327,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
 
     private string RedisKeyOf(string key) => $"h:{_cacheName},c:{key}";
 
-    private async Task SameHashAsync(string expected, string actual)
+    private async Task SameHashAsync(string expected, string actual, DateTimeOffset deadline)
     {
         var a = (await Db.HashGetAllAsync(RedisKeyOf(expected))).ToDictionary(e => e.Name.ToString(), e => (byte[]?)e.Value ?? []);
         var b = (await Db.HashGetAllAsync(RedisKeyOf(actual))).ToDictionary(e => e.Name.ToString(), e => (byte[]?)e.Value ?? []);
@@ -309,8 +339,8 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
             b[name].Should().Equal(bytes, $"the same bytes in field {name}");
         }
 
-        var deadline = await Db.KeyExpireTimeAsync(RedisKeyOf(expected));
-        (await Db.KeyExpireTimeAsync(RedisKeyOf(actual))).Should().Be(deadline);
+        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(expected), deadline);
+        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(actual), deadline);
     }
 
     private ServiceProvider NewNode(bool hasDefault = true, bool pinned = false, bool useEnvelope = true, Func<bool>? useLibrary = null)

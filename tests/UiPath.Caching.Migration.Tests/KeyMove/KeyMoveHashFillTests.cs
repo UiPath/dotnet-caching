@@ -233,13 +233,13 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         var tooLate = names.ForwardStaging(kit.N("late"), "t2");
         await kit.Db.HashSetAsync(inTime, "a", "1");
         await kit.Db.HashSetAsync(tooLate, "a", "1");
-        var deadline = kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(5)).ToUnixTimeMilliseconds();
+        var deadline = kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(5));
 
-        var published = await kit.Kit.Scripts.FillHashUntilAsync(kit.N("k"), names.ControlFor(kit.Kit.Group, kit.N("k")), inTime, kit.Kit.Id, deadline, null);
+        var published = await kit.Kit.Scripts.FillHashUntilAsync(kit.N("k"), names.ControlFor(kit.Kit.Group, kit.N("k")), inTime, kit.Kit.Id, deadline.ToUnixTimeMilliseconds(), null);
         var late = await kit.Kit.Scripts.FillHashUntilAsync(kit.N("late"), names.ControlFor(kit.Kit.Group, kit.N("late")), tooLate, kit.Kit.Id, kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromSeconds(-1)).ToUnixTimeMilliseconds(), null);
 
         published.Should().Be(MoveScripts.Published);
-        (await kit.Db.KeyExpireTimeAsync(kit.N("k")))!.Value.Should().BeCloseTo(DateTimeOffset.FromUnixTimeMilliseconds(deadline).UtcDateTime, TimeSpan.FromSeconds(1));
+        await RedisFixture.AssertExpiryAsync(kit.Db, kit.N("k"), deadline);
         late.Should().Be(MoveScripts.Late);
         (await kit.Kit.ExistsAsync(kit.N("late"))).Should().BeFalse();
         (await kit.Db.KeyExistsAsync(tooLate)).Should().BeFalse("a refused fill leaves no staging key");

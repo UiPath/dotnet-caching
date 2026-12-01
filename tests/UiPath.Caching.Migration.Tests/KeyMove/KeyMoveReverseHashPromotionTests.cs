@@ -224,12 +224,13 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3", direction: "rev");
         var held = unreadable ? new Dictionary<string, string> { ["a"] = "junk:x" } : Original;
-        await kit.SetAsync(kit.N("k"), held, TimeSpan.FromMinutes(1));
-        var expiry = await kit.Db.KeyExpireTimeAsync(kit.N("k"));
+        var key = kit.N("k");
+        var deadline = kit.Kit.Clock.GetUtcNow().AddMinutes(1);
+        await kit.SetAsync(key, held, deadline);
 
         (await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(30)), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        (await kit.Db.KeyExpireTimeAsync(kit.N("k"))).Should().Be(expiry);
+        await RedisFixture.AssertExpiryAsync(kit.Db, key, deadline);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
@@ -256,7 +257,7 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
         _ = await kit.Client.ReadAsync("k", null, Ct);
 
         refresh.Should().Be(WriteOutcome.Committed);
-        (await kit.Db.KeyExpireTimeAsync(kit.L("k"))).Should().Be(deadline.UtcDateTime);
+        await RedisFixture.AssertExpiryAsync(kit.Db, kit.L("k"), deadline);
         (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(Original);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }

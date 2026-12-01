@@ -55,6 +55,12 @@ internal sealed class KeyMoveHashKit : IAsyncDisposable
         }
     }
 
+    public async Task SetAsync(string redisKey, IDictionary<string, string> fields, DateTimeOffset deadline)
+    {
+        await SetAsync(redisKey, fields);
+        (await Db.KeyExpireAsync(redisKey, deadline.UtcDateTime)).Should().BeTrue();
+    }
+
     // The user fields of a stored hash, as text.
     public async Task<Dictionary<string, string>> FieldsAsync(string redisKey) =>
         (await Db.HashGetAllAsync(redisKey)).Where(e => !(e.Name.ToString()).StartsWith('_')).ToDictionary(e => e.Name.ToString(), e => e.Value.ToString());

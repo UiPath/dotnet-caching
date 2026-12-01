@@ -70,7 +70,7 @@ public sealed class KeyPromotionFrameTests(RedisFixture fixture)
     [Fact]
     public async Task A_promoted_value_is_served_until_its_logical_deadline()
     {
-        Assert.SkipWhen(fixture.Enabled && fixture.ServerVersion < new Version(7, 0), "PEXPIRETIME needs Redis 7.");
+        Assert.SkipWhen(fixture.Enabled && !fixture.SupportsAbsoluteExpiry, "PEXPIRETIME needs Redis 7.");
         await using var kit = await CreateAsync();
         var now = kit.Clock.GetUtcNow();
 
@@ -82,8 +82,8 @@ public sealed class KeyPromotionFrameTests(RedisFixture fixture)
         await ShouldHoldPlainAsync(kit, target, "v1", TimeSpan.FromMinutes(1));
 
         // The target key ends at the moved deadline, so a read after it is a miss.
-        var ends = await kit.Db.KeyExpireTimeAsync(target);
-        ends!.Value.Should().BeCloseTo(read.Expiration.Value.UtcDateTime, Slack);
+        var ends = await RedisFixture.ReadExpiryAsync(kit.Db, target, Ct);
+        ends!.Value.Earliest.Should().BeCloseTo(read.Expiration.Value.UtcDateTime, Slack);
     }
 
     [Theory]
