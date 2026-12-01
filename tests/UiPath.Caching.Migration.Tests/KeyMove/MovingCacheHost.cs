@@ -99,7 +99,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             key => key.EndsWith('}') ? Parse(key[..^1], Prefix + "standard:{") : null);
 
         // A versioned cache writes v2, follows v1, and keeps a version in its set for an hour after it was last seen.
-        Registration = versioned ? cache with { Version = "v2", PreviousVersion = "v1", MaxSourceTtl = TimeSpan.FromHours(1) } : cache;
+        // Its standard keys carry no version, so every version maps to the one standard key; the router refuses a versioned cache with no such map.
+        Registration = versioned ? cache with { Version = "v2", PreviousVersion = "v1", MaxSourceTtl = TimeSpan.FromHours(1), FormatStandardOf = (key, _) => Standard(key) } : cache;
         _space = new RegisteredKeySpace([Registration], Prefix);
         _facts = new RegisteredGroupFacts(
             [Registration],
@@ -701,27 +702,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         _services = services.BuildServiceProvider();
         _router = (Router)_services.GetRequiredService<IRouter>();
 
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnMode(RouterMode mode, RouterModeReason reason)
-        {
-            if (mode == RouterMode.Library)
-            {
-                ready.TrySetResult();
-            }
-        }
-
-        _router.ModeChanged += OnMode;
-        try
-        {
-            if (_router.Mode != RouterMode.Library)
-            {
-                await ready.Task.WaitAsync(Ct);
-            }
-        }
-        finally
-        {
-            _router.ModeChanged -= OnMode;
-        }
+        await RouterTestBase.WaitForLibraryAsync(_router, Ct);
 
         // No fake time has passed since the node started, so no version loop step has run yet.
         VersionsAtStart = Node.Versions.Of(CacheId);

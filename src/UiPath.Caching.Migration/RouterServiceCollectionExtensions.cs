@@ -406,7 +406,7 @@ public static class RouterServiceCollectionExtensions
             time);
     }
 
-    private static LibraryParts CollectLibraryParts(IServiceProvider root, RouterBuilder builder, IRedisConnector connector, List<IHostedService> started, IKeyMovePlane? plane, MoveTargets? movers, DryRunService? dryRuns, RouterCore core)
+    private static LibraryParts CollectLibraryParts(IServiceProvider root, RouterBuilder builder, IRedisConnector connector, List<IHostedService> started, IKeyMovePlane? plane, MoveTargets? movers, DryRunService? dryRuns, RouterCore core, VersionKeySweep? sweep)
     {
         var options = root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value;
         var source = options.SourceUri ?? CacheOptions.MachineUri;
@@ -434,7 +434,7 @@ public static class RouterServiceCollectionExtensions
             hash.Cache,
             hash.Tier,
             dryRuns,
-            new VersionKeySweep(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock));
+            sweep);
     }
 
     // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the standard side is the application's Redis cache, with its serializers and effective format.
@@ -510,7 +510,11 @@ public static class RouterServiceCollectionExtensions
                 started.Add(mover);
             }
 
-            return CollectLibraryParts(root, builder, connector, started, plane, movers, dryRuns, core);
+            // Only a versioned cache with a key format sweeps other versions on Clear, so only then is the prefix resolved.
+            var sweep = builder.Routed.Values.Any(r => r.Version is not null && r.Format is not null)
+                ? await VersionKeySweep.CreateAsync(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock, cancellationToken).ConfigureAwait(false)
+                : null;
+            return CollectLibraryParts(root, builder, connector, started, plane, movers, dryRuns, core, sweep);
         }
         catch
         {

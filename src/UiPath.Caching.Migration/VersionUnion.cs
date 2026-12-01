@@ -49,9 +49,13 @@ internal sealed class VersionUnion
 
             memo = new Memo(durable, [.. others]);
             _memo = memo;
+            Changed?.Invoke(memo.Others);
             return memo.Others;
         }
     }
+
+    /// <summary>Told of the new union each time a read of the durable set changes it.</summary>
+    public Action<string[]>? Changed { get; set; }
 
     /// <summary>Takes the durable set of the cache's group into the union from now on; null from it means the set was not read yet.</summary>
     public void Attach(Func<IReadOnlyList<string>?> durable) => _durable = durable;

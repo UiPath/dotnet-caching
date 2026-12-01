@@ -231,12 +231,18 @@ public sealed class KeyMoveBuilder
         {
             StandardBinding = BindFormat(format, parts),
             HasStandardParts = format.Parts.Count != 0,
-            Version = router.Version ?? (parts.TryGet(VersionPart, out var own) ? own : null),
+            // Only a versioned router cache has a version set: a version in the standard parts alone names its keys and nothing more.
+            Version = router.Version,
             PreviousVersion = router.PreviousVersion,
             StandardPatternOf = versioned is null ? null : version => format.Pattern(versioned(version)),
+            InPlacePatternOf = InPlacePatternOf(cache, router),
             FormatStandardOf = versioned is null ? null : (key, version) => format.Format(key, versioned(version)),
         };
     }
+
+    // The router's keys of one version, so a version that still holds keys in place is not pruned.
+    private static Func<string, string>? InPlacePatternOf(KeyMoveCacheRegistration cache, RoutedEntry router) =>
+        router is { Version: { } version, Format: { } format } ? VersionedRedisKeys.Create(format, router.Parts, version, router.InPlaceKey, cache.Name, nameof(cache)).PatternOf : null;
 
     // The parts of another version: the own parts with the version replaced, made once per version.
     private static Func<string, StandardKeyParts>? VersionedParts(IStandardKeyFormat format, StandardKeyParts parts)

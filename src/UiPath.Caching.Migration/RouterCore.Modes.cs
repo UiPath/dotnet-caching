@@ -23,6 +23,7 @@ internal sealed partial class RouterCore
     private readonly TaskCompletionSource _transitionsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _firstAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Func<CancellationToken, Task<LibraryParts>>? _libraryFactory;
+    private Exception? _lastStartFailure;
     private LibraryParts? _started;
     private int _mode;
     private int _tierClosed;
@@ -36,6 +37,9 @@ internal sealed partial class RouterCore
     private int _unfinishedCleanup;
 
     public event Action<RouterMode, RouterModeReason>? ModeChanged;
+
+    /// <summary>Raised with the error of each library start that failed.</summary>
+    internal event Action<Exception>? StartFailed;
 
     /// <summary>A live setting, read on every call; true means every call takes the source path.</summary>
     public Func<bool>? BypassFlag { get; init; }
@@ -62,6 +66,9 @@ internal sealed partial class RouterCore
     public RouterModeReason ModeReason => Mode == RouterMode.Library ? RouterModeReason.Default : CurrentReason();
 
     public bool LibraryStarted => Volatile.Read(ref _libraryDown) == 0;
+
+    /// <summary>The error of the last library start that failed; null before any did and once one succeeded. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
+    internal Exception? LastStartFailure => Volatile.Read(ref _lastStartFailure);
 
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
@@ -571,8 +578,7 @@ internal sealed partial class RouterCore
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            RouterTelemetry.CountLibraryStartFailed();
-            LogLibraryStartFailed(ex);
+            StartAttemptFailed(ex);
             return false;
         }
 
@@ -583,16 +589,24 @@ internal sealed partial class RouterCore
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             await StopHostedAsync(parts).ConfigureAwait(false);
-            RouterTelemetry.CountLibraryStartFailed();
-            LogLibraryStartFailed(ex);
+            StartAttemptFailed(ex);
             return false;
         }
 
         Volatile.Write(ref _started, parts);
         Volatile.Write(ref _libraryDown, 0);
+        Volatile.Write(ref _lastStartFailure, null);
         LogLibraryStarted();
         Run(ReconcileInBackground);
         return true;
+    }
+
+    private void StartAttemptFailed(Exception exception)
+    {
+        RouterTelemetry.CountLibraryStartFailed();
+        LogLibraryStartFailed(exception);
+        Volatile.Write(ref _lastStartFailure, exception);
+        StartFailed?.Invoke(exception);
     }
 
     /// <summary>All caches or none: a failure part way gives back what the earlier ones took.</summary>

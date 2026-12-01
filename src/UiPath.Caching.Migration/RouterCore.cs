@@ -12,6 +12,7 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
     private readonly CancellationTokenSource _stopping = new();
     private readonly TaskCompletionSource _operationsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _lastLoggedAt = long.MinValue;
+    private long _lastVersionLoggedAt = long.MinValue;
     private int _stopped;
     private int _active;
 
@@ -100,18 +101,22 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
 
     public void LogPublishFailed(string cache)
     {
-        var now = Clock.GetTimestamp();
-        var last = Interlocked.Read(ref _lastLoggedAt);
-        if (last != long.MinValue && Clock.GetElapsedTime(last, now) < LogInterval)
-        {
-            return;
-        }
-
-        if (Interlocked.CompareExchange(ref _lastLoggedAt, now, last) == last)
+        if (Due(ref _lastLoggedAt))
         {
             PublishFailedLog(cache);
         }
     }
+
+    /// <summary>Throttled like the publish failures, on a clock of its own.</summary>
+    public void LogVersionDeleteFailed(string cache, string version)
+    {
+        if (Due(ref _lastVersionLoggedAt))
+        {
+            VersionDeleteFailedLog(cache, version);
+        }
+    }
+
+    public void LogNoVersionSet(string cache) => NoVersionSetLog(cache);
 
     public void LogRetriesInFlight(string cache, string keys) => RetriesInFlightLog(cache, keys);
 
@@ -144,4 +149,22 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Publishing an invalidation for cache {Cache} failed; peers may serve a local copy until its cap, and the publish is retried.")]
     private partial void PublishFailedLog(string cache);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A delete of cache {Cache} did not commit on its version {Version}; that version may serve the old value, and the delete is retried until the cache's entry life ends.")]
+    private partial void VersionDeleteFailedLog(string cache, string version);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cache {Cache} is versioned but in no key move group, so the durable version set is unavailable: its deletes and clears reach its own and its previous version only.")]
+    private partial void NoVersionSetLog(string cache);
+
+    private bool Due(ref long lastAt)
+    {
+        var now = Clock.GetTimestamp();
+        var last = Interlocked.Read(ref lastAt);
+        if (last != long.MinValue && Clock.GetElapsedTime(last, now) < LogInterval)
+        {
+            return false;
+        }
+
+        return Interlocked.CompareExchange(ref lastAt, now, last) == last;
+    }
 }

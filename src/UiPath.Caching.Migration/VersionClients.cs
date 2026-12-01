@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>The library clients of the other versions of one cache, each made on its first delete and kept for the life of the cache.</summary>
+/// <summary>The library clients of the other versions of one cache, each made on its first delete and kept while its version is live.</summary>
 internal sealed class VersionClients<TClient>(Func<string, TClient> make) : IDisposable
     where TClient : class
 {
@@ -26,6 +26,21 @@ internal sealed class VersionClients<TClient>(Func<string, TClient> make) : IDis
         lock (_making)
         {
             return _made.GetOrAdd(version, make);
+        }
+    }
+
+    /// <summary>Drops and disposes the client of every version not in <paramref name="live"/>: a version that left the durable set has no key left to delete, and its retry worker stops with it.</summary>
+    public void Retain(string[] live)
+    {
+        lock (_making)
+        {
+            foreach (var version in _made.Keys)
+            {
+                if (Array.IndexOf(live, version) < 0 && _made.TryRemove(version, out var dropped))
+                {
+                    (dropped as IDisposable)?.Dispose();
+                }
+            }
         }
     }
 
