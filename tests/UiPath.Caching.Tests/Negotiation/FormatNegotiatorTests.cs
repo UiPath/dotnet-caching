@@ -82,6 +82,20 @@ public class FormatNegotiatorTests
     }
 
     [Fact]
+    public void The_negotiation_mode_is_auto_by_default_and_a_configuration_without_a_mode_keeps_it()
+    {
+        new RedisCacheOptions().FormatNegotiation.Mode.Should().Be(FormatNegotiationMode.Auto);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["FormatNegotiation:UpgradeHold"] = "00:20:00" })
+            .Build();
+        var options = new RedisCacheOptions();
+
+        configuration.Bind(options);
+
+        options.FormatNegotiation.Mode.Should().Be(FormatNegotiationMode.Auto);
+    }
+
+    [Fact]
     public void No_upgrade_before_the_configured_hold_and_an_upgrade_after_it()
     {
         _options.UpgradeHold = TimeSpan.FromMinutes(20);
