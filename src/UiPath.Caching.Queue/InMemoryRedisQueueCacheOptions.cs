@@ -50,7 +50,7 @@ public sealed class InMemoryRedisQueueCacheOptions : IMultilayerSetCacheOptions
     public TimeSpan? LocalMaxExpirationDisconnected { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <inheritdoc/>
-    public bool TrackStatistics { get; set; } = true;
+    public bool TrackStatistics { get; set; }
 
     /// <inheritdoc/>
     public TimeSpan StatisticsFlushInterval { get; set; } = TimeSpan.FromMinutes(1);

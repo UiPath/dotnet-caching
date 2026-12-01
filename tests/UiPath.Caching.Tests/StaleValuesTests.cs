@@ -15,7 +15,7 @@ public sealed class StaleValuesTests : IDisposable
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly CacheEntryFactory _entries = new();
     private readonly ITopicProvider _topics = Substitute.For<ITopicProvider>();
-    private readonly InMemoryCacheOptions _options = new() { SizeLimit = Limit };
+    private readonly InMemoryCacheOptions _options = new() { SizeLimit = Limit, TrackStatistics = true };
     private readonly MemoryCache _local;
     private IObserver<ICacheEvent>? _watcher;
 
@@ -386,7 +386,7 @@ public sealed class StaleValuesTests : IDisposable
     public void A_peers_change_heard_after_the_entry_expired_and_before_the_keep_refuses_the_keep(bool sizeLimited)
     {
         using var local = sizeLimited ? null : UnlimitedTier();
-        using var store = Store(local, sizeLimited ? null : new InMemoryCacheOptions());
+        using var store = Store(local, sizeLimited ? null : new InMemoryCacheOptions { TrackStatistics = true });
         var entry = Entry("v1");
         var epoch = store.EpochFor(Topic);
         var change = store.ChangeFor(Name);
@@ -411,7 +411,7 @@ public sealed class StaleValuesTests : IDisposable
     public void A_value_whose_entry_expired_before_a_late_keep_with_no_peer_change_is_kept(bool sizeLimited)
     {
         using var local = sizeLimited ? null : UnlimitedTier();
-        using var store = Store(local, sizeLimited ? null : new InMemoryCacheOptions());
+        using var store = Store(local, sizeLimited ? null : new InMemoryCacheOptions { TrackStatistics = true });
         var entry = Entry("v1");
         var epoch = store.EpochFor(Topic);
         var change = store.ChangeFor(Name);
@@ -486,7 +486,7 @@ public sealed class StaleValuesTests : IDisposable
 
     private StaleValues Store(IMemoryCache? local = null, InMemoryCacheOptions? options = null) => new(_topics, null, _clock, options ?? _options, local ?? _local, NullLogger.Instance);
 
-    private MemoryCache UnlimitedTier() => (MemoryCache)new MemoryCacheFactory(_clock, NullLoggerFactory.Instance).Get(new InMemoryCacheOptions());
+    private MemoryCache UnlimitedTier() => (MemoryCache)new MemoryCacheFactory(_clock, NullLoggerFactory.Instance).Get(new InMemoryCacheOptions { TrackStatistics = true });
 
     private void PeerChanges() => _watcher!.OnNext(new CacheEvent { Id = "e1", Type = KnownEventTypes.CacheRemoved, Source = new Uri("urn:peer"), Data = new CacheEventData(Name) });
 

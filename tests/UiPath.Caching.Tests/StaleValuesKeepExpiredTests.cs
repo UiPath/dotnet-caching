@@ -15,7 +15,7 @@ public sealed class StaleValuesKeepExpiredTests : IDisposable
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly CacheEntryFactory _entries = new();
     private readonly ITopicProvider _topics = Substitute.For<ITopicProvider>();
-    private readonly InMemoryCacheOptions _limited = new() { SizeLimit = 20 };
+    private readonly InMemoryCacheOptions _limited = new() { SizeLimit = 20, TrackStatistics = true };
     private readonly MemoryCache _local;
     private IObserver<ICacheEvent>? _watcher;
 

@@ -30,7 +30,7 @@ public sealed class InMemoryQueueCacheOptions : IMultilayerSetCacheOptions
     public TimeSpan? DefaultExpiration { get; set; } = CachePolicy.DefaultDistributedExpiration;
 
     /// <inheritdoc/>
-    public bool TrackStatistics { get; set; } = true;
+    public bool TrackStatistics { get; set; }
 
     /// <inheritdoc/>
     public TimeSpan StatisticsFlushInterval { get; set; } = TimeSpan.FromMinutes(1);
