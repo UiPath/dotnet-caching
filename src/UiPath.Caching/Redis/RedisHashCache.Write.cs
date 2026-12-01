@@ -98,6 +98,7 @@ internal sealed partial class RedisHashCache
     }
 
     /// <summary>Owns <paramref name="payloads"/>: they go back to the pool on every exit, including one before the command starts.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> SetInnerAsync<T>(CacheKey cacheKey, RedisKey redisKey, HashEntry[] hashEntries, SerializedPayload[] payloads, HashCacheSetOption setOption, DateTimeOffset expiration, CancellationToken token, WriteReport? report = null, bool dropMetadata = false, SendTrace? trace = null)
     {
         try
@@ -217,7 +218,7 @@ internal sealed partial class RedisHashCache
 
     private ValueTask<bool> DeleteKeyAsync(RedisKey redisKey, CancellationToken token, SendTrace? trace = null) =>
         _write.ExecuteAsync(
-            static async (s, token) =>
+            [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool> (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 s.Trace?.MarkSent();
@@ -270,6 +271,7 @@ internal sealed partial class RedisHashCache
         }
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> WriteInTransactionOnceAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace? trace, RedisType? held, CancellationToken token)
     {
         await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
