@@ -379,6 +379,22 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task Options_replaced_through_the_monitor_after_construction_cap_the_rate_at_the_next_evaluation()
+    {
+        var time = new ManualTimeProvider(Noon);
+        var monitor = new SwappableOptions(new KeyMoveMoverOptions());
+        var rate = new AimdMoveRate(new FakeHealth(), monitor, time);
+        await rate.PauseReasonAsync("u1", Ct);
+        rate.Reserve("u1", 100, 0).Should().Be(TimeSpan.FromSeconds(1));
+
+        monitor.Value = new KeyMoveMoverOptions { MaxKeysPerSecond = 50 };
+        time.Advance(TimeSpan.FromSeconds(10));
+        await rate.PauseReasonAsync("u1", Ct);
+
+        rate.Reserve("u1", 100, 0).Should().Be(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task A_reload_that_fails_validation_keeps_the_last_good_options()
     {
         var good = new KeyMoveMoverOptions { StartKeysPerSecond = 10, MaxKeysPerSecond = 10 };
@@ -896,6 +912,17 @@ public sealed class MoveRateTests
 
             return Next is { } next ? next() : new KeyMoveHealth(State, State.ToString());
         }
+    }
+
+    private sealed class SwappableOptions(KeyMoveMoverOptions initial) : IOptionsMonitor<KeyMoveMoverOptions>
+    {
+        public KeyMoveMoverOptions Value { get; set; } = initial;
+
+        public KeyMoveMoverOptions CurrentValue => Value;
+
+        public KeyMoveMoverOptions Get(string? name) => Value;
+
+        public IDisposable? OnChange(Action<KeyMoveMoverOptions, string?> listener) => null;
     }
 
     // An options monitor whose reading throws as a reload that fails validation does.

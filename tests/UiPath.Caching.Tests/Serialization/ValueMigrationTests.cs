@@ -88,6 +88,16 @@ public class ValueMigrationTests
     }
 
     [Fact]
+    public void A_migration_that_neither_the_policy_nor_the_default_sets_is_not_a_migration_even_when_the_write_format_is_not_json()
+    {
+        var sut = Resolver(defaultPolicy: Policy("fast", migrate: null, read: ["json", "fast"]));
+
+        sut.For(policy: null, forWrite: false).Readable!.MigrateTo.Should().BeNull();
+        sut.For(new CachePolicy(), forWrite: false).Readable!.MigrateTo.Should().BeNull();
+        sut.For(Policy("other", migrate: null, read: ["json", "other"]), forWrite: false).Readable!.MigrateTo.Should().BeNull();
+    }
+
+    [Fact]
     public void A_policy_that_migrates_while_the_default_does_not_gets_its_own_set()
     {
         var sut = Resolver(defaultPolicy: Policy("fast", migrate: null, read: ["json", "fast"]));

@@ -180,6 +180,20 @@ public sealed class ModeTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_router_built_without_a_bypass_setting_starts_and_stays_in_the_library_with_no_flag_reason()
+    {
+        var node = NewNode();
+        Store["k"] = new Item("stored");
+
+        await node.Cache.TryGetAsync("k", Ct);
+        await node.Cache.TryGetAsync("k", Ct);
+
+        node.Router.Mode.Should().Be(RouterMode.Library);
+        node.Router.ModeReason.Should().NotBe(RouterModeReason.Flag);
+        node.IsLocal("k").Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Leaving_bypass_waits_for_the_subscription_to_be_confirmed()
     {
         var node = NewNode();

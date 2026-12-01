@@ -40,7 +40,7 @@ Names map to the corresponding stage numbers. The existing advancement and rollb
 
 | Flag | The group goes to |
 | --- | --- |
-| `off` (`0`), `1`, `2` | Off. From Preparing or Switching it goes back at once; from Copying or Copied it moves the keys back first. |
+| `off` (`0`), `1`, `2` | Off. From Preparing or Switching it goes back without moving keys; from Copying or Copied it moves the keys back first. |
 | `copying` (`3`) | Copying, through Preparing and Switching. From Copied it goes back to Copying. |
 | `copied` (`4`) | Copied, once the mover finds nothing left to move. |
 | `done` (`5`) | Done, once the close gates pass and the close approval is stored. |
@@ -107,7 +107,29 @@ Common codes:
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.
 
+A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
+
 Keep the code that reads the in-place keys deployed while a step back is possible. The `close.consent` gate checks for a valid close approval covering the stored residue and checks that caches without an origin accept a refill if they have residue. A step back from `Copying` or `Copied` needs that code, so attest that it is still deployed with `AttestInPlaceReadersDeployed(group, evidence)` on the key move builder. The `close.in_place_readers` gate refuses to close without it, and no approval overrides that gate.
+
+## Controls at a glance
+
+Each control a move uses, in the order a group meets them. Live means a node picks up a change with no restart. Restart means a new release or a restarted process.
+
+| Control | Default | Live or restart | Allowed changes | Refused or one way |
+| --- | --- | --- | --- | --- |
+| `UseBypassWhen` on the router | Off: no setting means the library path | Live, read on every call | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a pinned or switched group. A node in bypass blocks a start. |
+| `UsePinWhen` on the router | Not pinned | Live, polled about once a second | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays pinned whatever the setting says. The record is never undone. |
+| `UseWriteFormatWhen` on the router | `null`, the envelope | Live, read on every write | `messagepack` writes MessagePack once the group is pinned, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
+| `FormatNegotiation:Mode` | `Auto` | Restart | `Auto` or `Force` | None. |
+| `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
+| `AttestReleaseFloor()` on the key move builder | Not attested | Restart | Attest it, or store the `start` approval instead. | Checked only at the start (`start.release_floor`). |
+| Stage flag (`IMigrationStageSource`) | No view until the first valid read, so the group stays `Off` | Live, polled every 2 seconds from `Preparing` to `Copied`, and at `Off` for a group added with `listed: true`. Polled every 60 seconds otherwise | Up at any time, one stage per step, each through its gates. Down from `Preparing` to `Copied` after the lower flag held for 60 seconds. | A missing or unknown value keeps the last view. Below `done` on a `Done` group only raises `flag_below_closed`. |
+| `HoldAsync` and `ResumeAsync` | Not held | Live command | Hold or resume at any stage. | A hold never changes the flag. A step back still runs while held. |
+| `KeyMoveMoverOptions` (the mover's rate) | 100 keys and 1 MiB per second at the start of a unit | Live, read on each evaluation | Any value the validator accepts. | A value the validator refuses, such as a rate under its floor, leaves the last valid value in use. |
+| `AttestInPlaceReadersDeployed` on the key move builder | Not attested | Restart | Attest it while the in-place readers are deployed. | `close.in_place_readers` refuses `close` and `close_force` without it. |
+| Close (`done`) | Not closed | Live, through the flag and the `close` approval | Once the close gates pass. | One way. The only exit is `abandon`, which starts every cache of the group cold. |
+
+Keep `UseKeyMove` and the code that reads the in-place keys registered while a step back is possible, that is, until the group is `Done` and swept.
 
 ## Values with a stale window
 
