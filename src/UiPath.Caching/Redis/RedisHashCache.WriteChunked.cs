@@ -2,8 +2,21 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    // A finite staging key already has its final expiration. Return the winner's tag status in the same call as publication.
+    private const string PublishRoutedFillScript = """
+        local t = redis.call('TYPE', KEYS[2])['ok']
+        if t == 'none' then
+            redis.call('RENAME', KEYS[1], KEYS[2])
+            return 1
+        end
+        if t == 'hash' and redis.call('HEXISTS', KEYS[2], ARGV[1]) == 1 then return 2 end
+        return 0
+        """;
+
+    private int _publishRoutedFillScriptRefused;
+
     /// <summary>Throws a transaction's own failure, not the cancellation of what it queued.</summary>
-    private static async Task CommitAsync(ITransaction transaction, string what, RedisKey key, Task first, Task second)
+    private static async Task CommitAsync(ITransaction transaction, string what, RedisKey key, Task first, Task second, Task? third = null)
     {
         bool committed;
         try
@@ -14,6 +27,7 @@ internal sealed partial class RedisHashCache
         {
             first.Forget();
             second.Forget();
+            third?.Forget();
             throw;
         }
 
@@ -21,10 +35,11 @@ internal sealed partial class RedisHashCache
         {
             first.Forget();
             second.Forget();
+            third?.Forget();
             throw new RedisException($"{what} of {key} did not commit.");
         }
 
-        await ObserveAllAsync([first, second]).ConfigureAwait(false);
+        await ObserveAllAsync(third is null ? [first, second] : [first, second, third]).ConfigureAwait(false);
     }
 
     private static async Task SettleAsync(List<Task> pending)
@@ -112,11 +127,11 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            if (report?.OnlyIfAbsent == true)
+            if (report is { OnlyIfAbsent: true } or { OnlyIfTagged: true })
             {
-                if (!await RenameIfAbsentAsync(staging, redisKey, expiration).ConfigureAwait(false))
+                if (!await RenameForFillAsync(staging, redisKey, expiration, report).ConfigureAwait(false))
                 {
-                    report.Existed = true;
+                    report.Existed = report.OnlyIfAbsent;
                     DropStaging(staging);
                     trace?.MarkAnswered(false);
                     return false;
@@ -130,7 +145,7 @@ internal sealed partial class RedisHashCache
         catch (Exception renameFailed) when (expiration < Clock.GetUtcNow())
         {
             // A fill of an absent key must not delete what is held, so its expired replacement is only dropped.
-            var deleted = report?.OnlyIfAbsent != true && await DeleteExpiredReplacementAsync(redisKey, renameFailed).ConfigureAwait(false);
+            var deleted = report is not ({ OnlyIfAbsent: true } or { OnlyIfTagged: true }) && await DeleteExpiredReplacementAsync(redisKey, renameFailed).ConfigureAwait(false);
 
             // A cleanup that finds nothing to delete proves nothing: the rename may have applied and its replacement expired since, so the write stays unanswered, and unknown, unless the cleanup itself removed the key.
             if (deleted)
@@ -258,24 +273,43 @@ internal sealed partial class RedisHashCache
         await CommitAsync(transaction, "The replacement", redisKey, renamed, persisted).ConfigureAwait(false);
     }
 
-    /// <summary>Renames the staging key to the key only if the key is absent; false when it is held, or the staging key is gone.</summary>
-    private async Task<bool> RenameIfAbsentAsync(RedisKey staging, RedisKey redisKey, DateTimeOffset expiration)
+    /// <summary>Publishes a staged fill only if the destination is absent or, for a repair, tagged.</summary>
+    private async Task<bool> RenameForFillAsync(RedisKey staging, RedisKey redisKey, DateTimeOffset expiration, WriteReport report)
     {
-        if (expiration != DateTimeOffset.MaxValue)
+        if (!report.OnlyIfTagged && expiration != DateTimeOffset.MaxValue)
         {
-            return await Database.KeyRenameAsync(staging, redisKey, When.NotExists, CommandFlags.DemandMaster).ConfigureAwait(false);
+            if (!report.DetectTaggedWinner)
+            {
+                return await Database.KeyRenameAsync(staging, redisKey, When.NotExists, CommandFlags.DemandMaster).ConfigureAwait(false);
+            }
+
+            if (ChunkScriptsEnabled && Volatile.Read(ref _publishRoutedFillScriptRefused) == 0)
+            {
+                try
+                {
+                    var reply = (long)await Database.ScriptEvaluateAsync(PublishRoutedFillScript, [staging, redisKey], [KnownFieldNames.TagsKey], CommandFlags.DemandMaster).ConfigureAwait(false);
+                    report.Tagged = reply == 2;
+                    return reply == 1;
+                }
+                catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex))
+                {
+                    Interlocked.Exchange(ref _publishRoutedFillScriptRefused, 1);
+                }
+            }
         }
 
         // As the replacement drops the staging key's orphan lifetime, but only if the rename took the key's place.
         var transaction = Database.CreateTransaction();
         transaction.AddCondition(Condition.KeyExists(staging));
-        transaction.AddCondition(Condition.KeyNotExists(redisKey));
+        transaction.AddCondition(report.OnlyIfTagged ? Condition.HashExists(redisKey, KnownFieldNames.TagsKey) : Condition.KeyNotExists(redisKey));
+        var (noTag, hash) = report.WatchWinner(transaction, redisKey);
         var renamed = transaction.KeyRenameAsync(staging, redisKey, When.Always, CommandFlags.DemandMaster);
-        var persisted = transaction.KeyPersistAsync(redisKey, CommandFlags.DemandMaster);
+        var persisted = expiration == DateTimeOffset.MaxValue ? transaction.KeyPersistAsync(redisKey, CommandFlags.DemandMaster) : Task.CompletedTask;
         if (!await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false))
         {
             renamed.Forget();
             persisted.Forget();
+            report.Tagged = noTag is { WasSatisfied: false } && hash is { WasSatisfied: true };
             return false;
         }
 
@@ -287,6 +321,7 @@ internal sealed partial class RedisHashCache
     {
         var transaction = Database.CreateTransaction();
         var written = transaction.HashSetAsync(target, chunk, CommandFlags.DemandMaster);
+        var cleared = setOption == HashCacheSetOption.HashReplace ? transaction.HashDeleteAsync(target, KnownFieldNames.TagsKey, CommandFlags.DemandMaster) : null;
         Task lifetime;
         if (expiration != DateTimeOffset.MaxValue)
         {
@@ -300,6 +335,6 @@ internal sealed partial class RedisHashCache
         {
             lifetime = transaction.KeyExpireAsync(target, ChunkedWriteOrphanLifetime, CommandFlags.DemandMaster);
         }
-        await CommitAsync(transaction, "A chunk", target, written, lifetime).ConfigureAwait(false);
+        await CommitAsync(transaction, "A chunk", target, written, lifetime, cleared).ConfigureAwait(false);
     }
 }

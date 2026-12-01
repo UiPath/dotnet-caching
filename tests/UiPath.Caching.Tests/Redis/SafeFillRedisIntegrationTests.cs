@@ -137,6 +137,71 @@ public sealed class SafeFillRedisIntegrationTests(RedisContainerFixture fixture)
         (await Raw.HashExistsAsync(HashKey(key), "z")).Should().BeTrue("a fill of an absent key deletes nothing it did not find absent");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Repair_replaces_a_hash_only_if_it_still_holds_the_tag_at_publication(bool chunked, bool stillTagged)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var tier = (RedisHashCache)Tier();
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        var original = new Dictionary<string, string?> { ["old"] = "1" };
+        var options = new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().Add(Ttl));
+        (await tier.SetVersionedAsync(key, original, options, null, default, Ct)).Written.Should().BeTrue();
+        var redisKey = HashKey(key);
+        if (chunked)
+        {
+            await Raw.HashSetAsync(redisKey, "_tags_", RedisValue.EmptyString);
+            if (!stillTagged)
+            {
+                tier.OnStaged = (db, _) => db.HashDeleteAsync(redisKey, "_tags_");
+            }
+        }
+
+        var fields = Enumerable.Range(0, chunked ? 5 : 1).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+        var result = await tier.RepairTaggedAsync(key, fields, options, null, Ct);
+
+        result.Should().Be(stillTagged ? StoreOutcome.Committed : StoreOutcome.Failed);
+        (await Raw.HashExistsAsync(redisKey, "old")).Should().Be(!stillTagged);
+        (await Raw.HashExistsAsync(redisKey, "f0")).Should().Be(stillTagged);
+        (await Raw.HashExistsAsync(redisKey, "_tags_")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(1, true, true)]
+    [InlineData(5, true, true)]
+    [InlineData(5, true, false)]
+    [InlineData(5, false, false)]
+    public async Task A_routed_fill_distinguishes_tagged_winners_from_ordinary_hashes_and_other_types(int fieldCount, bool finite, bool scripts)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var tier = (RedisHashCache)Tier();
+        tier.ChunkScriptsEnabled = scripts;
+        var options = new HashCacheEntryOptions(ExpireTime: finite ? _time.GetUtcNow().Add(Ttl) : DateTimeOffset.MaxValue);
+        var original = new Dictionary<string, string?> { ["old"] = "1" };
+        var replacement = Enumerable.Range(0, fieldCount).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await tier.FillForRoutingAsync(key, replacement, options, null, Ct)).Written.Should().BeTrue();
+        var redisKey = HashKey(key);
+        (await Raw.KeyTimeToLiveAsync(redisKey)).HasValue.Should().Be(finite);
+        (await tier.SetVersionedAsync(key, original, options, null, default, Ct)).Written.Should().BeTrue();
+
+        var untagged = await tier.FillForRoutingAsync(key, replacement, options, null, Ct);
+        await Raw.HashSetAsync(redisKey, "_tags_", RedisValue.EmptyString);
+        var tagged = await tier.FillForRoutingAsync(key, replacement, options, null, Ct);
+
+        (await Raw.HashExistsAsync(redisKey, "old")).Should().BeTrue();
+        (await Raw.HashExistsAsync(redisKey, "f0")).Should().BeFalse();
+        await Raw.StringSetAsync(redisKey, "winner");
+        var otherType = await tier.FillForRoutingAsync(key, replacement, options, null, Ct);
+
+        (untagged.Written, untagged.Existed, untagged.Tagged).Should().Be((false, true, false));
+        (tagged.Written, tagged.Existed, tagged.Tagged).Should().Be((false, true, true));
+        (otherType.Written, otherType.Existed, otherType.Tagged).Should().Be((false, true, false));
+        (await Raw.StringGetAsync(redisKey)).ToString().Should().Be("winner");
+    }
+
     public void Dispose()
     {
         foreach (var node in _nodes)

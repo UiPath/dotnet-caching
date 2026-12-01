@@ -33,28 +33,11 @@ internal sealed partial class RedisHashCache : IMigrationHashCache
         }
     }
 
-    public async ValueTask<StoreOutcome> WriteAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default)
-    {
-        var trace = new SendTrace();
-        ValueTask<bool> write;
-        try
-        {
-            if (token.IsCancellationRequested || !IsConnected)
-            {
-                return StoreOutcome.NotSent;
-            }
+    public ValueTask<StoreOutcome> WriteAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+        WriteMigrationAsync(cacheKey, values, options, policy, report: null, token);
 
-            // What can throw (the key, the fields, the serializer) runs here, before any byte is sent.
-            write = SetCountingAsync(cacheKey, values, options, policy, report: null, token, trace);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogRedisHashCacheException(ex);
-            return StoreOutcome.NotSent;
-        }
-
-        return await OutcomeOfAsync(write, trace, token).ConfigureAwait(false);
-    }
+    public ValueTask<StoreOutcome> RepairTaggedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+        WriteMigrationAsync(cacheKey, values, options with { SetOption = HashCacheSetOption.KeyReplace }, policy, new WriteReport(default) { OnlyIfTagged = true }, token);
 
     public async ValueTask<StoreOutcome> DeleteAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
@@ -163,6 +146,29 @@ internal sealed partial class RedisHashCache : IMigrationHashCache
         }
 
         return await OutcomeOfAsync(refresh, trace, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<StoreOutcome> WriteMigrationAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, WriteReport? report, CancellationToken token)
+    {
+        var trace = new SendTrace();
+        ValueTask<bool> write;
+        try
+        {
+            if (token.IsCancellationRequested || !IsConnected)
+            {
+                return StoreOutcome.NotSent;
+            }
+
+            // What can throw (the key, the fields, the serializer) runs here, before any byte is sent.
+            write = SetCountingAsync(cacheKey, values, options, policy, report, token, trace);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogRedisHashCacheException(ex);
+            return StoreOutcome.NotSent;
+        }
+
+        return await OutcomeOfAsync(write, trace, token).ConfigureAwait(false);
     }
 
     private async ValueTask<StoreOutcome> OutcomeOfAsync(ValueTask<bool> command, SendTrace trace, CancellationToken token)

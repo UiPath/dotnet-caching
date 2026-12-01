@@ -305,6 +305,37 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         (await cache.GetAsync("key", ["a"], Ct)).Should().BeEquivalentTo(expected);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_library_fill_replaces_a_tagged_hash_and_keeps_the_next_read_live(bool direct)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var node = NewNode(pinned: true, useEnvelope: false);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        var routed = (RoutedHashCache<List<long>>)Cache(node);
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        await router.Core.Pins!.RefreshAsync(Ct);
+        router.Core.PinFor("g")!.Applied.Should().BeTrue();
+        var redisKey = RedisKeyOf("tagged");
+        await Db.HashSetAsync(redisKey, [new("old", "[1]"), new("_tags_", RedisValue.EmptyString)]);
+        var fresh = Fields(("fresh", "2,3"));
+        IHashCache<List<long>> cache = routed;
+
+        if (direct)
+        {
+            var client = (LibraryHashPathClient<List<long>>)routed.Library;
+            (await client.FillAsync("tagged", fresh, new HashWriteOptions(HashCacheSetOption.KeyReplace, null), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        }
+        else
+        {
+            (await cache.GetOrAddAsync("tagged", _ => Task.FromResult<IDictionary<string, List<long>?>>(fresh), Ct)).Should().BeEquivalentTo(fresh);
+        }
+
+        (await cache.GetAsync("tagged", Ct)).Should().BeEquivalentTo(fresh);
+        (await Db.HashExistsAsync(redisKey, "_tags_")).Should().BeFalse();
+    }
+
     // A field is its name and its numbers as text: "2,3" is the list 2, 3.
     [Fact]
     public async Task A_host_with_a_hash_registration_starts_the_library_and_gives_the_cache_the_plain_path_with_the_shared_tier()

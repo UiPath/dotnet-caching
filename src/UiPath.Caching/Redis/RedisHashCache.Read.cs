@@ -63,6 +63,21 @@ internal sealed partial class RedisHashCache
         return (entries, ToExpiration((long)parts[1]));
     }
 
+    private static RedisValue[] FieldsWithTags(string[] fields, int start, int count)
+    {
+        var request = new RedisValue[count + 1];
+        for (var i = 0; i < count; i++)
+        {
+            request[i] = fields[start + i];
+        }
+
+        request[^1] = KnownFieldNames.TagsKey;
+        return request;
+    }
+
+    private static bool HasUntaggedFields(RedisValue[] reply, int count) =>
+        reply.Length == count + 1 && reply[^1].IsNull;
+
     private async ValueTask<T?> GetItemCoreAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -126,32 +141,49 @@ internal sealed partial class RedisHashCache
         return await Database.HashGetAllAsync(redisKey, ReadFlagsFor(redisKey)).ConfigureAwait(false);
     }
 
-    private async ValueTask<RedisValue[]> HashGetFieldsAsync(RedisKey redisKey, string[] fields)
+    private async ValueTask<ReadOnlyMemory<RedisValue>> HashGetFieldsAsync(RedisKey redisKey, string[] fields)
     {
-        if (fields.Length <= _fieldBatchSize)
+        var flags = ReadFlagsFor(redisKey);
+        var fieldsPerCommand = Math.Max(1, _fieldBatchSize - 1);
+        if (fields.Length <= fieldsPerCommand)
         {
-            return await Database.HashGetAsync(redisKey, fields.Select(k => (RedisValue)k).ToArray(), ReadFlagsFor(redisKey)).ConfigureAwait(false);
+            var reply = await Database.HashGetAsync(redisKey, FieldsWithTags(fields, 0, fields.Length), flags).ConfigureAwait(false);
+            return HasUntaggedFields(reply, fields.Length) ? reply.AsMemory(0, fields.Length) : default;
         }
 
-        var flags = ReadFlagsFor(redisKey);
         var pending = new List<Task<RedisValue[]>>();
-        for (var start = 0; start < fields.Length; start += _fieldBatchSize)
+        for (var start = 0; start < fields.Length; start += fieldsPerCommand)
         {
-            var chunk = new RedisValue[Math.Min(_fieldBatchSize, fields.Length - start)];
-            for (var i = 0; i < chunk.Length; i++)
+            var count = Math.Min(fieldsPerCommand, fields.Length - start);
+            pending.Add(Database.HashGetAsync(redisKey, FieldsWithTags(fields, start, count), flags));
+        }
+
+        var replies = await Task.WhenAll(pending).ConfigureAwait(false);
+        var values = new RedisValue[fields.Length];
+        var offset = 0;
+        foreach (var reply in replies)
+        {
+            var count = Math.Min(fieldsPerCommand, fields.Length - offset);
+            if (!HasUntaggedFields(reply, count))
             {
-                chunk[i] = fields[start + i];
+                return default;
             }
 
-            pending.Add(Database.HashGetAsync(redisKey, chunk, flags));
+            reply.AsSpan(0, count).CopyTo(values.AsSpan(offset));
+            offset += count;
         }
 
-        return (await Task.WhenAll(pending).ConfigureAwait(false)).SelectMany(values => values).ToArray();
+        return values;
     }
 
     /// <summary>The hash's user fields, and whether they count as a hit: a value other than the null marker, or the empty marker while nulls are cached.</summary>
-    private (Dictionary<string, T?> Values, bool Found) ReadFields<T>(HashEntry[] hashEntries, ReadableFormats? readable, ref int unreadable, ref FieldRewrites? rewrites)
+    private (IDictionary<string, T?> Values, bool Found, bool Tagged) ReadFields<T>(HashEntry[] hashEntries, ReadableFormats? readable, ref int unreadable, ref FieldRewrites? rewrites)
     {
+        if (KnownFieldNames.HasTags(hashEntries))
+        {
+            return (Empty<T>(), false, true);
+        }
+
         var values = new Dictionary<string, T?>();
         var hasEmptyMarker = false;
         var anyValue = false;
@@ -173,9 +205,9 @@ internal sealed partial class RedisHashCache
 
         if (unreadable != 0)
         {
-            return (new Dictionary<string, T?>(), false);
+            return (new Dictionary<string, T?>(), false, false);
         }
 
-        return (values, anyValue || (hasEmptyMarker && _cacheNullValues));
+        return (values, anyValue || (hasEmptyMarker && _cacheNullValues), false);
     }
 }

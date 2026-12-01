@@ -295,7 +295,7 @@ internal sealed class FormatInventory(
         }
     }
 
-    // A hash is in every format one of its user fields is in, so a hash with fields in two formats is counted under both and "no json left" means exactly that; _version_ and _metadata_ are not values of the type.
+    // A hash is in every format used by one of its user fields. System fields and the tag marker carry no user value.
     private async Task<IReadOnlyCollection<string>> HashFormatsAsync(IDatabase reader, RedisKey key, CancellationToken token)
     {
         HashSet<string> formats = [];
@@ -304,7 +304,7 @@ internal sealed class FormatInventory(
             var seen = 0;
             await foreach (var entry in reader.HashScanAsync(key, pageSize: HashPage, flags: CommandFlags.DemandMaster).WithCancellation(token).ConfigureAwait(false))
             {
-                if (KnownFieldNames.IsSystemField(entry.Name))
+                if (KnownFieldNames.IsSystemField(entry.Name) || KnownFieldNames.IsTags(entry.Name))
                 {
                     continue;
                 }

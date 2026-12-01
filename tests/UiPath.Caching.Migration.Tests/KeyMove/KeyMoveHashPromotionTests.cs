@@ -271,6 +271,44 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
         meter.Count("move_unreadable_source").Should().Be(1);
     }
 
+    [Fact]
+    public async Task A_selected_read_cannot_recover_fields_from_a_tagged_source()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), Original);
+        await kit.Db.HashSetAsync(kit.L("k"), "_tags_", RedisValue.EmptyString);
+
+        var read = await kit.Client.ReadAsync("k", ["a"], Ct);
+
+        read.Kind.Should().Be(ReadOutcome.Unreadable);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_tagged_destination_that_wins_the_publish_race_prevents_recovering_either_hash()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), Original);
+        kit.Kit.Schedule.Hook = async (step, nth) =>
+        {
+            if (step == SchedulePointStep.Publish && nth == 1)
+            {
+                await kit.Db.HashSetAsync(kit.N("k"), [new("a", "winner"), new("_tags_", RedisValue.EmptyString)]);
+            }
+        };
+
+        var read = await kit.Client.ReadAsync("k", ["a"], Ct);
+
+        read.Kind.Should().Be(ReadOutcome.Unreadable);
+        (await kit.Db.HashExistsAsync(kit.N("k"), "_tags_")).Should().BeTrue();
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+    }
+
     // A cached empty hash in N is the answer; the read never falls back to L for it.
     [Theory]
     [InlineData(true, true)]

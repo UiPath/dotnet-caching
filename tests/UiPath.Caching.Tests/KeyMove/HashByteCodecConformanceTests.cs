@@ -240,6 +240,21 @@ public sealed class HashByteCodecConformanceTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public void The_byte_codec_reports_a_tagged_hash_as_unreadable()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var codec = (IByteHashCodecCache)Open(false);
+        var fields = codec.EncodeFields(new Dictionary<string, Doc?> { ["a"] = new("n", 1, []) }, null, null);
+        KeyValuePair<string, byte[]>[] tagged = [.. fields, new("_tags_", [])];
+
+        var decoded = codec.DecodeFields<Doc>(tagged, null, quiet: true);
+
+        decoded.Outcome.Should().Be(SnapshotOutcome.Unreadable);
+        decoded.Length.Should().Be(tagged.Length);
+        decoded.Values.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Repeated_fields_and_a_null_or_uncacheable_argument_follow_the_string_seam()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");

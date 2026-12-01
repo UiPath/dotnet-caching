@@ -149,12 +149,14 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
         await db.HashSetAsync($"inventory:h:{run}:h-unknown", [new("a", Unknown)]);
         await db.HashSetAsync($"inventory:h:{run}:h-only-system", [new("_version_", 3), new("_metadata_", Json)]);
         await db.HashSetAsync($"inventory:h:{run}:h-marker", [new("_metadata_", RedisValue.EmptyString)]);
+        await db.HashSetAsync($"inventory:h:{run}:h-only-tags", [new("_tags_", Unknown)]);
+        await db.HashSetAsync($"inventory:h:{run}:h-tagged-json", [new("_tags_", Unknown), new("a", Json)]);
         using var connector = new Connector(mux);
         var sut = Provider(connector);
 
         var counts = await sut.CountFormatsAsync($"{run}:*", Ct);
 
-        counts.Should().BeEquivalentTo(new Dictionary<string, long> { ["json"] = 1, ["fast"] = 1, ["unknown"] = 1 });
+        counts.Should().BeEquivalentTo(new Dictionary<string, long> { ["json"] = 2, ["fast"] = 1, ["unknown"] = 1 });
     }
 
     [Fact]

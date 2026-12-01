@@ -117,7 +117,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
-    public async Task A_hash_replace_with_metadata_writes_it_and_deletes_nothing()
+    public async Task A_hash_replace_with_metadata_writes_it_and_clears_the_tags_marker()
     {
         var sut = Create(out var registry);
         var written = CaptureWrites();
@@ -127,11 +127,12 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
 
         written.Should().ContainSingle().Which.Select(e => e.Name.ToString()).Should().Equal("a", "_metadata_");
         _ = _database.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
-        _ = _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
+        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.TagsKey, Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>());
     }
 
     [Fact]
-    public async Task The_json_default_hash_replace_with_empty_metadata_writes_the_same_bytes_and_deletes_nothing()
+    public async Task The_json_default_hash_replace_with_empty_metadata_writes_the_same_bytes_and_clears_the_tags_marker()
     {
         var sut = Create(out _);
         var written = CaptureWrites();
@@ -141,7 +142,8 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
 
         Bytes(written.Single(), "_metadata_").Should().Equal(Encoding.UTF8.GetBytes("{}"));
         _ = _database.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
-        _ = _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
+        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.TagsKey, Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -288,7 +290,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
         var sut = Create(new ValueSerializerRegistry([RegistryEntry.Of("bad", new ThrowingValueSerializer { Failure = new OutOfMemoryException() })]));
         _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns([Entry("a", [0x10, 1])]);
         _database.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>()).Returns((RedisValue)new byte[] { 0x10, 1 });
-        _database.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns([(RedisValue)new byte[] { 0x10, 1 }]);
+        _database.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns([(RedisValue)new byte[] { 0x10, 1 }, RedisValue.Null]);
         var generated = 0;
         Task<IDictionary<string, string?>> Generate(CancellationToken token)
         {
@@ -411,10 +413,61 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
+    public async Task A_tagged_hash_makes_a_hash_replace_get_or_add_replace_the_whole_key()
+    {
+        var sut = Create(out _);
+        CaptureWrites();
+        _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(
+            [Entry("a", Json("old")), Entry("b", [0x1E, 1]), Entry("_tags_", [])]);
+
+        var fresh = new Dictionary<string, string?> { ["a"] = "fresh" };
+        var values = await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fresh), _time.GetUtcNow().AddMinutes(1), HashCacheSetOption.HashReplace, policy: null, Token);
+
+        values.Should().BeEquivalentTo(fresh);
+        await _transaction.Received(1).KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        _telemetry.Metrics.Should().NotContain(m => m.Name == UnreadableMetric);
+    }
+
+    [Fact]
+    public async Task A_tags_field_after_a_failing_payload_prevents_deserialization_and_forces_key_replace()
+    {
+        var logger = Substitute.For<ILogger<RedisHashCache>>();
+        var serializer = new ThrowingValueSerializer();
+        var sut = Create(new ValueSerializerRegistry([RegistryEntry.Of("bad", serializer)]), logger: logger);
+        CaptureWrites();
+        _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(
+            [Entry("readable", Json("old")), Entry("bad", [0x10, 1]), Entry("_tags_", [])]);
+        var fresh = new Dictionary<string, string?> { ["new"] = "fresh" };
+
+        (await sut.GetAsync<string>("k", policy: null, Token)).Should().BeEmpty();
+        await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fresh), _time.GetUtcNow().AddMinutes(1), HashCacheSetOption.HashReplace, policy: null, Token);
+
+        await _transaction.Received(1).KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        _telemetry.Metrics.Should().NotContain(m => m.Name == UnreadableMetric || m.Name == Metrics.SerializerRead);
+        logger.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && call.GetArguments()[3] is Exception);
+    }
+
+    [Fact]
+    public async Task A_tags_field_after_invalid_json_still_forces_key_replace_without_a_log()
+    {
+        var logger = Substitute.For<ILogger<RedisHashCache>>();
+        var sut = Create(new ValueSerializerRegistry([]), logger: logger);
+        CaptureWrites();
+        _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(
+            [Entry("bad", "invalid JSON"u8.ToArray()), Entry("_tags_", [])]);
+        var fresh = new Dictionary<string, string?> { ["new"] = "fresh" };
+
+        await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fresh), _time.GetUtcNow().AddMinutes(1), HashCacheSetOption.HashReplace, policy: null, Token);
+
+        await _transaction.Received(1).KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        logger.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && call.GetArguments()[3] is Exception);
+    }
+
+    [Fact]
     public async Task An_unreadable_field_in_a_field_read_is_a_whole_hash_miss_and_the_hash_stays()
     {
         var sut = Create(out _);
-        _database.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns([(RedisValue)Json("x"), (RedisValue)new byte[] { 0x1E, 1 }]);
+        _database.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns([(RedisValue)Json("x"), (RedisValue)new byte[] { 0x1E, 1 }, RedisValue.Null]);
 
         var values = await sut.GetAsync<string>("k", ["a", "b"], policy: null, Token);
 

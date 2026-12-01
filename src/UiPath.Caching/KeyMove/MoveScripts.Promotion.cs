@@ -110,11 +110,12 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    // KEYS 1 staging, 2 destination, 3 control, then the fence when there is one (an in-place fill has none). ARGV 1 id, 2 life, 3 nonce, 4 fence life.
+    // KEYS 1 staging, 2 destination, 3 control, then the fence if present. ARGV 1 id, 2 life, 3 nonce, 4 fence life, 5 tag field.
     private const string FillHashScript = """
         if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 3 end
-        if redis.call('EXISTS', KEYS[2]) == 1 then return 2 end
+        local t = redis.call('TYPE', KEYS[2])['ok']
+        if t ~= 'none' and (t ~= 'hash' or redis.call('HEXISTS', KEYS[2], ARGV[5]) == 0) then return 2 end
         redis.call('RENAME', KEYS[1], KEYS[2])
         if ARGV[2] == '-1' then redis.call('PERSIST', KEYS[2]) else redis.call('PEXPIRE', KEYS[2], ARGV[2]) end
         if #KEYS == 4 then redis.call('SET', KEYS[4], ARGV[3], 'PX', ARGV[4]) end
@@ -125,7 +126,8 @@ internal sealed partial class MoveScripts
     private const string FillHashUntilScript = """
         if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 3 end
-        if redis.call('EXISTS', KEYS[2]) == 1 then return 2 end
+        local t = redis.call('TYPE', KEYS[2])['ok']
+        if t ~= 'none' and (t ~= 'hash' or redis.call('HEXISTS', KEYS[2], ARGV[5]) == 0) then return 2 end
         if ARGV[2] ~= '-1' then
           local t = redis.call('TIME')
           if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[2]) then return -7 end
@@ -549,7 +551,7 @@ internal sealed partial class MoveScripts
     private async Task<long> FillHashCoreAsync(RedisKey data, RedisKey control, RedisKey staging, string id, long px, FenceBump? fence, bool absolute)
     {
         RedisKey[] keys = fence is { } f ? [staging, data, control, f.Fence] : [staging, data, control];
-        var reply = await EvaluateAsync(absolute ? FillHashUntilScript : FillHashScript, keys, [id, Ttl(px), fence?.Nonce ?? string.Empty, fence?.TtlMilliseconds ?? 0]).ConfigureAwait(false);
+        var reply = await EvaluateAsync(absolute ? FillHashUntilScript : FillHashScript, keys, [id, Ttl(px), fence?.Nonce ?? string.Empty, fence?.TtlMilliseconds ?? 0, KnownFieldNames.TagsKey]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
@@ -560,23 +562,7 @@ internal sealed partial class MoveScripts
 
     private async Task<long?> TryFillHashAsync(RedisKey data, RedisKey control, RedisKey staging, string id, long px, FenceBump? fence, bool absolute)
     {
-        var transaction = _db.CreateTransaction();
-        var queued = new List<Task>();
-        transaction.AddCondition(Condition.HashEqual(control, "id", id));
-        transaction.AddCondition(Condition.KeyNotExists(data));
-        transaction.AddCondition(Condition.KeyExists(staging));
-        queued.Add(transaction.KeyRenameAsync(staging, data, When.Always, Master));
-        if (px == NoExpiry)
-        {
-            queued.Add(transaction.KeyPersistAsync(data, Master));
-        }
-        else
-        {
-            queued.Add(absolute ? transaction.KeyExpireAsync(data, At(px), Master) : transaction.KeyExpireAsync(data, TimeSpan.FromMilliseconds(px), Master));
-        }
-
-        BumpIn(transaction, queued, fence);
-        if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+        if (await CommitHashFillAsync(data, control, staging, id, px, fence, absolute, Condition.KeyNotExists(data), out _).ConfigureAwait(false))
         {
             return Published;
         }
@@ -591,7 +577,46 @@ internal sealed partial class MoveScripts
             return StagingMissing;
         }
 
-        return await _db.KeyExistsAsync(data, Master).ConfigureAwait(false) ? DestinationExists : null;
+        if (!await _db.KeyExistsAsync(data, Master).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        try
+        {
+            var tagged = Condition.HashExists(data, KnownFieldNames.TagsKey);
+            if (await CommitHashFillAsync(data, control, staging, id, px, fence, absolute, tagged, out var winner).ConfigureAwait(false))
+            {
+                return Published;
+            }
+
+            return winner.WasSatisfied ? null : DestinationExists;
+        }
+        catch (Exception ex) when (IsWrongType(ex))
+        {
+            return DestinationExists;
+        }
+    }
+
+    private Task<bool> CommitHashFillAsync(RedisKey data, RedisKey control, RedisKey staging, string id, long px, FenceBump? fence, bool absolute, Condition destination, out ConditionResult winner)
+    {
+        var transaction = _db.CreateTransaction();
+        var queued = new List<Task>();
+        transaction.AddCondition(Condition.HashEqual(control, "id", id));
+        winner = transaction.AddCondition(destination);
+        transaction.AddCondition(Condition.KeyExists(staging));
+        queued.Add(transaction.KeyRenameAsync(staging, data, When.Always, Master));
+        if (px == NoExpiry)
+        {
+            queued.Add(transaction.KeyPersistAsync(data, Master));
+        }
+        else
+        {
+            queued.Add(absolute ? transaction.KeyExpireAsync(data, At(px), Master) : transaction.KeyExpireAsync(data, TimeSpan.FromMilliseconds(px), Master));
+        }
+
+        BumpIn(transaction, queued, fence);
+        return ExecuteAllAsync(transaction, queued);
     }
 
     // The script keeps pk in the same step; a transaction cannot compute a maximum, so the peak is raised right after, by a compare-and-set that retries while another writer moves it.
