@@ -4,6 +4,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    private int NamedFieldsPerCommand => Math.Max(1, _fieldBatchSize - 1);
+
     public bool TryDecodeFields<T>(IReadOnlyDictionary<string, byte[]?> encoded, CachePolicy? policy, [MaybeNullWhen(false)] out Dictionary<string, T?> values)
     {
         try
@@ -78,6 +80,10 @@ internal sealed partial class RedisHashCache
     private static bool HasUntaggedFields(RedisValue[] reply, int count) =>
         reply.Length == count + 1 && reply[^1].IsNull;
 
+    // A single reply still carries its tag. The batch reader checks each tag before combining the user fields.
+    private static bool HasNamedFields(RedisValue[] reply, int count, int fieldsPerCommand) =>
+        count <= fieldsPerCommand ? HasUntaggedFields(reply, count) : reply.Length == count;
+
     private async ValueTask<T?> GetItemCoreAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -141,16 +147,17 @@ internal sealed partial class RedisHashCache
         return await Database.HashGetAllAsync(redisKey, ReadFlagsFor(redisKey)).ConfigureAwait(false);
     }
 
-    private async ValueTask<ReadOnlyMemory<RedisValue>> HashGetFieldsAsync(RedisKey redisKey, string[] fields)
+    private ValueTask<RedisValue[]> HashGetFieldsAsync(RedisKey redisKey, string[] fields)
     {
         var flags = ReadFlagsFor(redisKey);
-        var fieldsPerCommand = Math.Max(1, _fieldBatchSize - 1);
-        if (fields.Length <= fieldsPerCommand)
-        {
-            var reply = await Database.HashGetAsync(redisKey, FieldsWithTags(fields, 0, fields.Length), flags).ConfigureAwait(false);
-            return HasUntaggedFields(reply, fields.Length) ? reply.AsMemory(0, fields.Length) : default;
-        }
+        var fieldsPerCommand = NamedFieldsPerCommand;
+        return fields.Length <= fieldsPerCommand
+            ? Database.HashGetAsync(redisKey, FieldsWithTags(fields, 0, fields.Length), flags).AsValueTask()
+            : HashGetFieldBatchesAsync(redisKey, fields, fieldsPerCommand, flags);
+    }
 
+    private async ValueTask<RedisValue[]> HashGetFieldBatchesAsync(RedisKey redisKey, string[] fields, int fieldsPerCommand, CommandFlags flags)
+    {
         var pending = new List<Task<RedisValue[]>>();
         for (var start = 0; start < fields.Length; start += fieldsPerCommand)
         {
@@ -166,7 +173,7 @@ internal sealed partial class RedisHashCache
             var count = Math.Min(fieldsPerCommand, fields.Length - offset);
             if (!HasUntaggedFields(reply, count))
             {
-                return default;
+                return [];
             }
 
             reply.AsSpan(0, count).CopyTo(values.AsSpan(offset));
