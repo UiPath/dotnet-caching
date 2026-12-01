@@ -479,7 +479,7 @@ public abstract partial class MultilayerCacheBase
             catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
                 await read.CancelAsync().ConfigureAwait(false);
-                reading?.Observe();
+                reading?.Forget();
                 ReportAdoptReadFailed(ex, originalCacheKey, rehydrate);
                 return false;
             }

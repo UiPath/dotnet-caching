@@ -100,8 +100,8 @@ internal sealed partial class RedisCache
         }
         catch
         {
-            head.Observe();
-            ttl.Observe();
+            head.Forget();
+            ttl.Forget();
             throw;
         }
 
@@ -198,7 +198,7 @@ internal sealed partial class RedisCache
         }
         catch
         {
-            head.Observe();
+            head.Forget();
             throw;
         }
 

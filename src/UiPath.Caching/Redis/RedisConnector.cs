@@ -197,7 +197,7 @@ public sealed partial class RedisConnector : IRedisConnector
 
         var wait = WaitForConnectionAsync(cancellationToken);
         // A caller may drop its wait while the shared connection is still pending.
-        wait.Observe();
+        wait.Forget();
         return new ValueTask(wait);
     }
 
@@ -478,7 +478,7 @@ public sealed partial class RedisConnector : IRedisConnector
     private async Task WaitForConnectionAsync(CancellationToken cancellationToken)
     {
         var task = GetConnectionTask();
-        task.Observe();
+        task.Forget();
         await task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 

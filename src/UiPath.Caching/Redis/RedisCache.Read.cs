@@ -200,8 +200,8 @@ internal sealed partial class RedisCache
         }
         catch
         {
-            valueTask.Observe();
-            timeToLiveTask.Observe();
+            valueTask.Forget();
+            timeToLiveTask.Forget();
             throw;
         }
     }
@@ -234,8 +234,8 @@ internal sealed partial class RedisCache
         }
         catch
         {
-            mgetTask.Observe();
-            Array.ForEach(expirationTasks, TaskObservation.Observe);
+            mgetTask.Forget();
+            Array.ForEach(expirationTasks, TaskObservation.Forget);
             throw;
         }
 

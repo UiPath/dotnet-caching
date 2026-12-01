@@ -80,7 +80,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
         await sut.SetAsync("k", new Dictionary<string, string?> { ["a"] = "x" }, options, ResolvedPolicy(registry), Token);
 
         written.Should().ContainSingle().Which.Select(e => e.Name.ToString()).Should().Equal("a");
-        _ = _transaction.Received(1).HashDeleteAsync((RedisKey)"test:hash:k", Arg.Is<RedisValue>(f => f == "_metadata_"), CommandFlags.DemandMaster);
+        _ = _transaction.Received(1).HashDeleteAsync((RedisKey)"test:hash:k", Arg.Is<RedisValue>(f => f == "_metadata_"), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         _ = _database.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
     }
 
