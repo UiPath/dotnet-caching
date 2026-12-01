@@ -32,17 +32,17 @@ internal sealed class TwoServerKit : IAsyncDisposable
         RawDst = dstMux.GetDatabase();
         SrcDb = Intercepted(RawSrc, RecordSide.Src);
         DstDb = Intercepted(RawDst, RecordSide.Dst);
-        SrcCaps = CapsOf(srcMux, kit.SrcScripts);
-        DstCaps = CapsOf(dstMux, kit.DstScripts);
+        SrcCapabilities = CapabilitiesOf(srcMux, kit.SrcScripts);
+        DstCapabilities = CapabilitiesOf(dstMux, kit.DstScripts);
         Views = MoveViews.Create(RawSrc, RawDst, SrcPrefix);
-        Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCaps, DstCaps, dstCluster: false);
+        Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false);
         Conns = new SideConnections(SrcDb, DstDb, Options);
         Generations = new ScriptedGenerations(Conns.Generations());
-        Tokens = new StateAcquisitionTokens(new MoveScripts(RawDst, true, DstCaps.Version), RawDst, g => Placement.State(g).Key);
+        Tokens = new StateAcquisitionTokens(new MoveScripts(RawDst, true, DstCapabilities.Version), RawDst, g => Placement.State(g).Key);
         var state = Placement.State(Group).Key;
-        DstState = Writer(DstDb, state, DstCaps, kit.DstReplicaFree, Lease);
-        SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCaps, kit.SrcReplicaFree, null);
-        DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCaps, kit.DstReplicaFree, null);
+        DstState = Writer(DstDb, state, DstCapabilities, kit.DstReplicaFree, Lease);
+        SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCapabilities, kit.SrcReplicaFree, null);
+        DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCapabilities, kit.DstReplicaFree, null);
         Sequence = new InstanceTransitionSequence(Placement, Conns, DstState, SrcWriter, _ => DstMaster, Views, Generations, Options, Time, (kind, detail) => Reports.Add((kind, detail)));
     }
 
@@ -77,9 +77,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public IDatabase DstDb { get; }
 
-    public SideCaps SrcCaps { get; }
+    public SideCapabilities SrcCapabilities { get; }
 
-    public SideCaps DstCaps { get; }
+    public SideCapabilities DstCapabilities { get; }
 
     public MoveViews Views { get; }
 
@@ -149,7 +149,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The state at S0, <c>dur=1</c>, with one managed cache, created on the Dst.</summary>
     public async Task<StateRecord> SeedAsync()
     {
-        var scripts = new MoveScripts(RawDst, true, DstCaps.Version);
+        var scripts = new MoveScripts(RawDst, true, DstCapabilities.Version);
         var caches = StateRecord.EncodeCaches(["c1"]);
         var init = await scripts.InitAsync(StateKey, caches, StateRecord.HashOfCaches(caches), 0, 1);
         init.Code.Should().Be(MoveScripts.StateCreated);
@@ -191,11 +191,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         await _dstMux.DisposeAsync();
     }
 
-    private static SideCaps CapsOf(ConnectionMultiplexer mux, bool scripts)
+    private static SideCapabilities CapabilitiesOf(ConnectionMultiplexer mux, bool scripts)
     {
         var endpoint = mux.GetEndPoints()[0];
-        var master = new MasterCaps(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, true, null, "noeviction");
-        return new SideCaps([master], ScanMode.PerShard, false, [], []);
+        var master = new MasterCapabilities(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, true, null, "noeviction");
+        return new SideCapabilities([master], ScanMode.PerShard, false, [], []);
     }
 
     private static string KindOf(string script) => script switch
@@ -220,7 +220,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the reply was lost", null, CommandStatus.Sent);
     }
 
-    private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCaps caps, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
+    private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
         new(
             new ServerBarrier(db, owner, Time, replicaFree) { Retries = Kit.BarrierRetries, Timeout = TimeSpan.FromSeconds(2) },
             caps,

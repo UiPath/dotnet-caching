@@ -5,15 +5,45 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>What one side of a move can do, as probed on each of its masters; each side picks script or fallback alone.</summary>
 /// <param name="Masters">Every primary the side's view reaches, each probed alone: one older or restricted master decides for the side.</param>
 /// <param name="SlotEnforced">A cross-slot two-key script is refused, so the side uses per-slot records and the tag table whatever its server type says.</param>
-/// <param name="Denied">Commands a probe found refused (NOPERM or blocked), each as <c>command@endpoint</c>, reported for the operator; each already shows in the capability it probed, except a refused DEL, which fails the gate.</param>
+/// <param name="Denied">Command refusals reported for the operator, each as <c>command@endpoint</c>.</param>
 /// <param name="Unreachable">Primaries the view lists that were not connected; each is a failure, never dropped from the probe or the scan.</param>
-internal sealed record SideCaps(
-    IReadOnlyList<MasterCaps> Masters,
+internal sealed record SideCapabilities(
+    IReadOnlyList<MasterCapabilities> Masters,
     ScanMode Scan,
     bool SlotEnforced,
     IReadOnlyList<string> Denied,
     IReadOnlyList<EndPoint> Unreachable)
 {
+    /// <summary>Every scan unit accepts the TYPE filter.</summary>
+    public bool TypedScan { get; init; }
+
+    /// <summary>Every master answers <c>TYPE</c> for classifying keys after an untyped scan.</summary>
+    public bool KeyType => Masters.All(static m => m.KeyType);
+
+    /// <summary>Every master can read an absolute key expiration deadline with <c>PEXPIRETIME</c> or <c>EXPIRETIME</c>.</summary>
+    public bool AbsoluteDeadline => Masters.All(static m => m.PExpireTime || m.ExpireTime);
+
+    /// <summary>Every master can read and set a key's remaining lifetime with <c>PTTL</c> and <c>PEXPIRE</c>.</summary>
+    public bool RelativeDeadline => Masters.All(static m => m.PTtl && m.PExpire);
+
+    /// <summary>Every master can enumerate hash fields with <c>HSCAN</c>.</summary>
+    public bool HashScan => Masters.All(static m => m.HashScan);
+
+    /// <summary>Every master accepts the hash field expiration commands used by the probe.</summary>
+    public bool HashFieldTtl => Masters.All(static m => m.HashFieldTtl);
+
+    /// <summary>Every master accepts <c>XADD</c> and <c>XREADGROUP</c>.</summary>
+    public bool Streams => Masters.All(static m => m.Streams);
+
+    /// <summary>Every master has Redis append-only file persistence enabled, as required by the T3 durability preflight.</summary>
+    public bool AppendOnlyPersistence => Masters.All(static m => m.AppendOnlyPersistence == true);
+
+    /// <summary>The side's routed subscriber accepted <c>PUBLISH</c> and <c>SUBSCRIBE</c> on the probe channel.</summary>
+    public bool PubSub { get; init; }
+
+    /// <summary>The side's routed subscriber accepted <c>SPUBLISH</c> on the probe channel.</summary>
+    public bool ShardedPublish { get; init; }
+
     /// <summary>Primaries whose probe keys could not be deleted; the keys carry an expiry and go on their own, which <see cref="Notes"/> reports.</summary>
     public IReadOnlyList<EndPoint> Uncleaned { get; init; } = [];
 
@@ -23,7 +53,7 @@ internal sealed record SideCaps(
     /// <summary>Every master runs scripts.</summary>
     public bool Scripts => Masters.All(static m => m.Scripts);
 
-    /// <summary>Every master answered a WAIT.</summary>
+    /// <summary>Every master confirmed a probe write with WAIT.</summary>
     public bool Wait => Masters.All(static m => m.Wait);
 
     /// <summary>The fewest replicas of any master; null when one refused ROLE.</summary>
@@ -50,8 +80,8 @@ internal sealed record SideCaps(
     }
 
     /// <summary>Reports preflight failures with the server side that failed.</summary>
-    /// <remarks>WAIT is not required here; a side without it needs <c>Approve(barrier_unavailable_dst)</c>.</remarks>
-    public static IReadOnlyList<string> Gate(SideCaps source, SideCaps destination) =>
+    /// <remarks>WAIT and the commands that can prove it are optional for the default tier.</remarks>
+    public static IReadOnlyList<string> Gate(SideCapabilities source, SideCapabilities destination) =>
         [.. source.Failures("src"), .. destination.Failures("dst")];
 
     /// <summary>Every reason this side fails the gate, named by side.</summary>
@@ -63,11 +93,6 @@ internal sealed record SideCaps(
             yield return $"{side}: {endpoint} unreachable";
         }
 
-        foreach (var denial in Denied.Where(static d => d.StartsWith("DEL@", StringComparison.Ordinal)))
-        {
-            yield return $"{side}: {denial[4..]} refuses DEL, which the move needs to delete its keys";
-        }
-
         foreach (var master in Masters)
         {
             foreach (var failure in master.Failures(side))
@@ -77,24 +102,36 @@ internal sealed record SideCaps(
 
             if (!Scripts && master.Scripts && !(master.FallbackAllowed && master.Transactions))
             {
-                yield return $"{side}: {master.EndPoint} cannot run the fallback (watched transactions on Redis {MoveScripts.FallbackMinimum} or later), and another master of the side refuses scripts, so the side needs it";
+                yield return $"{side}: {master.EndPoint} cannot run the fallback (watched transactions on Redis {MoveScripts.FallbackMinimum} or later), and the side needs it because scripts were not verified on every master";
             }
-        }
-
-        if (Masters.Any(static m => m.NeedsAdmin))
-        {
-            yield return $"{side}: the move connection needs allowAdmin";
         }
 
         if (Scan == ScanMode.None)
         {
             yield return $"{side}: the scan probe failed";
         }
+        else if (!TypedScan && !KeyType)
+        {
+            yield return $"{side}: neither SCAN TYPE nor TYPE answered on every primary";
+        }
     }
 
     /// <summary>What the operator should know about this side without it failing the gate.</summary>
     public IEnumerable<string> Notes(string side)
     {
+        foreach (var master in Masters)
+        {
+            foreach (var note in master.WaitNotes(side))
+            {
+                yield return note;
+            }
+        }
+
+        if (Masters.Any(static m => m.NeedsAdmin))
+        {
+            yield return $"{side}: a WAIT proof needs allowAdmin on the move connection";
+        }
+
         if (Scan == ScanMode.Incomplete)
         {
             yield return $"{side}: scan probe incomplete; the move's first scan traverses fully";

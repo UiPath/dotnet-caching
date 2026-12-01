@@ -1,3 +1,5 @@
+using UiPath.Caching.KeyMove;
+
 namespace UiPath.Caching.Redis;
 
 public class RedisCacheOptions : ICacheOptions
@@ -84,6 +86,8 @@ public class RedisCacheOptions : ICacheOptions
     public bool EntryMetadataEnabled { get; set; }
 
     public FormatNegotiationOptions FormatNegotiation { get; set; } = new();
+
+    internal InstanceMoveOptions? InstanceMove { get; set; }
 
     /// <summary>The format of the node list and the stream maintainer's keys while a format move runs; null follows <see cref="KeyFormat"/>.</summary>
     internal RedisKeyFormat? PinnedKeyFormat { get; set; }

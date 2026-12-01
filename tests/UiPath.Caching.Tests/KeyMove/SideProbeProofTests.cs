@@ -15,36 +15,39 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
     private static readonly EndPoint B = new DnsEndPoint("b", 6379);
 
     [Fact]
-    public async Task A_master_that_denies_client_id_fails_the_gate()
+    public async Task A_master_that_denies_client_id_reports_the_missing_wait_proof_as_a_note()
     {
         var side = new FakeSide(new FakePrimary(A), new FakePrimary(B, Client: Noperm("client|id")));
 
         var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", cancellationToken: TestContext.Current.CancellationToken);
 
-        caps.Failures("src").Should().ContainSingle().Which.Should().Be($"src: {B} denies CLIENT ID, so a WAIT cannot be proven");
+        caps.Failures("src").Should().BeEmpty();
+        caps.Notes("src").Should().Contain($"src: {B} denies CLIENT ID, so a WAIT cannot be proven");
         caps.Denied.Should().Contain($"CLIENT ID@{B}");
     }
 
     [Fact]
-    public async Task A_master_that_denies_info_fails_the_gate()
+    public async Task A_master_that_denies_info_reports_the_missing_wait_proof_as_a_note()
     {
         var side = new FakeSide(new FakePrimary(A, Info: Noperm("info")), new FakePrimary(B));
 
         var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", cancellationToken: TestContext.Current.CancellationToken);
 
-        caps.Failures("dst").Should().ContainSingle().Which.Should().Be($"dst: {A} denies INFO, so a WAIT cannot be proven");
+        caps.Failures("dst").Should().BeEmpty();
+        caps.Notes("dst").Should().Contain($"dst: {A} denies INFO, so a WAIT cannot be proven");
         caps.Denied.Should().Contain($"INFO@{A}");
     }
 
     [Fact]
-    public async Task A_connection_without_allow_admin_fails_the_gate_once_for_the_side()
+    public async Task A_connection_without_allow_admin_reports_the_wait_limit_once_for_the_side()
     {
         var admin = new RedisCommandException("This operation is not available unless admin mode is enabled: INFO");
         var side = new FakeSide(new FakePrimary(A, Info: admin, Client: admin), new FakePrimary(B, Info: admin));
 
         var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", cancellationToken: TestContext.Current.CancellationToken);
 
-        caps.Failures("src").Should().ContainSingle().Which.Should().Be("src: the move connection needs allowAdmin");
+        caps.Failures("src").Should().BeEmpty();
+        caps.Notes("src").Should().ContainSingle(n => n == "src: a WAIT proof needs allowAdmin on the move connection");
     }
 
     [Theory]
@@ -75,7 +78,7 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
     [Theory]
     [InlineData("-client|id", "denies CLIENT ID")]
     [InlineData("-info", "denies INFO")]
-    public async Task A_user_denied_client_id_or_info_fails_the_gate_on_a_real_server(string denial, string expected)
+    public async Task A_user_denied_client_id_or_info_can_still_pass_preflight_on_a_real_server(string denial, string expected)
     {
         Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl, Skip);
         var options = ConfigurationOptions.Parse(fixture.ConnectionString);
@@ -96,7 +99,8 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
 
             var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), $"sidetest:{user}:", $"sidetest:{user}:*", cancellationToken: TestContext.Current.CancellationToken);
 
-            caps.Failures("src").Should().Contain(f => f.Contains(expected, StringComparison.Ordinal) && f.Contains("a WAIT cannot be proven", StringComparison.Ordinal));
+            caps.Failures("src").Should().BeEmpty();
+            caps.Notes("src").Should().Contain(f => f.Contains(expected, StringComparison.Ordinal) && f.Contains("a WAIT cannot be proven", StringComparison.Ordinal));
         }
         finally
         {
@@ -105,14 +109,15 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_real_connection_without_allow_admin_fails_the_gate()
+    public async Task A_real_connection_without_allow_admin_reports_the_wait_limit()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
 
         var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "sidetest:noadmin:", "sidetest:noadmin:*", cancellationToken: TestContext.Current.CancellationToken);
 
-        caps.Failures("src").Should().Contain("src: the move connection needs allowAdmin");
+        caps.Failures("src").Should().BeEmpty();
+        caps.Notes("src").Should().Contain("src: a WAIT proof needs allowAdmin on the move connection");
     }
 
     private static RedisServerException Noperm(string command) => new(RedisErrorKind.None, CommandFlags.None, $"NOPERM User u has no permissions to run the '{command}' command");

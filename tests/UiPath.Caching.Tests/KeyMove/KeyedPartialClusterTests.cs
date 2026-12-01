@@ -62,8 +62,8 @@ public sealed class KeyedPartialClusterTests
             return read;
         }
 
-        var master = new MasterCaps(new DnsEndPoint("m", 6379), new Version(7, 4), false, true, true, true, null, "noeviction");
-        var caps = new SideCaps([master], ScanMode.PerShard, false, [], []);
+        var master = new MasterCapabilities(new DnsEndPoint("m", 6379), new Version(7, 4), false, true, true, true, null, "noeviction");
+        var caps = new SideCapabilities([master], ScanMode.PerShard, false, [], []);
         var barrier = new ServerBarrier(db, a, new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree: true) { Retries = 0 };
         var writer = new ServerRecordWriter(barrier, caps, Read);
 

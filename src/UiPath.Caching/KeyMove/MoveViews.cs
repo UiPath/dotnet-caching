@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
@@ -45,12 +46,57 @@ internal sealed class MoveViews : IDisposable
     /// <summary>Connection events on both servers, for the promotion's abandon rule.</summary>
     public ConnectionChanges Changes { get; }
 
+    public static async Task<MoveViews> CreateAsync(
+        IRedisConnector destination,
+        RedisCacheOptions sourceCacheOptions,
+        RedisCacheOptions destinationCacheOptions,
+        bool keyMoveConfigured,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sourceCacheOptions);
+        ArgumentNullException.ThrowIfNull(destinationCacheOptions);
+        var options = destinationCacheOptions.InstanceMove ?? throw new InvalidOperationException("An instance move is not configured.");
+        options.Validate(sourceCacheOptions.ReadFrom, destinationCacheOptions.ReadFrom, keyMoveConfigured);
+        if (ReferenceEquals(options.Source, destination))
+        {
+            throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
+        }
+
+        var views = await CreateAsync(options.Source, destination, sourceCacheOptions.KeyPrefix, logger, cancellationToken).ConfigureAwait(false);
+        if (views.SourcePrefix.StartsWith('{') && views.SourcePrefix.EndsWith("}:", StringComparison.Ordinal) &&
+            views.SourcePrefix.IndexOf('}') == views.SourcePrefix.Length - 2 && RedisHashTag.HasValidTag(views.SourcePrefix))
+        {
+            return views;
+        }
+
+        views.Dispose();
+        throw new InvalidOperationException("The source connector must expose a database with a tagged connection prefix.");
+    }
+
     /// <param name="configuredSourcePrefix">The Src connector's configured key prefix, which the connector's own prefix detection confirms.</param>
     public static async Task<MoveViews> CreateAsync(IRedisConnector source, IRedisConnector destination, string configuredSourcePrefix, ILogger logger, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
-        var prefix = await ConnectorKeyPrefix.For(source).GetAsync(source.Database, configuredSourcePrefix, logger, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var src = source.Database;
+        var dst = destination.Database;
+        RequirePrimaryEndpoints(src.Multiplexer, "source");
+        RequirePrimaryEndpoints(dst.Multiplexer, "destination");
+        if ((await ResolvePrefixAsync(dst, cancellationToken).ConfigureAwait(false)).Length != 0)
+        {
+            throw new InvalidOperationException("The destination connector must expose a database without a connection prefix.");
+        }
+
+        var prefix = await ConnectorKeyPrefix.For(source).GetAsync(src, configuredSourcePrefix, logger, cancellationToken).ConfigureAwait(false);
+        var physicalPrefix = await ResolvePrefixAsync(src, cancellationToken).ConfigureAwait(false);
+        if (!physicalPrefix.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(prefix)) ||
+            (configuredSourcePrefix.Length != 0 && !string.Equals(prefix, configuredSourcePrefix, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("The source connector's connection prefix could not be verified against its configured prefix.");
+        }
+
         return new MoveViews(() => source.Database, () => destination.Database, prefix, new ConnectionChanges(source, destination));
     }
 
@@ -72,4 +118,19 @@ internal sealed class MoveViews : IDisposable
     /// <summary>Views over fixed databases, with the Src connection prefix known.</summary>
     internal static MoveViews Create(IDatabase sourcePrefixed, IDatabase destination, string sourcePrefix) =>
         new(() => sourcePrefixed, () => destination, sourcePrefix, new ConnectionChanges(sourcePrefixed.Multiplexer, destination.Multiplexer));
+
+    // The sentinel distinguishes an opaque database from a verified unprefixed database.
+    private static Task<byte[]> ResolvePrefixAsync(IDatabase database, CancellationToken cancellationToken) =>
+        ConnectorKeyPrefix.ResolveBytesAsync(database, configured: "\0").AsTask().WaitAsync(cancellationToken);
+
+    private static void RequirePrimaryEndpoints(IConnectionMultiplexer multiplexer, string side)
+    {
+        foreach (var endpoint in multiplexer.GetEndPoints(configuredOnly: true))
+        {
+            if (multiplexer.GetServer(endpoint).IsReplica)
+            {
+                throw new InvalidOperationException($"The {side} connector is configured with the replica endpoint {endpoint}.");
+            }
+        }
+    }
 }

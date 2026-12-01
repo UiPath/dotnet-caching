@@ -82,7 +82,7 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (claim, alerts) = Claim(kit);
-        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps);
+        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
         (await dst.OpenAsync(live, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", descriptor, restore: true)).Code.Should().Be(1);
 
         (await claim.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Refused);
@@ -101,7 +101,7 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
         await claim.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         // The mirror pend is lost and another move takes its place on the Dst record.
         await kit.RawDst.HashDeleteAsync(key, "imd:" + kit.Group);
-        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps);
+        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
         (await dst.OpenAsync("imd:other", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "inst", restore: true)).Code.Should().Be(1);
 
         (await claim.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.DoneUnconfirmed);
@@ -185,8 +185,8 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var alerts = new List<(string Group, string Code, string Detail)>();
         var claim = new InstanceMoveClaim(
-            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps),
-            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps),
+            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
+            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
             _ => false,
             (g, c, d) => alerts.Add((g, c, d)));
@@ -202,8 +202,8 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
     {
         var alerts = new List<(string Group, string Code, string Detail)>();
         var claim = new InstanceMoveClaim(
-            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps),
-            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps),
+            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
+            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
             _ => true,
             (g, c, d) => alerts.Add((g, c, d)));

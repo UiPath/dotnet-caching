@@ -18,8 +18,8 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 {
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.";
-    private static readonly MasterCaps GoodMaster = new(new DnsEndPoint("m", 6379), new Version(7, 4), Scripts: true, Transactions: true, Hashes: true, Wait: true, 1, "noeviction");
-    private static readonly SideCaps Good = Side(GoodMaster);
+    private static readonly MasterCapabilities GoodMaster = new(new DnsEndPoint("m", 6379), new Version(7, 4), Scripts: true, Transactions: true, Hashes: true, Wait: true, 1, "noeviction") { KeyType = true };
+    private static readonly SideCapabilities Good = Side(GoodMaster);
     private static readonly EndPoint A = new DnsEndPoint("a", 6379);
     private static readonly EndPoint B = new DnsEndPoint("b", 6379);
     private static readonly EndPoint C = new DnsEndPoint("c", 6379);
@@ -37,11 +37,11 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     [Fact]
     public void Forward_move_checks_require_both_sides_and_name_the_failing_side()
     {
-        SideCaps.Gate(Good, Good).Should().BeEmpty();
-        SideCaps.Gate(Good, Side(GoodMaster with { Wait = false })).Should().BeEmpty("WAIT needs an approval, not the gate");
-        SideCaps.Gate(Good, Side(GoodMaster with { Scripts = false })).Should().BeEmpty("a side without scripts takes the fallback on 6.0.9");
+        SideCapabilities.Gate(Good, Good).Should().BeEmpty();
+        SideCapabilities.Gate(Good, Side(GoodMaster with { Wait = false })).Should().BeEmpty("WAIT needs an approval, not the gate");
+        SideCapabilities.Gate(Good, Side(GoodMaster with { Scripts = false })).Should().BeEmpty("a side without scripts takes the fallback on 6.0.9");
 
-        var failures = SideCaps.Gate(
+        var failures = SideCapabilities.Gate(
             Side(GoodMaster with { Scripts = false, Version = new Version(6, 0, 8) }),
             Side(GoodMaster with { EvictionPolicy = "allkeys-lru" }, ScanMode.None));
 
@@ -65,7 +65,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     public void One_restricted_or_older_master_decides_for_the_side()
     {
         var other = GoodMaster with { EndPoint = new DnsEndPoint("n", 6379), Version = new Version(6, 0, 8), Scripts = false, Wait = false, Replicas = null, EvictionPolicy = "allkeys-lru" };
-        var side = new SideCaps([GoodMaster, other], ScanMode.PerShard, SlotEnforced: false, [], []);
+        var side = new SideCapabilities([GoodMaster, other], ScanMode.PerShard, SlotEnforced: false, [], []);
 
         side.Version.Should().Be(new Version(6, 0, 8));
         side.Scripts.Should().BeFalse();
@@ -73,8 +73,8 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         side.Replicas.Should().BeNull("a master that refused ROLE makes the count unknown");
         side.EvictionPolicy.Should().Be("allkeys-lru");
         side.Failures("src").Should().Contain(f => f.Contains("n:6379", StringComparison.Ordinal));
-        new SideCaps([GoodMaster, GoodMaster with { Replicas = 0 }], ScanMode.PerShard, false, [], []).Replicas.Should().Be(0);
-        new SideCaps([GoodMaster, GoodMaster with { EvictionPolicy = null }], ScanMode.PerShard, false, [], []).EvictionPolicy.Should().BeNull();
+        new SideCapabilities([GoodMaster, GoodMaster with { Replicas = 0 }], ScanMode.PerShard, false, [], []).Replicas.Should().Be(0);
+        new SideCapabilities([GoodMaster, GoodMaster with { EvictionPolicy = null }], ScanMode.PerShard, false, [], []).EvictionPolicy.Should().BeNull();
     }
 
     [Theory]
@@ -97,13 +97,23 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 
         caps.Scripts.Should().BeTrue();
         caps.Replicas.Should().Be(0);
-        caps.Wait.Should().BeFalse("no replica answers, and the probe does not wait for one that does not exist");
+        caps.Wait.Should().BeFalse("no replica acknowledged the probe write");
         caps.Scan.Should().Be(ScanMode.PerShard);
         caps.SlotEnforced.Should().BeFalse();
         caps.EvictionPolicy.Should().Be("noeviction");
-        caps.Masters.Should().ContainSingle().Which.Should().Match<MasterCaps>(m => m.Hashes && m.Transactions);
+        caps.Masters.Should().ContainSingle().Which.Should().Match<MasterCapabilities>(m => m.Hashes && m.Transactions);
         caps.Denied.Should().BeEmpty();
         caps.Failures("dst").Should().BeEmpty();
+        if (fixture.ServerKind.Length == 0 && (fixture.ServerVersion.Major, fixture.ServerVersion.Minor) is (6, 2) or (7, 4))
+        {
+            caps.AbsoluteDeadline.Should().Be(fixture.ServerVersion.Major == 7);
+            caps.RelativeDeadline.Should().BeTrue();
+            caps.HashScan.Should().BeTrue();
+            caps.HashFieldTtl.Should().Be(fixture.ServerVersion.Major == 7);
+            caps.Streams.Should().BeTrue();
+            caps.PubSub.Should().BeTrue();
+            caps.ShardedPublish.Should().Be(fixture.SupportsShardedPubSub);
+        }
     }
 
     [Fact]
@@ -134,10 +144,11 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         caps.Scan.Should().Be(ScanMode.None);
         caps.Replicas.Should().BeNull();
         caps.EvictionPolicy.Should().BeNull();
-        caps.Notes("dst").Should().ContainSingle().Which.Should().Be("dst: eviction policy unknown, needs an eviction-policy attestation");
+        caps.Notes("dst").Should().Contain("dst: eviction policy unknown, needs an eviction-policy attestation");
         DeniedCommands(caps).Should().Contain(["SCAN", "ROLE"]);
         caps.Denied.Should().OnlyContain(d => d.Contains('@'), "every denial names the endpoint");
-        caps.Failures("dst").Should().HaveCount(2).And.Contain(f => f.Contains("scan", StringComparison.Ordinal)).And.Contain(f => f.Contains("denies INFO", StringComparison.Ordinal), "an unknown eviction policy is reported as a note");
+        caps.Failures("dst").Should().ContainSingle().Which.Should().Contain("scan");
+        caps.Notes("dst").Should().Contain(n => n.Contains("denies INFO", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -425,24 +436,24 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         var old = GoodMaster with { EndPoint = new DnsEndPoint("o", 6379), Version = new Version(6, 0, 8) };
         var withoutScripts = GoodMaster with { EndPoint = new DnsEndPoint("p", 6379), Scripts = false };
 
-        new SideCaps([withoutFallback, withoutScripts], ScanMode.PerShard, false, [], []).Failures("src")
+        new SideCapabilities([withoutFallback, withoutScripts], ScanMode.PerShard, false, [], []).Failures("src")
             .Should().ContainSingle().Which.Should().Contain("n:6379").And.Contain("fallback");
-        new SideCaps([old, withoutScripts], ScanMode.PerShard, false, [], []).Failures("src")
+        new SideCapabilities([old, withoutScripts], ScanMode.PerShard, false, [], []).Failures("src")
             .Should().ContainSingle().Which.Should().Contain("o:6379");
-        new SideCaps([withoutFallback, GoodMaster], ScanMode.PerShard, false, [], []).Failures("src")
+        new SideCapabilities([withoutFallback, GoodMaster], ScanMode.PerShard, false, [], []).Failures("src")
             .Should().BeEmpty("every master runs scripts, so the side never needs the fallback");
     }
 
     [Fact]
     public void An_unreachable_primary_fails_the_side_and_unknown_eviction_and_an_incomplete_scan_are_notes()
     {
-        var unreachable = new SideCaps([GoodMaster], ScanMode.PerShard, false, [], [new DnsEndPoint("down", 6379)]);
+        var unreachable = new SideCapabilities([GoodMaster], ScanMode.PerShard, false, [], [new DnsEndPoint("down", 6379)]);
 
         unreachable.Failures("dst").Should().ContainSingle().Which.Should().Be("dst: Unspecified/down:6379 unreachable");
         Good.Notes("dst").Should().BeEmpty();
         Side(GoodMaster with { EvictionPolicy = null }).Notes("dst").Should().Equal("dst: eviction policy unknown, needs an eviction-policy attestation");
         Side(GoodMaster, ScanMode.Incomplete).Notes("src").Should().Equal("src: scan probe incomplete; the move's first scan traverses fully");
-        SideCaps.Gate(Side(GoodMaster, ScanMode.Incomplete), Good).Should().BeEmpty();
+        SideCapabilities.Gate(Side(GoodMaster, ScanMode.Incomplete), Good).Should().BeEmpty();
     }
 
     [Fact]
@@ -481,22 +492,50 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 
         answering.Masters.Single().Replicas.Should().BeNull();
         answering.Masters.Single().Wait.Should().BeTrue();
-        silent.Masters.Single().Wait.Should().BeFalse("WAIT gave 0 five times: it is not assumed available");
+        silent.Masters.Single().Wait.Should().BeFalse("WAIT gave 0: it is not assumed available");
         answering.Denied.Should().Equal($"ROLE@{A}");
     }
 
     [Fact]
-    public async Task A_client_timeout_on_wait_the_eviction_reads_or_the_scan_is_not_an_error()
+    public async Task A_primary_with_no_replicas_skips_wait()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var side = new FakeSide(new FakePrimary(A, Wait: 1));
+        var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken);
+
+        caps.Replicas.Should().Be(0);
+        caps.Wait.Should().BeFalse();
+        side.Waited.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Wait_retries_a_zero_or_a_timeout_and_accepts_a_later_acknowledgement(bool timedOut)
     {
         var timeout = new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent);
-        var side = new FakeSide(new FakePrimary(A, Replicas: 1, Wait: timeout, Config: timeout, Info: timeout, Scan: timeout));
+        var replies = new Queue<object>([timedOut ? timeout : 0L, 1L]);
+        var side = new FakeSide(new FakePrimary(A, Replicas: 1, Wait: replies));
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
 
-        var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", cancellationToken: TestContext.Current.CancellationToken);
+        var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken);
 
-        caps.Masters.Single().Wait.Should().BeFalse();
-        caps.EvictionPolicy.Should().BeNull();
-        caps.Scan.Should().Be(ScanMode.None);
-        caps.Notes("src").Should().Contain("src: eviction policy unknown, needs an eviction-policy attestation");
+        caps.Wait.Should().BeTrue();
+        side.Waited.Should().Equal(A, A);
+    }
+
+    [Fact]
+    public async Task Wait_propagates_a_timeout_after_its_retry_budget()
+    {
+        var timeout = new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent);
+        var side = new FakeSide(new FakePrimary(A, Replicas: 1, Wait: timeout));
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+
+        var result = await FluentActions.Awaiting(() => SideProbe.ProbeAsync(side.Database, "side:", "side:*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<RedisTimeoutException>();
+
+        result.Which.Should().BeSameAs(timeout);
+        side.Waited.Should().Equal(A, A, A, A, A);
     }
 
     [Fact]
@@ -528,6 +567,83 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         changes.ChangedSince(mark).Should().BeTrue();
         second.Attached.Should().Be(0);
         third.Attached.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Configured_instance_move_views_use_the_tagged_source_and_unprefixed_destination()
+    {
+        Assert.SkipUnless(fixture.Enabled && TwoServerFixture.Src is not null, "Needs two Redis servers.");
+        await using var oldServer = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await using var newServer = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        using var src = Substitute.For<IRedisConnector>();
+        using var dst = Substitute.For<IRedisConnector>();
+        src.Database.Returns(oldServer.GetDatabase().WithKeyPrefix("{old}:"));
+        dst.Database.Returns(newServer.GetDatabase());
+        var sourceOptions = new RedisCacheOptions { KeyPrefix = "{old}:" };
+        var destinationOptions = new RedisCacheOptions
+        {
+            InstanceMove = new InstanceMoveOptions("g", ["g"], src, Substitute.For<IMigrationStageSource>()),
+        };
+
+        using var views = await MoveViews.CreateAsync(dst, sourceOptions, destinationOptions, false, NullLogger.Instance, TestContext.Current.CancellationToken);
+
+        views.SourcePrefixed.Should().BeSameAs(src.Database);
+        views.SourceRaw.Should().BeSameAs(oldServer.GetDatabase());
+        views.SourceScanPattern("app:*").Should().Be("{old}:app:*");
+        views.Destination.Should().BeSameAs(dst.Database);
+    }
+
+    [Fact]
+    public async Task The_views_refuse_a_destination_that_prepends_a_connection_prefix()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        using var src = Substitute.For<IRedisConnector>();
+        using var dst = Substitute.For<IRedisConnector>();
+        src.Database.Returns(mux.GetDatabase().WithKeyPrefix("{old}:"));
+        dst.Database.Returns(mux.GetDatabase().WithKeyPrefix("{new}:"));
+
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, dst, "{old}:", NullLogger.Instance, TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*destination*prefix*");
+    }
+
+    [Fact]
+    public async Task The_views_refuse_a_configured_replica_before_probing_the_keyspace()
+    {
+        using var src = Substitute.For<IRedisConnector>();
+        using var dst = Substitute.For<IRedisConnector>();
+        src.Database.Returns(new FakeSide(new FakePrimary(A, Replica: true)).Database);
+        dst.Database.Returns(new FakeSide(new FakePrimary(B)).Database);
+
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, dst, "{old}:", NullLogger.Instance, TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*source*replica endpoint*");
+    }
+
+    [Theory]
+    [InlineData(RedisReadFrom.Replica, RedisReadFrom.Master, false, "source")]
+    [InlineData(RedisReadFrom.Master, RedisReadFrom.Replica, false, "destination")]
+    [InlineData(RedisReadFrom.Master, RedisReadFrom.Master, true, "key move")]
+    public void Instance_move_options_refuse_replica_reads_and_a_second_move(
+        RedisReadFrom sourceReadFrom, RedisReadFrom destinationReadFrom, bool keyMoveConfigured, string invalid)
+    {
+        using var src = Substitute.For<IRedisConnector>();
+        var stage = Substitute.For<IMigrationStageSource>();
+        var options = new InstanceMoveOptions("g", ["g"], src, stage);
+
+        FluentActions.Invoking(() => options.Validate(sourceReadFrom, destinationReadFrom, keyMoveConfigured))
+            .Should().Throw<InvalidOperationException>().WithMessage($"*{invalid}*");
+    }
+
+    [Theory]
+    [InlineData("g", new[] { "other" }, "not listed")]
+    [InlineData("g", new[] { "g", "g" }, "twice")]
+    public void The_instance_move_group_must_be_listed_once(string group, string[] groups, string invalid)
+    {
+        using var src = Substitute.For<IRedisConnector>();
+        var options = new InstanceMoveOptions(group, groups, src, Substitute.For<IMigrationStageSource>());
+
+        FluentActions.Invoking(() => options.Validate(RedisReadFrom.Master, RedisReadFrom.Master, false))
+            .Should().Throw<InvalidOperationException>().WithMessage($"*{invalid}*");
     }
 
     [Fact]
@@ -590,14 +706,14 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         changes.ChangedSince(mark).Should().BeTrue();
     }
 
-    private static IEnumerable<string> DeniedCommands(SideCaps caps) => caps.Denied.Select(static d => d[..d.IndexOf('@', StringComparison.Ordinal)]);
+    private static IEnumerable<string> DeniedCommands(SideCapabilities caps) => caps.Denied.Select(static d => d[..d.IndexOf('@', StringComparison.Ordinal)]);
 
     /// <summary>The database whose multiplexer shows every server wrapped so each SCAN step is reported to <paramref name="onScan"/>.</summary>
     private static IDatabase CountingScans(ConnectionMultiplexer mux, IDatabase db, Action onScan)
     {
         var servers = mux.GetServers().Select(server => InterceptingProxy.Wrap(server, (method, args) =>
         {
-            if (method.Name == nameof(IServer.ExecuteAsync) && args[0] is "SCAN")
+            if (method.Name == nameof(IServer.ExecuteAsync) && args[1] is "SCAN")
             {
                 onScan();
             }
@@ -608,9 +724,9 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         return InterceptingProxy.Wrap(db, (method, _) => method.Name == "get_Multiplexer" ? wrapped : InterceptingProxy.Proceed);
     }
 
-    private static SideCaps Side(MasterCaps master, ScanMode scan = ScanMode.PerShard) => new([master], scan, SlotEnforced: false, [], []);
+    private static SideCapabilities Side(MasterCapabilities master, ScanMode scan = ScanMode.PerShard) => new([master], scan, SlotEnforced: false, [], []);
 
-    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:[ab]$")]
+    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:(?:a|b|caps)$")]
     private static partial Regex ProbeKey();
 
     private RedisConnector NewConnector()
