@@ -1,4 +1,5 @@
 using System.Net;
+using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -50,8 +51,11 @@ internal sealed record SideCapabilities(
     /// <summary>The oldest master's version.</summary>
     public Version Version => Masters.Min(static m => m.Version)!;
 
-    /// <summary>Every master runs scripts.</summary>
-    public bool Scripts => Masters.All(static m => m.Scripts);
+    /// <summary>Every master runs checked scripts atomically.</summary>
+    public bool Scripts => Masters.Count > 0 && Masters.All(static m => m.CheckedScripts);
+
+    /// <summary>Every master supports the full watched fallback, including expiry aborts.</summary>
+    public bool WatchedTransactions => Masters.Count > 0 && Masters.All(static m => m.FallbackAllowed && m.Transactions);
 
     /// <summary>Every master confirmed a probe write with WAIT.</summary>
     public bool Wait => Masters.All(static m => m.Wait);
@@ -93,16 +97,19 @@ internal sealed record SideCapabilities(
             yield return $"{side}: {endpoint} unreachable";
         }
 
+        var scripts = Scripts;
         foreach (var master in Masters)
         {
-            foreach (var failure in master.Failures(side))
+            var needsFallback = !scripts && !(master.FallbackAllowed && master.Transactions);
+            var refusals = needsFallback || !master.Hashes ? CommandRefusals(master) : string.Empty;
+            foreach (var failure in master.Failures(side, refusals))
             {
                 yield return failure;
             }
 
-            if (!Scripts && master.Scripts && !(master.FallbackAllowed && master.Transactions))
+            if (needsFallback && master.CheckedScripts)
             {
-                yield return $"{side}: {master.EndPoint} cannot run the fallback (watched transactions on Redis {MoveScripts.FallbackMinimum} or later), and the side needs it because scripts were not verified on every master";
+                yield return $"{side}: {master.EndPoint} cannot run the fallback (watched transactions on Redis {MoveScripts.FallbackMinimum} or later), and the side needs it because scripts were not verified on every master{refusals}";
             }
         }
 
@@ -121,6 +128,11 @@ internal sealed record SideCapabilities(
     {
         foreach (var master in Masters)
         {
+            if (master.Scripts && !master.ScriptAtomic)
+            {
+                yield return $"{side}: {master.EndPoint} did not verify atomic scripts";
+            }
+
             foreach (var note in master.WaitNotes(side))
             {
                 yield return note;
@@ -149,5 +161,32 @@ internal sealed record SideCapabilities(
     }
 
     /// <summary>The move scripts for this side: scripts when every master runs them, the fallback otherwise.</summary>
-    public MoveScripts MoveScriptsOn(StackExchange.Redis.IDatabase database) => new(database, Scripts, Version);
+    public MoveScripts MoveScriptsOn(IDatabase database) => new(database, UseScripts(), Version, allowFallback: false);
+
+    /// <summary>Runs checked effects using this side's selected write path and the group's durable state store.</summary>
+    public CheckedMove CheckedMovesOn(IDatabase database, StateStore store, RecordSide side, Action<KeyMoveAlert> alert) =>
+        new(MoveScriptsOn(database), store, side, alert);
+
+    /// <summary>Reads one typed page from a primary. The database and keys use physical names, with any connector prefix already applied.</summary>
+    public Task<SideScanPage> ScanPageAsync(IServer primary, IDatabase raw, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
+        SideScan.PageAsync(primary, raw, scan, cursor, count, TypedScan, cancellationToken);
+
+    /// <summary>Selects the verified write path or refuses a side that has neither.</summary>
+    internal bool UseScripts()
+    {
+        var scripts = Scripts;
+        if (!scripts && !WatchedTransactions)
+        {
+            throw new NotSupportedException(string.Join("; ", Failures("side")));
+        }
+
+        return scripts;
+    }
+
+    private string CommandRefusals(MasterCapabilities master)
+    {
+        var suffix = $"@{master.EndPoint}";
+        var commands = string.Join(", ", Denied.Where(d => d.EndsWith(suffix, StringComparison.Ordinal)));
+        return commands.Length == 0 ? string.Empty : $" ({commands})";
+    }
 }

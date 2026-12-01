@@ -37,14 +37,7 @@ internal sealed partial class StageDriver
         }
         else if (plan.AutoHoldClear)
         {
-            if (Fence(group) is { } fence)
-            {
-                await services.Store.ClearAutomaticHoldAsync(group, fence).ConfigureAwait(false);
-            }
-            else
-            {
-                await services.Store.ClearHoldAsync(group, HoldKind.Automatic).ConfigureAwait(false);
-            }
+            await services.Store.ClearAutomaticHoldAsync(group, Fence(group)).ConfigureAwait(false);
         }
 
         if (plan.AllAck)

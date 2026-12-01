@@ -64,7 +64,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed, and the consent and the wait still work.
-        if (services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
+        if (!state.HasContractHold && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
         {
             try
             {

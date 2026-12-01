@@ -8,6 +8,11 @@ internal static partial class StepPlanner
     public static async Task<StepPlan> DecideAsync(StepInput i, StageDriverOptions options)
     {
         var state = i.State;
+        if (state.HasContractHold)
+        {
+            return StepPlan.Wait("held", $"auto:{state.HoldAuto}");
+        }
+
         if (i.Conflict == "commit_mismatch")
         {
             return new StepPlan(StepKind.Resume, Alerts: [new StageAlert("commit_mismatch", i.Group)]);

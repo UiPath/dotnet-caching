@@ -18,7 +18,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 {
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.";
-    private static readonly MasterCapabilities GoodMaster = new(new DnsEndPoint("m", 6379), new Version(7, 4), Scripts: true, Transactions: true, Hashes: true, Wait: true, 1, "noeviction") { KeyType = true };
+    private static readonly MasterCapabilities GoodMaster = new(new DnsEndPoint("m", 6379), new Version(7, 4), Scripts: true, Transactions: true, Hashes: true, Wait: true, 1, "noeviction") { KeyType = true, ScriptAtomic = true };
     private static readonly SideCapabilities Good = Side(GoodMaster);
     private static readonly EndPoint A = new DnsEndPoint("a", 6379);
     private static readonly EndPoint B = new DnsEndPoint("b", 6379);
@@ -252,7 +252,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         master.Transactions.Should().BeFalse();
         master.Scripts.Should().BeTrue();
         master.Hashes.Should().BeTrue();
-        DeniedCommands(caps).Should().Contain("MULTI/WATCH");
+        DeniedCommands(caps).Should().Contain(command => command == "multi" || command == "watch" || command == "MULTI/WATCH");
         master.Failures("dst").Should().BeEmpty("scripts run, so the fallback is not needed");
     }
 
@@ -270,7 +270,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 
         var caps = await SideProbe.ProbeAsync(noMulti, "sidetest:mg:", "sidetest:*", cancellationToken: TestContext.Current.CancellationToken);
 
-        DeniedCommands(caps).Should().Contain(["EVAL", "MULTI/WATCH"]);
+        DeniedCommands(caps).Should().Contain(["EVAL", "multi"]);
         caps.Failures("src").Should().ContainSingle().Which.Should().Contain("neither scripts nor the fallback");
     }
 
@@ -726,7 +726,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 
     private static SideCapabilities Side(MasterCapabilities master, ScanMode scan = ScanMode.PerShard) => new([master], scan, SlotEnforced: false, [], []);
 
-    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:(?:a|b|caps)$")]
+    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:(?:a|b|caps|f|m|t)$")]
     private static partial Regex ProbeKey();
 
     private RedisConnector NewConnector()

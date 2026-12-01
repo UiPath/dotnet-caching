@@ -8,7 +8,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
     public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack)
     {
         ArgumentNullException.ThrowIfNull(op);
-        return caps.Scripts ? ScriptAsync([op], wayBack, many: false) : ConditionAsync([op], wayBack, many: false);
+        return caps.UseScripts() ? ScriptAsync([op], wayBack, many: false) : ConditionAsync([op], wayBack, many: false);
     }
 
     public Task<RecordWrite> RunManyAsync(IReadOnlyList<RecordOp> ops, bool wayBack)
@@ -19,7 +19,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
             throw new ArgumentException("At least one write is needed.", nameof(ops));
         }
 
-        return caps.Scripts ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
+        return caps.UseScripts() ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
     }
 
     private static async Task<long> CodeOfAsync(Task<RedisResult>? reply)

@@ -18,12 +18,39 @@ internal static partial class SideProbe
 {
     // A key is created
     // by SET ... PX or followed at once by PEXPIRE (after PERSIST and after HSET), so a command that fails halfway leaves a key that expires.
-    private const string ProbeScript =
-        "local t = redis.call('TIME') "
-        + "redis.call('SET', KEYS[1], 'v', 'PX', 60000) redis.call('GET', KEYS[1]) redis.call('EXISTS', KEYS[1]) "
-        + "redis.call('PEXPIRE', KEYS[1], 60001) redis.call('PEXPIREAT', KEYS[1], (tonumber(t[1]) + 60) * 1000 + 1) redis.call('PERSIST', KEYS[1]) redis.call('PEXPIRE', KEYS[1], 60001) "
-        + "redis.call('HSET', KEYS[2], 'f', 'v') redis.call('PEXPIRE', KEYS[2], 60001) redis.call('HSETNX', KEYS[2], 'g', 'v') redis.call('HGETALL', KEYS[2]) redis.call('HKEYS', KEYS[2]) "
-        + "redis.call('HLEN', KEYS[2]) redis.call('HDEL', KEYS[2], 'f', 'g') return 1";
+    private const string ProbeScript = """
+        local function check(command, ...)
+          local reply = redis.pcall(command, ...)
+          if type(reply) == 'table' and reply.err then
+            error("probe command '" .. command .. "': " .. reply.err)
+          end
+          return reply
+        end
+        local t = check('TIME')
+        check('SET', KEYS[1], 'v', 'PX', 60000)
+        check('GET', KEYS[1])
+        check('EXISTS', KEYS[1])
+        check('PEXPIRE', KEYS[1], 60001)
+        check('PEXPIREAT', KEYS[1], (tonumber(t[1]) + 60) * 1000 + 1)
+        check('PERSIST', KEYS[1])
+        check('PEXPIRE', KEYS[1], 60001)
+        check('HSET', KEYS[2], 'f', 'v')
+        check('PEXPIRE', KEYS[2], 60001)
+        check('HSETNX', KEYS[2], 'g', 'v')
+        check('HGET', KEYS[2], 'f')
+        check('HMGET', KEYS[2], 'f', 'g')
+        check('HEXISTS', KEYS[2], 'f')
+        check('HGETALL', KEYS[2])
+        check('HKEYS', KEYS[2])
+        check('HLEN', KEYS[2])
+        check('HINCRBY', KEYS[2], 'counter', 1)
+        check('HDEL', KEYS[2], 'f', 'g', 'counter')
+        check('SISMEMBER', KEYS[3], 'token')
+        check('SADD', KEYS[3], 'token')
+        check('PEXPIRE', KEYS[3], 60001)
+        check('DEL', KEYS[3])
+        return 1
+        """;
 
     private const string TwoKeyScript = "return redis.call('EXISTS', KEYS[1], KEYS[2])";
     private const int WaitAttempts = 5;
@@ -38,6 +65,7 @@ internal static partial class SideProbe
     /// <param name="slotEnforced">Set by configuration instead of probed, for a server whose policy is known.</param>
     /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
     /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
+    /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
     /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -46,8 +74,9 @@ internal static partial class SideProbe
         bool? slotEnforced = null,
         int scanCount = DefaultScanCount,
         TimeProvider? timeProvider = null,
+        IDatabase? competingDatabase = null,
         CancellationToken cancellationToken = default) =>
-        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, cancellationToken);
+        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, cancellationToken);
 
     /// <param name="database">The side's view: the Src prefixed view or the Dst view.</param>
     /// <param name="probePrefix">The library prefix and keyspace probe keys are written under, so they never meet application keys.</param>
@@ -56,6 +85,7 @@ internal static partial class SideProbe
     /// <param name="slotEnforced">Set by configuration instead of probed, for a server whose policy is known.</param>
     /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
     /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
+    /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
     /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static async Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -65,18 +95,23 @@ internal static partial class SideProbe
         bool? slotEnforced = null,
         int scanCount = DefaultScanCount,
         TimeProvider? timeProvider = null,
+        IDatabase? competingDatabase = null,
         CancellationToken cancellationToken = default)
     {
         var clock = timeProvider ?? TimeProvider.System;
         var nonce = MoveScripts.NewNonce();
         var denied = new List<string>();
+        await using var ownedPeer = competingDatabase is null
+            ? await OpenProbePeerAsync(database, cancellationToken).ConfigureAwait(false)
+            : null;
+        var peer = competingDatabase ?? PeerDatabase(database, ownedPeer);
         var (targets, unreachable) = await MastersAsync(database, probePrefix, nonce, cancellationToken).ConfigureAwait(false);
         var masters = new List<MasterCapabilities>();
         var uncleaned = new List<EndPoint>();
         foreach (var (endpoint, key) in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            masters.Add(await MasterAsync(database, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, clock, cancellationToken).ConfigureAwait(false));
+            masters.Add(await MasterAsync(database, peer, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, clock, cancellationToken).ConfigureAwait(false));
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
@@ -129,19 +164,19 @@ internal static partial class SideProbe
         return found.Count > 0 ? (found, unreachable) : throw new RedisException($"The probe keys have no reachable master (unreachable: {string.Join(", ", unreachable)}).");
     }
 
-    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, IDatabase? peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, TimeProvider clock, CancellationToken cancellationToken)
     {
         RedisKey first = $"{key}:a";
         RedisKey second = $"{key}:b";
         RedisKey absent = $"{key}:caps";
-        RedisKey[] keys = [first, second, absent];
+        RedisKey[] keys = [first, second, $"{key}:t", $"{key}:f", $"{key}:m", absent];
         var (canDelete, canExpire) = await PreflightAsync(database, server.EndPoint, keys, denied).ConfigureAwait(false);
         var safe = canDelete || canExpire;
         try
         {
-            var (hashes, scripts, transactions) = safe
-                ? await ControlCommandsAsync(database, server, keys, canDelete, denied, uncleaned, clock).ConfigureAwait(false)
-                : (false, false, false);
+            var (hashes, scripts, transactions, atomic) = safe
+                ? await ControlCommandsAsync(database, peer, server, keys, canDelete, denied, uncleaned, clock).ConfigureAwait(false)
+                : (false, false, false, false);
             var replicas = await ReplicasAsync(server, denied).ConfigureAwait(false);
             var wait = safe && replicas != 0 && await WaitAsync(database, server, first, denied, cancellationToken).ConfigureAwait(false);
             var eviction = await EvictionPolicyAsync(server).ConfigureAwait(false);
@@ -149,6 +184,7 @@ internal static partial class SideProbe
             return new MasterCapabilities(server.EndPoint, server.Version, scripts, transactions, hashes, wait, replicas, eviction)
             {
                 ClientIdDenied = clientIdDenied,
+                ScriptAtomic = atomic,
                 InfoDenied = infoDenied,
                 NeedsAdmin = needsAdmin,
                 DeleteUnavailable = !canDelete,
@@ -173,8 +209,9 @@ internal static partial class SideProbe
         }
     }
 
-    private static async Task<(bool Hashes, bool Scripts, bool Transactions)> ControlCommandsAsync(
+    private static async Task<(bool Hashes, bool Scripts, bool Transactions, bool Atomic)> ControlCommandsAsync(
         IDatabase database,
+        IDatabase? peer,
         IServer server,
         RedisKey[] keys,
         bool canDelete,
@@ -184,11 +221,13 @@ internal static partial class SideProbe
     {
         var hashes = await HashesAsync(database, server.EndPoint, keys[0], denied).ConfigureAwait(false);
         await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        var scripts = await ScriptsAsync(database, server, keys[0], keys[1], denied).ConfigureAwait(false);
+        var scripts = await ScriptsAsync(database, server, keys[..3], denied).ConfigureAwait(false);
         await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        var transactions = await TransactionsAsync(database, server.EndPoint, keys[0], keys[1], denied, clock).ConfigureAwait(false);
+        var atomic = scripts && canDelete && await ScriptAtomicAsync(database, peer, server, [keys[0], keys[1], keys[2]], denied).ConfigureAwait(false);
         await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        return (hashes, scripts, transactions);
+        var transactions = canDelete && await TransactionsAsync(database, server.EndPoint, keys, denied, clock).ConfigureAwait(false);
+        await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
+        return (hashes, scripts, transactions, atomic);
     }
 
     /// <summary>DEL and PEXPIRE on keys that do not exist, before the first write: whether the probe keys can be deleted, and whether a key can be given an expiry.</summary>
@@ -254,7 +293,12 @@ internal static partial class SideProbe
     /// <summary>The command a denial names (<c>... to run the 'hdel' command</c>); null when the message does not name one.</summary>
     private static string? DeniedCommand(string message)
     {
-        const string marker = "run the '";
+        var probe = CommandAfter(message, "probe command '");
+        return probe ?? CommandAfter(message, "run the '");
+    }
+
+    private static string? CommandAfter(string message, string marker)
+    {
         var start = message.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
         if (start < 0)
         {
@@ -329,11 +373,11 @@ internal static partial class SideProbe
     }
 
     /// <summary>Runs the control commands with EVAL and EVALSHA and verifies that the server permits SCRIPT LOAD.</summary>
-    private static async Task<bool> ScriptsAsync(IDatabase database, IServer server, RedisKey first, RedisKey second, List<string> denied)
+    private static async Task<bool> ScriptsAsync(IDatabase database, IServer server, RedisKey[] keys, List<string> denied)
     {
         try
         {
-            await database.ScriptEvaluateAsync(ProbeScript, [first, second], flags: CommandFlags.DemandMaster | CommandFlags.NoScriptCache).ConfigureAwait(false);
+            await database.ScriptEvaluateAsync(ProbeScript, keys, flags: CommandFlags.DemandMaster | CommandFlags.NoScriptCache).ConfigureAwait(false);
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
         {
@@ -352,7 +396,7 @@ internal static partial class SideProbe
 
         try
         {
-            await database.ScriptEvaluateAsync(hash, [first, second], flags: CommandFlags.DemandMaster).ConfigureAwait(false);
+            await database.ScriptEvaluateAsync(hash, keys, flags: CommandFlags.DemandMaster).ConfigureAwait(false);
             return true;
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
@@ -373,32 +417,49 @@ internal static partial class SideProbe
         || message.Contains("user_script", StringComparison.OrdinalIgnoreCase)
         || message.Contains("ACL failure in script", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A watched transaction: a hash length condition, then every command the move uses; it must execute.</summary>
-    private static async Task<bool> TransactionsAsync(IDatabase database, EndPoint endpoint, RedisKey first, RedisKey second, List<string> denied, TimeProvider clock)
+    /// <summary>Exercises the checked fallback with its control, fence, data, marker and token keys in one slot.</summary>
+    private static async Task<bool> TransactionsAsync(IDatabase database, EndPoint endpoint, RedisKey[] keys, List<string> denied, TimeProvider clock)
     {
+        var (control, data, tokens, fence, marker) = (keys[0], keys[1], keys[2], keys[3], keys[4]);
+        var life = TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds);
+        var reads = await CheckWatchReadsAsync(database, endpoint, control, data, tokens, denied).ConfigureAwait(false);
+        var tokenWrite = await CheckTokenWriteAsync(database, endpoint, tokens, denied).ConfigureAwait(false);
+        if (!reads || !tokenWrite)
+        {
+            return false;
+        }
+
         List<Task> queued = [];
         try
         {
             var transaction = database.CreateTransaction();
-            transaction.AddCondition(Condition.HashLengthEqual(first, 0));
+            transaction.AddCondition(Condition.HashNotExists(control, "id"));
+            transaction.AddCondition(Condition.StringEqual(fence, RedisValue.Null));
+            transaction.AddCondition(Condition.StringEqual(data, RedisValue.Null));
+            transaction.AddCondition(Condition.StringEqual(marker, RedisValue.Null));
+            transaction.AddCondition(Condition.SetNotContains(tokens, "token"));
             var atSecond = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
             Task[] commands =
             [
-                transaction.StringSetAsync(first, "v", TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds)),
-                transaction.StringGetAsync(first),
-                transaction.KeyExistsAsync(first),
-                transaction.KeyExpireAsync(first, TimeSpan.FromMilliseconds(60001)),
-                transaction.KeyExpireAsync(first, new DateTime(atSecond.Ticks - (atSecond.Ticks % TimeSpan.TicksPerSecond) + (TimeSpan.TicksPerMillisecond * 500), DateTimeKind.Utc)),
-                transaction.KeyPersistAsync(first),
-                transaction.KeyExpireAsync(first, TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds)),
+                transaction.StringSetAsync(data, "v", life),
+                transaction.StringGetAsync(data),
+                transaction.KeyExistsAsync(data),
+                transaction.KeyExpireAsync(data, life),
+                transaction.KeyExpireAsync(data, new DateTime(atSecond.Ticks - (atSecond.Ticks % TimeSpan.TicksPerSecond) + (TimeSpan.TicksPerMillisecond * 500), DateTimeKind.Utc)),
+                transaction.KeyPersistAsync(data),
+                transaction.KeyExpireAsync(data, life),
                 transaction.ExecuteAsync("TIME"),
-                transaction.HashSetAsync(second, "f", "v"),
-                transaction.KeyExpireAsync(second, TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds)),
-                transaction.HashSetAsync(second, "g", "v", When.NotExists),
-                transaction.HashGetAllAsync(second),
-                transaction.HashKeysAsync(second),
-                transaction.HashLengthAsync(second),
-                transaction.HashDeleteAsync(second, ["f", "g"]),
+                transaction.HashSetAsync(control, "f", "v"),
+                transaction.KeyExpireAsync(control, life),
+                transaction.HashSetAsync(control, "g", "v", When.NotExists),
+                transaction.HashGetAllAsync(control),
+                transaction.HashKeysAsync(control),
+                transaction.HashLengthAsync(control),
+                transaction.HashIncrementAsync(control, "counter"),
+                transaction.HashDeleteAsync(control, ["f", "g", "counter"]),
+                transaction.KeyDeleteAsync(marker),
+                transaction.SetAddAsync(tokens, "token"),
+                transaction.KeyExpireAsync(tokens, life),
             ];
             queued.AddRange(commands);
             var executed = await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false);
@@ -416,7 +477,7 @@ internal static partial class SideProbe
         catch (Exception ex) when (Denies(ex) || (ex is RedisServerException && (ex.Message.Contains("EXEC without MULTI", StringComparison.OrdinalIgnoreCase) || ex.Message.StartsWith("EXECABORT", StringComparison.OrdinalIgnoreCase))))
         {
             // A server that refuses MULTI answers the EXEC that follows with this error; a refused queued command aborts the EXEC.
-            denied.Add(Denial(await QueuedDenialAsync(queued).ConfigureAwait(false) ?? "MULTI/WATCH", endpoint));
+            denied.Add(Denial(await QueuedDenialAsync(queued).ConfigureAwait(false) ?? DeniedCommand(ex.Message) ?? "MULTI/WATCH", endpoint));
             return false;
         }
     }
@@ -645,11 +706,7 @@ internal static partial class SideProbe
     /// <returns>The cursor the step ended on; "0" when the unit is done.</returns>
     private static async Task<string> ScanStepAsync(IServer unit, int database, string cursor, string pattern, int count, string? type = null)
     {
-        object[] args = type is null
-            ? [cursor, "MATCH", pattern, "COUNT", count]
-            : [cursor, "MATCH", pattern, "COUNT", count, "TYPE", type];
-        var response = await unit.ExecuteAsync(database, "SCAN", args, CommandFlags.DemandMaster).ConfigureAwait(false);
-        var reply = ((RedisResult[]?)response)!;
+        var reply = await SideScan.ReadAsync(unit, database, cursor, pattern, count, type).ConfigureAwait(false);
         return ((string?)reply[0])!;
     }
 

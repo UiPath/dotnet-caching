@@ -194,7 +194,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private static SideCapabilities CapabilitiesOf(ConnectionMultiplexer mux, bool scripts)
     {
         var endpoint = mux.GetEndPoints()[0];
-        var master = new MasterCapabilities(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, true, null, "noeviction");
+        var master = new MasterCapabilities(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, true, null, "noeviction") { ScriptAtomic = scripts };
         return new SideCapabilities([master], ScanMode.PerShard, false, [], []);
     }
 

@@ -10,7 +10,7 @@ public sealed class MovePlacementTests
     private const string Library = "lib:";
     private const string App = "billing";
 
-    private static readonly MasterCapabilities Master = new(new DnsEndPoint("m", 6379), new Version(7, 4), true, true, true, true, 1, "noeviction");
+    private static readonly MasterCapabilities Master = new(new DnsEndPoint("m", 6379), new Version(7, 4), true, true, true, true, 1, "noeviction") { ScriptAtomic = true };
 
     [Fact]
     public void The_state_and_the_lease_are_on_the_dst_unprefixed_and_in_one_slot()
