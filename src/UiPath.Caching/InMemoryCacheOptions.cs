@@ -14,7 +14,7 @@ public class InMemoryCacheOptions : IMultilayerCacheOptions, IMemoryCacheOptions
 
     public ICacheKeyStrategy? CacheKeyStrategy { get; set; }
 
-    public bool TrackStatistics { get; set; } = true;
+    public bool TrackStatistics { get; set; }
 
     public TimeSpan StatisticsFlushInterval { get; set; } = TimeSpan.FromMinutes(1);
 

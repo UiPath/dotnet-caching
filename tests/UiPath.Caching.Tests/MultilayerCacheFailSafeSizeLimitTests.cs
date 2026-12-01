@@ -315,7 +315,7 @@ public class MultilayerCacheFailSafeSizeLimitTests
 
     private MultilayerCache Build(long? sizeLimit, ICacheEntrySizeProvider? sizes = null)
     {
-        var options = new InMemoryCacheOptions { SizeLimit = sizeLimit, SizeProvider = sizes };
+        var options = new InMemoryCacheOptions { SizeLimit = sizeLimit, TrackStatistics = true, SizeProvider = sizes };
         return RunTables.Track(new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             NullCache.Instance,
