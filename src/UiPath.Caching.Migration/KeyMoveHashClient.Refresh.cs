@@ -100,14 +100,15 @@ internal sealed partial class KeyMoveHashClient<T>
             ThrowIfRefreshMetadataRefused(plan);
         }
 
-        if (cancellationToken.IsCancellationRequested || Data is not { } data || !data.IsConnected())
+        var inPlace = LandsInPlace(plan.Mode);
+        var data = inPlace ? _p.Source : _p.Destination;
+        if (cancellationToken.IsCancellationRequested || data is null || !data.IsConnected())
         {
             return (WriteOutcome.NotSent, false);
         }
 
         var l = InPlace(key);
         var n = Standard(key);
-        var fence = new FenceBump(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);
 
         // The options refresh with no metadata clears what the side holding the hash keeps, atomically with the expiry: where the library caches nulls it leaves the empty marker, as its own refresh does. An in-place foreign format has no metadata to clear.
         var clearing = withOptions && metadata is null;
@@ -127,16 +128,16 @@ internal sealed partial class KeyMoveHashClient<T>
                     return Judged(await ExpireAsync(data, n, unit, at, null).ConfigureAwait(false));
                 case KeyMoveMode.Copied:
                     // A refresh is acknowledged only where it lands on N: L is no copy that survives for good.
-                    return Judged(await ExpireAsync(data, n, unit, at, fence, clearOfN).ConfigureAwait(false));
+                    return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clearOfN).ConfigureAwait(false));
                 case KeyMoveMode.ReverseS1:
                     // The side that holds the key, N first; an extension lost against a concurrent replace is harmless.
-                    return Judged(await ExpireEitherAsync(data, n, l, unit, at, null, clearOfN, clearOfL).ConfigureAwait(false));
+                    return Judged(await ExpireEitherAsync(data, n, l, unit, at, null, clearOfN, clearOfL, inPlace).ConfigureAwait(false));
                 case KeyMoveMode.ReverseS4:
-                    return Judged(await ExpireEitherAsync(data, l, n, unit, at, ReverseFence(data, l), clearOfL, clearOfN).ConfigureAwait(false));
+                    return Judged(await ExpireEitherAsync(data, l, n, unit, at, ReverseFence(data, l), clearOfL, clearOfN, inPlace).ConfigureAwait(false));
                 case KeyMoveMode.ReverseS3:
                     return await RefreshReverseAsync(key, at, clearOfL, unit, data, cancellationToken).ConfigureAwait(false);
                 default:
-                    return await RefreshForwardAsync(key, at, clearOfN, unit, data, fence, cancellationToken).ConfigureAwait(false);
+                    return await RefreshForwardAsync(key, at, clearOfN, unit, data, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -148,10 +149,11 @@ internal sealed partial class KeyMoveHashClient<T>
 
     // In copying, acknowledge a refresh only when it lands on N. Never extend L: a field delete can make oversized or corrupt L promotable. A promoter holding its earlier expiry would publish that expiry and delete L.
     // N is refreshed, or the hash is promoted and N is asked again, after every promotion including the last. A hash that cannot be promoted (above the caps or unreadable), or whose promotion does not finish, is not sent.
-    private async ValueTask<(WriteResult Result, bool Again)> RefreshForwardAsync(string key, long at, HashMetadataClear clear, AdmittedUnit unit, KeyMoveData data, FenceBump fence, CancellationToken cancellationToken)
+    private async ValueTask<(WriteResult Result, bool Again)> RefreshForwardAsync(string key, long at, HashMetadataClear clear, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
     {
         var l = InPlace(key);
         var n = Standard(key);
+        var fence = ForwardFence(data, n);
         for (var attempt = 0; attempt < MaxEnsureAttempts; attempt++)
         {
             var code = await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false);
@@ -160,7 +162,7 @@ internal sealed partial class KeyMoveHashClient<T>
                 return Judged(code);
             }
 
-            var present = await _reads.ExistsAsync(l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+            var present = await _reads.ExistsAsync(_p.Source, l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
             if (present is null)
             {
                 return (WriteOutcome.NotSent, false);
@@ -192,7 +194,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<(WriteResult Result, bool Again)> RefreshReverseAsync(string key, long at, HashMetadataClear clear, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
     {
         var l = InPlace(key);
-        var present = await _reads.ExistsAsync(Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+        var present = await _reads.ExistsAsync(_p.Destination, Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (present == false)
         {
             return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false));
@@ -223,11 +225,21 @@ internal sealed partial class KeyMoveHashClient<T>
     }
 
     // The first side, then the other when the first holds no hash.
-    private async ValueTask<long> ExpireEitherAsync(KeyMoveData data, string first, string second, AdmittedUnit unit, long at, FenceBump? fence, HashMetadataClear clearFirst, HashMetadataClear clearSecond)
+    private async ValueTask<long> ExpireEitherAsync(KeyMoveData data, string first, string second, AdmittedUnit unit, long at, FenceBump? fence, HashMetadataClear clearFirst, HashMetadataClear clearSecond, bool inPlace)
     {
         var code = await ExpireAsync(data, first, unit, at, fence, clearFirst).ConfigureAwait(false);
-        return code != 0 ? code : await ExpireAsync(data, second, unit, at, null, clearSecond).ConfigureAwait(false);
+        if (code != 0)
+        {
+            return code;
+        }
+
+        var fallback = inPlace ? _p.Destination : _p.Source;
+        return fallback is not null && fallback.IsConnected()
+            ? await ExpireAsync(fallback, second, unit, at, null, clearSecond).ConfigureAwait(false)
+            : 0;
     }
+
+    private FenceBump ForwardFence(KeyMoveData data, string n) => new(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);
 
     private FenceBump ReverseFence(KeyMoveData data, string l) => new(data.Names.ReverseFence(l), MoveScripts.NewNonce(), FenceTtlMs);
 

@@ -93,6 +93,9 @@ internal sealed partial class KeyMoveHashClient<T>
         _ => SchedulePointStep.StandardWrite,
     };
 
+    private static bool IsSourceStep(HashWriteStep step) =>
+        step is HashWriteStep.SrcDel or HashWriteStep.SrcWrite or HashWriteStep.SrcFieldsDel;
+
     // A first step that failed changed nothing, unless an earlier attempt of this write applied its marked set.
     private static WriteOutcome FirstStepFailure(Form form, WriteOutcome failed) => form.Prior ? WriteOutcome.Unknown : failed;
 
@@ -423,7 +426,8 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> ProbeSourceAsync(string key, HashWriteKind kind, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
-        var present = await _reads.ExistsAsync(reverse ? Standard(key) : InPlace(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+        var data = reverse ? _p.Destination : _p.Source;
+        var present = await _reads.ExistsAsync(data, reverse ? Standard(key) : InPlace(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (present is null)
         {
             return (WriteOutcome.NotSent, false, false);
@@ -543,13 +547,12 @@ internal sealed partial class KeyMoveHashClient<T>
     // After the delete of L: the marker is removed later, in a batch, or before the caller is acknowledged while the node's queue is saturated.
     private async ValueTask FinishMarkAsync(Form form)
     {
-        if (form.Steps[0] != HashWriteStep.DstWriteMarked || form.MarkerValue is not { } value || Data is not { } data)
+        if (form.MarkerField is not { } field || form.MarkerValue is not { } value || _p.Destination is not { } data)
         {
             return;
         }
 
         var control = ControlOf(data, Standard(form.KeyName));
-        var field = data.Names.MarkerField(InPlace(form.KeyName));
         if (Unmarks.Saturated)
         {
             try
@@ -608,7 +611,9 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         await At(Point(step)).ConfigureAwait(false);
-        if (cancellationToken.IsCancellationRequested || Data is not { } data || !data.IsConnected())
+        var sourceStep = IsSourceStep(step);
+        var data = sourceStep != form.Reverse ? _p.Source : _p.Destination;
+        if (cancellationToken.IsCancellationRequested || data is null || !data.IsConnected())
         {
             return StepSent.NotSent;
         }
@@ -618,15 +623,19 @@ internal sealed partial class KeyMoveHashClient<T>
             return expired;
         }
 
-        var n = Standard(form.KeyName);
         if (step == HashWriteStep.DstWriteMarked)
         {
-            return await SendMarkedAsync(data, form, n, cancellationToken).ConfigureAwait(false);
+            return await SendMarkedAsync(data, form, Standard(form.KeyName), cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
-            var code = form.Reverse ? await ReverseStepScriptAsync(data, form, step, retry).ConfigureAwait(false) : await StepScriptAsync(data, form, step, retry).ConfigureAwait(false);
+            if (step == HashWriteStep.BumpDel && !form.Reverse)
+            {
+                return await SendForwardBumpDeleteAsync(data, form, retry).ConfigureAwait(false);
+            }
+
+            var code = await StepScriptAsync(data, form, step, retry, sourceStep).ConfigureAwait(false);
             return new StepSent(code);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -652,57 +661,93 @@ internal sealed partial class KeyMoveHashClient<T>
             : null;
     }
 
-    private async ValueTask<long> StepScriptAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
+    private ValueTask<long> StepScriptAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry, bool sourceStep)
     {
-        var l = InPlace(form.KeyName);
+        if (sourceStep)
+        {
+            return new ValueTask<long>(SourceStepAsync(data, form, step));
+        }
+
+        return form.Reverse ? ReverseTargetStepAsync(data, form, step, retry) : ForwardTargetStepAsync(data, form, step, retry);
+    }
+
+    private Task<long> SourceStepAsync(KeyMoveData data, Form form, HashWriteStep step)
+    {
+        var key = form.Reverse ? Standard(form.KeyName) : InPlace(form.KeyName);
+        var control = ControlOf(data, key);
+        return step switch
+        {
+            HashWriteStep.SrcDel => data.Scripts.SourceDeleteAsync(Key(key), control, form.Id),
+            HashWriteStep.SrcWrite when form.Reverse => data.Scripts.HashWriteAsync(Key(key), control, form.Id, form.Counting(form.Standard!)),
+            HashWriteStep.SrcWrite => data.Scripts.HashWriteAsync(Key(key), control, form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt)),
+            HashWriteStep.SrcFieldsDel when form.Reverse => data.Scripts.HashDeleteFieldsAsync(Key(key), control, form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed),
+            _ => data.Scripts.HashDeleteFieldsAsync(Key(key), control, form.Id, form.Fields()),
+        };
+    }
+
+    private async ValueTask<long> ForwardTargetStepAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
+    {
         var n = Standard(form.KeyName);
         var fence = new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs);
         var conditional = retry ? new FenceRetry(form.Observed) : (FenceRetry?)null;
         return step switch
         {
-            HashWriteStep.SrcDel => await data.Scripts.SourceDeleteAsync(Key(l), ControlOf(data, l), form.Id).ConfigureAwait(false),
-            HashWriteStep.SrcWrite => await data.Scripts.HashWriteAsync(Key(l), ControlOf(data, l), form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt)).ConfigureAwait(false),
-            HashWriteStep.SrcFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(l), ControlOf(data, l), form.Id, form.Fields()).ConfigureAwait(false),
             HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), fence, conditional).ConfigureAwait(false),
             HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed, fence, conditional).ConfigureAwait(false),
-            HashWriteStep.BumpDel when retry => await data.Scripts.BumpIfFenceAsync(Fenced(data, n), form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Delete, markerField: _p.NoOrigin ? data.Names.MarkerField(l) : null).ConfigureAwait(false),
-            HashWriteStep.BumpDel => await data.Scripts.BumpAsync(Fenced(data, n), form.Id, form.Nonce, FenceTtlMs, BumpOperation.Delete, markerField: _p.NoOrigin ? data.Names.MarkerField(l) : null).ConfigureAwait(false),
             HashWriteStep.StandardWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!)).ConfigureAwait(false),
             HashWriteStep.StandardFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
             _ => await data.Db.KeyDeleteAsync(Key(n), Master).ConfigureAwait(false) ? 1L : 0L,
         };
     }
 
-    // Src is N, written in the library's format with its write count; the target is L in its own format, under GL.
-    private async ValueTask<long> ReverseStepScriptAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
+    // The target of a reverse move is L in its own format, under GL.
+    private async ValueTask<long> ReverseTargetStepAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
     {
         var l = InPlace(form.KeyName);
-        var n = Standard(form.KeyName);
         var target = ReverseTarget(data, l);
         var fence = new FenceBump(target.Fence, form.Nonce, FenceTtlMs);
+        var conditional = retry ? new FenceRetry(form.Observed) : (FenceRetry?)null;
         return step switch
         {
-            HashWriteStep.SrcDel => await data.Scripts.SourceDeleteAsync(Key(n), ControlOf(data, n), form.Id).ConfigureAwait(false),
-            HashWriteStep.SrcWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!)).ConfigureAwait(false),
-            HashWriteStep.SrcFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
-            HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(l), ControlOf(data, l), form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt), fence, retry ? new FenceRetry(form.Observed) : null).ConfigureAwait(false),
-            HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(l), ControlOf(data, l), form.Id, form.Fields(), fence: fence, retry: retry ? new FenceRetry(form.Observed) : null).ConfigureAwait(false),
+            HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(l), target.Control, form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt), fence, conditional).ConfigureAwait(false),
+            HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(l), target.Control, form.Id, form.Fields(), fence: fence, retry: conditional).ConfigureAwait(false),
             HashWriteStep.BumpDel when retry => await data.Scripts.BumpIfFenceAsync(target, form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Delete).ConfigureAwait(false),
             HashWriteStep.BumpDel => await data.Scripts.BumpAsync(target, form.Id, form.Nonce, FenceTtlMs, BumpOperation.Delete).ConfigureAwait(false),
-            _ => throw new InvalidOperationException($"The step {step} has no reverse form."),
+            _ => throw new InvalidOperationException($"The step {step} has no reverse target form."),
         };
     }
 
     private FencedKeys ReverseTarget(KeyMoveData data, string l) => new(data.Names.ReverseFence(l), Key(l), ControlOf(data, l));
 
+    private async ValueTask<StepSent> SendForwardBumpDeleteAsync(KeyMoveData data, Form form, bool retry)
+    {
+        var markerField = _p.NoOrigin ? MarkerFieldOfSource(data, form.KeyName) : null;
+        if (_p.NoOrigin && markerField is null)
+        {
+            return StepSent.NotSent;
+        }
+
+        var keys = Fenced(data, Standard(form.KeyName));
+        var command = retry
+            ? data.Scripts.BumpIfFenceAsync(keys, form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Delete, markerField: markerField)
+            : data.Scripts.BumpAsync(keys, form.Id, form.Nonce, FenceTtlMs, BumpOperation.Delete, markerField: markerField);
+        return new StepSent(await command.ConfigureAwait(false));
+    }
+
     // A marked write with no reply may still apply; its permit is kept until it cannot.
     private async ValueTask<StepSent> SendMarkedAsync(KeyMoveData data, Form form, string n, CancellationToken cancellationToken)
     {
+        if (MarkerFieldOfSource(data, form.KeyName) is not { } markerField)
+        {
+            return StepSent.NotSent;
+        }
+
+        form.MarkerField = markerField;
         var now = _p.Clock.GetUtcNow();
         var deadline = now + _options.CommandTimeout;
         try
         {
-            var reply = await data.Scripts.HashWriteMarkedAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs), data.Names.MarkerField(InPlace(form.KeyName)), form.First, deadline.ToUnixTimeMilliseconds()).ConfigureAwait(false);
+            var reply = await data.Scripts.HashWriteMarkedAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs), markerField, form.First, deadline.ToUnixTimeMilliseconds()).ConfigureAwait(false);
             return new StepSent(reply.Committed ? 1 : reply.Code, null, reply.Marker);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -712,10 +757,14 @@ internal sealed partial class KeyMoveHashClient<T>
         }
     }
 
+    private string? MarkerFieldOfSource(KeyMoveData destination, string key) =>
+        _p.SourceOrShared(destination)?.Names.MarkerField(InPlace(key));
+
     // The first attempt of a fence step that has an earlier step may be retried, so the token in force just before it is kept: the retry may apply over it or over the nonce this attempt sets.
     private async Task ObserveFenceAsync(Form form)
     {
-        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel || form.Looked || Data is not { } data || !data.IsConnected())
+        var data = form.Reverse ? _p.Source : _p.Destination;
+        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel || form.Looked || data is null || !data.IsConnected())
         {
             return;
         }
@@ -802,6 +851,8 @@ internal sealed partial class KeyMoveHashClient<T>
 
         /// <summary>The marker this attempt's marked write wrote, as the script answered it.</summary>
         public string? MarkerValue { get; set; }
+
+        public string? MarkerField { get; set; }
 
         public bool Looked { get; set; }
 

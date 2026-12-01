@@ -3,11 +3,11 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The helping cleanup of a live supersession marker: the delete, fenced by the marker's own binding, of the superseded in-place copy, then the removal of the exact marker. It publishes nothing.</summary>
-internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, string> inPlaceKey, Func<string, string> standardKey, string group, string cacheId) : ISupersessionHandler
+internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, string> inPlaceKey, Func<string, string> standardKey, string group, string cacheId, Func<KeyMoveData?>? sourceData = null) : ISupersessionHandler
 {
     public async Task<SupersessionAction> OnSupersededAsync(SupersededKey context, CancellationToken cancellationToken)
     {
-        if (data() is not { } plane)
+        if (data() is not { } target || (sourceData is null ? target : sourceData()) is not { } source)
         {
             return SupersessionAction.Skip;
         }
@@ -17,7 +17,7 @@ internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, s
         long deleted;
         try
         {
-            deleted = await plane.Scripts.SourceDeleteGuardedAsync(l, plane.Names.ControlFor(group, l), context.Identity, MarkerBinding.BindingOf(context.Marker.ToString())).ConfigureAwait(false);
+            deleted = await source.Scripts.SourceDeleteGuardedAsync(l, source.Names.ControlFor(group, l), context.Identity, MarkerBinding.BindingOf(context.Marker.ToString())).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
         {
@@ -32,7 +32,7 @@ internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, s
         RouterTelemetry.CountMarker("superseded_helped", cacheId, group);
         try
         {
-            _ = await plane.Scripts.UnmarkAsync(plane.Names.ControlFor(group, n), plane.Names.MarkerField(l), context.Marker.ToString()).ConfigureAwait(false);
+            _ = await target.Scripts.UnmarkAsync(target.Names.ControlFor(group, n), source.Names.MarkerField(l), context.Marker.ToString()).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
         {

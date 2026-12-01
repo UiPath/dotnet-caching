@@ -107,14 +107,15 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, IDictionary<string, T?> fields, IDictionary<string, string?>? metadata, long expireAt, KeyMoveMode mode, AdmittedUnit unit, HashFillBox<T>? box, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested || Data is not { } data || !data.IsConnected())
+        var inPlace = LandsInPlace(mode);
+        var data = inPlace ? _p.Source : _p.Destination;
+        if (cancellationToken.IsCancellationRequested || data is null || !data.IsConnected())
         {
             return (WriteOutcome.NotSent, false);
         }
 
         var l = InPlace(key);
         var n = Standard(key);
-        var inPlace = FillAttempt.LandsInPlace(mode);
         var encoded = TryEncodeFill(fields, metadata, inPlace, out var stored, out var lease);
         using var format = lease;
         if (!encoded || stored.Count == 0)
@@ -228,8 +229,8 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask RecordLostFillAsync(FillAttempt fill, HashFillBox<T> box, CancellationToken cancellationToken)
     {
         var held = fill.InPlace
-            ? HashReads<T>.Interpret(await _reads.SnapAsync(fill.L, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), _p.InPlace)
-            : HashReads<T>.Interpret(await _reads.SnapAsync(fill.N, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+            ? HashReads<T>.Interpret(await _reads.SnapAsync(fill.Data, fill.L, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), _p.InPlace)
+            : HashReads<T>.Interpret(await _reads.SnapAsync(fill.Data, fill.N, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
         box.Lost = true;
         box.CachedEmpty = held.Stops;
         box.Stored = held.Kind == ReadOutcome.Found ? held.Fields : null;
@@ -240,7 +241,5 @@ internal sealed partial class KeyMoveHashClient<T>
     private readonly record struct FillAttempt(KeyMoveData Data, string L, string N, RedisKey Staging, long ExpireAt, KeyMoveMode Mode, AdmittedUnit Unit)
     {
         public bool InPlace => LandsInPlace(Mode);
-
-        public static bool LandsInPlace(KeyMoveMode mode) => mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
     }
 }

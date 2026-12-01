@@ -18,7 +18,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return await _p.Plain.ContainsAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
-        return await HolderAsync(key).ConfigureAwait(false) is not null;
+        return await RemainingLifeAsync(key).ConfigureAwait(false) is not null;
     }
 
     public async ValueTask<DateTimeOffset?> ExpireTimeAsync(string key, CancellationToken cancellationToken)
@@ -28,52 +28,53 @@ internal sealed partial class KeyMoveHashClient<T>
             return await _p.Plain.ExpireTimeAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
-        return await HolderAsync(key).ConfigureAwait(false) is { } life && life.Left >= 0 ? _p.Clock.GetUtcNow().AddMilliseconds(life.Left) : null;
+        return await RemainingLifeAsync(key).ConfigureAwait(false) is { } life && life >= 0 ? _p.Clock.GetUtcNow().AddMilliseconds(life) : null;
     }
 
     // The read plan checks N in done, L in preparing and switching, otherwise N, L, then N again. Read only life and existence, without decoding or promotion.
-    private async ValueTask<(string Side, long Left)?> HolderAsync(string key)
+    private async ValueTask<long?> RemainingLifeAsync(string key)
     {
-        var data = Data;
-        if (data is null || !data.IsConnected())
-        {
-            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the hash.");
-        }
-
+        var mode = PlanFor(write: false).Mode;
+        var sourceOnly = mode is KeyMoveMode.Preparing or KeyMoveMode.Switching;
+        var probes = sourceOnly || mode == KeyMoveMode.Done ? 1 : 3;
         try
         {
-            string[] sides = PlanFor(write: false).Mode switch
+            for (var i = 0; i < probes; i++)
             {
-                KeyMoveMode.Done => [Standard(key)],
-                KeyMoveMode.Preparing or KeyMoveMode.Switching => [InPlace(key)],
-                _ => [Standard(key), InPlace(key), Standard(key)],
-            };
-            foreach (var side in sides)
-            {
+                var inPlace = sourceOnly || i == 1;
+                var data = LifeProbeData(inPlace);
+                var sideKey = inPlace ? InPlace(key) : Standard(key);
+
                 // A life is asked for first, and only a key with none is asked whether it exists.
-                var life = await data.Db.KeyTimeToLiveAsync(Key(side), Master).ConfigureAwait(false);
-                long left;
+                var life = await data.Db.KeyTimeToLiveAsync(Key(sideKey), Master).ConfigureAwait(false);
                 if (life is { } span)
                 {
-                    left = (long)Math.Ceiling(span.TotalMilliseconds);
-                }
-                else
-                {
-                    left = await data.Db.KeyExistsAsync(Key(side), Master).ConfigureAwait(false) ? -1 : -2;
+                    return (long)Math.Ceiling(span.TotalMilliseconds);
                 }
 
-                if (left != -2)
+                if (await data.Db.KeyExistsAsync(Key(sideKey), Master).ConfigureAwait(false))
                 {
-                    return (side, left);
+                    return -1;
                 }
             }
 
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException and not CacheUnavailableException)
         {
             throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the hash.", ex);
         }
+    }
+
+    private KeyMoveData LifeProbeData(bool inPlace)
+    {
+        var data = inPlace ? _p.Source : _p.Destination;
+        if (data is null || !data.IsConnected())
+        {
+            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the hash.");
+        }
+
+        return data;
     }
 
     private async ValueTask<HashRead<T>> ReadManagedAsync(string key, string[]? fields, KeyMovePlan plan, CancellationToken cancellationToken)
@@ -118,7 +119,7 @@ internal sealed partial class KeyMoveHashClient<T>
     // A reverse promoter publishes L before deleting N, so an N miss only needs one read of L and sets no hint.
     private async ValueTask<HashReadStep<T>> ReadReverseAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
-        var snap = await _reads.SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        var snap = await _reads.SnapAsync(_p.Destination, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
         var standard = HashReads<T>.Interpret(snap, _p.Standard, authoritativeNull: true, fields: fields);
         if (standard.Kind == ReadOutcome.Found && !standard.Uncached && !_p.NoOrigin)
         {
@@ -130,16 +131,18 @@ internal sealed partial class KeyMoveHashClient<T>
             return HashReadStep<T>.Of(standard);
         }
 
-        var inPlace = await _reads.SnapAsync(InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+        var inPlace = await _reads.SnapAsync(_p.Source, InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
         return HashReadStep<T>.Of(HashReads<T>.Interpret(inPlace, _p.InPlace, fields: fields));
     }
 
     // preparing and switching read only L before promotion starts. A NoOrigin miss reads the identity first because promotion may have moved the key.
     private async ValueTask<HashReadStep<T>> ReadInPlaceOnlyAsync(string key, KeyMovePlan plan, string[]? fields, CancellationToken cancellationToken)
     {
-        var snap = await _reads.SnapAsync(InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+        var data = _p.Source;
+        var l = InPlace(key);
+        var snap = await _reads.SnapAsync(data, l, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
         var read = HashReads<T>.Interpret(snap, _p.InPlace, fields: fields);
-        if (read.Kind != ReadOutcome.Absent || !_p.NoOrigin || Data is not { } data)
+        if (read.Kind != ReadOutcome.Absent || !_p.NoOrigin || data is null)
         {
             return HashReadStep<T>.Of(read);
         }
@@ -148,7 +151,7 @@ internal sealed partial class KeyMoveHashClient<T>
         try
         {
             await At(SchedulePointStep.ControlCheck).ConfigureAwait(false);
-            id = await data.Db.HashGetAsync(ControlOf(data, InPlace(key)), "id", Master).ConfigureAwait(false);
+            id = await data.Db.HashGetAsync(ControlOf(data, l), "id", Master).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

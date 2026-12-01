@@ -9,8 +9,6 @@ namespace UiPath.Caching.Migration;
 internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashReads<T> reads, NegativeHints hints, ISupersessionHandler helper, bool reverse = false)
     where T : class
 {
-    private KeyMoveData? Data => parts.Plane.Data;
-
     private IKeyMoveHashCodec<T> TargetCodec => reverse ? parts.InPlace : parts.Standard;
 
     private KeyMoveOptions Options => parts.Options;
@@ -27,14 +25,14 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
     public async ValueTask<DryRunProbe> ProbeAsync(string key, TimeSpan minTtl, bool decode, CancellationToken cancellationToken)
     {
-        var snap = await reads.SnapAsync(parts.InPlaceKey(key), replica: false, SchedulePointStep.ReadSource, cancellationToken, parts.MaxHashFields, measureCappedTtl: true).ConfigureAwait(false);
+        var snap = await reads.SnapAsync(parts.Source, parts.InPlaceKey(key), replica: false, SchedulePointStep.ReadSource, cancellationToken, parts.MaxHashFields, measureCappedTtl: true).ConfigureAwait(false);
         var bytes = snap.Entries?.Sum(field => (long)field.Name.GetByteCount() + field.Value.GetByteCount()) ?? 0;
         if (ProbeSkip(snap, minTtl) is { } reason)
         {
             return new DryRunProbe(reason, bytes, null);
         }
 
-        var exists = await reads.ExistsAsync(parts.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
+        var exists = await reads.ExistsAsync(parts.Destination, parts.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
         if (exists != false)
         {
             return new DryRunProbe(exists is null ? DryRunClasses.Unavailable : DryRunClasses.Duplicate, bytes, null);
@@ -141,13 +139,13 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         // A merge has probed L itself. A read goes N on a replica, N on the master, the hint, then the probe, so a genuine miss makes no fence.
         if (!ensure)
         {
-            var replica = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
+            var replica = HashReads<T>.Interpret(await reads.SnapAsync(parts.Destination, n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
             if (!replica.FallsThrough)
             {
                 return Done(replica);
             }
 
-            var master = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
+            var master = HashReads<T>.Interpret(await reads.SnapAsync(parts.Destination, n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
             if (!master.FallsThrough)
             {
                 return Done(master);
@@ -158,7 +156,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
                 return Done(ReadOutcome.Absent);
             }
 
-            var probe = await reads.ExistsAsync(l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+            var probe = await reads.ExistsAsync(parts.Source, l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
             if (probe is null)
             {
                 return HashPromotionResult<T>.Of(HashPromotionStatus.Unavailable, ReadOutcome.Unavailable);
@@ -180,12 +178,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         using (unit)
         {
-            if (unit is null || Data is not { } data)
+            if (unit is null || parts.Destination is not { } destination || parts.SourceOrShared(destination) is not { } source)
             {
                 return await UnpromotedAsync(key, ensure, fields, cancellationToken).ConfigureAwait(false);
             }
 
-            using var pass = NewPass(key, ensure, plan, attempt, unit, data, (fields, move));
+            using var pass = NewPass(key, ensure, plan, attempt, unit, source, destination, (fields, move));
             return await RunUnitAsync(pass, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -225,26 +223,26 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         return await ConfirmPublishedAsync(pass, cancellationToken).ConfigureAwait(false);
     }
 
-    private PromotionPass NewPass(string key, bool ensure, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData data, (string[]? Fields, MoveRequest? Move) context)
+    private PromotionPass NewPass(string key, bool ensure, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData source, KeyMoveData destination, (string[]? Fields, MoveRequest? Move) context)
     {
         var l = parts.InPlaceKey(key);
         var n = parts.StandardKey(key);
-        var (source, target) = reverse ? (n, l) : (l, n);
-        var fence = reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
-        var keys = new FencedKeys(fence, target, data.Names.ControlFor(parts.Group, target));
-        var control = data.Names.ControlFor(parts.Group, source);
-        return new PromotionPass(key, source, target, plan, ensure, attempt, unit, data, keys, control) { Fields = context.Fields, Move = context.Move };
+        var (from, to, fromData, toData) = reverse ? (n, l, destination, source) : (l, n, source, destination);
+        var fence = reverse ? toData.Names.ReverseFence(to) : toData.Names.ForwardFence(to);
+        var keys = new FencedKeys(fence, to, toData.Names.ControlFor(parts.Group, to));
+        var control = fromData.Names.ControlFor(parts.Group, from);
+        return new PromotionPass(key, from, to, plan, ensure, attempt, unit, fromData, toData, keys, control) { Fields = context.Fields, Move = context.Move };
     }
 
     // The capture, never in parallel with the snapshot of L. The bound counts from before CAP is sent, so a delayed CAP reply counts.
     private async ValueTask<HashPromotionResult<T>?> CaptureSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
-        var (data, unit) = (pass.Data, pass.Unit);
-        pass.Events = data.ConnectionEvents();
+        var (data, unit) = (pass.TargetData, pass.Unit);
+        pass.SampleConnections();
         pass.Started = parts.Clock.GetTimestamp();
         await reads.At(SchedulePointStep.Capture).ConfigureAwait(false);
         await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
-        var marker = parts.NoOrigin && !reverse ? data.Names.MarkerField(pass.Source) : null;
+        var marker = parts.NoOrigin && !reverse ? pass.SourceData.Names.MarkerField(pass.Source) : null;
         var capture = await data.Scripts.CaptureAsync(pass.Keys, unit.Id, parts.CacheId, MoveScripts.NewNonce(), (long)Options.FenceTtl.TotalMilliseconds, marker, pass.StillOwned).ConfigureAwait(false);
         pass.Capture = capture;
         if (capture.Code == MoveScripts.IdentityMismatch)
@@ -273,7 +271,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         var observe = pass.Move?.ObserveSourceTtl;
         var requestedAt = observe is null ? 0 : parts.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-        var snap = await reads.SnapAsync(pass.Source, replica: false, SchedulePointStep.ReadSource, cancellationToken, parts.MaxHashFields, propagateFailures: pass.Move is not null, measureCappedTtl: pass.Move is not null).ConfigureAwait(false);
+        var snap = await reads.SnapAsync(pass.SourceData, pass.Source, replica: false, SchedulePointStep.ReadSource, cancellationToken, parts.MaxHashFields, propagateFailures: pass.Move is not null, measureCappedTtl: pass.Move is not null).ConfigureAwait(false);
         if (snap is { Kind: ReadOutcome.Found, TtlMs: >= 0 })
         {
             observe?.Invoke(snap.TtlMs, requestedAt);
@@ -417,7 +415,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
         }
 
-        if (parts.Clock.GetElapsedTime(pass.Started) > Options.PromotionBudget || pass.Data.ConnectionEvents() != pass.Events)
+        if (parts.Clock.GetElapsedTime(pass.Started) > Options.PromotionBudget || pass.ConnectionChanged())
         {
             Count("promotion_abandoned");
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
@@ -445,7 +443,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     // The fields are staged in N's slot and renamed over N as they are, so the expiry is the source's px and no version is minted. Null when the staging or the publish failed.
     private async ValueTask<long?> PublishStagedAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
-        var (data, snap, capture) = (pass.Data, pass.Snap, pass.Capture);
+        var (data, snap, capture) = (pass.TargetData, pass.Snap, pass.Capture);
         var staging = reverse ? data.Names.ReverseStaging(pass.Target, MoveScripts.NewNonce()) : data.Names.ForwardStaging(pass.Target, MoveScripts.NewNonce());
         var px = snap.TtlMs < 0 ? MoveScripts.NoExpiry : snap.TtlMs;
         var publication = new Publication(capture.Token!, capture.Gate!, parts.CacheId, MoveScripts.NewNonce(), (long)Options.FenceTtl.TotalMilliseconds, px, px == MoveScripts.NoExpiry ? MoveScripts.NoExpiry : capture.Tcap, !reverse);
@@ -510,7 +508,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return await ConfirmMoverDestinationAsync(pass, pass.Served, cancellationToken).ConfigureAwait(false);
         }
 
-        var found = await reads.ExistsAsync(pass.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
+        var found = await reads.ExistsAsync(pass.TargetData, pass.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
         var gone = found == true && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false);
         return HashPromotionResult<T>.Of(gone ? HashPromotionStatus.Complete : HashPromotionStatus.Changing, pass.Served);
     }
@@ -521,8 +519,8 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var deleted = await pass.Data.Scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned).ConfigureAwait(false);
-            return deleted == 1 || (!requireDelete && await reads.ExistsAsync(pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
+            var deleted = await pass.SourceData.Scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned).ConfigureAwait(false);
+            return deleted == 1 || (!requireDelete && await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && !IsMoverFailure(ex, pass.Move))
         {
@@ -539,7 +537,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             await reads.At(SchedulePointStep.SourceDelete).ConfigureAwait(false);
             try
             {
-                dropped = await pass.Data.Scripts.SourceDeleteAsync(pass.Source, pass.Control, pass.Unit.Id).ConfigureAwait(false) >= 0;
+                dropped = await pass.SourceData.Scripts.SourceDeleteAsync(pass.Source, pass.Control, pass.Unit.Id).ConfigureAwait(false) >= 0;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
             {
@@ -572,7 +570,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         if (pass.Ensure)
         {
-            return await reads.ExistsAsync(pass.Source, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) switch
+            return await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) switch
             {
                 false => Done(ReadOutcome.Absent),
                 null => HashPromotionResult<T>.Of(HashPromotionStatus.Unavailable, ReadOutcome.Unavailable),
@@ -581,7 +579,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
 
         // Pick the side using the whole-hash outcome before considering selected fields.
-        var snap = await reads.SnapAsync(pass.Target, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        var snap = await reads.SnapAsync(pass.TargetData, pass.Target, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
         if (snap.Tagged)
         {
             return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, ReadOutcome.Unreadable);
@@ -601,7 +599,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         var source = pass.Snap.Entries is null ? await ReadSourceAsync(pass, cancellationToken).ConfigureAwait(false) : null;
         cancellationToken.ThrowIfCancellationRequested();
         await reads.At(SchedulePointStep.ConfirmDestination).ConfigureAwait(false);
-        var type = await pass.Data.Db.KeyTypeAsync(pass.Target, CommandFlags.DemandMaster).ConfigureAwait(false);
+        var type = await pass.TargetData.Db.KeyTypeAsync(pass.Target, CommandFlags.DemandMaster).ConfigureAwait(false);
         if (type is not (RedisType.None or RedisType.Hash))
         {
             return HashPromotionResult<T>.Of(HashPromotionStatus.WrongDestinationType);
@@ -645,7 +643,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     // Only a second miss on the destination primary sets the hint.
     private async ValueTask<HashRead<T>> MissAsync(string key, string n, string identity, string[]? fields, CancellationToken cancellationToken)
     {
-        var again = HashReads<T>.Interpret(await reads.SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
+        var again = HashReads<T>.Interpret(await reads.SnapAsync(parts.Destination, n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields);
         if (again.FallsThrough)
         {
             hints.Set(key, identity, MoveSide.InPlace);
@@ -675,9 +673,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
     }
 
-    private sealed class PromotionPass(string key, string source, string target, KeyMovePlan plan, bool ensure, int attempt, AdmittedUnit unit, KeyMoveData data, FencedKeys keys, RedisKey control) : IDisposable
+    private sealed class PromotionPass(string key, string source, string target, KeyMovePlan plan, bool ensure, int attempt, AdmittedUnit unit, KeyMoveData sourceData, KeyMoveData targetData, FencedKeys keys, RedisKey control) : IDisposable
     {
         public WriteLease FormatLease;
+
+        private long _sourceEvents;
+        private long _targetEvents;
 
         public string Key => key;
 
@@ -701,7 +702,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         public AdmittedUnit Unit => unit;
 
-        public KeyMoveData Data => data;
+        public KeyMoveData SourceData => sourceData;
+
+        public KeyMoveData TargetData => targetData;
 
         public FencedKeys Keys => keys;
 
@@ -723,9 +726,17 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         public long Replied { get; set; }
 
-        public long Events { get; set; }
-
         public HashRead<T> Uncached => Served with { Uncached = true };
+
+        public void SampleConnections()
+        {
+            _targetEvents = TargetData.ConnectionEvents();
+            _sourceEvents = ReferenceEquals(SourceData, TargetData) ? _targetEvents : SourceData.ConnectionEvents();
+        }
+
+        public bool ConnectionChanged() =>
+            TargetData.ConnectionEvents() != _targetEvents ||
+            (!ReferenceEquals(SourceData, TargetData) && SourceData.ConnectionEvents() != _sourceEvents);
 
         public void Dispose() => FormatLease.Dispose();
 
