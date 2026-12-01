@@ -12,6 +12,8 @@ internal sealed class FakeChannelBridge : IChannelBridge
 
     public TestSignal? Changes { get; set; }
 
+    public Action<BridgeMessage>? OnPublished { get; init; }
+
     public Exception? PublishFails { get; set; }
 
     /// <summary>How many subscribe calls throw before one succeeds.</summary>
@@ -79,6 +81,8 @@ internal sealed class FakeChannelBridge : IChannelBridge
         {
             throw failure;
         }
+
+        OnPublished?.Invoke(message);
     }
 
     public IDisposable Subscribe(Action<BridgeMessage> onMessage)
