@@ -271,6 +271,52 @@ public class MemoryOnlyGetOrAddMissTests
         (await cache.GetAsync<string>("k", Ct)).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_null_is_kept_locally_only_when_null_values_are_cached(bool cacheNullValues)
+    {
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { CacheNullValues = cacheNullValues }, clock: Clock);
+        var generated = 0;
+        Task<string?> Generate(CancellationToken token)
+        {
+            Interlocked.Increment(ref generated);
+            return Task.FromResult<string?>(null);
+        }
+
+        (await cache.GetOrAddAsync<string>((CacheKey)"k", Generate, null, Ct)).Should().BeNull();
+        (await cache.GetOrAddAsync<string>((CacheKey)"k", Generate, null, Ct)).Should().BeNull();
+
+        generated.Should().Be(cacheNullValues ? 1 : 2);
+    }
+
+    [Fact]
+    public async Task A_fail_safe_miss_keeps_the_value_to_serve_when_a_later_generator_fails()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        using var cache = InMemoryMultilayer.Cache(clock: clock);
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.FromHours(1) };
+        var lifetime = TimeSpan.FromMinutes(1);
+
+        (await cache.GetOrAddAsync<string>((CacheKey)"k", _ => Task.FromResult<string?>("generated"), lifetime, policy, Ct)).Should().Be("generated");
+        clock.Advance(lifetime * 2);
+        var served = await cache.GetOrAddAsync<string>((CacheKey)"k", _ => throw new InvalidOperationException("boom"), lifetime, policy, Ct);
+
+        served.Should().Be("generated");
+    }
+
+    [Fact]
+    public async Task A_cache_with_an_inner_tier_stores_a_miss_through_it()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(new TestCacheEntry<string?> { Value = null });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        (await cache.GetOrAddAsync<string>((CacheKey)"k", _ => Task.FromResult<string?>("generated"), null, Ct)).Should().Be("generated");
+
+        await inner.Received().TryFillAsync<string>(Arg.Any<CacheKey>(), "generated", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
     private static ValueTask<string?> Call(string shape, MultilayerCache cache, string key, Func<CancellationToken, Task<string?>> generate, CachePolicy? policy, CancellationToken token) => shape switch
     {
         "key" => cache.GetOrAddAsync<string>((CacheKey)key, generate, policy, token),
