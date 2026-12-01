@@ -578,9 +578,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task A_multi_get_does_not_wait_for_a_connector_probe_still_in_flight()
     {
         // The slot grouping runs outside the pipeline's latency cap, so the configured prefix stands in rather than a wait.
-        // A wait bounded by Timeout would take the full minute.
         _cacheOptions.KeyPrefix = "{tag}:";
-        _cacheOptions.Timeout = TimeSpan.FromMinutes(1);
         _database.ExecuteAsync("ECHO", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(new TaskCompletionSource<RedisResult>().Task);
         GiveKeysDifferentSlots();

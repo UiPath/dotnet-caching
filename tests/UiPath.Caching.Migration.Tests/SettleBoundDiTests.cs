@@ -70,10 +70,56 @@ public sealed class SettleBoundDiTests(RedisFixture fixture)
 
         var create = () => provider.GetRequiredService<IRouter>();
 
+        var error = create.Should().Throw<InvalidOperationException>().WithMessage("*longer than the 24 hours*").Which;
+        error.Message.Should().Contain("SyncTimeout").And.Contain("AsyncTimeout");
+    }
+
+    [Theory]
+    [InlineData("SyncTimeout")]
+    [InlineData("AsyncTimeout")]
+    public async Task A_typed_command_timeout_beyond_the_horizon_fails_the_router_at_startup(string timeoutKey)
+    {
+        await using var provider = Build("127.0.0.1:1", null, null, timeoutKey);
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        var error = create.Should().Throw<InvalidOperationException>().WithMessage("*longer than the 24 hours*").Which;
+        error.Message.Should().Contain("SyncTimeout").And.Contain("AsyncTimeout");
+    }
+
+    [Theory]
+    [InlineData("syncTimeout", false)]
+    [InlineData("asyncTimeout", true)]
+    public async Task The_horizon_uses_a_typed_override_of_a_longer_connection_string_timeout(string key, bool useAsyncTimeout)
+    {
+        await using var provider = Build("127.0.0.1:1", $"{key}=100000000", services =>
+            services.PostConfigure<RedisConnectionOptions>(options =>
+            {
+                if (useAsyncTimeout)
+                {
+                    options.AsyncTimeout = TimeSpan.FromSeconds(2);
+                }
+                else
+                {
+                    options.SyncTimeout = TimeSpan.FromSeconds(2);
+                }
+            }));
+
+        provider.GetRequiredService<IRouter>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task The_horizon_checks_the_other_command_timeout_when_only_sync_is_overridden()
+    {
+        await using var provider = Build("127.0.0.1:1", "syncTimeout=100000000,asyncTimeout=100000000", services =>
+            services.PostConfigure<RedisConnectionOptions>(options => options.SyncTimeout = TimeSpan.FromSeconds(2)));
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
         create.Should().Throw<InvalidOperationException>().WithMessage("*longer than the 24 hours*");
     }
 
-    private static ServiceProvider Build(string connectionString, string? extraParams, Action<IServiceCollection>? more)
+    private static ServiceProvider Build(string connectionString, string? extraParams, Action<IServiceCollection>? more, string? timeoutKey = null)
     {
         var app = $"sb{Guid.NewGuid():N}"[..10];
         var settings = new Dictionary<string, string?>
@@ -88,6 +134,11 @@ public sealed class SettleBoundDiTests(RedisFixture fixture)
         if (extraParams is not null)
         {
             settings["Caching:Connections:Redis:ConnectionStringExtraParams"] = extraParams;
+        }
+
+        if (timeoutKey is not null)
+        {
+            settings[$"Caching:Connections:Redis:{timeoutKey}"] = "1.00:00:01";
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();

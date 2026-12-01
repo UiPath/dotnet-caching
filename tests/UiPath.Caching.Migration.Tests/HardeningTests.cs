@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -277,10 +278,12 @@ public sealed class HardeningTests : RouterTestBase
     [Fact]
     public void A_configuration_beyond_the_horizon_is_refused_at_startup()
     {
-        var check = () => LibrarySettleBound.ThrowIfBeyondHorizon(LibrarySettleBound.Join("host:6379", "asyncTimeout=100000000"));
+        var options = new RedisConnectionOptions { ConnectionString = "host:6379", ConnectionStringExtraParams = "asyncTimeout=100000000" };
+        var check = () => LibrarySettleBound.ThrowIfBeyondHorizon(options);
 
         check.Should().Throw<InvalidOperationException>().WithMessage("*longer than the 24 hours*");
-        LibrarySettleBound.ThrowIfBeyondHorizon("host:6379,asyncTimeout=60000");
+        options.ConnectionStringExtraParams = "asyncTimeout=60000";
+        LibrarySettleBound.ThrowIfBeyondHorizon(options);
     }
 
     [Fact]

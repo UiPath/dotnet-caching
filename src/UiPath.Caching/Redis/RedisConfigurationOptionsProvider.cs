@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace UiPath.Caching.Redis;
 
 public class RedisConfigurationOptionsProvider(ILoggerFactory loggerFactory, IOptions<RedisConnectionOptions> optionsAccessor) : IRedisConfigurationOptionsProvider
@@ -10,33 +8,19 @@ public class RedisConfigurationOptionsProvider(ILoggerFactory loggerFactory, IOp
 
     public ConfigurationOptions GetConfiguration()
     {
-        var sb = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(_options.ConnectionString))
-        {
-            sb.Append(_options.ConnectionString);
-            if (!string.IsNullOrWhiteSpace(_options.ConnectionStringExtraParams))
-            {
-                sb.Append(',');
-                sb.Append(_options.ConnectionStringExtraParams);
-            }
-        }
-
-        if (sb.Length == 0)
-        {
-            // With no connection string these options are what a supplied ConnectionFactory is handed, so the
-            // mapping still has to run.
-            var supplied = new ConfigurationOptions
-            {
-                LoggerFactory = loggerFactory,
-            };
-            ApplyMaintenanceNotifications(supplied);
-            ApplyMaintenanceRelaxedWindow(supplied);
-            ApplyBacklogPolicy(supplied);
-            return supplied;
-        }
-
-        var config = ConfigurationOptions.Parse(sb.ToString());
+        var connectionString = GetConnectionString(_options);
+        var config = ParseConfiguration(_options, connectionString);
         config.LoggerFactory = loggerFactory;
+
+        if (connectionString.Length == 0)
+        {
+            // These options go to a supplied ConnectionFactory.
+            ApplyMaintenanceNotifications(config);
+            ApplyMaintenanceRelaxedWindow(config);
+            ApplyBacklogPolicy(config);
+            return config;
+        }
+
         config.AbortOnConnectFail = _options.AbortOnConnectFail; 
         config.ChannelPrefix = default;
         if (Version.TryParse(_options.DefaultVersion, out var version))
@@ -70,7 +54,7 @@ public class RedisConfigurationOptionsProvider(ILoggerFactory loggerFactory, IOp
     public void ReapplyDerivedBounds(ConfigurationOptions configuration)
     {
         // ToString lists only assigned keys, so a present key means something set it.
-        var rendered = configuration.ToString();
+        var rendered = configuration.ToString(includePassword: false);
         if (HasKey(rendered, "maintRelaxedTimeout"))
         {
             return;
@@ -85,6 +69,64 @@ public class RedisConfigurationOptionsProvider(ILoggerFactory loggerFactory, IOp
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
         configuration.MaintenanceRelaxedTimeout = DeriveRelaxedTimeout(configuration.AsyncTimeout);
 #pragma warning restore SER010
+    }
+
+    internal static void ValidateTimeouts(RedisConnectionOptions options) =>
+        _ = ResolveTimeouts(options);
+
+    private static string GetConnectionString(RedisConnectionOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(options.ConnectionString))
+        {
+            return string.Empty;
+        }
+
+        return string.IsNullOrWhiteSpace(options.ConnectionStringExtraParams)
+            ? options.ConnectionString
+            : $"{options.ConnectionString},{options.ConnectionStringExtraParams}";
+    }
+
+    private static ConfigurationOptions ParseConfiguration(RedisConnectionOptions options, string connectionString)
+    {
+        var config = connectionString.Length == 0 ? new ConfigurationOptions() : ConfigurationOptions.Parse(connectionString);
+        var (connect, sync, asyncTimeout) = ResolveTimeouts(options);
+        if (connect.HasValue)
+        {
+            config.ConnectTimeout = connect.Value;
+        }
+
+        if (sync.HasValue)
+        {
+            config.SyncTimeout = sync.Value;
+        }
+
+        if (asyncTimeout.HasValue)
+        {
+            config.AsyncTimeout = asyncTimeout.Value;
+        }
+
+        return config;
+    }
+
+    private static (int? Connect, int? Sync, int? Async) ResolveTimeouts(RedisConnectionOptions options) =>
+        (ResolveTimeout(options.ConnectTimeout, nameof(options.ConnectTimeout)),
+            ResolveTimeout(options.SyncTimeout, nameof(options.SyncTimeout)),
+            ResolveTimeout(options.AsyncTimeout, nameof(options.AsyncTimeout)));
+
+    private static int? ResolveTimeout(TimeSpan? configuredTimeout, string name)
+    {
+        if (configuredTimeout is not { } timeout)
+        {
+            return null;
+        }
+
+        var milliseconds = timeout.Ticks / TimeSpan.TicksPerMillisecond;
+        if (milliseconds is <= 0 or > int.MaxValue || timeout.Ticks % TimeSpan.TicksPerMillisecond != 0)
+        {
+            throw new InvalidOperationException($"{name} value '{timeout:c}' must be a positive whole number of milliseconds up to {int.MaxValue}.");
+        }
+
+        return (int)milliseconds;
     }
 
     // The client renders whole seconds, and a zero window maximum turns relaxation off.

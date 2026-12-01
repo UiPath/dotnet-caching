@@ -82,6 +82,18 @@ public class AppSettingsAllJsonBindingTests
     }
 
     [Fact]
+    public void Redis_timeouts_bind_from_configuration()
+    {
+        var section = BuildConfig().GetSection("Caching:Connections:Redis");
+        var options = section.Get<RedisConnectionOptions>()!;
+        var configured = new RedisConfigurationOptionsProvider(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, Options.Create(options)).GetConfiguration();
+
+        configured.ConnectTimeout.Should().Be(2500);
+        configured.SyncTimeout.Should().Be(3000);
+        configured.AsyncTimeout.Should().Be(3500);
+    }
+
+    [Fact]
     public void Copying_the_redis_streams_section_keeps_the_5_s_live_default()
     {
         var options = new RedisStreamsTopicOptions();

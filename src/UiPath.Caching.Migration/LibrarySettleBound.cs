@@ -1,4 +1,7 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
@@ -16,16 +19,6 @@ internal static class LibrarySettleBound
     public static TimeSpan Compute(TimeSpan pipeline, string? liveConfiguration) =>
         pipeline + (CommandTimeout(liveConfiguration) ?? Ceiling);
 
-    public static string? Join(string? connectionString, string? extraParams)
-    {
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            return null;
-        }
-
-        return string.IsNullOrWhiteSpace(extraParams) ? connectionString : $"{connectionString},{extraParams}";
-    }
-
     /// <summary>The command timeout a configuration text names, or null when it cannot be read.</summary>
     public static TimeSpan? CommandTimeout(string? configuration)
     {
@@ -36,13 +29,7 @@ internal static class LibrarySettleBound
 
         try
         {
-            var options = ConfigurationOptions.Parse(configuration);
-#pragma warning disable SER010 // Server-standard maintenance notifications are for evaluation purposes only
-            var relaxed = options.MaintenanceRelaxedTimeout;
-#pragma warning restore SER010
-            var longest = Math.Max(options.AsyncTimeout, options.SyncTimeout);
-            var bound = TimeSpan.FromMilliseconds(longest);
-            return relaxed > bound ? relaxed : bound;
+            return EffectiveCommandTimeout(ConfigurationOptions.Parse(configuration));
         }
         catch (ArgumentException)
         {
@@ -51,11 +38,31 @@ internal static class LibrarySettleBound
     }
 
     /// <summary>Startup check of the configured connection: a timeout past the horizon is refused instead of shortened.</summary>
-    public static void ThrowIfBeyondHorizon(string? configuration)
+    public static void ThrowIfBeyondHorizon(RedisConnectionOptions? connection)
     {
-        if (CommandTimeout(configuration) is { } timeout && timeout > Horizon)
+        TimeSpan timeout;
+        try
         {
-            throw new InvalidOperationException($"The connection's effective command timeout of {timeout} is longer than the {Horizon.TotalHours:0} hours the router can keep a write of unknown outcome protected. Lower asyncTimeout, syncTimeout or the maintenance relaxed timeout.");
+            var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(connection ?? new RedisConnectionOptions()));
+            timeout = EffectiveCommandTimeout(provider.GetConfiguration());
         }
+        catch (ArgumentException)
+        {
+            return;
+        }
+
+        if (timeout > Horizon)
+        {
+            throw new InvalidOperationException($"The connection's effective command timeout of {timeout} is longer than the {Horizon.TotalHours:0} hours the router can keep a write of unknown outcome protected. Lower the typed SyncTimeout or AsyncTimeout, their connection-string equivalents (syncTimeout or asyncTimeout), or the maintenance relaxed timeout.");
+        }
+    }
+
+    private static TimeSpan EffectiveCommandTimeout(ConfigurationOptions options)
+    {
+#pragma warning disable SER010 // Server-standard maintenance notifications are for evaluation purposes only
+        var relaxed = options.MaintenanceRelaxedTimeout;
+#pragma warning restore SER010
+        var bound = TimeSpan.FromMilliseconds(Math.Max(options.AsyncTimeout, options.SyncTimeout));
+        return relaxed > bound ? relaxed : bound;
     }
 }
