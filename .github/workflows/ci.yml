@@ -38,6 +38,9 @@ jobs:
       - name: Build plugin contract tests
         run: dotnet build tests/UiPath.Caching.PluginContract.Tests -c Release -f net10.0
 
+      - name: Build migration tests
+        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+
       - name: Test
         timeout-minutes: 20
         env:
@@ -51,6 +54,18 @@ jobs:
           RUN_REDIS_INTEGRATION_TESTS: '1'
           REDIS_CONNECTION_STRING: 'localhost:6379'
         run: ./tests/UiPath.Caching.PluginContract.Tests/bin/Release/net10.0/UiPath.Caching.PluginContract.Tests
+
+      - name: Migration tests
+        timeout-minutes: 20
+        env:
+          RUN_REDIS_INTEGRATION_TESTS: '1'
+          REDIS_CONNECTION_STRING: '127.0.0.1:6379'
+        # These moving-cache scenarios require a replica.
+        run: |
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests \
+            -class- '*.KeyMoveLifecycleTests' \
+            -class- '*.KeyMoveRestoreTests' \
+            -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound'
 
   # Slot-sensitive tests need a real cluster: three masters, each with a replica, as eng/keymove-kit.sh starts it.
   test-redis-cluster:
