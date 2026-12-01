@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -282,6 +283,90 @@ public class RedisStreamSubjectWriterIntegrationTests(RedisContainerFixture fixt
             (await LastDeliveredAsync(db, stream, group)).Should().Be(last);
             decoded.Should().BeEquivalentTo(["theirs-new", "own-old", "theirs-old"], "an entry that names this node is dropped unread; one without the field is decoded to tell");
             channel.Reader.TryRead(out _).Should().BeFalse();
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await db.KeyDeleteAsync(stream);
+        }
+    }
+
+    [Fact]
+    public async Task A_group_whose_create_reply_was_lost_on_a_missing_stream_reads_its_first_entry_without_a_loss()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        RedisKey stream = $"it:lost-create:{Guid.NewGuid():N}";
+        RedisValue group = "group";
+        RedisValue field = "event";
+        using var connector = NewConnector();
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = connector.Database;
+        var lost = 0;
+        var lostReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<T> LoseFirstReplyAsync<T>(Task<T> sent)
+        {
+            // A refusal, such as ENTRIESREAD before Redis 7.0, reaches the writer as it is; the first create the server runs loses its reply.
+            var reply = await sent;
+            if (Interlocked.Exchange(ref lost, 1) == 0)
+            {
+                lostReply.TrySetResult();
+                throw new RedisTimeoutException(CommandFlags.None, "Timeout performing XGROUP", CommandStatus.Sent);
+            }
+
+            return reply;
+        }
+
+        var lossy = new InterceptingConnector(connector, after: (method, args, result) => method.Name switch
+        {
+            nameof(IDatabase.ExecuteAsync) when args[0] is "XGROUP" => LoseFirstReplyAsync((Task<RedisResult>)result!),
+            nameof(IDatabase.StreamCreateConsumerGroupAsync) => LoseFirstReplyAsync((Task<bool>)result!),
+            _ => result,
+        });
+        using var stop = new CancellationTokenSource();
+
+        try
+        {
+            var formatter = Substitute.For<IEventFormatterProxy<ICacheEvent>>();
+            formatter.Decode(Arg.Any<ReadOnlyMemory<byte>>())
+                .Returns(call => call.Arg<ReadOnlyMemory<byte>>().IsEmpty ? null : new TestCacheEvent { Id = Encoding.UTF8.GetString(call.Arg<ReadOnlyMemory<byte>>().Span), Valid = true, Source = new Uri("urn:other-source") });
+            var connectionState = Substitute.For<IConnectionState>();
+            connectionState.IsConnected.Returns(true);
+            var channel = Channel.CreateUnbounded<ICacheEvent>();
+            var pollInterval = TimeSpan.FromMilliseconds(50);
+            var context = new RedisStreamContext(stream, field, "consumer", group, new Uri("urn:this-source"), 10, pollInterval, false, false);
+            var missed = 0;
+            var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            using var waiter = new ObservedFetchWaiter(pollInterval, clock);
+            using var sut = new RedisStreamSubjectWriter<ICacheEvent>(
+                context,
+                connectionState,
+                lossy,
+                channel.Writer,
+                formatter,
+                NullLogger.Instance,
+                NullTelemetryProvider.Instance,
+                NullRedisProfiler.Instance,
+                waiter,
+                () => Interlocked.Increment(ref missed),
+                stop.Token,
+                clock: clock);
+            sut.MarkSubscribed();
+
+            // The first read finds no group and makes it on the missing stream; the server runs the create and its reply is lost.
+            await lostReply.Task.WaitAsync(TestContext.Current.CancellationToken);
+            // Rung, not awaited idle: the poll runs on a clock that never moves, so a wait already begun would never end on its own.
+            await waiter.ReadAsync();
+            await db.StreamAddAsync(stream, field, "first");
+            waiter.Signal();
+
+            (await NextAsync(channel)).Id.Should().Be("first", "the read finds the group the lost create made");
+            await waiter.ReadAsync();
+
+            Volatile.Read(ref missed).Should().Be(0, "the group is the one this node made on the empty stream, whose first entry Redis 6 cannot tell from a trim");
+            (await db.StreamGroupInfoAsync(stream)).Should().ContainSingle().Which.Name.Should().Be((string?)group);
+            (await db.StreamPendingAsync(stream, group)).PendingMessageCount.Should().Be(0);
         }
         finally
         {
