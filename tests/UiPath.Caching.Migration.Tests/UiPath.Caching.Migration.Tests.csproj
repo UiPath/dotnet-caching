@@ -6,6 +6,8 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <SonarQubeTestProject>true</SonarQubeTestProject>
+    <!-- The worker is built by reference and must use the test project's configuration. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,6 +23,18 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\UiPath.Caching.Migration\UiPath.Caching.Migration.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.MessagePack\UiPath.Caching.MessagePack.csproj" />
+    <ProjectReference Include="../TestPeers/LegacyPeer/LegacyPeer.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
+
+  <Target Name="CopyLegacyPeer" AfterTargets="Build" Condition="'$(TargetFramework)' != ''">
+    <PropertyGroup>
+      <LegacyPeerDirectory>$(MSBuildThisFileDirectory)../TestPeers/LegacyPeer/bin/$(Configuration)/$(TargetFramework)/</LegacyPeerDirectory>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(LegacyPeerDirectory)LegacyPeer.dll')" Text="The isolated legacy peer was not built for $(Configuration) $(TargetFramework)." />
+    <ItemGroup>
+      <LegacyPeerFiles Include="$(LegacyPeerDirectory)**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LegacyPeerFiles)" DestinationFiles="@(LegacyPeerFiles->'$(TargetDir)peers/legacy/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
