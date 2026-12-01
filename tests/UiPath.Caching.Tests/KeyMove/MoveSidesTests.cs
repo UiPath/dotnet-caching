@@ -93,7 +93,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         var replicas = await mux.GetServer(mux.GetEndPoints()[0]).RoleAsync() is Role.Master m ? m.Replicas.Count : 0;
         Assert.SkipUnless(replicas == 0, "The shared test server has replicas.");
 
-        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "sidetest:mg:", "sidetest:*", cancellationToken: TestContext.Current.CancellationToken);
+        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "sidetest:mg:", "sidetest:*", peerOptions: ConfigurationOptions.Parse($"{fixture.ConnectionString},allowAdmin=true"), cancellationToken: TestContext.Current.CancellationToken);
 
         caps.Scripts.Should().BeTrue();
         caps.Replicas.Should().Be(0);
@@ -130,7 +130,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         DeniedCommands(caps).Should().Contain("EVAL");
         caps.Denied.Should().OnlyContain(d => d.Contains('@'), "every denial names the endpoint");
         caps.SlotEnforced.Should().BeTrue("without scripts the probe assumes slots are enforced, which is always safe");
-        caps.MoveScriptsOn(refusing).UsesScripts.Should().BeFalse("this side takes the fallback on its own");
+        caps.MoveScriptsOn(refusing, "src").UsesScripts.Should().BeFalse("this side takes the fallback on its own");
     }
 
     [Fact]
@@ -246,7 +246,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         Assert.SkipUnless(NoMulti is not null, "Set MOVE_SIDES_NOMULTI to run.");
         await using var mux = await ConnectionMultiplexer.ConnectAsync(NoMulti!);
 
-        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "sidetest:mg:", "sidetest:*", cancellationToken: TestContext.Current.CancellationToken);
+        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "sidetest:mg:", "sidetest:*", peerOptions: ConfigurationOptions.Parse(NoMulti!), cancellationToken: TestContext.Current.CancellationToken);
 
         var master = caps.Masters.Should().ContainSingle().Subject;
         master.Transactions.Should().BeFalse();

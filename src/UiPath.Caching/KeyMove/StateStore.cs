@@ -4,29 +4,26 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The state hash of each group through the view with no connector prefix, and the control record probe of its slots.</summary>
-internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time) : IStateReader
+internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time, ContractJournal? journal = null) : IStateReader
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
-    private readonly ConcurrentDictionary<(string Group, string Token), (RedisKey Key, string Reason)> _unconfirmed = new();
+    private readonly ConcurrentDictionary<(string Group, string Token), (RedisKey? Key, string Reason)> _unconfirmed = new();
+
+    public ContractJournal? Journal { get; } = journal;
 
     public async Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken)
     {
-        var state = StateRecord.Parse(await stateDatabase.HashGetAllAsync(names.State(group), Master).WaitAsync(cancellationToken).ConfigureAwait(false));
-        if (state is null || state.HasContractHold || _unconfirmed.IsEmpty)
-        {
-            return state;
-        }
+        var state = await ReadStoredAsync(group, cancellationToken).ConfigureAwait(false);
+        return state is null ? null : OverlayContractHold(group, state, await ReadContractsAsync(group, cancellationToken).ConfigureAwait(false));
+    }
 
-        foreach (var (pending, record) in _unconfirmed)
-        {
-            if (pending.Group == group)
-            {
-                return state with { HoldAuto = record.Reason };
-            }
-        }
-
-        return state;
+    public async Task<StateRecord?> ReadForStepAsync(string group, Action<string> alert, CancellationToken cancellationToken)
+    {
+        var state = await ReadStoredAsync(group, cancellationToken).ConfigureAwait(false);
+        var contracts = await ReadContractsAsync(group, cancellationToken).ConfigureAwait(false);
+        await RetryContractHoldsAsync(group, state, contracts, alert, cancellationToken).ConfigureAwait(false);
+        return state is null ? null : OverlayContractHold(group, state, contracts);
     }
 
     public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => sampler.ProbeAsync(group, cancellationToken);
@@ -53,20 +50,16 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     /// <summary>Records a hold on the state side and keeps uncertain keys pending locally until the state side confirms them.</summary>
     public async Task<bool> HoldBrokenContractAsync(string group, string reason, string token, RedisKey? key)
     {
-        if (key is { } pending)
-        {
-            _unconfirmed[(group, token)] = (pending, reason);
-        }
+        var index = (group, token);
+        var request = (key, reason);
+        _unconfirmed[index] = request;
+        return await WriteContractHoldAsync(index, request).ConfigureAwait(false);
+    }
 
-        var field = key.HasValue ? StateFields.ContractPendingPrefix + token : string.Empty;
-        var value = key is { } named ? (RedisValue)(byte[]?)named : RedisValue.EmptyString;
-        var held = await scripts.HoldBrokenContractAsync(names.State(group), reason, field, value).ConfigureAwait(false) == MoveScripts.Written;
-        if (held && key.HasValue)
-        {
-            _unconfirmed.TryRemove((group, token), out _);
-        }
-
-        return held;
+    public async Task RetryContractHoldsAsync(string group, Action<string> alert, CancellationToken cancellationToken)
+    {
+        var state = await ReadStoredAsync(group, cancellationToken).ConfigureAwait(false);
+        await RetryContractHoldsAsync(group, state, await ReadContractsAsync(group, cancellationToken).ConfigureAwait(false), alert, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Stores a hold with its reason on an existing state; false when the group has no hash.</summary>
@@ -82,18 +75,224 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
 
     /// <summary>Deletes the operator hold, the automatic hold, or both (<c>Resume</c>); false when the group has no hash.</summary>
     public async Task<bool> ClearHoldAsync(string group, params HoldKind[] kinds)
+        => (await ResumeAsync(group, kinds, CancellationToken.None).ConfigureAwait(false)).Resumed;
+
+    internal async Task<ContractResumeResult> ResumeAsync(string group, HoldKind[] kinds, CancellationToken cancellationToken)
     {
-        if (kinds.Contains(HoldKind.Automatic) && !_unconfirmed.IsEmpty)
+        if (kinds.Contains(HoldKind.Automatic) &&
+            await ReconcileBeforeResumeAsync(group, cancellationToken).ConfigureAwait(false) is { } blocked)
         {
-            var pending = _unconfirmed.Where(entry => entry.Key.Group == group).Select(entry => entry.Value.Key.ToString()).ToArray();
-            if (pending.Length > 0)
-            {
-                throw MoveScripts.PendingContractKeys(pending);
-            }
+            return blocked;
         }
 
-        return await scripts.HoldClearAsync(names.State(group), null, [.. kinds.Select(HoldField)]).ConfigureAwait(false) == MoveScripts.Written;
+        try
+        {
+            return await scripts.ResumeHoldAsync(names.State(group), [.. kinds.Select(HoldField)]).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ReconciliationUnavailable(ex))
+        {
+            return new ContractResumeResult(false, [], "Unable to update move state. Restore the state connection and try Resume again.");
+        }
+    }
+
+    /// <summary>Verifies evidence before retiring it and removes pending fields from a complete journal view.</summary>
+    internal async Task<IReadOnlyList<string>> ReconcileContractsAsync(string group, CancellationToken cancellationToken)
+    {
+        if (Journal is not { } entries)
+        {
+            return [];
+        }
+
+        var state = await ReadStoredAsync(group, cancellationToken).ConfigureAwait(false);
+        var evidenceBySide = await entries.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+        var outstanding = new HashSet<string>(StringComparer.Ordinal);
+        var unresolved = new List<string>();
+        var settled = new List<string>();
+        foreach (var (side, evidence) in evidenceBySide)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await ContractReconciledAsync(entries, side, evidence).ConfigureAwait(false) &&
+                await entries.RemoveAsync(group, side, evidence).ConfigureAwait(false) == MoveScripts.Written)
+            {
+                _unconfirmed.TryRemove((group, evidence.Token), out _);
+                settled.Add(StateFields.ContractPendingPrefix + evidence.Token);
+                continue;
+            }
+
+            outstanding.Add(evidence.Token);
+            unresolved.Add(((RedisKey)evidence.Data).ToString());
+        }
+
+        if (state is not null)
+        {
+            await ClearOrphanedPendingAsync(group, state, outstanding, settled).ConfigureAwait(false);
+        }
+
+        return unresolved;
+    }
+
+    // Identity and inventory checks inside a step need the current state without sampling the journal again.
+    internal async Task<StateRecord?> ReadStoredAsync(string group, CancellationToken cancellationToken) =>
+        StateRecord.Parse(await ReadStateFieldsAsync(group, cancellationToken).ConfigureAwait(false));
+
+    private static async Task<bool> ContractReconciledAsync(ContractJournal journal, RecordSide side, ContractEvidence evidence)
+    {
+        try
+        {
+            return await journal.ReconciledAsync(side, evidence).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ReconciliationUnavailable(ex))
+        {
+            return false;
+        }
     }
 
     private static string HoldField(HoldKind kind) => kind == HoldKind.Operator ? StateFields.HoldOp : StateFields.HoldAuto;
+
+    private static bool ReconciliationUnavailable(Exception exception) => ContractJournal.Unavailable(exception);
+
+    private async Task<ContractResumeResult?> ReconcileBeforeResumeAsync(string group, CancellationToken cancellationToken)
+    {
+        var pending = new List<string>();
+        string? detail = null;
+        try
+        {
+            pending.AddRange(await ReconcileContractsAsync(group, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ReconciliationUnavailable(ex))
+        {
+            detail = "Unable to verify the contract journal. Restore both move connections and try Resume again.";
+        }
+
+        pending.AddRange(_unconfirmed.Where(entry => entry.Key.Group == group && entry.Value.Key.HasValue)
+            .Select(entry => entry.Value.Key.GetValueOrDefault().ToString()));
+        if (pending.Count == 0 && detail is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var fields = await stateDatabase.HashGetAllAsync(names.State(group), Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+            pending.AddRange(fields.Where(entry => entry.Name.ToString().StartsWith(StateFields.ContractPendingPrefix, StringComparison.Ordinal))
+                .Select(entry => entry.Value.ToString()));
+        }
+        catch (Exception ex) when (ReconciliationUnavailable(ex))
+        {
+            detail ??= "Some pending keys could not be read. Restore the state connection and try Resume again.";
+        }
+
+        return new ContractResumeResult(false, [.. pending.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], detail ?? ContractResumeResult.PendingDetail);
+    }
+
+    private Task<HashEntry[]> ReadStateFieldsAsync(string group, CancellationToken cancellationToken) =>
+        stateDatabase.HashGetAllAsync(names.State(group), Master).WaitAsync(cancellationToken);
+
+    private async Task<IReadOnlyList<(RecordSide Side, ContractEvidence Evidence)>?> ReadContractsAsync(string group, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Journal is { } entries ? await entries.ReadAsync(group, cancellationToken).ConfigureAwait(false) : [];
+        }
+        catch (Exception ex) when (ReconciliationUnavailable(ex))
+        {
+            return null;
+        }
+    }
+
+    private StateRecord OverlayContractHold(string group, StateRecord state, IReadOnlyList<(RecordSide Side, ContractEvidence Evidence)>? entries)
+    {
+        state = state with { ContractJournalChecked = Journal is not null };
+        if (state.HasContractHold)
+        {
+            return state;
+        }
+
+        if (state.FieldNames?.Any(field => field.StartsWith(StateFields.ContractPendingPrefix, StringComparison.Ordinal)) == true)
+        {
+            return state with { HoldAuto = StateFields.ContractHoldPrefix + "pending checked write" };
+        }
+
+        foreach (var (pending, record) in _unconfirmed)
+        {
+            if (pending.Group == group)
+            {
+                return state with { HoldAuto = record.Reason };
+            }
+        }
+
+        if (entries is null)
+        {
+            return state with { ContractJournalUnavailable = true };
+        }
+
+        return entries.Count == 0 ? state : state with
+        {
+            HoldAuto = entries[0].Evidence.Reason ?? StateFields.ContractHoldPrefix + "unfinished checked write",
+        };
+    }
+
+    private async Task ClearOrphanedPendingAsync(string group, StateRecord state, HashSet<string> outstanding, List<string> settled)
+    {
+        const string prefix = StateFields.ContractPendingPrefix;
+        var orphaned = (state.FieldNames ?? []).Where(field => field.StartsWith(prefix, StringComparison.Ordinal) &&
+            !outstanding.Contains(field[prefix.Length..]));
+        var retired = settled.Concat(orphaned).Distinct(StringComparer.Ordinal).ToArray();
+        if (retired.Length > 0)
+        {
+            // Retire journal evidence first, then fence any earlier tick that might still try to publish it.
+            await scripts.FieldsAsync(names.State(group), state.Id, [(StateFields.ContractRevision, MoveScripts.NewNonce())], retired).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RetryContractHoldsAsync(
+        string group,
+        StateRecord? state,
+        IReadOnlyList<(RecordSide Side, ContractEvidence Evidence)>? entries,
+        Action<string> alert,
+        CancellationToken cancellationToken)
+    {
+        var revision = state?.Field(StateFields.ContractRevision) ?? string.Empty;
+        foreach (var (index, request) in _unconfirmed)
+        {
+            if (index.Group == group)
+            {
+                await RetryAsync(index, request).ConfigureAwait(false);
+            }
+        }
+
+        foreach (var (_, evidence) in entries ?? [])
+        {
+            if (evidence.Reason is { } reason && state?.Field(StateFields.ContractPendingPrefix + evidence.Token) == string.Empty)
+            {
+                await RetryAsync((group, evidence.Token), (evidence.Data, reason)).ConfigureAwait(false);
+            }
+        }
+
+        async Task RetryAsync((string Group, string Token) index, (RedisKey? Key, string Reason) request)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (!await WriteContractHoldAsync(index, request, revision).ConfigureAwait(false))
+                {
+                    alert("The contract hold could not be stored because the group state is missing.");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                alert($"The contract hold is still unconfirmed ({ex.Message}).");
+            }
+        }
+    }
+
+    private async Task<bool> WriteContractHoldAsync(
+        (string Group, string Token) index, (RedisKey? Key, string Reason) request, string? revision = null)
+    {
+        var field = request.Key.HasValue ? StateFields.ContractPendingPrefix + index.Token : string.Empty;
+        var value = request.Key is { } named ? (RedisValue)(byte[]?)named : RedisValue.EmptyString;
+        var held = await scripts.HoldBrokenContractAsync(names.State(index.Group), request.Reason, field, value, revision).ConfigureAwait(false);
+        _unconfirmed.TryRemove(new KeyValuePair<(string Group, string Token), (RedisKey? Key, string Reason)>(index, request));
+        return held != MoveScripts.ExpectationFailed;
+    }
 }

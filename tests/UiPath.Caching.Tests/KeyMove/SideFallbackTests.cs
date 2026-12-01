@@ -25,8 +25,8 @@ public sealed class SideFallbackTests
         var dst = await Probe(destination, destinationCompetitor);
 
         src.Masters.Single(m => Equals(m.EndPoint, b.EndPoint)).ScriptAtomic.Should().BeFalse();
-        src.MoveScriptsOn(source.Database).UsesScripts.Should().BeFalse();
-        dst.MoveScriptsOn(destination.Database).UsesScripts.Should().BeTrue();
+        src.MoveScriptsOn(source.Database, "src").UsesScripts.Should().BeFalse();
+        dst.MoveScriptsOn(destination.Database, "dst").UsesScripts.Should().BeTrue();
         SideCapabilities.Gate(src, dst).Should().BeEmpty();
 
         Task<SideCapabilities> Probe(FakeSide side, FakeSide peer) =>
@@ -42,10 +42,70 @@ public sealed class SideFallbackTests
         Assert.SkipUnless(endpoint is { Length: > 0 }, $"Set {endpointVariable} to run.");
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
-        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "probe:", "probe:*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken);
+        var caps = await SideProbe.ProbeAsync(mux.GetDatabase(), "probe:", "probe:*", timeProvider: clock, peerOptions: ConfigurationOptions.Parse(endpoint + ",allowAdmin=true"), cancellationToken: TestContext.Current.CancellationToken);
 
         caps.Masters.Single().Scripts.Should().BeTrue();
         caps.Scripts.Should().Be(transactional);
         caps.Masters.Single().Transactions.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_atomicity_probe_observes_both_clients_and_reports_a_transport_failure()
+    {
+        var primary = new FakePrimary(new DnsEndPoint("redis", 6379));
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var finishPeer = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new FakeSide(primary)
+        {
+            AtomicProbe = () => throw new RedisTimeoutException(CommandFlags.None, "lost EVAL reply", CommandStatus.Sent),
+        };
+        var peerCalled = false;
+        var peer = new FakeSide(primary)
+        {
+            AtomicProbe = () =>
+            {
+                peerCalled = true;
+                return finishPeer.Task;
+            },
+        };
+        var pending = SideProbe.ProbeAsync(source.Database, "move:", "move:*", timeProvider: clock, competingDatabase: peer.Database, cancellationToken: TestContext.Current.CancellationToken);
+
+        peerCalled.Should().BeTrue();
+        pending.IsCompleted.Should().BeFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        finishPeer.SetException(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "peer disconnected", null, CommandStatus.Sent));
+        var side = await pending;
+        side.Scripts.Should().BeFalse();
+        side.WatchedTransactions.Should().BeTrue();
+        side.Notes("src").Should().Contain(note => note.Contains(SideProbe.AtomicTransport, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_atomicity_probe_reports_an_overlapping_write()
+    {
+        var primary = new FakePrimary(new DnsEndPoint("redis", 6379));
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var source = new FakeSide(primary) { AtomicProbe = () => Task.FromResult(RedisResult.Create(1)) };
+        var peer = new FakeSide(primary) { AtomicProbe = () => Task.FromResult(RedisResult.Create(2)) };
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var side = await SideProbe.ProbeAsync(source.Database, "move:", "move:*", timeProvider: clock, competingDatabase: peer.Database, cancellationToken: TestContext.Current.CancellationToken);
+
+        side.Scripts.Should().BeFalse();
+        side.Notes("src").Should().Contain(note => note.Contains(SideProbe.AtomicOverlap, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Token_probe_names_each_refused_command_and_attempts_cleanup()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var primary = new FakePrimary(new DnsEndPoint("redis", 6379));
+        var source = new FakeSide(primary);
+        source.KeyCommandFaults["SADD"] = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM SADD");
+        source.KeyCommandFaults["PEXPIRE"] = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM PEXPIRE");
+        var side = await SideProbe.ProbeAsync(source.Database, "move:", "move:*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken);
+        side.WatchedTransactions.Should().BeFalse();
+        side.Denied.Should().Contain([$"SADD@{primary.EndPoint}", $"PEXPIRE@{primary.EndPoint}"]);
+        source.KeyCommands.Should().ContainInOrder("SADD", "PEXPIRE", "DEL");
     }
 }

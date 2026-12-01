@@ -148,6 +148,10 @@ UiPath.Caching.KeyMove.IntFlagStageSource
 UiPath.Caching.KeyMove.IntFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
 UiPath.Caching.KeyMove.IntFlagStageSource.IntFlagStageSource(System.Func<string!, int, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<int>>! getInt) -> void
 const UiPath.Caching.KeyMove.IntFlagStageSource.Sentinel = -1 -> int
+UiPath.Caching.KeyMove.ContractResumeResult
+UiPath.Caching.KeyMove.ContractResumeResult.Detail.get -> string?
+UiPath.Caching.KeyMove.ContractResumeResult.PendingKeys.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.KeyMove.ContractResumeResult.Resumed.get -> bool
 UiPath.Caching.KeyMove.KeyMoveAlert
 UiPath.Caching.KeyMove.KeyMoveAlert.Code.get -> string!
 UiPath.Caching.KeyMove.KeyMoveAlert.Detail.get -> string!

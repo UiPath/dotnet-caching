@@ -72,7 +72,7 @@ internal sealed partial class MoveScripts
 
     private static Task<long> WatchedAsync(Func<Task<long?>> attempt, Func<bool>? owned = null) => WatchedOfAsync(attempt, owned);
 
-    private static async Task<TResult> WatchedOfAsync<TResult>(Func<Task<TResult?>> attempt, Func<bool>? owned = null, Func<TResult>? exhausted = null)
+    private static async Task<TResult> WatchedOfAsync<TResult>(Func<Task<TResult?>> attempt, Func<bool>? owned = null)
         where TResult : struct
     {
         for (var i = 0; i < MaxWatchAborts; i++)
@@ -83,11 +83,6 @@ internal sealed partial class MoveScripts
             {
                 return result;
             }
-        }
-
-        if (exhausted is not null)
-        {
-            return exhausted();
         }
 
         throw new RedisException($"A move transaction aborted {MaxWatchAborts} times while its conditions held; the outcome is unknown.");

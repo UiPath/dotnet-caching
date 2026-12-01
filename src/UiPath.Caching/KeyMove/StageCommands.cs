@@ -7,7 +7,8 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     public Task<bool> HoldAsync(string group, string reason) => store.SetHoldAsync(group, HoldKind.Operator, reason);
 
     /// <summary>Clears both hold classes after any pending contract failures have been reconciled.</summary>
-    public Task<bool> ResumeAsync(string group) => store.ClearHoldAsync(group, HoldKind.Operator, HoldKind.Automatic);
+    public Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default) =>
+        store.ResumeAsync(group, [HoldKind.Operator, HoldKind.Automatic], cancellationToken);
 
     /// <summary>Stores a consent for the state as it is now; it is void once the state moves or the inventory it covers changes.</summary>
     public async Task<ApproveResult> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken)

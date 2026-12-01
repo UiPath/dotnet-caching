@@ -23,6 +23,20 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public RedisKey ReverseFence(string inPlaceKey) => _src.ReverseFence(inPlaceKey);
 
+    public ContractJournal Contracts(SideCapabilities source, SideCapabilities destination, TimeProvider? time = null)
+    {
+        var scriptsOnSource = source.UseScripts("src");
+        var scriptsOnDestination = destination.UseScripts("dst");
+        return new ContractJournal(OnSide, time);
+
+        (IDatabase Database, MoveScripts Scripts, MoveKeyNames Names) OnSide(RecordSide side)
+        {
+            var database = Database(side);
+            var (scripted, version) = side == RecordSide.Src ? (scriptsOnSource, source.Version) : (scriptsOnDestination, destination.Version);
+            return (database, new MoveScripts(database, scripted, version, allowFallback: false), Names(side));
+        }
+    }
+
     public IDatabase Adverts(RecordSide side) => Database(side);
 
     private IDatabase Database(RecordSide side) => side == RecordSide.Src ? views.SourcePrefixed : views.Destination;

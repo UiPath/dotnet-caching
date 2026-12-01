@@ -59,6 +59,12 @@ internal static partial class SideProbe
     private const int DefaultScanCount = 1000;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
+    public static async Task<SideCapabilities> ProbeConnectorAsync(RedisConnector connector, string probePrefix, string scanPattern, CancellationToken cancellationToken)
+    {
+        var options = await connector.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false);
+        return await ProbeAsync(connector.Database, probePrefix, scanPattern, peerOptions: options, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
     /// <param name="database">The side's view: the Src prefixed view or the Dst view.</param>
     /// <param name="probePrefix">The library prefix and keyspace probe keys are written under, so they never meet application keys.</param>
     /// <param name="scanPattern">The pattern the mover scans with on this side, matched as the server stores keys.</param>
@@ -66,6 +72,7 @@ internal static partial class SideProbe
     /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
     /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
     /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
+    /// <param name="peerOptions">The configured connection options, including the credential provider, for opening a peer when none is supplied.</param>
     /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -75,8 +82,9 @@ internal static partial class SideProbe
         int scanCount = DefaultScanCount,
         TimeProvider? timeProvider = null,
         IDatabase? competingDatabase = null,
+        ConfigurationOptions? peerOptions = null,
         CancellationToken cancellationToken = default) =>
-        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, cancellationToken);
+        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken);
 
     /// <param name="database">The side's view: the Src prefixed view or the Dst view.</param>
     /// <param name="probePrefix">The library prefix and keyspace probe keys are written under, so they never meet application keys.</param>
@@ -86,6 +94,7 @@ internal static partial class SideProbe
     /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
     /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
     /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
+    /// <param name="peerOptions">The configured connection options, including the credential provider, for opening a peer when none is supplied.</param>
     /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static async Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -96,16 +105,25 @@ internal static partial class SideProbe
         int scanCount = DefaultScanCount,
         TimeProvider? timeProvider = null,
         IDatabase? competingDatabase = null,
+        ConfigurationOptions? peerOptions = null,
         CancellationToken cancellationToken = default)
     {
         var clock = timeProvider ?? TimeProvider.System;
         var nonce = MoveScripts.NewNonce();
         var denied = new List<string>();
-        await using var ownedPeer = competingDatabase is null
-            ? await OpenProbePeerAsync(database, cancellationToken).ConfigureAwait(false)
-            : null;
-        var peer = competingDatabase ?? PeerDatabase(database, ownedPeer);
         var (targets, unreachable) = await MastersAsync(database, probePrefix, nonce, cancellationToken).ConfigureAwait(false);
+        var (connection, failed) = competingDatabase is null && peerOptions is not null
+            ? await OpenProbePeerAsync(peerOptions, clock, cancellationToken).ConfigureAwait(false)
+            : (null, false);
+        await using var ownedPeer = connection;
+        var peer = competingDatabase ?? PeerDatabase(database, ownedPeer);
+        if (failed)
+        {
+            foreach (var target in targets)
+            {
+                denied.Add(Denial(AtomicPeerConnection, target.EndPoint));
+            }
+        }
         var masters = new List<MasterCapabilities>();
         var uncleaned = new List<EndPoint>();
         foreach (var (endpoint, key) in targets)
@@ -181,6 +199,7 @@ internal static partial class SideProbe
             var wait = safe && replicas != 0 && await WaitAsync(database, server, first, denied, cancellationToken).ConfigureAwait(false);
             var eviction = await EvictionPolicyAsync(server).ConfigureAwait(false);
             var (clientIdDenied, infoDenied, needsAdmin) = await ProofAsync(server, denied).ConfigureAwait(false);
+            var hashScan = await KeyCommandAsync(database, server.EndPoint, denied, "HSCAN", absent, "0").ConfigureAwait(false);
             return new MasterCapabilities(server.EndPoint, server.Version, scripts, transactions, hashes, wait, replicas, eviction)
             {
                 ClientIdDenied = clientIdDenied,
@@ -194,10 +213,11 @@ internal static partial class SideProbe
                 ExpireTime = await KeyCommandAsync(database, server.EndPoint, denied, "EXPIRETIME", absent).ConfigureAwait(false),
                 PTtl = await KeyCommandAsync(database, server.EndPoint, denied, "PTTL", absent).ConfigureAwait(false),
                 PExpire = canExpire,
-                HashScan = await KeyCommandAsync(database, server.EndPoint, denied, "HSCAN", absent, "0").ConfigureAwait(false),
+                HashScan = hashScan,
                 HashFieldTtl = await HashFieldTtlAsync(database, server.EndPoint, absent, denied).ConfigureAwait(false),
                 Streams = await StreamsAsync(database, server.EndPoint, absent, denied).ConfigureAwait(false),
                 AppendOnlyPersistence = await ProbeAppendOnlyPersistenceAsync(server, denied).ConfigureAwait(false),
+                ContractMetadata = !safe || !canDelete || (await CheckContractMetadataAsync(database, server.EndPoint, absent, denied).ConfigureAwait(false) && hashScan),
             };
         }
         finally

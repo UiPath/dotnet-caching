@@ -50,6 +50,9 @@ internal sealed record MasterCapabilities(
     /// <summary>The master can enumerate hash fields with <c>HSCAN</c>.</summary>
     public bool HashScan { get; init; }
 
+    /// <summary>The primary accepts the commands for the contract journal and token inventory.</summary>
+    public bool ContractMetadata { get; init; } = true;
+
     /// <summary>The master accepts <c>HEXPIRE</c>, <c>HPEXPIRE</c>, <c>HPERSIST</c> and <c>HTTL</c> for hash field expiration.</summary>
     public bool HashFieldTtl { get; init; }
 
@@ -91,11 +94,14 @@ internal sealed record MasterCapabilities(
                 yield return $"{side}: {EndPoint} refuses the hash commands of the control records{commandRefusals}";
             }
 
+            if (!ContractMetadata)
+            {
+                yield return $"{side}: {EndPoint} refuses contract journal commands{commandRefusals}";
+            }
+
             if (!DeleteUnavailable && !CheckedScripts && !(FallbackAllowed && Transactions))
             {
-                yield return FallbackAllowed
-                    ? $"{side}: {EndPoint} lacks verified atomic scripts and watched transactions, so neither scripts nor the fallback run{commandRefusals}"
-                    : $"{side}: {EndPoint} lacks verified atomic scripts and Redis {Version} is older than {MoveScripts.FallbackMinimum}, so neither scripts nor the fallback run{commandRefusals}";
+                yield return WritePathFailure(side, commandRefusals);
             }
         }
 
@@ -117,4 +123,9 @@ internal sealed record MasterCapabilities(
             yield return $"{side}: {EndPoint} denies INFO, so a WAIT cannot be proven";
         }
     }
+
+    private string WritePathFailure(string side, string commandRefusals) =>
+        FallbackAllowed
+            ? $"{side}: {EndPoint} lacks verified atomic scripts and watched transactions, so neither scripts nor the fallback run{commandRefusals}"
+            : $"{side}: {EndPoint} lacks verified atomic scripts and Redis {Version} is older than {MoveScripts.FallbackMinimum}, so neither scripts nor the fallback run{commandRefusals}";
 }

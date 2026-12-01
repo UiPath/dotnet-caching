@@ -244,7 +244,7 @@ UiPath.Caching.Migration.IKeyMoveOperations.ApproveAsync(string! group, string! 
 UiPath.Caching.Migration.IKeyMoveOperations.GetStatusAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveStatus?>!
 UiPath.Caching.Migration.IKeyMoveOperations.HoldAsync(string! group, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 UiPath.Caching.Migration.IKeyMoveOperations.InitializeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
-UiPath.Caching.Migration.IKeyMoveOperations.ResumeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+UiPath.Caching.Migration.IKeyMoveOperations.ResumeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.KeyMove.ContractResumeResult!>!
 UiPath.Caching.Migration.IKeyMoveOperations.RunDryRunAsync(string! group, bool reverse = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveDryRun!>!
 UiPath.Caching.Migration.KeyMoveApproval
 UiPath.Caching.Migration.KeyMoveApproval.NoState = 1 -> UiPath.Caching.Migration.KeyMoveApproval

@@ -7,7 +7,11 @@ namespace UiPath.Caching.KeyMove;
 
 internal static partial class SideProbe
 {
+    internal const string AtomicPeerConnection = "script atomicity peer connection unavailable";
+    internal const string AtomicTransport = "script atomicity probe transport failure";
+    internal const string AtomicOverlap = "script atomicity probe detected overlapping writes";
     private const string LuaTransactionMode = "lua-transaction-mode";
+    private const int ProbeConnectTimeout = 2_000;
 
     // Both clients check the same fence before writing. A loser must see the winner's data and token together.
     private const string AtomicityScript = """
@@ -22,6 +26,7 @@ internal static partial class SideProbe
         local sum = 0
         for i = 1, 2000000 do sum = sum + i end
         if sum ~= 2000001000000 then return -1 end
+        if redis.call('GET', KEYS[1]) ~= fence then return 2 end
         redis.call('SET', KEYS[2], ARGV[2], 'PX', 60001)
         redis.call('SADD', KEYS[3], ARGV[2])
         redis.call('PEXPIRE', KEYS[3], 60001)
@@ -29,15 +34,41 @@ internal static partial class SideProbe
         return 1
         """;
 
-    private static async Task<ConnectionMultiplexer?> OpenProbePeerAsync(IDatabase database, CancellationToken cancellationToken)
+    private static async Task<(ConnectionMultiplexer? Connection, bool Failed)> OpenProbePeerAsync(
+        ConfigurationOptions configured, TimeProvider clock, CancellationToken cancellationToken)
     {
-        if (database.Multiplexer is not ConnectionMultiplexer)
+        var options = configured.Clone();
+        options.AbortOnConnectFail = false;
+        options.ConnectTimeout = ProbeConnectTimeout;
+        options.ConnectRetry = 0;
+        var connect = ConnectionMultiplexer.ConnectAsync(options);
+        try
         {
-            return null;
-        }
+            var peer = await connect.WaitAsync(TimeSpan.FromMilliseconds(ProbeConnectTimeout), clock, cancellationToken).ConfigureAwait(false);
+            if (peer.IsConnected)
+            {
+                return (peer, false);
+            }
 
-        var options = ConfigurationOptions.Parse(database.Multiplexer.Configuration);
-        return await SideConnections.AwaitAsync(ConnectionMultiplexer.ConnectAsync(options), cancellationToken).ConfigureAwait(false);
+            await peer.DisposeAsync().ConfigureAwait(false);
+            return (null, true);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = SideConnections.DisposeLateAsync(connect);
+            throw;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            _ = SideConnections.DisposeLateAsync(connect);
+            return (null, true);
+        }
+    }
+
+    private static async Task<long> RunAtomicScriptAsync(IDatabase database, RedisKey[] keys, RedisValue contender)
+    {
+        const CommandFlags flags = CommandFlags.DemandMaster | CommandFlags.NoScriptCache;
+        return (long)await database.ScriptEvaluateAsync(AtomicityScript, keys, ["initial", contender], flags).ConfigureAwait(false);
     }
 
     private static IDatabase? PeerDatabase(IDatabase database, ConnectionMultiplexer? peer)
@@ -53,23 +84,32 @@ internal static partial class SideProbe
 
     private static async Task<bool> ScriptAtomicAsync(IDatabase database, IDatabase? peer, IServer server, RedisKey[] keys, List<string> denied)
     {
-        var setting = await LuaTransactionModeAsync(server).ConfigureAwait(false);
-        if (setting == false || peer is null || ReferenceEquals(database.Multiplexer, peer.Multiplexer))
+        if (peer is null || ReferenceEquals(database.Multiplexer, peer.Multiplexer))
         {
             return false;
         }
 
         try
         {
+            if (await LuaTransactionModeAsync(server).ConfigureAwait(false) == false)
+            {
+                return false;
+            }
+
             for (var round = 0; round < 8; round++)
             {
                 await database.KeyDeleteAsync(keys, CommandFlags.DemandMaster).ConfigureAwait(false);
                 await database.StringSetAsync(keys[0], "initial", TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds), flags: CommandFlags.DemandMaster).ConfigureAwait(false);
-                const CommandFlags flags = CommandFlags.DemandMaster | CommandFlags.NoScriptCache;
-                var left = database.ScriptEvaluateAsync(AtomicityScript, keys, ["initial", "first"], flags);
-                var right = peer.ScriptEvaluateAsync(AtomicityScript, keys, ["initial", "second"], flags);
+                var left = RunAtomicScriptAsync(database, keys, "first");
+                var right = RunAtomicScriptAsync(peer, keys, "second");
                 var replies = await Task.WhenAll(left, right).ConfigureAwait(false);
-                var (first, second) = ((long)replies[0], (long)replies[1]);
+                var (first, second) = (replies[0], replies[1]);
+                if (first == 2 || second == 2 || (first, second) == (1, 1))
+                {
+                    denied.Add(Denial(AtomicOverlap, server.EndPoint));
+                    return false;
+                }
+
                 if ((first, second) is not ((1, 0) or (0, 1)))
                 {
                     return false;
@@ -77,6 +117,11 @@ internal static partial class SideProbe
             }
 
             return true;
+        }
+        catch (Exception ex) when (ex is RedisConnectionException or TimeoutException)
+        {
+            denied.Add(Denial(AtomicTransport, server.EndPoint));
+            return false;
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
         {
@@ -115,17 +160,20 @@ internal static partial class SideProbe
 
     private static async Task<bool> CheckTokenWriteAsync(IDatabase database, EndPoint endpoint, RedisKey key, List<string> denied)
     {
-        try
-        {
-            await database.SetAddAsync(key, "token", CommandFlags.DemandMaster).ConfigureAwait(false);
-            await database.KeyExpireAsync(key, TimeSpan.FromMilliseconds(ProbeExpiryMilliseconds), CommandFlags.DemandMaster).ConfigureAwait(false);
-            await database.KeyDeleteAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception ex) when (CapabilityRefused(ex))
-        {
-            denied.Add(Denial("transaction:SADD", endpoint));
-            return false;
-        }
+        var added = await KeyCommandAsync(database, endpoint, denied, "SADD", key, "token").ConfigureAwait(false);
+        var expired = await KeyCommandAsync(database, endpoint, denied, "PEXPIRE", key, ProbeExpiryMilliseconds).ConfigureAwait(false);
+        var deleted = await KeyCommandAsync(database, endpoint, denied, "DEL", key).ConfigureAwait(false);
+        return added && expired && deleted;
+    }
+
+    private static async Task<bool> CheckContractMetadataAsync(IDatabase database, EndPoint endpoint, RedisKey key, List<string> denied)
+    {
+        var index = await KeyCommandAsync(database, endpoint, denied, "SMEMBERS", key).ConfigureAwait(false);
+        var persist = await KeyCommandAsync(database, endpoint, denied, "PERSIST", key).ConfigureAwait(false);
+        var scan = await KeyCommandAsync(database, endpoint, denied, "ZSCAN", key, "0").ConfigureAwait(false);
+        var add = await KeyCommandAsync(database, endpoint, denied, "ZADD", key, "1", "test").ConfigureAwait(false);
+        var removeMember = await KeyCommandAsync(database, endpoint, denied, "ZREM", key, "test").ConfigureAwait(false);
+        var remove = await KeyCommandAsync(database, endpoint, denied, "ZREMRANGEBYSCORE", key, "-inf", "+inf").ConfigureAwait(false);
+        return index && persist && scan && add && removeMember && remove;
     }
 }

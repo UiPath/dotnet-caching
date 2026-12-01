@@ -57,14 +57,19 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
-        var state = await services.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+        var state = await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is null)
         {
             return null;
         }
 
+        if (state.ContractJournalUnavailable)
+        {
+            Notify(group, "move_contract_hold_unconfirmed", "The data-side contract journal is unavailable.");
+        }
+
         // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed, and the consent and the wait still work.
-        if (!state.HasContractHold && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
+        if (!state.HasContractHold && !state.ContractJournalUnavailable && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
         {
             try
             {
@@ -89,6 +94,19 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         foreach (var gate in gates)
         {
             KeyMoveTelemetry.CountGateOverride(group, gate);
+        }
+    }
+
+    private async Task<StateRecord?> ReadStepStateAsync(string group, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await services.Store.ReadForStepAsync(group, detail => Notify(group, "move_contract_hold_unconfirmed", detail), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (services.Store.Journal is not null && ContractJournal.Unavailable(ex))
+        {
+            Notify(group, "move_contract_hold_unconfirmed", "The move state is unavailable.");
+            return null;
         }
     }
 

@@ -39,6 +39,10 @@ internal sealed class MoveKeyNames
 
     public bool Cluster { get; }
 
+    public bool NeedsContractSlotIndex => Cluster && !_prefixSlot.HasValue;
+
+    public int FixedContractSlot => _prefixSlot ?? 0;
+
     /// <summary>Group and cache names may not hold the characters the names and gate fields are built with.</summary>
     public static void ValidateName(string name, string paramName)
     {
@@ -97,6 +101,32 @@ internal sealed class MoveKeyNames
     {
         ValidateName(group, nameof(group));
         return $"{LibraryPrefix}{Keyspace}:{{{group}}}:state";
+    }
+
+    public RedisKey ContractJournal(string group) => State(group).Append(":contract");
+
+    public RedisKey ContractJournal(string group, RedisKey data) =>
+        ContractJournalAt(group, SlotOfContractKey(data));
+
+    public RedisKey ContractJournalAt(string group, int slot) =>
+        Cluster ? Control(group, slot).Append(":contract") : ContractJournal(group);
+
+    public RedisKey ContractTokens(string group) => State(group).Append(":tokens");
+
+    public RedisKey ContractTokens(string group, RedisKey data) =>
+        ContractTokensAt(group, SlotOfContractKey(data));
+
+    public RedisKey ContractTokensAt(string group, int slot) =>
+        Cluster ? Control(group, slot).Append(":tokens") : ContractTokens(group);
+
+    public RedisKey ContractSlotIndex(string group) => State(group).Append(":contract-slots");
+
+    public int SlotOfContractKey(RedisKey data) => Cluster ? _prefixSlot ?? HashSlot.Of(((byte[]?)data.Prepend(ConnectorPrefix))!) : 0;
+
+    public string ContractPattern(string group, string suffix)
+    {
+        ValidateName(group, nameof(group));
+        return $"{MasterScanner.EscapeGlob(LibraryPrefix + Keyspace)}:{{*}}:ctl:{MasterScanner.EscapeGlob(group)}:{suffix}";
     }
 
     /// <summary>The stored dry run report of the group in one direction (<c>fwd</c> or <c>rev</c>), in the slot of its state hash.</summary>

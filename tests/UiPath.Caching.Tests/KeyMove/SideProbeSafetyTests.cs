@@ -306,7 +306,7 @@ public sealed class SideProbeSafetyTests(RedisContainerFixture fixture)
             options.Password = "probepw";
             await using var limited = await ConnectionMultiplexer.ConnectAsync(options);
             var clock = new ManualTimeProvider(fixture.TimeOrigin);
-            var caps = await SideProbe.ProbeAsync(limited.GetDatabase(), prefix, prefix + "*", timeProvider: clock, cancellationToken: TestContext.Current.CancellationToken);
+            var caps = await SideProbe.ProbeAsync(limited.GetDatabase(), prefix, prefix + "*", timeProvider: clock, peerOptions: options, cancellationToken: TestContext.Current.CancellationToken);
 
             verify(caps);
             server.Keys(pattern: prefix + "*").Should().BeEmpty();

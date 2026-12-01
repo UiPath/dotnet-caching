@@ -42,7 +42,7 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
     /// <summary>Null when the group has no state.</summary>
     public async Task<InventoryResult?> RunAsync(string group, CancellationToken cancellationToken)
     {
-        if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
+        if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
             return null;
         }

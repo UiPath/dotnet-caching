@@ -65,7 +65,7 @@ public sealed class KeyedPartialClusterTests
         var master = new MasterCapabilities(new DnsEndPoint("m", 6379), new Version(7, 4), false, true, true, true, null, "noeviction");
         var caps = new SideCapabilities([master], ScanMode.PerShard, false, [], []);
         var barrier = new ServerBarrier(db, a, new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree: true) { Retries = 0 };
-        var writer = new ServerRecordWriter(barrier, caps, Read);
+        var writer = new ServerRecordWriter(barrier, caps, "dst", Read);
 
         var write = await writer.RunManyAsync([MoveScripts.ControlSyncOp(a, Record(5, "id5")), MoveScripts.ControlSyncOp(b, Record(5, "id5"))], false);
 

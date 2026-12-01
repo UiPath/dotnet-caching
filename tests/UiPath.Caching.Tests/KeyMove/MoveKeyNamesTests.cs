@@ -10,6 +10,21 @@ public class MoveKeyNamesTests
 
     [Theory]
     [MemberData(nameof(Prefixes))]
+    public void Contract_journal_and_token_inventory_share_the_data_slot(string prefix)
+    {
+        var names = new MoveKeyNames(prefix, "app?*", cluster: true);
+        const string data = "s:{cache:key}";
+        const string group = "g[1]";
+        var journal = names.ContractJournal(group, data).ToString();
+        var inventory = names.ContractTokens(group, data).ToString();
+        names.SlotOf(journal).Should().Be(names.SlotOf(data));
+        names.SlotOf(inventory).Should().Be(names.SlotOf(data));
+        GlobPatterns.Matches(names.ContractPattern(group, "contract"), journal).Should().BeTrue();
+        GlobPatterns.Matches(names.ContractPattern(group, "contract"), inventory).Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(Prefixes))]
     public void Reverse_names_and_the_control_record_are_in_the_slot_of_the_in_place_key(string prefix)
     {
         var names = new MoveKeyNames(prefix, "", cluster: true);

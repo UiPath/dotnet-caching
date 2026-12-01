@@ -29,6 +29,7 @@ internal static class StateFields
     public const string HoldAuto = "hold:auto";
     public const string ContractHoldPrefix = "contract_broken:";
     public const string ContractPendingPrefix = "pending:contract:";
+    public const string ContractRevision = "contract:revision";
     public const string ResiduePrefix = "res:";
     public const string ApprovalPrefix = "appr:";
     public const string CopiedAt = "drainedAt";

@@ -101,7 +101,7 @@ internal sealed record SideCapabilities(
         foreach (var master in Masters)
         {
             var needsFallback = !scripts && !(master.FallbackAllowed && master.Transactions);
-            var refusals = needsFallback || !master.Hashes ? CommandRefusals(master) : string.Empty;
+            var refusals = needsFallback || !master.Hashes || !master.ContractMetadata ? CommandRefusals(master) : string.Empty;
             foreach (var failure in master.Failures(side, refusals))
             {
                 yield return failure;
@@ -139,6 +139,12 @@ internal sealed record SideCapabilities(
             }
         }
 
+        foreach (var unavailable in Denied.Where(entry => entry.StartsWith(SideProbe.AtomicTransport, StringComparison.Ordinal) ||
+            entry.StartsWith(SideProbe.AtomicPeerConnection, StringComparison.Ordinal) || entry.StartsWith(SideProbe.AtomicOverlap, StringComparison.Ordinal)))
+        {
+            yield return $"{side}: {unavailable}";
+        }
+
         if (Masters.Any(static m => m.NeedsAdmin))
         {
             yield return $"{side}: a WAIT proof needs allowAdmin on the move connection";
@@ -161,23 +167,40 @@ internal sealed record SideCapabilities(
     }
 
     /// <summary>The move scripts for this side: scripts when every master runs them, the fallback otherwise.</summary>
-    public MoveScripts MoveScriptsOn(IDatabase database) => new(database, UseScripts(), Version, allowFallback: false);
+    public MoveScripts MoveScriptsOn(IDatabase database, string side) => new(database, UseScripts(side), Version, allowFallback: false);
 
     /// <summary>Runs checked effects using this side's selected write path and the group's durable state store.</summary>
-    public CheckedMove CheckedMovesOn(IDatabase database, StateStore store, RecordSide side, Action<KeyMoveAlert> alert) =>
-        new(MoveScriptsOn(database), store, side, alert);
+    public CheckedMove CheckedMovesOn(
+        IDatabase database,
+        StateStore store,
+        RecordSide side,
+        Action<KeyMoveAlert> alert,
+        TimeProvider time,
+        TimeSpan longestRetryWindow)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(longestRetryWindow, TimeSpan.Zero);
+        if (store.Journal is null)
+        {
+            throw new InvalidOperationException("Checked instance moves need a data-side contract journal.");
+        }
+
+        return new CheckedMove(MoveScriptsOn(database, Label(side)), store, side, alert, time, checked((long)Math.Ceiling(longestRetryWindow.TotalMilliseconds)));
+    }
 
     /// <summary>Reads one typed page from a primary. The database and keys use physical names, with any connector prefix already applied.</summary>
     public Task<SideScanPage> ScanPageAsync(IServer primary, IDatabase raw, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
         SideScan.PageAsync(primary, raw, scan, cursor, count, TypedScan, cancellationToken);
 
+    internal static string Label(RecordSide side) => side == RecordSide.Src ? "src" : "dst";
+
     /// <summary>Selects the verified write path or refuses a side that has neither.</summary>
-    internal bool UseScripts()
+    internal bool UseScripts(string side)
     {
         var scripts = Scripts;
-        if (!scripts && !WatchedTransactions)
+        if ((!scripts && !WatchedTransactions) || Masters.Any(static master => !master.ContractMetadata))
         {
-            throw new NotSupportedException(string.Join("; ", Failures("side")));
+            var failures = string.Join("; ", Failures(side));
+            throw new NotSupportedException(failures.Length == 0 ? $"{side}: no verified write path" : failures);
         }
 
         return scripts;
