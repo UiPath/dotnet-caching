@@ -60,8 +60,18 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private ValueTask<bool> CommitTracedAsync(ITransaction transaction, SendTrace? trace, List<Task> commands, CancellationToken token) =>
-        _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands), default, token);
+    private ValueTask<bool> CommitTracedAsync(ITransaction transaction, SendTrace? trace, List<Task>? commands, CancellationToken token) =>
+        trace is null
+            ? _write.ExecuteAsync(
+                static (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    return s.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
+                },
+                transaction,
+                default,
+                token)
+            : _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands!), default, token);
 
     private async ValueTask<bool> RefreshWithOptionsAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, ICacheValueSerializer? writer, CancellationToken token, SendTrace? trace = null, bool requireKey = false, bool expiryOnly = false)
     {

@@ -185,29 +185,34 @@ internal sealed partial class RedisHashCache
         return SameSlot(redisKey, staging, _logger);
     }
 
-    private async ValueTask<bool> WriteAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, DateTimeOffset now, WriteReport? report, bool dropMetadata, CancellationToken token, SendTrace? trace = null)
+    private ValueTask<bool> WriteAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, DateTimeOffset now, WriteReport? report, bool dropMetadata, CancellationToken token, SendTrace? trace = null)
     {
         if (trace is not null && setOption == HashCacheSetOption.HashReplace && expiration <= now)
         {
-            return false;
+            return new ValueTask<bool>(false);
         }
 
         var absent = report?.OnlyIfAbsent == true;
         if (expiration < now || (hashEntries.Length == 0 && !dropMetadata))
         {
             // A fill of an absent key mutates nothing it did not find absent: a hash a peer stored while its generator ran stays.
-            return !absent && await DeleteKeyAsync(redisKey, token, trace).ConfigureAwait(false);
+            return absent ? new ValueTask<bool>(false) : DeleteKeyAsync(redisKey, token, trace);
         }
 
         // Written to a staging key and renamed under the key, so a hash that appeared meanwhile is never merged into.
         var chunkOption = absent ? HashCacheSetOption.KeyReplace : setOption;
         if (hashEntries.Length > _fieldBatchSize && TryChunkedWriteKeys(redisKey, chunkOption, out var staging))
         {
-            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
-            return await _write.ExecuteAsync(static (s, token) => s.Self.WriteInChunksAsync(s.Key, s.Staging, s.Entries, s.Option, s.Expiration, s.Report, token, s.Trace), (Self: this, Key: redisKey, Staging: staging, Entries: hashEntries, Option: chunkOption, Expiration: expiration, Report: report, Trace: trace), default, token).ConfigureAwait(false);
+            return WriteInChunksConnectedAsync(redisKey, staging, hashEntries, chunkOption, expiration, report, trace, token);
         }
 
-        return await WriteInTransactionAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, token, trace).ConfigureAwait(false);
+        return WriteInTransactionAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, token, trace);
+    }
+
+    private async ValueTask<bool> WriteInChunksConnectedAsync(RedisKey redisKey, RedisKey staging, HashEntry[] hashEntries, HashCacheSetOption chunkOption, DateTimeOffset expiration, WriteReport? report, SendTrace? trace, CancellationToken token)
+    {
+        await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        return await _write.ExecuteAsync(static (s, token) => s.Self.WriteInChunksAsync(s.Key, s.Staging, s.Entries, s.Option, s.Expiration, s.Report, token, s.Trace), (Self: this, Key: redisKey, Staging: staging, Entries: hashEntries, Option: chunkOption, Expiration: expiration, Report: report, Trace: trace), default, token).ConfigureAwait(false);
     }
 
     private ValueTask<bool> DeleteKeyAsync(RedisKey redisKey, CancellationToken token, SendTrace? trace = null) =>
@@ -225,13 +230,18 @@ internal sealed partial class RedisHashCache
             token);
 
     /// <summary>A traced merge acts on an absent key or on a hash and on nothing else: a string would take the expiry of the write although its fields are refused. The type is read and held by a condition of the same transaction, so a key that changes type in between aborts it and the type is read again.</summary>
-    private async ValueTask<bool> WriteInTransactionAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, CancellationToken token, SendTrace? trace = null)
+    private ValueTask<bool> WriteInTransactionAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, CancellationToken token, SendTrace? trace = null)
     {
         if (trace is null || setOption != HashCacheSetOption.HashReplace || report?.OnlyIfAbsent == true)
         {
-            return await WriteInTransactionOnceAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, held: null, token: token).ConfigureAwait(false);
+            return WriteInTransactionOnceAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, held: null, token: token);
         }
 
+        return WriteInTransactionRetryAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, token);
+    }
+
+    private async ValueTask<bool> WriteInTransactionRetryAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace trace, CancellationToken token)
+    {
         var attempt = 0;
         while (true)
         {
@@ -274,23 +284,23 @@ internal sealed partial class RedisHashCache
             transaction.AddCondition(Condition.KeyNotExists(redisKey));
         }
 
-        var commands = new List<Task>(3);
+        var commands = trace is null ? null : new List<Task>(3);
         if (setOption == HashCacheSetOption.KeyReplace)
         {
             var replaced = transaction.KeyDeleteAsync(redisKey);
             replaced.Forget();
-            commands.Add(replaced);
+            commands?.Add(replaced);
         }
 
         var stored = transaction.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
         stored.Forget();
-        commands.Add(stored);
+        commands?.Add(stored);
         if (dropMetadata && setOption == HashCacheSetOption.HashReplace)
         {
             // In the write's own transaction, where a concurrent writer's newer metadata cannot be hit.
             var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, CommandFlags.DemandMaster);
             dropped.Forget();
-            commands.Add(dropped);
+            commands?.Add(dropped);
         }
 
         Task<long>? counted = null;
@@ -304,7 +314,7 @@ internal sealed partial class RedisHashCache
         if (expiration != DateTimeOffset.MaxValue || setOption == HashCacheSetOption.HashReplace)
         {
             // A HashReplace keeps the key, and so would a TTL an earlier write gave it: it persists. A traced write is answered by its expiry command too.
-            QueueExpirationUpdate(transaction, redisKey, expiration, trace is null ? null : commands);
+            QueueExpirationUpdate(transaction, redisKey, expiration, commands);
         }
 
         var committed = await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
