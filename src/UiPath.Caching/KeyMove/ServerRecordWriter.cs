@@ -3,12 +3,14 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Read back after an unconfirmed conditioned write to distinguish an applied transaction from a failed condition.
-internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities caps, Func<RedisKey, Task<HashEntry[]>> readMaster, Func<LeaseFence, Task<bool>>? holdsFence = null)
+internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities caps, string side, Func<RedisKey, Task<HashEntry[]>> readMaster, Func<LeaseFence, Task<bool>>? holdsFence = null)
 {
+    private readonly bool _useScripts = caps.UseScripts(side);
+
     public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack)
     {
         ArgumentNullException.ThrowIfNull(op);
-        return caps.UseScripts() ? ScriptAsync([op], wayBack, many: false) : ConditionAsync([op], wayBack, many: false);
+        return _useScripts ? ScriptAsync([op], wayBack, many: false) : ConditionAsync([op], wayBack, many: false);
     }
 
     public Task<RecordWrite> RunManyAsync(IReadOnlyList<RecordOp> ops, bool wayBack)
@@ -19,7 +21,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
             throw new ArgumentException("At least one write is needed.", nameof(ops));
         }
 
-        return caps.UseScripts() ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
+        return _useScripts ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
     }
 
     private static async Task<long> CodeOfAsync(Task<RedisResult>? reply)

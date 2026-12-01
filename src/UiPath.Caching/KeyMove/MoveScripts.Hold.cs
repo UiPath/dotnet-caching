@@ -40,6 +40,7 @@ internal sealed partial class MoveScripts
 
     private const string HoldBrokenContractScript = """
         if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        if ARGV[6] ~= '0' and (redis.call('HGET', KEYS[1], ARGV[5]) or '') ~= ARGV[6] then return -1 end
         if ARGV[3] == '' then
           redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
         else
@@ -116,11 +117,11 @@ internal sealed partial class MoveScripts
 
     /// <summary>Deletes hold fields from an existing state hash; with a fence, only for the holder of the lease.</summary>
     /// <returns>1 when the hash exists; 0 when there is none; <see cref="LeaseNotHeld"/> when the lease is not the caller's.</returns>
-    public Task<long> HoldClearAsync(RedisKey state, LeaseFence? fence, params string[] fields) =>
-        HoldClearAsync(state, fence, protect: false, fields);
+    public async Task<long> HoldClearAsync(RedisKey state, LeaseFence? fence, params string[] fields) =>
+        (await HoldClearAsync(state, fence, protect: false, fields).ConfigureAwait(false)).Code;
 
-    public Task<long> HoldClearAutomaticAsync(RedisKey state, LeaseFence? fence) =>
-        HoldClearAsync(state, fence, protect: true, [StateFields.HoldAuto]);
+    public async Task<long> HoldClearAutomaticAsync(RedisKey state, LeaseFence? fence) =>
+        (await HoldClearAsync(state, fence, protect: true, [StateFields.HoldAuto]).ConfigureAwait(false)).Code;
 
     /// <returns><see cref="LeaseAcquired"/>, <see cref="LeaseRenewed"/> or <see cref="LeaseHeldByAnother"/>.</returns>
     public async Task<long> LeaseAsync(RedisKey lease, string token, long ttlMilliseconds)
@@ -199,12 +200,20 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false) == Written;
     }
 
-    internal static InvalidOperationException PendingContractKeys(IEnumerable<string> keys) =>
-        new($"Reconcile these pending move keys before resuming ({string.Join(", ", keys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}).");
-
-    internal async Task<long> HoldBrokenContractAsync(RedisKey state, string reason, string pending, RedisValue key)
+    internal async Task<ContractResumeResult> ResumeHoldAsync(RedisKey state, string[] fields)
     {
-        var reply = await EvaluateAsync(HoldBrokenContractScript, [state], [StateFields.HoldAuto, reason, pending, key]).ConfigureAwait(false);
+        var (code, pending) = await HoldClearAsync(state, null, protect: false, fields).ConfigureAwait(false);
+        if (code == Written)
+        {
+            return new ContractResumeResult(true, pending);
+        }
+
+        return new ContractResumeResult(false, pending, pending.Length > 0 ? ContractResumeResult.PendingDetail : "The move group has no state.");
+    }
+
+    internal async Task<long> HoldBrokenContractAsync(RedisKey state, string reason, string pending, RedisValue key, string? revision = null)
+    {
+        var reply = await EvaluateAsync(HoldBrokenContractScript, [state], [StateFields.HoldAuto, reason, pending, key, StateFields.ContractRevision, revision ?? "0"]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
@@ -219,6 +228,17 @@ internal sealed partial class MoveScripts
 
             var transaction = _db.CreateTransaction();
             transaction.AddCondition(Condition.KeyExists(state));
+            if (revision is not null)
+            {
+                var existing = await _db.HashGetAsync(state, StateFields.ContractRevision, Master).ConfigureAwait(false);
+                if ((existing.ToString() ?? string.Empty) != revision)
+                {
+                    return IdentityMismatch;
+                }
+
+                transaction.AddCondition(Condition.HashEqual(state, StateFields.ContractRevision, existing));
+            }
+
             HashEntry[] fields = pending.Length == 0
                 ? [new(StateFields.HoldAuto, reason)]
                 : [new(StateFields.HoldAuto, reason), new(pending, key)];
@@ -227,7 +247,7 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false);
     }
 
-    private async Task<long> HoldClearAsync(RedisKey state, LeaseFence? fence, bool protect, string[] fields)
+    private async Task<(long Code, string[] Pending)> HoldClearAsync(RedisKey state, LeaseFence? fence, bool protect, string[] fields)
     {
         var prefix = protect ? StateFields.ContractHoldPrefix : string.Empty;
         var inspectPending = !protect && fields.Contains(StateFields.HoldAuto, StringComparer.Ordinal);
@@ -238,25 +258,25 @@ internal sealed partial class MoveScripts
             if (reply.Resp2Type == ResultType.Array)
             {
                 var pending = ((RedisResult[]?)reply)!;
-                throw PendingContractKeys(pending.Select(key => key.ToString()));
+                return (ExpectationFailed, pending.Select(key => key.ToString()).Order(StringComparer.Ordinal).ToArray());
             }
 
-            return (long)reply;
+            return ((long)reply, []);
         }
 
-        return await WatchedAsync(() => TryHoldClearAsync(state, fence, protect, inspectPending, fields)).ConfigureAwait(false);
+        return await WatchedOfAsync(() => TryHoldClearAsync(state, fence, protect, inspectPending, fields)).ConfigureAwait(false);
     }
 
-    private async Task<long?> TryHoldClearAsync(RedisKey state, LeaseFence? fence, bool protect, bool inspectPending, string[] fields)
+    private async Task<(long Code, string[] Pending)?> TryHoldClearAsync(RedisKey state, LeaseFence? fence, bool protect, bool inspectPending, string[] fields)
     {
         if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
         {
-            return LeaseNotHeld;
+            return (LeaseNotHeld, []);
         }
 
         if (!await _db.KeyExistsAsync(state, Master).ConfigureAwait(false))
         {
-            return ExpectationFailed;
+            return (ExpectationFailed, []);
         }
 
         var transaction = _db.CreateTransaction();
@@ -265,26 +285,26 @@ internal sealed partial class MoveScripts
         transaction.AddCondition(Condition.KeyExists(state));
         if (protect && !await ProtectContractHoldAsync(transaction, state).ConfigureAwait(false))
         {
-            return ExpectationFailed;
+            return (ExpectationFailed, []);
         }
 
-        if (inspectPending)
+        if (inspectPending && await WatchStateWithoutPendingAsync(transaction, state).ConfigureAwait(false) is { Length: > 0 } pending)
         {
-            await WatchStateWithoutPendingAsync(transaction, state).ConfigureAwait(false);
+            return (ExpectationFailed, pending);
         }
 
         queued.Add(transaction.HashDeleteAsync(state, [.. fields.Select(f => (RedisValue)f)], Master));
-        return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
+        return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? (Written, []) : null;
     }
 
-    private async Task WatchStateWithoutPendingAsync(ITransaction transaction, RedisKey state)
+    private async Task<string[]> WatchStateWithoutPendingAsync(ITransaction transaction, RedisKey state)
     {
         var snapshot = await _db.HashGetAllAsync(state, Master).ConfigureAwait(false);
         var pending = snapshot.Where(entry => entry.Name.ToString().StartsWith(StateFields.ContractPendingPrefix, StringComparison.Ordinal))
-            .Select(entry => entry.Value.ToString()).ToArray();
+            .Select(entry => entry.Value.ToString()).Order(StringComparer.Ordinal).ToArray();
         if (pending.Length > 0)
         {
-            throw PendingContractKeys(pending);
+            return pending;
         }
 
         // A pending field can be inserted before WATCH starts, even if a different field is removed at the same time.
@@ -293,6 +313,8 @@ internal sealed partial class MoveScripts
         {
             transaction.AddCondition(Condition.HashEqual(state, entry.Name, entry.Value));
         }
+
+        return [];
     }
 
     private async Task<bool> ProtectContractHoldAsync(ITransaction transaction, RedisKey state)

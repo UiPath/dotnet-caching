@@ -11,7 +11,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 {
     public async Task<(long Owned, bool Blocked)> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
-        if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
+        if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
             return default;
         }
@@ -89,7 +89,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 
     private async Task PurgeAsync(string group, MoveSide side, DataGuard guard, CancellationToken cancellationToken)
     {
-        if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } state || state.Id != guard.Id)
+        if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state || state.Id != guard.Id)
         {
             throw new PurgeRefusedException($"The state of '{group}' no longer holds the identity the purge was decided under.");
         }

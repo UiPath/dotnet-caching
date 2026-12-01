@@ -20,4 +20,5 @@ internal sealed record SequenceOptions(
     LeaseFence? Fence = null,
     Func<CancellationToken, Task<TransitionResult?>>? BeforeCommit = null,
     Func<CancellationToken, Task<TransitionResult?>>? BeforeDurable = null,
-    Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? AfterMarker = null);
+    Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? AfterMarker = null,
+    bool? ContractJournalAvailable = null);

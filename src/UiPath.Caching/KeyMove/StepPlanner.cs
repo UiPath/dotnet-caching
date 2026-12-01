@@ -7,6 +7,34 @@ internal static partial class StepPlanner
 {
     public static async Task<StepPlan> DecideAsync(StepInput i, StageDriverOptions options)
     {
+        try
+        {
+            var plan = await DecideCoreAsync(i, options).ConfigureAwait(false);
+            if (!i.State.ContractJournalUnavailable || plan.Spec?.WayBack == true ||
+                plan.Kind == StepKind.Abandon || (plan.Kind == StepKind.Resume && i.State.Direction == "rev"))
+            {
+                return plan;
+            }
+        }
+        catch (Exception ex) when (i.State.ContractJournalUnavailable && ContractJournal.Unavailable(ex))
+        {
+            // A rollback can still stop on its own data-plane gates while a side is unavailable.
+        }
+
+        return StepPlan.Wait("held", "auto:move contract journal unavailable");
+    }
+
+    /// <summary>The flag value a state stands for: 2 for off, 3 for preparing to copying, 4 for copied, 5 for done.</summary>
+    public static int StageFlagOf(StateRecord state) => state.State switch
+    {
+        KeyMoveStates.Copied => 4,
+        KeyMoveStates.Done => 5,
+        KeyMoveStates.Off => 2,
+        _ => 3,
+    };
+
+    private static async Task<StepPlan> DecideCoreAsync(StepInput i, StageDriverOptions options)
+    {
         var state = i.State;
         if (state.HasContractHold)
         {
@@ -40,15 +68,6 @@ internal static partial class StepPlanner
             Fields = [.. plan.FieldList, .. side.Fields],
         };
     }
-
-    /// <summary>The flag value a state stands for: 2 for off, 3 for preparing to copying, 4 for copied, 5 for done.</summary>
-    public static int StageFlagOf(StateRecord state) => state.State switch
-    {
-        KeyMoveStates.Copied => 4,
-        KeyMoveStates.Done => 5,
-        KeyMoveStates.Off => 2,
-        _ => 3,
-    };
 
     private static string Outstanding(StepInput i) =>
         string.Join(',', i.Fresh.Where(a => !a.Acknowledges(i.Group, i.State)).Select(a => a.Node));

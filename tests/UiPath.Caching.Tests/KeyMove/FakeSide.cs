@@ -43,6 +43,12 @@ internal sealed class FakeSide
 
     public int AtomicProbeReply { get; init; }
 
+    public Func<Task<RedisResult>>? AtomicProbe { get; init; }
+
+    public Dictionary<string, Exception> KeyCommandFaults { get; } = new(StringComparer.Ordinal);
+
+    public List<string> KeyCommands { get; } = [];
+
     public EndPoint? InterleavingEndpoint { get; init; }
 
     /// <summary>Every key a command touched, in order.</summary>
@@ -96,12 +102,19 @@ internal sealed class FakeSide
             nameof(IDatabase.CreateTransaction) => InterceptingProxy.Wrap<ITransaction>(null!, InterceptTransaction),
             nameof(IDatabase.HashSetAsync) when DatabaseFault is not null => Task.FromException<bool>(DatabaseFault),
             nameof(IDatabase.ScriptEvaluateAsync) when args[0] is string script && script.StartsWith("-- Key move atomicity probe", StringComparison.Ordinal) =>
-                Number(Equals(InterleavingEndpoint, Owner(((RedisKey[])args[1]!)[0].ToString())) ? 1 : AtomicProbeReply),
+                AtomicProbe?.Invoke() ?? Number(Equals(InterleavingEndpoint, Owner(((RedisKey[])args[1]!)[0].ToString())) ? 2 : AtomicProbeReply),
             nameof(IDatabase.KeyDeleteAsync) when args[0] is RedisKey[] keys => Delete(keys),
             nameof(IDatabase.KeyExpireAsync) when ExpireFault is not null => Task.FromException<bool>(ExpireFault),
             nameof(IDatabase.ExecuteAsync) when args[0] is "TYPE" && args[1] is object[] items && items is [RedisKey key] => KeyType(key),
+            nameof(IDatabase.ExecuteAsync) when args[0] is string command => KeyCommand(command),
             _ => Default(method),
         };
+    }
+
+    private Task<RedisResult> KeyCommand(string command)
+    {
+        KeyCommands.Add(command);
+        return KeyCommandFaults.TryGetValue(command, out var fault) ? Task.FromException<RedisResult>(fault) : Number(0);
     }
 
     private object? SubscriberCall(MethodInfo method) =>

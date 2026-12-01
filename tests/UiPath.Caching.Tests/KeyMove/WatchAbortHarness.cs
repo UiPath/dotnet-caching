@@ -58,7 +58,9 @@ internal sealed class WatchAbortHarness : IAsyncDisposable
     }
 
     private object? InterceptTransaction(ITransaction inner, System.Reflection.MethodInfo method, object?[] args) =>
-        method.Name == nameof(ITransaction.ExecuteAsync) ? ExecuteAsync(inner, (CommandFlags)args[0]!) : InterceptingProxy.Proceed;
+        method.Name == nameof(ITransaction.ExecuteAsync) && method.ReturnType == typeof(Task<bool>)
+            ? ExecuteAsync(inner, (CommandFlags)args[0]!)
+            : InterceptingProxy.Proceed;
 
     private async Task<bool> ExecuteAsync(ITransaction inner, CommandFlags flags)
     {

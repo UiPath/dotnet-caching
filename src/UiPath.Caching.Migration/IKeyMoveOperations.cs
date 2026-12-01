@@ -25,8 +25,8 @@ public interface IKeyMoveOperations
     Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default);
 
     /// <summary>Clears the operator's hold and a hold the move set itself.</summary>
-    /// <returns>False when the group has no state.</returns>
-    Task<bool> ResumeAsync(string group, CancellationToken cancellationToken = default);
+    /// <returns>Whether the holds cleared and the keys still awaiting reconciliation.</returns>
+    Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Stores an approval for the group's current state; it is void once the state moves or the evidence it covers changes.</summary>
     /// <param name="group">The group.</param>

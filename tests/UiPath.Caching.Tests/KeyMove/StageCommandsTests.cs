@@ -119,7 +119,7 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         await kit.Store.SetHoldAsync(kit.Group, HoldKind.Automatic, "no_km:n2");
         (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!.Should().Match<StateRecord>(s => s.HoldOp == "pause for the release" && s.HoldAuto == "no_km:n2");
 
-        (await commands.ResumeAsync(kit.Group)).Should().BeTrue();
+        (await commands.ResumeAsync(kit.Group, TestContext.Current.CancellationToken)).Resumed.Should().BeTrue();
 
         (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!.Should().Match<StateRecord>(s => s.HoldOp == string.Empty && s.HoldAuto == string.Empty);
     }

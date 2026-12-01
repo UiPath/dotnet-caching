@@ -14,7 +14,8 @@ internal sealed partial class InstanceTransitionSequence(
     IGenerationSource generations,
     KeyMoveStateOptions options,
     TimeProvider time,
-    Action<string, string>? report = null) : ITransitionSequence
+    Action<string, string>? report = null,
+    ContractJournal? contracts = null) : ITransitionSequence
 {
     private const string BarrierStuckAlert = "barrier_stuck";
     private const CommandFlags Master = CommandFlags.DemandMaster;
@@ -26,6 +27,11 @@ internal sealed partial class InstanceTransitionSequence(
     public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
         var episode = new Episode(sequence ?? new SequenceOptions(), views.Changes.SourceCurrent, views.Changes.DestinationCurrent);
+        if (await HeldByContractAsync(group, episode, cancellationToken).ConfigureAwait(false))
+        {
+            return ContractHold();
+        }
+
         if (LeaseLost(episode) is { } lost)
         {
             return lost;
@@ -95,8 +101,16 @@ internal sealed partial class InstanceTransitionSequence(
     private static TransitionResult? LeaseLost(Episode episode) =>
         episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
 
+    private static TransitionResult ContractHold() =>
+        new(TransitionOutcome.BarrierStuck, Detail: "checked keys need reconciliation");
+
     private async Task<TransitionResult> CompleteAsync(string group, Episode episode, string? expectedId, CancellationToken cancellationToken)
     {
+        if (await HeldByContractAsync(group, episode, cancellationToken).ConfigureAwait(false))
+        {
+            return ContractHold();
+        }
+
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is null || (expectedId is not null && state.Id != expectedId))
         {
@@ -113,7 +127,7 @@ internal sealed partial class InstanceTransitionSequence(
         if (state.Durable)
         {
             episode.PastMarker = true;
-            return LeaseLost(episode) ?? await DurableStepAsync(group, state, episode).ConfigureAwait(false);
+            return LeaseLost(episode) ?? await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
         return await VerifyAndPublishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
@@ -153,7 +167,7 @@ internal sealed partial class InstanceTransitionSequence(
             return beforeDurableWrite;
         }
 
-        return await DurableStepAsync(group, state, episode).ConfigureAwait(false);
+        return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult?> CommitRecordsAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -243,7 +257,7 @@ internal sealed partial class InstanceTransitionSequence(
         return episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
     }
 
-    private async Task<TransitionResult> DurableStepAsync(string group, StateRecord state, Episode episode)
+    private async Task<TransitionResult> DurableStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var key = placement.State(group).Key;
         var write = await dstState.RunAsync(MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release), episode.WayBack).ConfigureAwait(false);
@@ -254,7 +268,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (write.Confirmed && write.Code == MoveScripts.Written)
         {
-            return new TransitionResult(TransitionOutcome.Completed, episode.WaitSkipped);
+            return await FinishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
         // Not confirmed, or confirmed with no code to show it applied: the identity, dur and the release certificate are read back. Only a state that shows all of them
@@ -270,7 +284,55 @@ internal sealed partial class InstanceTransitionSequence(
             NoteSkipped(episode, "the DURABLE write of the state");
         }
 
+        return await FinishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult> FinishAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (contracts is not null && episode.JournalAvailable == true && state.State is KeyMoveStates.Done or KeyMoveStates.Off)
+        {
+            try
+            {
+                if (!await contracts.CompleteAsync(group, cancellationToken).ConfigureAwait(false))
+                {
+                    report?.Invoke(BarrierStuckAlert, "A checked write arrived before token cleanup completed.");
+                    return ContractHold();
+                }
+            }
+            catch (Exception ex) when (ContractJournal.Unavailable(ex))
+            {
+                report?.Invoke("move_contract_hold_unconfirmed", "The token inventory could not be cleaned during group completion.");
+            }
+        }
+
         return new TransitionResult(TransitionOutcome.Completed, episode.WaitSkipped);
+    }
+
+    private async Task<bool> HeldByContractAsync(string group, Episode episode, CancellationToken cancellationToken)
+    {
+        if (contracts is null)
+        {
+            return false;
+        }
+
+        if (episode.JournalAvailable is null)
+        {
+            try
+            {
+                if (await contracts.HasUnfinishedAsync(group, cancellationToken).ConfigureAwait(false))
+                {
+                    return true;
+                }
+
+                episode.JournalAvailable = true;
+            }
+            catch (Exception ex) when (ContractJournal.Unavailable(ex))
+            {
+                episode.JournalAvailable = false;
+            }
+        }
+
+        return episode.JournalAvailable == false && !episode.WayBack;
     }
 
     // Whether the Dst state shows this identity as durable with the release certificate DURABLE writes; null when it cannot be read.
@@ -330,6 +392,8 @@ internal sealed partial class InstanceTransitionSequence(
         public long DestinationMark { get; set; } = destinationMark;
 
         public bool WaitSkipped { get; set; }
+
+        public bool? JournalAvailable { get; set; } = sequence.ContractJournalAvailable;
 
         /// <summary>The final verification of the commit attempt in progress; null until one has covered both servers under unchanged generations.</summary>
         public FinalVerification? Final { get; set; }

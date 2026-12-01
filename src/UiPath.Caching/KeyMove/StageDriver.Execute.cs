@@ -5,6 +5,8 @@ internal sealed partial class StageDriver
     internal const string ViewsFell = "the views fell before the commit";
     internal const string ClaimRefused = "the move claim refused to open";
 
+    private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
+
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
         await SideEffectsAsync(group, state, plan, cancellationToken).ConfigureAwait(false);
@@ -63,7 +65,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var sequence = new SequenceOptions(Ledger: services.Ledger, HoldsLease: () => services.HoldsLease(group), Fence: Fence(group));
+        var sequence = new SequenceOptions(Ledger: services.Ledger, HoldsLease: () => services.HoldsLease(group), Fence: Fence(group), ContractJournalAvailable: CheckedJournal(state));
         return await services.Upkeep.RebuildAsync(group, state, plan.Caches, sequence, cancellationToken).ConfigureAwait(false);
     }
 
@@ -88,7 +90,7 @@ internal sealed partial class StageDriver
 
         var ep = state.Ep + 1;
         var target = CreateTransitTarget(group, state, spec, token, ep);
-        var sequence = SequenceFor(group, spec, token, ep);
+        var sequence = SequenceFor(group, spec, token, ep, state);
         var result = await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
@@ -146,7 +148,7 @@ internal sealed partial class StageDriver
             Set: generationSet);
     }
 
-    private SequenceOptions SequenceFor(string group, TransitionSpec spec, string token, long ep)
+    private SequenceOptions SequenceFor(string group, TransitionSpec spec, string token, long ep, StateRecord state)
     {
         var release = spec.ReleaseClaim && token.Length > 0 ? $"{token}:{ep}:{KeyMoveStates.Off}" : string.Empty;
         Func<CancellationToken, Task<TransitionResult?>>? beforeCommit = null;
@@ -177,7 +179,8 @@ internal sealed partial class StageDriver
             Fence: Fence(group),
             BeforeCommit: beforeCommit,
             BeforeDurable: release.Length == 0 ? null : ct => CertifyAsync(group, token, ep, ct),
-            AfterMarker: spec.TakeClaim ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null);
+            AfterMarker: spec.TakeClaim ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null,
+            ContractJournalAvailable: CheckedJournal(state));
     }
 
     private async Task<TransitionResult?> CertifyAsync(string group, string token, long ep, CancellationToken cancellationToken) =>
@@ -285,7 +288,7 @@ internal sealed partial class StageDriver
         // Only an open claim has a certificate to give; one that never opened is released idle and its token dropped from the state.
         var status = abandoning ? await services.Claim.StatusAsync(group, token, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
         var spec = new TransitionSpec("X12", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: status == ClaimStatus.Open);
-        var result = await services.Sequence.AbandonAsync(group, acknowledged, time.GetUtcNow().ToUnixTimeMilliseconds(), SequenceFor(group, spec, token, ep), cancellationToken).ConfigureAwait(false);
+        var result = await services.Sequence.AbandonAsync(group, acknowledged, time.GetUtcNow().ToUnixTimeMilliseconds(), SequenceFor(group, spec, token, ep, state), cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.AbandonRefused)
         {
             // The commit began or a node acknowledged: the transition is completed, and the flag is read again from the new state.
@@ -310,7 +313,7 @@ internal sealed partial class StageDriver
         var wayBack = kind is "X6" or "X7" || (state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" }) || state.State == KeyMoveStates.Off;
         var into0 = state.State == KeyMoveStates.Off && state.Claim.Length > 0 && await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false) == ClaimStatus.Open;
         var spec = new TransitionSpec(kind ?? "X12", state.State, state.Direction, state.NPop, WayBack: wayBack, TakeClaim: kind == "X1" && state.Claim.Length > 0, ReleaseClaim: into0, RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
-        var sequence = SequenceFor(group, spec, state.Claim, state.Ep) with { SkipBarriers = skipBarriers };
+        var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state) with { SkipBarriers = skipBarriers };
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);
         if (recheck && result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {

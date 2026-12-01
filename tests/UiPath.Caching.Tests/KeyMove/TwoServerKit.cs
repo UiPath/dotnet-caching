@@ -40,9 +40,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
         Generations = new ScriptedGenerations(Conns.Generations());
         Tokens = new StateAcquisitionTokens(new MoveScripts(RawDst, true, DstCapabilities.Version), RawDst, g => Placement.State(g).Key);
         var state = Placement.State(Group).Key;
-        DstState = Writer(DstDb, state, DstCapabilities, kit.DstReplicaFree, Lease);
-        SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCapabilities, kit.SrcReplicaFree, null);
-        DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCapabilities, kit.DstReplicaFree, null);
+        DstState = Writer(DstDb, state, DstCapabilities, "dst", kit.DstReplicaFree, Lease);
+        SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCapabilities, "src", kit.SrcReplicaFree, null);
+        DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCapabilities, "dst", kit.DstReplicaFree, null);
         Sequence = new InstanceTransitionSequence(Placement, Conns, DstState, SrcWriter, _ => DstMaster, Views, Generations, Options, Time, (kind, detail) => Reports.Add((kind, detail)));
     }
 
@@ -220,10 +220,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the reply was lost", null, CommandStatus.Sent);
     }
 
-    private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
+    private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, string side, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
         new(
             new ServerBarrier(db, owner, Time, replicaFree) { Retries = Kit.BarrierRetries, Timeout = TimeSpan.FromSeconds(2) },
             caps,
+            side,
             key => db.HashGetAllAsync(key, CommandFlags.DemandMaster),
             holdsFence);
 

@@ -21,7 +21,7 @@ internal sealed class SideConnections : IAsyncDisposable
         _owned = owned;
     }
 
-    public static async Task<SideConnections> OpenAsync(IRedisConnector src, IRedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
+    public static async Task<SideConnections> OpenAsync(RedisConnector src, RedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(src);
         ArgumentNullException.ThrowIfNull(dst);
@@ -50,7 +50,7 @@ internal sealed class SideConnections : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(placement);
         ArgumentNullException.ThrowIfNull(caps);
-        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.UseScripts(), caps.Version)
+        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.UseScripts(SideCapabilities.Label(side)), caps.Version)
         {
             AllowScriptFallback = false,
             BarrierRetries = _options.BarrierRetries,
@@ -98,9 +98,10 @@ internal sealed class SideConnections : IAsyncDisposable
     }
 
     // A connect can finish after cancellation, so dispose it when that happens.
-    private static async Task<IConnectionMultiplexer> ConnectAsync(IRedisConnector connector, KeyMoveStateOptions options, CancellationToken cancellationToken)
+    private static async Task<IConnectionMultiplexer> ConnectAsync(RedisConnector connector, KeyMoveStateOptions options, CancellationToken cancellationToken)
     {
-        var configuration = ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+        var configured = await connector.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false);
+        var configuration = configured.Clone();
         configuration.AllowAdmin = true;
 
         // WAIT blocks its connection for the barrier time; a command timeout below that would fail every barrier on a slow replica.

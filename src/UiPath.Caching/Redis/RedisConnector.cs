@@ -395,6 +395,13 @@ public sealed partial class RedisConnector : IRedisConnector
         }
     }
 
+    internal async ValueTask<ConfigurationOptions> CreateConfigurationAsync(CancellationToken cancellationToken)
+    {
+        var configuration = _redisConfigurationOptionsProvider.GetConfiguration();
+        await RedisConnectionConfigurators.ApplyAsync(configuration, _configurators, _redisConfigurationOptionsProvider, cancellationToken).ConfigureAwait(false);
+        return configuration;
+    }
+
     [ExcludeFromCodeCoverage(Justification = "Only called from the excluded OnInternalConnection* event handlers.")]
 #pragma warning disable IDE0079 // Remove unnecessary suppression
     [SuppressMessage("SonarQube", "S3011:Reflection should not be used to create instances of types", Justification = "By design")]
@@ -1178,8 +1185,7 @@ public sealed partial class RedisConnector : IRedisConnector
 
     private async ValueTask<IConnectionMultiplexer> CreateMultiplexerAsync(CancellationToken cancellationToken)
     {
-        var configuration = _redisConfigurationOptionsProvider.GetConfiguration();
-        await RedisConnectionConfigurators.ApplyAsync(configuration, _configurators, _redisConfigurationOptionsProvider, cancellationToken).ConfigureAwait(false);
+        var configuration = await CreateConfigurationAsync(cancellationToken).ConfigureAwait(false);
         if (_redisOptions.DedicatedThreads)
         {
             // Read per physical connection when it opens, so it must be set before connecting; never cleared, since other connections may rely on it.

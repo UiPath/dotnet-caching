@@ -267,7 +267,7 @@ internal sealed class KeyMoveNode
         var controlScripts = new MoveScripts(control, true, version);
         var topology = new MultiplexerTopology(database.Multiplexer, prefix, true, version, state.ExpectedReplicasPerMaster, barrierWait: state.BarrierWait, time: _time);
         var sampler = new ControlSampler(control, names, topology);
-        var store = new StateStore(database, names, stateScripts, sampler, _time);
+        var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
         void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
         var sequence = new TransitionSequence(topology, names, state, _time, Report);
         var records = new ControlRecordReader(control, names);
@@ -297,7 +297,7 @@ internal sealed class KeyMoveNode
             new GroupRemoval(store, stateScripts, controlScripts, names, _setup.DropClaim),
             control,
             units,
-            new MoverPasses(units, control, names, _setup.KeySpace, store.ReadAsync),
+            new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
             database,
             scanner);
     }

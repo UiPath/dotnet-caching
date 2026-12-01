@@ -164,7 +164,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).State.Should().Be("S1");
         kit.Alerts.Should().Contain(("held", "op:pause"));
 
-        (await kit.Commands.ResumeAsync(kit.Group)).Should().BeTrue();
+        (await kit.Commands.ResumeAsync(kit.Group, TestContext.Current.CancellationToken)).Resumed.Should().BeTrue();
         await kit.StepUntilAsync("S3");
     }
 
@@ -203,7 +203,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         await StepsAsync(kit, 3, TimeSpan.FromSeconds(1));
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.HoldAuto == string.Empty && s.HoldOp == "operator" && s.State == "S3");
 
-        await kit.Commands.ResumeAsync(kit.Group);
+        await kit.Commands.ResumeAsync(kit.Group, TestContext.Current.CancellationToken);
         await kit.StepUntilAsync("S4");
     }
 

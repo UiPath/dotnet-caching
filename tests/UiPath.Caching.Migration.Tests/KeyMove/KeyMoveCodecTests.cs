@@ -534,6 +534,10 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         var operations = provider.GetRequiredService<IKeyMoveOperations>();
 
         (await operations.GetStatusAsync(Group, Ct)).Should().BeNull();
+        var missing = await operations.ResumeAsync(Group, Ct);
+        missing.Resumed.Should().BeFalse();
+        missing.PendingKeys.Should().BeEmpty();
+        missing.Detail.Should().Contain("no state");
         (await operations.HoldAsync(Group, "maintenance", Ct)).Should().BeFalse("there is no state to hold");
         (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.Start, "release floor attested", "op", Ct)).Should().Be(KeyMoveApproval.NoState);
         (await operations.InitializeAsync(Group, Ct)).Should().BeTrue();
@@ -554,8 +558,16 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         report.Caches["items"].Counts[DryRunClasses.Movable].Should().Be(1);
         report.Caches["items"].SizeBuckets.Should().HaveCount(KeyMoveDryRunCache.SizeBucketLimits.Count + 1).And.Contain(1);
         (await operations.RunDryRunAsync(Group, reverse: true, Ct)).Caches.Should().NotContainKey("items", "no standard key is there to count");
-        // The hold kept the group from starting while it was dry run; the resume lets it go on.
-        (await operations.ResumeAsync(Group, Ct)).Should().BeTrue();
+        var stateKey = $"{Library}mg:{{{Group}}}:state";
+        await Db.HashSetAsync(stateKey, StateFields.ContractPendingPrefix + "attempt", "affected:key");
+        var blocked = await operations.ResumeAsync(Group, Ct);
+        blocked.Resumed.Should().BeFalse();
+        blocked.PendingKeys.Should().Equal("affected:key");
+        blocked.Detail.Should().Contain("pending");
+        await Db.HashDeleteAsync(stateKey, StateFields.ContractPendingPrefix + "attempt");
+        var resumed = await operations.ResumeAsync(Group, Ct);
+        resumed.Resumed.Should().BeTrue();
+        resumed.Detail.Should().BeNull();
         (await operations.GetStatusAsync(Group, Ct))!.OperatorHold.Should().BeNull();
         var unknown = () => operations.GetStatusAsync("nobody", Ct);
         await unknown.Should().ThrowAsync<ArgumentException>();

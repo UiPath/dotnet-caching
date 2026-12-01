@@ -9,6 +9,90 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
 {
     [Fact]
+    public async Task Completing_the_group_removes_registered_token_sets_from_both_sides()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var ct = TestContext.Current.CancellationToken;
+        var source = kit.Placement.Names(RecordSide.Src);
+        var destination = kit.Placement.Names(RecordSide.Dst);
+        RedisKey tokens = kit.StateKey.Append(":test-tokens");
+        var journal = kit.Placement.Contracts(kit.SrcCapabilities, kit.DstCapabilities);
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, time, contracts: journal);
+        try
+        {
+            foreach (var (side, database) in new[] { (RecordSide.Src, kit.RawSrc), (RecordSide.Dst, kit.RawDst) })
+            {
+                var intent = new ContractEvidence("t", [1], ((byte[]?)tokens)!, [2], null);
+                var prepared = (await journal.PrepareAsync(kit.Group, side, intent))!.Value;
+                await database.HashSetAsync(prepared.Key, prepared.Field, prepared.Payload);
+                await database.SetAddAsync(tokens, "t");
+                (await journal.RemoveAsync(kit.Group, side, intent)).Should().Be(1);
+            }
+
+            time.Advance(TimeSpan.FromSeconds(1));
+            var finish = TwoServerKit.Target(state) with { State = KeyMoveStates.Done };
+            (await sequence.RunAsync(kit.Group, StateExpectation.Holding(state.Ep, state.Id, 1), finish, null, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+            (await kit.RawSrc.KeyExistsAsync(tokens)).Should().BeFalse();
+            (await kit.RawDst.KeyExistsAsync(tokens)).Should().BeFalse();
+        }
+        finally
+        {
+            await kit.RawSrc.KeyDeleteAsync([tokens, source.ContractJournal(kit.Group), source.ContractTokens(kit.Group)]);
+            await kit.RawDst.KeyDeleteAsync([tokens, destination.ContractJournal(kit.Group), destination.ContractTokens(kit.Group)]);
+        }
+    }
+
+    [Fact]
+    public async Task Completion_refuses_to_clean_up_an_intent_written_after_the_tick()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var clock = kit.Time;
+        var ct = TestContext.Current.CancellationToken;
+        var names = kit.Placement.Names(RecordSide.Dst);
+        var data = kit.StateKey.Append(":racing-data");
+        var tokens = kit.StateKey.Append(":racing-tokens");
+        var journal = kit.Placement.Contracts(kit.SrcCapabilities, kit.DstCapabilities, clock);
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, clock, contracts: journal);
+        var first = new ContractEvidence("first", ((byte[]?)data)!, ((byte[]?)tokens)!, "before"u8.ToArray(), null);
+        var next = first with { Token = "racing", Value = "after"u8.ToArray() };
+        var finish = TwoServerKit.Target(state) with { State = KeyMoveStates.Done };
+        try
+        {
+            var settled = (await journal.PrepareAsync(kit.Group, RecordSide.Dst, first)).GetValueOrDefault();
+            await kit.RawDst.HashSetAsync(settled.Key, settled.Field, settled.Payload);
+            await kit.RawDst.SetAddAsync(tokens, first.Token);
+            (await journal.RemoveAsync(kit.Group, RecordSide.Dst, first)).Should().Be(MoveScripts.Written);
+            (await journal.ReadAsync(kit.Group, ct)).Should().BeEmpty();
+            var options = new SequenceOptions(ContractJournalAvailable: true, BeforeDurable: RaceAsync);
+
+            var result = await sequence.RunAsync(kit.Group, StateExpectation.Holding(state.Ep, state.Id, 1), finish, options, ct);
+
+            result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+            (await kit.RawDst.SetContainsAsync(tokens, next.Token)).Should().BeTrue();
+            (await journal.ReadAsync(kit.Group, ct)).Should().ContainSingle(entry => entry.Evidence.Token == next.Token);
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync([data, tokens, names.ContractJournal(kit.Group), names.ContractTokens(kit.Group)]);
+        }
+
+        async Task<TransitionResult?> RaceAsync(CancellationToken cancellationToken)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var pending = (await journal.PrepareAsync(kit.Group, RecordSide.Dst, next)).GetValueOrDefault();
+            var keys = new CheckedMoveKeys(kit.DstRecord, data.Append(":fence"), data, data.Append(":marker"), tokens);
+            var expected = new CheckedMoveExpectation(finish.Id, RedisValue.Null, RedisValue.Null, RedisValue.Null);
+            var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+            (await scripts.CheckedEffectAsync(keys, expected, "after", MoveScripts.NoExpiry, next.Token, clock, journal: pending, cancellationToken: cancellationToken))
+                .Outcome.Should().Be(CheckedMoveOutcome.Applied);
+            return null;
+        }
+    }
+
+    [Fact]
     public async Task A_transition_writes_the_dst_records_first_and_the_src_record_last_and_completes_on_both_servers()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -22,6 +106,40 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
         (await kit.RecordAsync(RecordSide.Dst))["dur"].Should().Be("1");
         kit.Reports.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_direction_change_fences_writes_prepared_under_the_previous_identity_on_both_sides(bool useScripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: useScripts, DstScripts: useScripts));
+        var off = await kit.SeedAsync();
+        (await kit.RunAsync(off, TwoServerKit.Target(off, KeyMoveStates.Copying))).Outcome.Should().Be(TransitionOutcome.Completed);
+        var forward = (await kit.ReadStateAsync())!;
+        var clock = kit.Time;
+        var ct = TestContext.Current.CancellationToken;
+        var data = kit.StateKey.Append(":prepared-data");
+        var tokens = kit.StateKey.Append(":prepared-tokens");
+        var journal = kit.Placement.Contracts(kit.SrcCapabilities, kit.DstCapabilities, clock);
+        var evidence = new ContractEvidence("old-direction", ((byte[]?)data)!, ((byte[]?)tokens)!, "copy"u8.ToArray(), (byte[]?)data);
+        var src = (await journal.PrepareAsync(kit.Group, RecordSide.Src, evidence)).GetValueOrDefault();
+        var dst = (await journal.PrepareAsync(kit.Group, RecordSide.Dst, evidence)).GetValueOrDefault();
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var reverse = TwoServerKit.Target(forward, KeyMoveStates.Preparing, "rev");
+        (await kit.RunAsync(forward, reverse)).Outcome.Should().Be(TransitionOutcome.Completed);
+
+        var expected = new CheckedMoveExpectation(forward.Id, RedisValue.Null, RedisValue.Null, RedisValue.Null);
+        var srcScripts = kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src");
+        var dstScripts = kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst");
+        var srcKeys = new CheckedMoveKeys(kit.SrcRecord, data.Append(":fence"), data, data.Append(":marker"), tokens);
+        var dstKeys = srcKeys with { Control = kit.DstRecord };
+        (await srcScripts.CheckedEffectAsync(srcKeys, expected, "copy", MoveScripts.NoExpiry, evidence.Token, clock, journal: src, cancellationToken: ct))
+            .Outcome.Should().Be(CheckedMoveOutcome.Refused);
+        (await dstScripts.CheckedEffectAsync(dstKeys, expected, "copy", MoveScripts.NoExpiry, evidence.Token, clock, journal: dst, cancellationToken: ct))
+            .Outcome.Should().Be(CheckedMoveOutcome.Refused);
+        (await journal.ReadAsync(kit.Group, ct)).Should().BeEmpty();
     }
 
     [Fact]

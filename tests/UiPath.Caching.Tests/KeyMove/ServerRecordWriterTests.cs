@@ -9,6 +9,17 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
 {
     [Fact]
+    public void The_writer_selects_its_path_at_construction_and_names_its_side()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var primary = new DnsEndPoint("unavailable", 6379);
+        var caps = new SideCapabilities([], ScanMode.None, false, [], [primary]);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var create = () => new ServerRecordWriter(null!, caps, "dst", null!);
+        create.Should().Throw<NotSupportedException>().WithMessage("*dst:*unavailable*");
+    }
+
+    [Fact]
     public async Task A_queued_transit_writes_the_state_and_a_repeat_answers_2_without_being_the_first_code()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -180,7 +191,7 @@ public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
     {
         var master = new MasterCapabilities(new DnsEndPoint("m", 6379), new Version(7, 4), false, true, true, true, null, "noeviction");
         var caps = new SideCapabilities([master], ScanMode.PerShard, false, [], []);
-        return new ServerRecordWriter(new ServerBarrier(kit.DstDb, kit.DstRecord, kit.Time, replicaFree: true) { Retries = 0 }, caps, read);
+        return new ServerRecordWriter(new ServerBarrier(kit.DstDb, kit.DstRecord, kit.Time, replicaFree: true) { Retries = 0 }, caps, "dst", read);
     }
 
     // Reads the record, then replaces it with what the change gives (when it gives something): a write that raced the read.

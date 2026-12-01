@@ -1,0 +1,76 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
+using StackExchange.Redis.Configuration;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
+using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Redis;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+[Trait("Category", "Integration")]
+[Collection("RedisIntegration")]
+public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fixture)
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Both_dedicated_connections_authenticate_with_the_configured_password_or_provider(bool useProvider)
+    {
+        Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
+        var endpoint = fixture.ConnectionString;
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{endpoint},allowAdmin=true");
+        var server = admin.GetServer(admin.GetEndPoints()[0]);
+        var user = $"side-connection-{Guid.NewGuid():N}";
+        const string password = "dedicated-side-test";
+        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, "~*", "&*", "+@all");
+        try
+        {
+            var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var provider = new SideCredentialProvider(user, password);
+            var configuration = useProvider ? endpoint : $"{endpoint},user={user},password={password}";
+            using var source = Connector(configuration!, useProvider ? [provider] : [], clock);
+            using var destination = Connector(configuration!, useProvider ? [provider] : [], clock);
+            var ct = TestContext.Current.CancellationToken;
+            await source.ConnectAsync(ct);
+            await destination.ConnectAsync(ct);
+            ((string?)await source.Database.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+            ((string?)await destination.Database.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+
+            var options = new KeyMoveStateOptions();
+            await using var opened = await SideConnections.OpenAsync(source, destination, options, string.Empty, ct);
+            var sourceBarrier = opened.Barrier(RecordSide.Src);
+            var destinationBarrier = opened.Barrier(RecordSide.Dst);
+            sourceBarrier.Multiplexer.Should().NotBeSameAs(source.Database.Multiplexer);
+            destinationBarrier.Multiplexer.Should().NotBeSameAs(destination.Database.Multiplexer);
+            ((string?)await sourceBarrier.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+            ((string?)await destinationBarrier.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
+    private static RedisConnector Connector(string configuration, IRedisConnectionConfigurator[] configurators, TimeProvider time)
+    {
+        var options = Options.Create(new RedisConnectionOptions { ConnectionString = configuration + ",allowAdmin=true", EnableHangDetection = false });
+        var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options);
+        var factory = new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance);
+        return new RedisConnector(NullTelemetryProvider.Instance, provider, factory, options, configurators, time);
+    }
+
+    private sealed class SideCredentialProvider(string user, string password) : DefaultOptionsProvider, IRedisConnectionConfigurator
+    {
+        public override string User => user;
+
+        public override string Password => password;
+
+        public ValueTask ConfigureAsync(ConfigurationOptions configuration, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            configuration.Defaults = this;
+            return ValueTask.CompletedTask;
+        }
+    }
+}
