@@ -213,11 +213,23 @@ internal sealed partial class MultilayerCache
         return entry;
     }
 
-    private async ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false)
+    private ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false)
     {
         // One entry for the local tier and the caller: both see the same value and deadline.
         var entry = EntryValidators.CreateEntry<T?>(_cacheEntryFactory, ret, cacheEntryOptions.Expiration, cacheEntryOptions.Metadata as EntryValidators);
 
+        // With no inner tier the store is a local write: it is made here, so the frame that awaits the inner tier is not entered.
+        if (localOnly && (ret is not null || _multiLayerCacheOptions.CacheNullValues) && !scope.IsAbandoned && !GetInnerCacheDisconnected())
+        {
+            RecordLateWrite(KeepGeneratedLocally(cacheEntryOptions, ret, policy, entry));
+            return new(entry);
+        }
+
+        return StoreGeneratedViaInnerAsync(cacheEntryOptions, ret, policy, scope, localOnly, entry);
+    }
+
+    private async ValueTask<ICacheEntry<T?>> StoreGeneratedViaInnerAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly, ICacheEntry<T?> entry)
+    {
         if (TryPrepareGeneratedStore(cacheEntryOptions, ret, policy, scope, localOnly, entry, out var store, out var innerCacheDisconnected))
         {
             if (innerCacheDisconnected)
