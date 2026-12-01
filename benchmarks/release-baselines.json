@@ -1,0 +1,47 @@
+{
+  "reference": {
+    "tag": "v3.1.2",
+    "revision": "4cb08f2a23f57671ff3e3e5965115ca5f3844c58"
+  },
+  "variants": {
+    "reference": "direct",
+    "direct": "direct",
+    "router-on": "router-on",
+    "router-off": "router-off"
+  },
+  "comparisons": {
+    "regression": {
+      "baseline": "reference",
+      "candidates": ["direct"],
+      "rows": ["HotRead", "MissAndFill", "WriteAndInvalidate", "BatchHit", "HashRead"]
+    },
+    "router": {
+      "baseline": "direct",
+      "candidates": ["router-on", "router-off"],
+      "same_revision": true,
+      "rows": ["HotRead", "MissAndFill", "WriteAndInvalidate", "BatchHit"]
+    }
+  },
+  "setup": {
+    "redis": "Single dedicated Redis endpoint with Pub/Sub. Caches are Redis-only with unique run namespaces and expiring data keys.",
+    "direct": "Typed cache from the library host without router registration.",
+    "router-on": "Group flag selects the router's Redis library path, without pinning, a codec or key moves.",
+    "router-off": "Group flag selects a source adapter that delegates to the same direct Redis library cache used in the control."
+  },
+  "workloads": {
+    "HotRead": "Read a seeded 256-character string from Redis.",
+    "MissAndFill": "Remove one key and get-or-add it via a constant factory. The reset is included in the measurement.",
+    "WriteAndInvalidate": "Write a string and invalidate the same key with RemoveAsync and Redis Pub/Sub configured.",
+    "BatchHit": "Get-or-add 16 seeded strings in one batch. The reported operation is a whole batch.",
+    "HashRead": "Read two seeded fields from one Redis hash."
+  },
+  "measurement": {
+    "dependencies": "Build both revisions with the current Directory.Packages.props. Record the resolved StackExchange.Redis and Microsoft.Extensions package versions in every snapshot.",
+    "rounds": "Capture four rounds in balanced order. Report the median and minimum–maximum spread of paired median changes.",
+    "iterations": "Five warmup and 24 measured iterations, 512 calls each, with all measured iterations retained."
+  },
+  "metrics": {
+    "median_ns": "Median of BenchmarkDotNet measurement iterations, normalized per call.",
+    "allocated_bytes": "Managed bytes allocated per call from MemoryDiagnoser."
+  }
+}

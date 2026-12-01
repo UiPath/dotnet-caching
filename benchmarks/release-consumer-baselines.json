@@ -1,0 +1,49 @@
+{
+  "status": "awaiting consumer builds, external harness access and release performance infrastructure",
+  "procedure": [
+    "Pin baseline and candidate app and library revisions, runtime, Redis configuration and harness revision before collecting data.",
+    "Use the same load, payloads, topology and sample method on both sides. Refresh Alpha traffic weights for the consumer score.",
+    "Collect baseline-versus-baseline controls and rerun red rows. Keep moves, rewrites and rollbacks out of steady-state scores.",
+    "Record p50 and p99 latency, CPU and allocation per operation, Redis operations per request, and broadcast messages per second. Use p95 and p99 for HTTP.",
+    "For classic Redis 6, score CPU and allocation where Redis latency is dominated by noise. The measured noise floor is the p90 difference of old versus old-control.",
+    "A latency row is red beyond the noise floor when median slowdown exceeds 5% and the rank test z exceeds 1.96. Rerun red rows."
+  ],
+  "comparisons": {
+    "P1": {
+      "baseline": "The orch consumer benchmarks with library 3.1.2",
+      "candidate": "Same app and workloads with the 3.2.0 candidate, direct library",
+      "run": "caching-perf consumers/azure, compare.py and wscore.py. Hot read, miss and fill, write and invalidate, batch and hash. Cover Clear, synchronous reads and MessagePack for the cache shapes that use them.",
+      "acceptance": "At least 80% traffic-weighted wins, no twice-red row, and geomean latency, CPU and allocations within noise."
+    },
+    "P2": {
+      "baseline": "Direct library at the candidate revision",
+      "candidate": "Same build with the router on its library path and with its group flag off",
+      "run": "Same consumer shapes and traffic, with hot read, miss and fill, write and invalidate, and batch.",
+      "acceptance": "No red row. Report p50 and p99 against the noise floor."
+    },
+    "P3": {
+      "baseline": "Legacy provider path per cache group",
+      "candidate": "Library with MessagePack and native keys",
+      "run": "caching-perf consumers/azure, compare.py and wscore.py. Run the five P1 workload families for each group.",
+      "acceptance": "Informational comparison per group. Target performance within noise or better."
+    },
+    "P4": {
+      "baseline": "Fresh HTTP consumer default-branch build with its legacy provider. Resolve origin/main versus origin/dev before pinning the two app SHAs.",
+      "candidate": "Final native HTTP consumer build with library 3.2.0 and router and legacy codec removed, branched from the selected baseline.",
+      "run": "caching-perf skynet-http/azure and score.py at identical offered rates on single Redis and cluster. Cover hot read, miss and fill, write and invalidate (tenant and organization) and health-state writes.",
+      "acceptance": "At least 80% of steps win. A win has mean p95 and p99 within 5% or better across passes at the same rate and no increase in errors. CPU and allocations within noise."
+    },
+    "P5": {
+      "baseline": "Pinned baseline builds from P4 and P1",
+      "candidate": "Corresponding candidate builds from P4 and P1",
+      "run": "Collect Redis command and broadcast deltas over the same steady-state traffic windows. Record request counts and the measured broadcast budget.",
+      "acceptance": "Redis operations per request at most 5% above baseline and broadcast messages per second within budget."
+    },
+    "P6": {
+      "baseline": "caching-perf reports/3.1.1",
+      "candidate": "Library 3.2.0 release candidate",
+      "run": "Repeat all four BenchmarkDotNet consumer apps and the HTTP consumer rows under the original reference settings.",
+      "acceptance": "The reference table stays as good or better. Check for regressions in safe fills, telemetry and fail-safe."
+    }
+  }
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <SonarQubeTestProject>true</SonarQubeTestProject>
+    <MigrationProject>../../src/UiPath.Caching.Migration/UiPath.Caching.Migration.csproj</MigrationProject>
+    <DefineConstants Condition="Exists('$(MigrationProject)')">$(DefineConstants);HAS_ROUTER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../src/UiPath.Caching/UiPath.Caching.csproj" />
+    <ProjectReference Include="../../src/UiPath.Caching.CloudEvents/UiPath.Caching.CloudEvents.csproj" />
+    <ProjectReference Include="$(MigrationProject)" Condition="Exists('$(MigrationProject)')" />
+  </ItemGroup>
+</Project>
