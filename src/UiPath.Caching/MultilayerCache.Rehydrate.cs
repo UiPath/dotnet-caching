@@ -31,7 +31,7 @@ internal sealed partial class MultilayerCache
         {
             foreach (var read in reads)
             {
-                read.Observe();
+                read.Forget();
             }
 
             throw;
@@ -172,7 +172,7 @@ internal sealed partial class MultilayerCache
         catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
         {
             await read.CancelAsync().ConfigureAwait(false);
-            reading?.Observe();
+            reading?.Forget();
             ReportAdoptReadFailure<T>(ex, rehydrate, CompositeCacheKey.For(Array.ConvertAll(states, state => byState[state].CallerKey)));
             return states;
         }

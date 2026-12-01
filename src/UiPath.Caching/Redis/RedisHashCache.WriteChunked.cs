@@ -145,6 +145,7 @@ internal sealed partial class RedisHashCache
         return true;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> WriteChunkSetAsync(RedisKey target, HashEntry[] entries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, SendTrace? trace, List<Task> pending)
     {
         if (trace is null || setOption != HashCacheSetOption.HashReplace || report?.OnlyIfAbsent == true)

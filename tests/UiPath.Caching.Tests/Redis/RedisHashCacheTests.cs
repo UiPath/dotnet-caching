@@ -1304,7 +1304,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.GetOrAddAsync(_cacheKey, Generator, TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(expected);
         _database.Received(1).CreateTransaction();
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         generatorCalled.Should().BeTrue();
     }
 
@@ -1318,7 +1318,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await ((IHashCache)Sut).GetOrAddAsync<string, string>(_cacheKey, "state", static (state, _) => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["f"] = state }), TimeSpan.FromMinutes(5), policy: null, token);
 
         actual["f"].Should().Be("state");
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -1416,7 +1416,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<IDictionary<string, string?>>>)Generator, expiration: _clock.UtcNow.AddDays(1), setOption: hashCacheSetOption, token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(expected);
         _database.Received().CreateTransaction();
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         generatorCalled.Should().BeTrue();
     }
 
@@ -1438,7 +1438,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.GetOrAddAsync(_cacheKey, Generator, TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(expected);
         _database.Received(0).CreateTransaction();
-        await _transaction.Received(0).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(0).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
         generatorCalled.Should().BeTrue();
     }
@@ -1768,7 +1768,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
             policy: null,
             token: testContextAccessor.Current.CancellationToken);
 
-        await _transaction.Received(1).KeyDeleteAsync(_redisKey);
+        await _transaction.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -2170,7 +2170,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.SetAsync(_cacheKey, values, TimeSpan.MaxValue, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().BeTrue();
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
         await _transaction.DidNotReceive().KeyPersistAsync(_redisKey, Arg.Any<CommandFlags>());
     }
@@ -2298,7 +2298,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.SetAsync(_cacheKey, values, expiration, token: testContextAccessor.Current.CancellationToken);
         actual.Should().Be(transactionSuccess);
         _database.Received(1).CreateTransaction();
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
@@ -2311,7 +2311,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var actual = await Sut.SetAsync(_cacheKey, values, policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Should().Be(true);
         _database.Received(1).CreateTransaction();
-        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
@@ -2371,7 +2371,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         actionCalled.Should().BeTrue();
         actual.Should().Be(expected);
         _database.Received(0).CreateTransaction();
-        await _transaction.Received(0).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster);
+        await _transaction.Received(0).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.Received(0).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 

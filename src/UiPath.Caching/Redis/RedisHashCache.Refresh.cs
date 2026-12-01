@@ -2,10 +2,13 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    private static CommandFlags QueuedFlags(List<Task>? commands) =>
+        commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
+
     /// <param name="commands">Given for a traced operation: the commands are then answered, not fired and forgotten, and their tasks are collected so that a refusal reads as a failure.</param>
     private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, List<Task>? commands = null)
     {
-        var flags = commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
+        var flags = QueuedFlags(commands);
         var update = expiration != DateTimeOffset.MaxValue
             ? transaction.KeyExpireAsync(redisKey, expiration.UtcDateTime, flags)
             : transaction.KeyPersistAsync(redisKey, flags);
@@ -14,25 +17,20 @@ internal sealed partial class RedisHashCache
     }
 
     /// <summary>Runs the transaction; a traced one is answered only when its commands succeeded too, because EXEC commits even when one of them fails, for example on a key of another type.</summary>
-    private static async ValueTask<bool> ExecuteTracedAsync(ITransaction transaction, SendTrace? trace, List<Task> commands, CancellationToken token)
+    private static async ValueTask<bool> ExecuteTracedAsync(ITransaction transaction, SendTrace trace, List<Task> commands, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        trace?.MarkSent();
+        trace.MarkSent();
         bool executed;
         try
         {
             executed = await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false);
         }
-        catch (RedisServerException) when (trace is not null)
+        catch (RedisServerException)
         {
             // The server answered with an error, to a condition for example: nothing was applied.
             trace.MarkAnswered(false);
             return false;
-        }
-
-        if (trace is null)
-        {
-            return executed;
         }
 
         if (executed && !await SucceededAsync(commands).ConfigureAwait(false))
@@ -45,6 +43,12 @@ internal sealed partial class RedisHashCache
         }
 
         return executed;
+    }
+
+    private static ValueTask<bool> ExecuteUntracedAsync(ITransaction transaction, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
     }
 
     private static async ValueTask<bool> SucceededAsync(List<Task> commands)
@@ -60,8 +64,11 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private ValueTask<bool> CommitTracedAsync(ITransaction transaction, SendTrace? trace, List<Task> commands, CancellationToken token) =>
-        _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands), default, token);
+    /// <summary>An untraced commit carries only the transaction, so the write path allocates no trace state.</summary>
+    private ValueTask<bool> CommitAsync(ITransaction transaction, SendTrace? trace, List<Task>? commands, CancellationToken token) =>
+        trace is not null && commands is not null
+            ? _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands), default, token)
+            : _write.ExecuteAsync(static (s, token) => ExecuteUntracedAsync(s, token), transaction, default, token);
 
     private async ValueTask<bool> RefreshWithOptionsAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, ICacheValueSerializer? writer, CancellationToken token, SendTrace? trace = null, bool requireKey = false, bool expiryOnly = false)
     {
@@ -124,19 +131,19 @@ internal sealed partial class RedisHashCache
             transaction.AddCondition(Condition.HashLengthGreaterThan(redisKey, 0));
         }
 
-        var commands = new List<Task>();
+        var commands = trace is null ? null : new List<Task>();
         if (expiration < now)
         {
-            var deleted = transaction.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster);
+            var deleted = transaction.KeyDeleteAsync(redisKey, QueuedFlags(commands));
             deleted.Forget();
-            commands.Add(deleted);
-            return await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
+            commands?.Add(deleted);
+            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
 
         using (expiryOnly ? default : QueueMetadataWrite(transaction, Logged(cacheKey, redisKey, typeof(T)), redisKey, options.Metadata, writer, commands))
         {
-            QueueExpirationUpdate(transaction, redisKey, expiration, trace is null ? null : commands);
-            return await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
+            QueueExpirationUpdate(transaction, redisKey, expiration, commands);
+            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
     }
 

@@ -121,8 +121,8 @@ internal sealed partial class RedisCache : IValidatorWriteTier
             }
             catch
             {
-                get.Observe();
-                ttl.Observe();
+                get.Forget();
+                ttl.Forget();
                 throw;
             }
         }
@@ -143,7 +143,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            pending.Observe();
+            pending.Forget();
             throw;
         }
     }
@@ -252,8 +252,8 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
         catch
         {
-            get.Observe();
-            Array.ForEach(ttls, TaskObservation.Observe);
+            get.Forget();
+            Array.ForEach(ttls, TaskObservation.Forget);
             throw;
         }
     }

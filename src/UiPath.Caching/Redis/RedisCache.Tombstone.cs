@@ -88,7 +88,7 @@ internal sealed partial class RedisCache : IFencedFillTier
         }
         catch
         {
-            head.Observe();
+            head.Forget();
             throw;
         }
 
@@ -113,7 +113,7 @@ internal sealed partial class RedisCache : IFencedFillTier
         }
         catch
         {
-            head.Observe();
+            head.Forget();
             throw;
         }
 
@@ -176,7 +176,7 @@ internal sealed partial class RedisCache : IFencedFillTier
         }
         catch
         {
-            head.Observe();
+            head.Forget();
             throw;
         }
     }
