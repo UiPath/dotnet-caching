@@ -3,7 +3,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Read back after an unconfirmed conditioned write to distinguish an applied transaction from a failed condition.
-internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCaps caps, Func<RedisKey, Task<HashEntry[]>> readMaster, Func<LeaseFence, Task<bool>>? holdsFence = null)
+internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities caps, Func<RedisKey, Task<HashEntry[]>> readMaster, Func<LeaseFence, Task<bool>>? holdsFence = null)
 {
     public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack)
     {

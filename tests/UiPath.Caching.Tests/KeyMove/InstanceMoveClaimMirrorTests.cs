@@ -32,8 +32,8 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
 
         // A connection without allowAdmin cannot prove its WAIT, so the mirror pend is written and never confirmed.
         await using var plain = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        var unproven = new ClaimStore(plain.GetDatabase(), kit.Placement.Claim(RecordSide.Dst).Key, true, kit.DstCaps.Version) { BarrierRetries = 1 };
-        var claim = new InstanceMoveClaim(kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps), unproven, kit.Generations, _ => true, (g, c, d) => alerts.Add((g, c, d)));
+        var unproven = new ClaimStore(plain.GetDatabase(), kit.Placement.Claim(RecordSide.Dst).Key, true, kit.DstCapabilities.Version) { BarrierRetries = 1 };
+        var claim = new InstanceMoveClaim(kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities), unproven, kit.Generations, _ => true, (g, c, d) => alerts.Add((g, c, d)));
 
         (await claim.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed);
 
@@ -86,7 +86,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (claim, _) = Claim(kit);
-        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps);
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         (await src.PendAsync("im:other", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "inst", string.Empty)).Should().Be(ClaimCodes.Done);
 
         (await claim.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Refused);
@@ -326,7 +326,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         await kit.SeedAsync();
         var (claim, _) = Claim(kit, tokens: true);
-        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps);
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         (await src.PendAsync("im:other", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "inst", string.Empty)).Should().Be(ClaimCodes.Done);
         var token = (await claim.AcquireTokenAsync(kit.Group, null, TestContext.Current.CancellationToken))!;
 
@@ -342,7 +342,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         await kit.SeedAsync();
         var (claim, _) = Claim(kit, tokens: true);
-        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps);
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         (await src.PendAsync("im:other", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "inst", string.Empty)).Should().Be(ClaimCodes.Done);
         var token = (await claim.AcquireTokenAsync(kit.Group, null, TestContext.Current.CancellationToken))!;
         var down = new TwoServerKit.Cut(RecordSide.Dst, "claim", TwoServerKit.CutMode.Down, skip: 1);
@@ -366,7 +366,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         await kit.SeedAsync();
         var (claim, _) = Claim(kit, tokens: true);
-        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps);
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         (await src.PendAsync("im:other", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "inst", string.Empty)).Should().Be(ClaimCodes.Done);
         var token = (await claim.AcquireTokenAsync(kit.Group, null, TestContext.Current.CancellationToken))!;
         kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "claim", TwoServerKit.CutMode.Lost, times: 1, skip: 1));
@@ -569,16 +569,16 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
     private static async Task CrashAfterSrcPendAsync(TwoServerKit kit, string token)
     {
         (await kit.Tokens.MarkSrcUncertainAsync(kit.Group, null, TestContext.Current.CancellationToken)).Should().BeTrue();
-        (await kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps).PendConfirmedAsync("imd:" + kit.Group, token, "inst")).Code.Should().Be(ClaimCodes.Done);
-        (await kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps).PendAsync("im:" + kit.Group, token, "inst", string.Empty)).Should().Be(ClaimCodes.Done);
+        (await kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities).PendConfirmedAsync("imd:" + kit.Group, token, "inst")).Code.Should().Be(ClaimCodes.Done);
+        (await kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities).PendAsync("im:" + kit.Group, token, "inst", string.Empty)).Should().Be(ClaimCodes.Done);
     }
 
     private static (InstanceMoveClaim Claim, List<(string Group, string Code, string Detail)> Alerts) Claim(TwoServerKit kit, bool tokens = false, IAcquisitionTokens? custom = null)
     {
         var alerts = new List<(string Group, string Code, string Detail)>();
         var claim = new InstanceMoveClaim(
-            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps),
-            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps),
+            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
+            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
             _ => true,
             (g, c, d) => alerts.Add((g, c, d)),

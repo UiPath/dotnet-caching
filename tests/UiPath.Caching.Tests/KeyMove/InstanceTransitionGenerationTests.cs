@@ -253,8 +253,8 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
 
     private static InstanceMoveClaim NewClaim(TwoServerKit kit) =>
         new InstanceMoveClaim(
-            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCaps),
-            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps),
+            kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
+            kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
             _ => true,
             null);
@@ -279,7 +279,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
     private static async Task<ClaimOperator> AssertOperatorRefusesUnpublishedCertificateAsync(TwoServerKit kit, string token)
     {
         var mirrorKey = kit.Placement.Claim(RecordSide.Dst).Key;
-        var operatorClaim = new ClaimOperator(kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCaps), new KitEvidence(kit));
+        var operatorClaim = new ClaimOperator(kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities), new KitEvidence(kit));
         var shown = $"open|{token}|inst|";
 
         (await operatorClaim.CertifyAsync("imd:" + kit.Group, shown, "n", TestContext.Current.CancellationToken)).Should().Be(ClaimCommandOutcome.NoEvidence, "a committed record is not a published state");

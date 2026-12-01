@@ -45,7 +45,7 @@ internal sealed class SideConnections : IAsyncDisposable
 
     public IDatabase Barrier(RecordSide side) => side == RecordSide.Src ? _src : _dst;
 
-    public ClaimStore Claim(RecordSide side, MovePlacement placement, SideCaps caps)
+    public ClaimStore Claim(RecordSide side, MovePlacement placement, SideCapabilities caps)
     {
         ArgumentNullException.ThrowIfNull(placement);
         ArgumentNullException.ThrowIfNull(caps);

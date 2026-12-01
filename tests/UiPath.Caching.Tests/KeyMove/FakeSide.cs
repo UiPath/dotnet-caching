@@ -20,7 +20,9 @@ internal sealed class FakeSide
         _multiplexer = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, args) => method.Name switch
         {
             nameof(IConnectionMultiplexer.GetServers) => _servers,
+            nameof(IConnectionMultiplexer.GetEndPoints) => _primaries.Select(static p => p.EndPoint).ToArray(),
             nameof(IConnectionMultiplexer.GetServer) when args[0] is EndPoint endpoint => _servers.Single(s => Equals(s.EndPoint, endpoint)),
+            nameof(IConnectionMultiplexer.GetSubscriber) => InterceptingProxy.Wrap<ISubscriber>(null!, (called, _) => SubscriberCall(called)),
             _ => throw new NotSupportedException(method.Name),
         });
         Database = InterceptingProxy.Wrap<IDatabase>(null!, Intercept);
@@ -28,13 +30,27 @@ internal sealed class FakeSide
 
     public IDatabase Database { get; }
 
+    public int DatabaseIndex { get; init; }
+
     /// <summary>Thrown by the first hash write, to stand for a refusal that is not a denial.</summary>
     public Exception? DatabaseFault { get; init; }
+
+    public Exception? DeleteFault { get; init; }
+
+    public Exception? ExpireFault { get; init; }
+
+    public Exception? PublishFault { get; init; }
 
     /// <summary>Every key a command touched, in order.</summary>
     public List<string> WrittenKeys { get; } = [];
 
     public List<EndPoint> Scanned { get; } = [];
+
+    public List<int> ScannedDatabases { get; } = [];
+
+    public List<EndPoint> Waited { get; } = [];
+
+    public List<string[]> Deletions { get; } = [];
 
     public EndPoint Owner(string key)
     {
@@ -72,11 +88,31 @@ internal sealed class FakeSide
         return method.Name switch
         {
             "get_Multiplexer" => _multiplexer,
+            "get_Database" => DatabaseIndex,
             nameof(IDatabase.CreateTransaction) => InterceptingProxy.Wrap<ITransaction>(null!, InterceptTransaction),
             nameof(IDatabase.HashSetAsync) when DatabaseFault is not null => Task.FromException<bool>(DatabaseFault),
+            nameof(IDatabase.KeyDeleteAsync) when args[0] is RedisKey[] keys => Delete(keys),
+            nameof(IDatabase.KeyExpireAsync) when ExpireFault is not null => Task.FromException<bool>(ExpireFault),
+            nameof(IDatabase.ExecuteAsync) when args[0] is "TYPE" && args[1] is object[] items && items is [RedisKey key] => KeyType(key),
             _ => Default(method),
         };
     }
+
+    private object? SubscriberCall(MethodInfo method) =>
+        method.Name == nameof(ISubscriber.PublishAsync) && PublishFault is { } fault
+            ? Task.FromException<long>(fault)
+            : Default(method);
+
+    private Task<long> Delete(RedisKey[] keys)
+    {
+        Deletions.Add([.. keys.Select(static key => key.ToString())]);
+        return DeleteFault is { } fault ? Task.FromException<long>(fault) : Task.FromResult(0L);
+    }
+
+    private Task<RedisResult> KeyType(RedisKey key) =>
+        _primaries.Single(p => Equals(p.EndPoint, Owner(key.ToString()))).Type is { } fault
+            ? Task.FromException<RedisResult>(fault)
+            : Task.FromResult(RedisResult.Create("none", ResultType.SimpleString));
 
     private object? InterceptTransaction(MethodInfo method, object?[] args)
     {
@@ -103,30 +139,52 @@ internal sealed class FakeSide
     private IServer Server(FakePrimary primary) => InterceptingProxy.Wrap<IServer>(null!, (method, args) => method.Name switch
     {
         "get_EndPoint" => primary.EndPoint,
-        "get_IsReplica" => false,
+        "get_IsReplica" => primary.Replica,
         "get_IsConnected" => primary.Connected,
         "get_ServerType" => ServerType.Cluster,
         "get_Version" => new Version(7, 4),
         nameof(IServer.RoleAsync) => primary.Role is null ? Task.FromResult(FakeRoles.Master(primary.Replicas)) : Task.FromException<Role>(primary.Role),
-        nameof(IServer.ExecuteAsync) => Execute(primary, (string)args[0]!),
+        nameof(IServer.ExecuteAsync) when args[0] is int database => Execute(primary, (string)args[1]!, (object[])args[2]!, database),
+        nameof(IServer.ExecuteAsync) => Execute(primary, (string)args[0]!, (object[])args[1]!),
+        nameof(IServer.ScriptLoadAsync) => Task.FromResult(new byte[20]),
         _ => throw new NotSupportedException(method.Name),
     });
 
-    private Task<RedisResult> Execute(FakePrimary primary, string command)
+    private Task<RedisResult> Execute(FakePrimary primary, string command, object[] args, int database = -1)
     {
         switch (command)
         {
             case "WAIT":
-                return primary.Wait is Exception wait ? Task.FromException<RedisResult>(wait) : Number(Convert.ToInt64(primary.Wait ?? 1L, System.Globalization.CultureInfo.InvariantCulture));
+                return Wait(primary);
             case "CONFIG":
-                return primary.Config is not null
-                    ? Task.FromException<RedisResult>(primary.Config)
-                    : Task.FromResult(RedisResult.Create([RedisResult.Create("maxmemory-policy", ResultType.BulkString), RedisResult.Create("noeviction", ResultType.BulkString)]));
+                if (primary.Config is not null)
+                {
+                    return Task.FromException<RedisResult>(primary.Config);
+                }
+
+                var name = (string)args[1];
+                var value = name == "appendonly" ? primary.AofConfig : "noeviction";
+                return Task.FromResult(RedisResult.Create([RedisResult.Create(name, ResultType.BulkString), RedisResult.Create(value, ResultType.BulkString)]));
             case "CLIENT":
                 return primary.Client is not null ? Task.FromException<RedisResult>(primary.Client) : Number(7);
             case "INFO":
-                return primary.Info is not null ? Task.FromException<RedisResult>(primary.Info) : Task.FromResult(RedisResult.Create("maxmemory_policy:noeviction\r\nrun_id:fake\r\n", ResultType.BulkString));
+                if (args is ["persistence"] && primary.PersistenceFault is { } persistenceFault)
+                {
+                    return Task.FromException<RedisResult>(persistenceFault);
+                }
+
+                return primary.Info is not null
+                    ? Task.FromException<RedisResult>(primary.Info)
+                    : Task.FromResult(RedisResult.Create($"maxmemory_policy:noeviction\r\nrun_id:fake\r\naof_enabled:{primary.AofInfo}\r\n", ResultType.BulkString));
             case "SCAN":
+                ScannedDatabases.Add(database);
+                if (args.Contains("TYPE"))
+                {
+                    return primary.TypedScan is { } typedError
+                        ? Task.FromException<RedisResult>(typedError)
+                        : Task.FromResult(RedisResult.Create([RedisResult.Create("0", ResultType.BulkString), RedisResult.Create(Array.Empty<RedisResult>())]));
+                }
+
                 Scanned.Add(primary.EndPoint);
                 primary.OnScan?.Invoke();
                 if (primary.Scan is { } scanError)
@@ -139,5 +197,14 @@ internal sealed class FakeSide
             default:
                 return Number(0);
         }
+    }
+
+    private Task<RedisResult> Wait(FakePrimary primary)
+    {
+        Waited.Add(primary.EndPoint);
+        var response = primary.Wait is Queue<object> replies ? replies.Dequeue() : primary.Wait;
+        return response is Exception fault
+            ? Task.FromException<RedisResult>(fault)
+            : Number(Convert.ToInt64(response ?? Math.Min(1, primary.Replicas), System.Globalization.CultureInfo.InvariantCulture));
     }
 }

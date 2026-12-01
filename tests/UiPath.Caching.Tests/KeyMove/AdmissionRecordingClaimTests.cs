@@ -57,7 +57,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         kit.Generations.Change(RecordSide.Dst);
 
         // A pod that was never part of the leader: its own baseline store over the same Dst.
-        var gate = new DstAdmissionGate(kit.Generations, new RedisAdmissionBaselines(kit.RawDst, kit.Placement.Names(RecordSide.Dst), new MoveScripts(kit.RawDst, true, kit.DstCaps.Version)), (a, c, d) => rk.Alerts.Add((a, c, d)));
+        var gate = new DstAdmissionGate(kit.Generations, new RedisAdmissionBaselines(kit.RawDst, kit.Placement.Names(RecordSide.Dst), new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version)), (a, c, d) => rk.Alerts.Add((a, c, d)));
         var refused = await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken);
 
         refused.Admit.Should().BeFalse();

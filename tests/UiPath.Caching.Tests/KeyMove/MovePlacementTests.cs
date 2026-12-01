@@ -10,7 +10,7 @@ public sealed class MovePlacementTests
     private const string Library = "lib:";
     private const string App = "billing";
 
-    private static readonly MasterCaps Master = new(new DnsEndPoint("m", 6379), new Version(7, 4), true, true, true, true, 1, "noeviction");
+    private static readonly MasterCapabilities Master = new(new DnsEndPoint("m", 6379), new Version(7, 4), true, true, true, true, 1, "noeviction");
 
     [Fact]
     public void The_state_and_the_lease_are_on_the_dst_unprefixed_and_in_one_slot()
@@ -64,7 +64,7 @@ public sealed class MovePlacementTests
     [Fact]
     public void A_dst_that_enforces_slots_takes_per_slot_records_whatever_the_server_type_says()
     {
-        var kit = new Kit("p:", srcCluster: false, dstCluster: false, dstCaps: Caps(slotEnforced: true));
+        var kit = new Kit("p:", srcCluster: false, dstCluster: false, dstCapabilities: CreateCapabilities(slotEnforced: true));
 
         kit.Placement.Control(RecordSide.Dst, "g1").Should().HaveCount(16384);
         kit.Placement.Control(RecordSide.Src, "g1").Should().HaveCount(1);
@@ -137,15 +137,15 @@ public sealed class MovePlacementTests
         kit.Placement.Invoking(p => p.Control(RecordSide.Dst, "a=b")).Should().Throw<ArgumentException>();
     }
 
-    private static SideCaps Caps(bool slotEnforced = false) => new([Master], ScanMode.PerShard, slotEnforced, [], []);
+    private static SideCapabilities CreateCapabilities(bool slotEnforced = false) => new([Master], ScanMode.PerShard, slotEnforced, [], []);
 
     private sealed class Kit
     {
-        public Kit(string prefix, bool srcCluster, bool dstCluster, SideCaps? srcCaps = null, SideCaps? dstCaps = null)
+        public Kit(string prefix, bool srcCluster, bool dstCluster, SideCapabilities? srcCapabilities = null, SideCapabilities? dstCapabilities = null)
         {
             Src = Database();
             Dst = Database();
-            Placement = new MovePlacement(MoveViews.Create(Src, Dst, prefix), App, Library, srcCaps ?? Caps(), dstCaps ?? Caps(), dstCluster, srcCluster);
+            Placement = new MovePlacement(MoveViews.Create(Src, Dst, prefix), App, Library, srcCapabilities ?? CreateCapabilities(), dstCapabilities ?? CreateCapabilities(), dstCluster, srcCluster);
         }
 
         public IDatabase Src { get; }

@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class MovePlacement(MoveViews views, string app, string libraryPrefix, SideCaps src, SideCaps dst, bool dstCluster, bool srcCluster = false)
+internal sealed class MovePlacement(MoveViews views, string app, string libraryPrefix, SideCapabilities src, SideCapabilities dst, bool dstCluster, bool srcCluster = false)
 {
     private readonly MoveKeyNames _src = new(views.SourcePrefix, libraryPrefix, srcCluster || src.SlotEnforced);
     private readonly MoveKeyNames _dst = new(string.Empty, libraryPrefix, dstCluster || dst.SlotEnforced);

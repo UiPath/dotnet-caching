@@ -37,9 +37,9 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         var down = false;
         var dstDown = InterceptingProxy.Wrap(kit.RawDst, (_, _) => down ? throw Down() : InterceptingProxy.Proceed);
         var names = kit.Placement.Names(RecordSide.Dst);
-        var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCaps.Version);
+        var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version);
         var sampler = new ControlSampler(dstDown, names, topology);
-        var store = new StateStore(dstDown, names, new MoveScripts(kit.RawDst, true, kit.DstCaps.Version), sampler, kit.Time);
+        var store = new StateStore(dstDown, names, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), sampler, kit.Time);
         var reader = new TwoServerStateReader(store, sampler, new SrcRecordReader(kit.RawSrc, kit.Placement.Names(RecordSide.Src)));
         var monitor = new GroupStateMonitor(reader, kit.Options, time);
         monitor.Register([new GroupRegistration(kit.Group, false, true, InstanceMove: true)]);
@@ -75,8 +75,8 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         var down = false;
         var dstDown = InterceptingProxy.Wrap(kit.RawDst, (_, _) => down ? throw Down() : InterceptingProxy.Proceed);
         var names = kit.Placement.Names(RecordSide.Dst);
-        var sampler = new ControlSampler(dstDown, names, new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCaps.Version));
-        var store = new StateStore(dstDown, names, new MoveScripts(kit.RawDst, true, kit.DstCaps.Version), sampler, kit.Time);
+        var sampler = new ControlSampler(dstDown, names, new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version));
+        var store = new StateStore(dstDown, names, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), sampler, kit.Time);
         var monitor = new GroupStateMonitor(new TwoServerStateReader(store, sampler, new SrcRecordReader(kit.RawSrc, kit.Placement.Names(RecordSide.Src))), kit.Options, time);
         monitor.Register([new GroupRegistration(kit.Group, false, true, InstanceMove: true)]);
         var seeded = await kit.SeedAsync();
