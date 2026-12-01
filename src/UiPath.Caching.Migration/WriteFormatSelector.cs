@@ -37,6 +37,26 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
     /// </remarks>
     public static CachePolicy? ReadPolicy(GroupPin pin) => pin.Wanted && pin.Applied && pin.Acked && pin.Switched && pin.Durable ? null : WriteFormats.Envelope;
 
+    /// <summary>Whether the group has finished its configured format switch, or has settled on the envelope.</summary>
+    public bool FormatSettled(string group)
+    {
+        var pin = pins.GroupFor(group);
+        try
+        {
+            var answer = format(pin.Group);
+            if (!WriteFormats.IsKnown(answer) || (pin.Switched && !pin.Durable))
+            {
+                return false;
+            }
+
+            return WriteFormats.WantsMessagePack(answer) ? pin.Switched : !pin.Writing && (!pin.Wanted || pin.Switched);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The policy of one write; a MessagePack lease keeps the group in the gate's coverage until it is disposed after the write.</summary>
     public WriteLease Select(GroupPin pin)
     {

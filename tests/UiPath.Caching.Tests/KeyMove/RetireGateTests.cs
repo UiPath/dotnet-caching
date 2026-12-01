@@ -4,7 +4,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// The retire gate, the retire sweep, the consent that skips the gate, and the fence that keeps an old marker from reaching L.
+// The retire gate, the retire sweep, and the fence that keeps an old marker from reaching L.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class RetireGateTests(RedisContainerFixture fixture)
@@ -23,7 +23,7 @@ public class RetireGateTests(RedisContainerFixture fixture)
         }
 
         (await kit.StateAsync()).State.Should().Be("S1");
-        kit.Alerts.Should().Contain(("stage_pending", "retire:3"));
+        kit.Alerts.Should().Contain(("stage_pending", "reverse.retire:3"));
         kit.Alerts.Should().NotContain(a => a.Code == "reverse_blocked");
         for (var n = 0; n < 4; n++)
         {
@@ -31,7 +31,7 @@ public class RetireGateTests(RedisContainerFixture fixture)
         }
 
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S1" && s.Direction == "rev");
-        kit.Alerts.Should().Contain(("reverse_blocked", "retire:3"));
+        kit.Alerts.Should().Contain(("reverse_blocked", "reverse.retire:3"));
         generation.Should().NotBeEmpty();
         foreach (var l in ls)
         {
@@ -41,7 +41,7 @@ public class RetireGateTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_retire_sweep_that_keeps_failing_neither_blocks_the_consent_nor_hides_reverse_blocked()
+    public async Task A_retire_sweep_that_keeps_failing_keeps_the_gate_closed()
     {
         await using var kit = await DriverKit.CreateAsync(fixture, sweeperFactory: FailingSweeper);
         await ToReverseWithMarkersAsync(kit, 2);
@@ -53,14 +53,9 @@ public class RetireGateTests(RedisContainerFixture fixture)
 
         (await kit.StateAsync()).State.Should().Be("S1");
         kit.Alerts.Should().Contain(a => a.Code == "retire_sweep_failed");
-        kit.Alerts.Should().Contain(("reverse_blocked", "retire:2"));
+        kit.Alerts.Should().Contain(("reverse_blocked", "reverse.retire:2"));
         kit.Alerts.Should().NotContain(a => a.Code == "step_failed");
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.RetireMarkers, "the sweep cannot delete", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
-
-        var copying = await kit.StepUntilAsync("S3", "rev", advance: Ten);
-
-        kit.Alerts.Should().Contain(("gate_override", ApprovalKinds.RetireMarkers));
-        copying.RetiringGeneration.Should().BeEmpty();
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Contain("reverse.retire:2");
     }
 
     [Fact]
@@ -78,47 +73,6 @@ public class RetireGateTests(RedisContainerFixture fixture)
         }
 
         (await Markers(kit)).Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task A_stored_consent_skips_the_gate_is_logged_and_leaves_the_markers_obsolete_for_SMGC()
-    {
-        await using var kit = await DriverKit.CreateAsync(fixture, retireSweeper: false);
-        var (_, ls) = await ToReverseWithMarkersAsync(kit, 2);
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.RetireMarkers, "the markers may stay", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
-
-        var copying = await kit.StepUntilAsync("S3", "rev", advance: Ten);
-
-        kit.Alerts.Should().Contain(("gate_override", ApprovalKinds.RetireMarkers));
-        copying.RetiringGeneration.Should().BeEmpty();
-        var left = await Markers(kit);
-        left.Should().HaveCount(2);
-        foreach (var (field, value) in left)
-        {
-            (await kit.Kit.Scripts.SupersessionGcAsync(kit.Kit.Names.Control(kit.Group, 0), field, value)).Should().Be(1, "after the retire gate is passed the binding has ended, so the marker is obsolete");
-        }
-
-        foreach (var l in ls)
-        {
-            (await kit.Kit.ControlDb.KeyExistsAsync(l)).Should().BeTrue();
-        }
-
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.RetireMarkers, "late", "op", CancellationToken.None)).Should().Be(ApproveResult.NotApplicable);
-    }
-
-    [Fact]
-    public async Task The_consent_is_bound_to_the_identity_of_the_reverse_start_it_was_given_under()
-    {
-        await using var kit = await DriverKit.CreateAsync(fixture, retireSweeper: false);
-        await ToReverseWithMarkersAsync(kit, 1);
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.RetireMarkers, "ok", "op", CancellationToken.None);
-        var reverse = await kit.StateAsync();
-        Approval.ValidFor(reverse, ApprovalKinds.RetireMarkers).Should().NotBeNull();
-
-        var copying = await kit.StepUntilAsync("S3", "rev", advance: Ten);
-
-        Approval.ValidFor(copying, ApprovalKinds.RetireMarkers).Should().BeNull();
-        copying.Id.Should().NotBe(reverse.Id);
     }
 
     [Fact]

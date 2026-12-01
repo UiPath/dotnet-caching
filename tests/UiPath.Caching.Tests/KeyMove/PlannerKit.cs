@@ -1,3 +1,4 @@
+using System.Net;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -8,6 +9,8 @@ internal static class PlannerKit
     public const string Group = "g1";
 
     public static readonly StageDriverOptions Defaults = new();
+
+    public static readonly PrimaryMemory UnlimitedPrimary = new(new DnsEndPoint("primary", 6379), 10_000, 0);
 
     public static StateRecord State(
         string state = "S0",
@@ -30,7 +33,7 @@ internal static class PlannerKit
 
     public static StateRecord Approved(this StateRecord state, string kind, string confirm = "ok")
     {
-        var approval = new Approval(kind, state.Identity, Approval.EvidenceOf(kind, state), "op", confirm);
+        var approval = new Approval(kind, state.Identity, string.Empty, "op", confirm);
         return state.With((StateFields.ApprovalPrefix + kind, approval.Encode()));
     }
 
@@ -45,7 +48,7 @@ internal static class PlannerKit
         return state with { Values = values, FieldNames = [.. values.Keys] };
     }
 
-    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool pin = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true)
+    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool pin = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true)
     {
         group ??= Group;
         var tokens = new List<string>();
@@ -57,6 +60,21 @@ internal static class PlannerKit
         if (binding)
         {
             tokens.Add(NodeAdvert.Binding);
+        }
+
+        if (floor)
+        {
+            tokens.Add(NodeAdvert.ReleaseFloor);
+        }
+
+        if (readers)
+        {
+            tokens.Add(NodeAdvert.InPlaceReaders(group));
+        }
+
+        if (formatSettled)
+        {
+            tokens.Add(NodeAdvert.FormatSettled(group));
         }
 
         if (pin)
@@ -103,13 +121,15 @@ internal static class PlannerKit
         string? conflict = null,
         RetireVerdict? retire = null)
     {
-        facts ??= new FakeGroupFacts { ReleaseFloorAttested = true };
+        facts ??= new FakeGroupFacts();
         data ??= new FakeGroupData();
         mover ??= new FakeMoverStatus();
+        var nodes = fresh ?? Fleet(state);
         return new StepInput(
             Group,
             state,
-            fresh ?? Fleet(state),
+            nodes,
+            nodes,
             flag ?? Verdict(),
             stable ?? TimeSpan.FromHours(3),
             DateTimeOffset.UnixEpoch.AddDays(30),
@@ -118,7 +138,7 @@ internal static class PlannerKit
             null,
             TimeSpan.FromSeconds(60),
             facts,
-            _ => Task.FromResult(preflight ?? new PreflightResult([])),
+            _ => Task.FromResult(preflight ?? new PreflightResult([], [UnlimitedPrimary])),
             () => data.InspectStandardAsync(Group, CancellationToken.None),
             () => mover.DrainAsync(Group, state, CancellationToken.None),
             () => mover.ResidueInventoryAsync(Group, CancellationToken.None),
@@ -128,7 +148,7 @@ internal static class PlannerKit
     // The S0 state with a recent dry run, so every start gate holds.
     public static StateRecord ReadyOff(params string[] approvals)
     {
-        var state = State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1_000, "ok").Encode()));
+        var state = State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1_000, "ok", "id10").Encode()));
         foreach (var kind in approvals)
         {
             state = state.Approved(kind);

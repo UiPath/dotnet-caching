@@ -58,7 +58,6 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await DriveToAsync(host, "S4");
         await EnterReverseAsync(host);
         await host.AdvanceAsync("S4", "rev");
-        await host.ApproveAsync(ApprovalKinds.Release);
         await host.AdvanceAsync("S0", "none");
         await host.AssertValueAsync("kept", [1]);
         (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("kept"));
@@ -96,7 +95,6 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, "S4");
-        await host.ApproveAsync(ApprovalKinds.Close);
         await host.SeedAsync("late-in-place-value", [9]);
         await host.SetStageAsync(5);
 
@@ -218,7 +216,6 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
             return;
         }
 
-        await host.ApproveAsync(ApprovalKinds.Close);
         await host.SetStageAsync(5);
         await host.AdvanceAsync("S5");
     }
@@ -243,7 +240,6 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         await ApplyWritesAsync(host, ledger, revision: 1, acceptsWrites, Ct);
         if (interrupted == "S5")
         {
-            await host.ApproveAsync(ApprovalKinds.Close);
         }
 
         (await host.InterruptTransitionAsync(interrupted, requestedStage)).Should().Be(TransitionOutcome.BarrierStuck);

@@ -182,7 +182,6 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
         await host.SetStageAsync(4);
         var copied = await host.AdvanceAsync("S4");
         copied.Residue.Should().ContainKey(MovingCacheHost.CacheId).WhoseValue.Should().Be(1);
-        await host.ApproveAsync(ApprovalKinds.Close);
         await host.SetStageAsync(5);
         await host.AdvanceAsync("S5");
 
@@ -304,8 +303,6 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
         await host.AdvanceAsync("S4");
 
         await host.SetStageAsync(5);
-        await host.ExpectAlertAsync("close_pending");
-        await host.ApproveAsync(ApprovalKinds.Close);
         await host.AdvanceAsync("S5");
 
         List<long> closedValue = [301];

@@ -17,7 +17,7 @@ internal static partial class StepPlanner
             (KeyMoveStates.Done, _) => FromDone(i),
             (KeyMoveStates.Preparing, "rev") => await FromReturningAsync(i, options).ConfigureAwait(false),
             (KeyMoveStates.Copying, "rev") => await FromCopyingBackAsync(i).ConfigureAwait(false),
-            (KeyMoveStates.Copied, "rev") => FromCopiedBack(i, side),
+            (KeyMoveStates.Copied, "rev") => await FromCopiedBackAsync(i, side).ConfigureAwait(false),
             _ => StepPlan.Wait("unknown_state", $"{KeyMoveStates.NameOf(state.State, state.Direction)}:{state.Direction}"),
         };
     }
@@ -34,25 +34,65 @@ internal static partial class StepPlanner
             return StepPlan.Nothing;
         }
 
-        var (failures, overrides) = StartGates.Cheap(i, options);
-        if (failures.Count == 0 && await StartGates.ServerAsync(i).ConfigureAwait(false) is { } server)
+        var failures = StartGates.Readiness(i, options);
+        return failures.Count == 0
+            ? await StartWithDryRunAsync(i, options).ConfigureAwait(false)
+            : StartBlocked(failures);
+    }
+
+    private static async Task<StepPlan> StartWithDryRunAsync(StepInput i, StageDriverOptions options)
+    {
+        var dry = DryRunStamp.TryParse(i.State.Field(StateFields.DryRun));
+        if (dry is null || dry.LeaderStateId != i.State.Id || i.Now - dry.At > options.DryRunMaxAge)
         {
-            failures.Add(server);
+            return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartDryRun, "no_recent_dry_run")).ConfigureAwait(false);
         }
 
-        if (failures.Count == 0 && await StartGates.StandardEmptyAsync(i).ConfigureAwait(false) is { } standard)
+        var unsettled = dry.Unsettled;
+        var failures = StartGates.DryRun(i, unsettled);
+        if (unsettled.Length > 0 && i.Now - dry.At >= options.DryRunRetry)
         {
-            failures.Add(standard);
+            return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartUnsettledKeys, unsettled)).ConfigureAwait(false);
         }
 
         if (failures.Count > 0)
         {
-            return StepPlan.Wait("start_blocked", string.Join(',', failures));
+            return StartBlocked(failures);
+        }
+
+        var preflight = await i.Preflight(false).ConfigureAwait(false);
+        if (StartGates.Server(preflight) is { } server)
+        {
+            failures.Add(server);
+        }
+
+        failures.AddRange(StartGates.Memory(preflight, dry, options));
+        if (failures.Count > 0)
+        {
+            return StartBlocked(failures);
+        }
+
+        var blocked = await StartGates.StandardEmptyAsync(i).ConfigureAwait(false);
+        if (blocked is not null)
+        {
+            return StartBlocked([blocked]);
         }
 
         var spec = new TransitionSpec("X1", KeyMoveStates.Preparing, "fwd", 0, NewMoveId: true, TakeClaim: i.Facts.TakesClaim(i.Group), Binding: BindingChange.Mint);
-        var plan = new StepPlan(StepKind.Transit, spec);
-        return overrides.Count == 0 ? plan : plan.WithOverrides(string.Join(',', overrides.Select(o => o.Approval)), [.. overrides.Select(o => o.Gate)]);
+        return new StepPlan(StepKind.Transit, spec);
+    }
+
+    private static StepPlan StartBlocked(List<GateFailure> failures) =>
+        StepPlan.Wait("start_blocked", string.Join(',', failures));
+
+    private static async Task<StepPlan> RequestDryRunAsync(StepInput i, GateFailure reason)
+    {
+        if (StartGates.Server(await i.Preflight(false).ConfigureAwait(false)) is { } server)
+        {
+            return StartBlocked([reason, server]);
+        }
+
+        return new StepPlan(StepKind.RunDryRun, Alerts: [new StageAlert("start_blocked", reason.ToString())]);
     }
 
     private static async Task<StepPlan> FromPreparingAsync(StepInput i, StageDriverOptions options, StepSide side)
@@ -202,14 +242,14 @@ internal static partial class StepPlanner
         }
 
         var failures = await CloseGates.CheapAsync(i, options).ConfigureAwait(false);
-        if (failures.Failures.Count == 0 && await CloseGates.InventoryAsync(i).ConfigureAwait(false) is { } inventory)
+        if (failures.Count == 0 && await CloseGates.InventoryAsync(i).ConfigureAwait(false) is { } inventory)
         {
-            failures.Failures.Add(inventory);
+            failures.Add(inventory);
         }
 
-        if (failures.Failures.Count > 0)
+        if (failures.Count > 0)
         {
-            return StepPlan.Wait("close_pending", string.Join(',', failures.Failures));
+            return StepPlan.Wait("close_pending", string.Join(',', failures));
         }
 
         if (await StartGates.ReplicasAsync(i).ConfigureAwait(false) is { } preflight)
@@ -217,8 +257,7 @@ internal static partial class StepPlanner
             return StepPlan.Wait(ReplicaUnhealthy, preflight.Reason);
         }
 
-        var plan = new StepPlan(StepKind.Transit, new TransitionSpec("X5", KeyMoveStates.Done, "fwd", 1, RecheckViews: true, PostFields: [(StateFields.DoneAt, Number(i.Now.ToUnixTimeMilliseconds()))]));
-        return failures.Overrides.Count == 0 ? plan : plan.WithOverrides(string.Join(',', failures.Overrides), failures.Overrides);
+        return new StepPlan(StepKind.Transit, new TransitionSpec("X5", KeyMoveStates.Done, "fwd", 1, RecheckViews: true, PostFields: [(StateFields.DoneAt, Number(i.Now.ToUnixTimeMilliseconds()))]));
     }
 
     // done permits only operator abandon, for groups whose caches all accept a refill.

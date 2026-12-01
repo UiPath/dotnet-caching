@@ -81,21 +81,37 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.Id == inFlight.Id && s.Durable);
     }
 
-    [Fact]
-    public async Task X5_is_abandoned_when_a_view_falls_after_the_gates_and_before_the_commit()
+    [Theory]
+    [InlineData("flag", null)]
+    [InlineData("readers", "close.in_place_readers:n2")]
+    [InlineData("stale", "close.node_readiness:stale:n2")]
+    public async Task X5_is_abandoned_when_the_adverts_fail_a_recheck_before_commit(string change, string? gate)
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
         var copied = await ToCopiedAsync(kit);
-        kit.Mover.Report = FakeMoverStatus.Drained(1, ("a", 0));
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.CloseForce, ApprovalKinds.ConfirmTexts[ApprovalKinds.CloseForce], "op", CancellationToken.None);
         for (var n = 0; n < 4; n++)
         {
             await kit.StepAsync(TimeSpan.FromSeconds(30));
         }
 
         (await kit.StateAsync()).State.Should().Be("S4", "the views have shown 5 for 90 seconds, short of CloseConfirm");
-        kit.Fleet.AfterReads(1, () => kit.Fleet.Nodes[1].Fl = 4);
+        kit.Fleet.AfterReads(1, () =>
+        {
+            var node = kit.Fleet.Nodes[1];
+            switch (change)
+            {
+                case "flag":
+                    node.Fl = 4;
+                    break;
+                case "readers":
+                    node.Readers = false;
+                    break;
+                case "stale":
+                    node.Age = kit.Options.AdvertFresh + TimeSpan.FromTicks(1);
+                    break;
+            }
+        });
 
         var outcome = await kit.StepAsync(TimeSpan.FromSeconds(30));
 
@@ -103,12 +119,15 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
         var after = await kit.StateAsync();
         after.Should().Match<StateRecord>(s => s.State == "S4" && s.Durable && s.Ep > copied.Ep);
         after.Field(StateFields.DoneAt).Should().BeEmpty();
-        kit.Alerts.Should().Contain(("gate_override", "close.canary"));
         overrides.Measured.Should().BeEmpty();
+        if (gate is not null)
+        {
+            kit.Alerts.Should().Contain(("close_pending", gate));
+        }
     }
 
     [Fact]
-    public async Task SkipBarrier_lets_a_stuck_forward_transition_go_on_with_wait_skipped()
+    public async Task A_stuck_forward_transition_resumes_only_when_the_barrier_confirms()
     {
         var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
         await using var kit = await DriverKit.CreateAsync(fixture, state: options);
@@ -118,15 +137,24 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
 
         var first = await kit.StepAsync(TimeSpan.FromSeconds(10));
         first!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
-        (await kit.StateAsync()).Durable.Should().BeFalse();
+        var blocked = await kit.StateAsync();
+        blocked.Durable.Should().BeFalse();
+        blocked.Field(StateFields.Blocked).Should().Contain("transition.barrier");
+        kit.Alerts.Should().Contain(a => a.Code == "stage_pending" && a.Detail.StartsWith("transition.barrier:", StringComparison.Ordinal));
         var retried = await kit.StepAsync(TimeSpan.FromSeconds(10));
         retried!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck, "the leader retries and the barrier still fails");
 
-        (await kit.Commands.SkipBarrierAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.SkipBarrier], "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
-        var skipped = await kit.StepAsync();
+        var state = await kit.StateAsync();
+        var stale = new Approval("skip_barrier", state.Identity, string.Empty, "op", "old confirmation");
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [("appr:skip_barrier", stale.Encode())], []);
+        (await kit.StepAsync(TimeSpan.FromSeconds(10)))!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
 
-        skipped!.Result.Should().Be(new TransitionResult(TransitionOutcome.Completed, WaitSkipped: true));
+        kit.Kit.Topology.Wait = (_, _) => 1;
+        var completed = await kit.StepAsync();
+
+        completed!.Result.Should().Be(new TransitionResult(TransitionOutcome.Completed));
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S1" && s.Durable);
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().BeEmpty();
     }
 
     [Fact]

@@ -3,26 +3,19 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>Registers the groups, caches and attestations of a key move move with <c>RouterBuilder.UseKeyMove</c>; every rule is checked when the router is built.</summary>
+/// <summary>Registers the groups and caches of a key move with <c>RouterBuilder.UseKeyMove</c>; every rule is checked when the router is built.</summary>
 public sealed class KeyMoveBuilder
 {
     private const string VersionPart = "version";
 
-    // An evidence id is written into a comma- and colon-separated record, so neither may appear in it, nor whitespace.
-    private static readonly SearchValues<char> EvidenceIdSeparators = SearchValues.Create(",: \t\r\n");
     private static readonly SearchValues<char> GlobCharacters = SearchValues.Create("*?[]\\");
     private static readonly string[] ProbeVersions = ["1", "10", "999999", "v1", "a-b", "x"];
 
     private readonly List<(string Name, bool Listed)> _groups = [];
     private readonly List<KeyMoveCacheRegistration> _caches = [];
-    private readonly Dictionary<string, string> _formatSettled = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _inPlaceReadersDeployed = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _nodeListComplete = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _memoryFits = new(StringComparer.Ordinal);
     private readonly List<string> _excluded = [];
     private readonly Dictionary<string, TimeSpan> _moveMinTtl = new(StringComparer.Ordinal);
     private string? _libraryPrefix;
-    private bool _floorAttested;
     private Action<KeyMoveAlert>? _alert;
 
     internal KeyMoveBuilder()
@@ -70,52 +63,6 @@ public sealed class KeyMoveBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(group);
         ArgumentOutOfRangeException.ThrowIfLessThan(minTtl, TimeSpan.Zero);
         _moveMinTtl[group] = minTtl;
-        return this;
-    }
-
-    /// <summary>States in configuration that no build below the first key move binary is deployed.</summary>
-    public KeyMoveBuilder AttestReleaseFloor()
-    {
-        _floorAttested = true;
-        return this;
-    }
-
-    /// <summary>States that no format switch is under way for <paramref name="group"/>, with the id of the evidence for it.</summary>
-    /// <remarks>An id is good for one move, including its reverse: the first Start records it in the group's state, and no later Start, on any node or after a restart, accepts it again. A second move needs a new evidence id in the configuration, deployed to every node.</remarks>
-    /// <param name="group">The group the evidence covers.</param>
-    /// <param name="evidenceId">A label for the evidence, without comma, colon or whitespace; it is logged and stored with the move.</param>
-    public KeyMoveBuilder AttestFormatSettled(string group, string evidenceId)
-    {
-        Attest(_formatSettled, group, evidenceId);
-        return this;
-    }
-
-    /// <summary>States that the code that reads and writes the in-place keys of <paramref name="group"/> is still deployed, with the id of the evidence for it.</summary>
-    /// <remarks>Close, the point of no return, waits for it, with no override: while that code is deployed, a step back past Close stays possible for a release. Keep it deployed for one release after the group closes.</remarks>
-    /// <param name="group">The group the evidence covers.</param>
-    /// <param name="evidenceId">A label for the application's evidence record, without comma, colon or whitespace.</param>
-    public KeyMoveBuilder AttestInPlaceReadersDeployed(string group, string evidenceId)
-    {
-        Attest(_inPlaceReadersDeployed, group, evidenceId);
-        return this;
-    }
-
-    /// <summary>States that the node list of <paramref name="group"/> is complete, with the id of the evidence for it.</summary>
-    /// <remarks>An id is good for one move, including its reverse: the first Start records it in the group's state, and no later Start, on any node or after a restart, accepts it again. A second move needs a new evidence id in the configuration, deployed to every node.</remarks>
-    /// <param name="group">The group the evidence covers.</param>
-    /// <param name="evidenceId">A label for the evidence, without comma, colon or whitespace; it is logged and stored with the move.</param>
-    public KeyMoveBuilder AttestNodeListComplete(string group, string evidenceId)
-    {
-        Attest(_nodeListComplete, group, evidenceId);
-        return this;
-    }
-
-    /// <summary>States that the growth of the move of <paramref name="group"/> fits the memory plan, for one dry-run report only; a newer report needs a new attestation.</summary>
-    /// <param name="group">The group the dry run covered.</param>
-    /// <param name="dryRunReportId">The id of the accepted dry-run report: the Unix time in milliseconds, as decimal text, at which the dry run was stored in the <c>dry</c> field of the group's state. The operator takes it from that report; a new dry run has a new id.</param>
-    public KeyMoveBuilder AttestMemoryFits(string group, string dryRunReportId)
-    {
-        Attest(_memoryFits, group, dryRunReportId);
         return this;
     }
 
@@ -167,7 +114,7 @@ public sealed class KeyMoveBuilder
         RefuseExcludedOverlap(caches);
         RefuseSharedPatterns(caches);
         var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)])).ToArray();
-        return new KeyMoveSetup(registrations, stages, new RegisteredGroupFacts(caches, _floorAttested, _formatSettled, _nodeListComplete, _memoryFits, inPlaceReadersDeployed: _inPlaceReadersDeployed), new RegisteredKeySpace(caches, prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl)), new UnavailableMoveClaim(), prefix) { Alert = _alert, Caches = caches, Values = new KeyMoveValueClasses() };
+        return new KeyMoveSetup(registrations, stages, new RegisteredGroupFacts(caches), new RegisteredKeySpace(caches, prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl)), new UnavailableMoveClaim(), prefix) { Alert = _alert, Caches = caches, Values = new KeyMoveValueClasses() };
     }
 
     // The prefix heads every scan pattern, so a character that a pattern reads as a wildcard would make the scan miss the keys it names.
@@ -176,21 +123,6 @@ public sealed class KeyMoveBuilder
         if (prefix.AsSpan().IndexOfAny(GlobCharacters) >= 0)
         {
             throw new ArgumentException($"The library key prefix '{prefix}' holds a glob character (* ? [ ] \\), which a scan pattern would read as a wildcard.", nameof(prefix));
-        }
-    }
-
-    private static void Attest(Dictionary<string, string> into, string group, string evidenceId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(group);
-        ArgumentException.ThrowIfNullOrWhiteSpace(evidenceId);
-        if (evidenceId.AsSpan().IndexOfAny(EvidenceIdSeparators) >= 0)
-        {
-            throw new ArgumentException($"The evidence id '{evidenceId}' holds a comma, a colon or whitespace.", nameof(evidenceId));
-        }
-
-        if (!into.TryAdd(group, evidenceId))
-        {
-            throw new InvalidOperationException($"The group '{group}' is attested twice for the same fact.");
         }
     }
 
@@ -582,12 +514,6 @@ public sealed class KeyMoveBuilder
         if (named is not null)
         {
             throw new InvalidOperationException($"UseMoveMinTtl names the group '{named}', which was not added.");
-        }
-
-        var attested = new[] { _formatSettled, _nodeListComplete, _memoryFits, _inPlaceReadersDeployed }.SelectMany(d => d.Keys).FirstOrDefault(g => !groups.Contains(g));
-        if (attested is not null)
-        {
-            throw new InvalidOperationException($"An attestation names the group '{attested}', which was not added.");
         }
 
         var orphan = routed.Where(r => groups.Contains(r.Value.Group) && !names.Contains(r.Key)).Select(r => r.Key).FirstOrDefault();

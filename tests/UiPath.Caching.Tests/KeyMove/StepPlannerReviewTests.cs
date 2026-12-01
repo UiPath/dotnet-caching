@@ -23,31 +23,30 @@ public class StepPlannerReviewTests
     }
 
     [Fact]
-    public async Task X10_waits_while_the_residue_of_any_cache_is_unknown_and_the_consent_hashes_the_reverse_counts()
+    public async Task X10_waits_for_complete_unchanged_reverse_counts()
     {
         var unknown = CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0 } };
-        var wait = await StepPlanner.DecideAsync(Input(unknown.Approved(ApprovalKinds.Release), mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0)) }), Defaults);
+        var wait = await StepPlanner.DecideAsync(Input(unknown, mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0)) }), Defaults);
         wait.Kind.Should().Be(StepKind.None);
         wait.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("stage_pending", "release_residue_unknown:b"));
 
         var forwardZero = CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0, ["b"] = 0 } };
-        var approved = forwardZero.Approved(ApprovalKinds.Release);
         var reverseInventory = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 4), ("b", 0)) };
 
-        var plan = await StepPlanner.DecideAsync(Input(approved, mover: reverseInventory), Defaults);
+        var plan = await StepPlanner.DecideAsync(Input(forwardZero, mover: reverseInventory), Defaults);
 
-        plan.Kind.Should().Be(StepKind.None, "an inventory that differs from the counts the consent covers is stored first, and X10 does not run on the old consent");
+        plan.Kind.Should().Be(StepKind.None, "the new counts are written before release");
         plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("stage_pending", "release_inventory_changed"));
-        plan.Fields.Should().Contain(("res:a", "4"), "the new inventory is stored, which voids the consent");
-        (await StepPlanner.DecideAsync(Input(approved, mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0), ("b", 0)) }), Defaults)).Kind.Should().Be(StepKind.Transit, "the consent covers the counts a re-inventory finds");
-        var stored = approved.With(("res:a", "4")) with { Residue = new Dictionary<string, long> { ["a"] = 4, ["b"] = 0 } };
-        (await StepPlanner.DecideAsync(Input(stored, mover: reverseInventory), Defaults)).AlertList.Single().Detail.Should().Be("release_consent");
+        plan.Fields.Should().Contain(("res:a", "4"), "the current inventory replaces the old counts");
+        (await StepPlanner.DecideAsync(Input(forwardZero, mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0), ("b", 0)) }), Defaults)).Kind.Should().Be(StepKind.Transit, "a re-inventory confirms the counts");
+        var stored = forwardZero.With(("res:a", "4")) with { Residue = new Dictionary<string, long> { ["a"] = 4, ["b"] = 0 } };
+        (await StepPlanner.DecideAsync(Input(stored, mover: reverseInventory), Defaults)).Spec!.Code.Should().Be("X10");
     }
 
     [Fact]
-    public async Task A_release_waits_when_the_post_write_of_X9_was_lost_even_with_complete_forward_counts_and_a_valid_consent()
+    public async Task A_release_waits_when_the_post_write_of_X9_was_lost_even_with_complete_forward_counts()
     {
-        var lost = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0, ["b"] = 0 } }).With((StateFields.ResidueId, "id9")).Approved(ApprovalKinds.Release);
+        var lost = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0, ["b"] = 0 } }).With((StateFields.ResidueId, "id9"));
         var mover = new FakeMoverStatus();
 
         var none = await StepPlanner.DecideAsync(Input(lost, mover: mover), Defaults);
@@ -67,9 +66,9 @@ public class StepPlannerReviewTests
     }
 
     [Fact]
-    public async Task A_release_runs_once_the_counts_carry_the_identity_marker_and_the_consent_covers_them()
+    public async Task A_release_runs_once_the_current_counts_carry_the_identity_marker()
     {
-        var written = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 2, ["b"] = 0 } }).Approved(ApprovalKinds.Release);
+        var written = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 2, ["b"] = 0 } });
         var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 2), ("b", 0)) };
 
         var plan = await StepPlanner.DecideAsync(Input(written, mover: mover), Defaults);
@@ -138,16 +137,16 @@ public class StepPlannerReviewTests
         var soaked = State("S4", ep: 14, nPop: 1, prev: "S3:fwd:1:13:id13", residue: new Dictionary<string, long> { ["a"] = 0 }).With((StateFields.CopiedAt, "0"));
         var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(3));
         var recent = DateTimeOffset.UnixEpoch.AddDays(30).AddHours(-1).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-        var facts = new FakeGroupFacts { ReleaseFloorAttested = true };
+        var facts = new FakeGroupFacts();
         var options = new StageDriverOptions { CopiedSoak = TimeSpan.FromHours(6) };
         var mover = new FakeMoverStatus { Inventory = new Dictionary<string, long> { ["a"] = 0 } };
 
-        var early = await StepPlanner.DecideAsync(Input(soaked.With((StateFields.CanaryAt, recent)).Approved(ApprovalKinds.Close), flag: confirmed, facts: facts, mover: mover), options);
+        var early = await StepPlanner.DecideAsync(Input(soaked.With((StateFields.CanaryAt, recent)), flag: confirmed, facts: facts, mover: mover), options);
         early.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.canary:canary");
 
         var old = DateTimeOffset.UnixEpoch.AddDays(30).AddHours(-7).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-        (await StepPlanner.DecideAsync(Input(soaked.With((StateFields.CanaryAt, old)).Approved(ApprovalKinds.Close), flag: confirmed, facts: facts, mover: mover), options)).Spec!.Code.Should().Be("X5");
-        (await StepPlanner.DecideAsync(Input(soaked.Approved(ApprovalKinds.Close), flag: confirmed, facts: facts, mover: mover), options)).Spec!.Code.Should().Be("X5", "no report and no canary on record");
+        (await StepPlanner.DecideAsync(Input(soaked.With((StateFields.CanaryAt, old)), flag: confirmed, facts: facts, mover: mover), options)).Spec!.Code.Should().Be("X5");
+        (await StepPlanner.DecideAsync(Input(soaked, flag: confirmed, facts: facts, mover: mover), options)).Spec!.Code.Should().Be("X5", "no report and no canary on record");
     }
 
     [Fact]
@@ -165,14 +164,14 @@ public class StepPlannerReviewTests
     public async Task The_soak_is_capped_by_the_longest_source_ttl_of_the_group()
     {
         var drainedAt = DateTimeOffset.UnixEpoch.AddDays(30).AddHours(-2).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-        var state = State("S4", ep: 14, nPop: 1, prev: "S3:fwd:1:13:id13", residue: new Dictionary<string, long> { ["a"] = 0 }).With((StateFields.CopiedAt, drainedAt)).Approved(ApprovalKinds.Close);
+        var state = State("S4", ep: 14, nPop: 1, prev: "S3:fwd:1:13:id13", residue: new Dictionary<string, long> { ["a"] = 0 }).With((StateFields.CopiedAt, drainedAt));
         var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 0 } };
         var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(3));
 
         var long7 = await StepPlanner.DecideAsync(Input(state, flag: confirmed, mover: mover), Defaults);
         long7.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.soak:soak");
 
-        var capped = await StepPlanner.DecideAsync(Input(state, flag: confirmed, mover: mover, facts: new FakeGroupFacts { ReleaseFloorAttested = true, SourceTtl = TimeSpan.FromHours(1) }), Defaults);
+        var capped = await StepPlanner.DecideAsync(Input(state, flag: confirmed, mover: mover, facts: new FakeGroupFacts { SourceTtl = TimeSpan.FromHours(1) }), Defaults);
         capped.Spec!.Code.Should().Be("X5");
     }
 }

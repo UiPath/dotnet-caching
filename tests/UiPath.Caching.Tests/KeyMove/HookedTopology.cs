@@ -46,6 +46,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // Rewrites the text of every INFO a barrier reads after its WAIT (master, text); the INFO inside the transaction is not seen here.
     public Func<EndPoint, string, string>? Info { get; set; }
 
+    // A reply to CONFIG GET on the dedicated preflight connection.
+    public Func<RedisValue, Task<KeyValuePair<string, string>[]>>? ConfigGet { get; set; }
+
     // Whether the reply of the EXEC of the barrier's transaction (number from 1) is lost after the server applied it.
     public Func<int, bool>? LoseReply { get; set; }
 
@@ -250,6 +253,11 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
                 if (method.Name == nameof(IServer.ExecuteAsync) && args is ["INFO", ..] && owner.Info is { } rewrite)
                 {
                     return RewrittenInfoAsync(real, rewrite);
+                }
+
+                if (method.Name == nameof(IServer.ConfigGetAsync) && owner.ConfigGet is { } config)
+                {
+                    return config((RedisValue)args[0]!);
                 }
 
                 return InterceptingProxy.Proceed;

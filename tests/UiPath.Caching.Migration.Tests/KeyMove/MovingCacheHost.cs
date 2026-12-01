@@ -39,7 +39,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         AckInterval = Poll,
         AckStable = Poll,
         FlagLowerHold = Poll,
-        UpgradeHold = TimeSpan.Zero,
+        NodeListStableWindow = TimeSpan.Zero,
         CloseConfirm = TimeSpan.Zero,
         CopiedSoak = TimeSpan.Zero,
     };
@@ -102,14 +102,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         // Its standard keys carry no version, so every version maps to the one standard key; the router refuses a versioned cache with no such map.
         Registration = versioned ? cache with { Version = "v2", PreviousVersion = "v1", MaxSourceTtl = TimeSpan.FromHours(1), FormatStandardOf = (key, _) => Standard(key) } : cache;
         _space = new RegisteredKeySpace([Registration], Prefix);
-        _facts = new RegisteredGroupFacts(
-            [Registration],
-            true,
-            new Dictionary<string, string> { [Group] = "format" },
-            new Dictionary<string, string> { [Group] = "nodes" },
-            new Dictionary<string, string> { [Group] = new DryRunStamp(_dryRunAt, 0, string.Empty).ReportId },
-            claimWired: true,
-            inPlaceReadersDeployed: new Dictionary<string, string> { [Group] = "in-place-readers" });
+        _facts = new RegisteredGroupFacts([Registration], claimWired: true);
         _claim = new RedisRouterMoveClaim(new ClaimStore(Db, Names.Claim(_name), true, version), _facts);
     }
 
@@ -242,9 +235,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var retryClock = new ManualTimeProvider(Clock.GetUtcNow());
         var inventory = await CompleteInventoryAsync(Inventory(retryClock, inventoryTopology).RunAsync(Group, Ct), retryClock);
         var estimate = 1024L * inventory!.Movable;
-        var dryRun = new DryRunStamp(_dryRunAt, estimate, "in-place keys scanned");
+        var dryRun = new DryRunStamp(_dryRunAt, estimate, "in-place keys scanned", state.Id);
         await Scripts.FieldsAsync(Names.State(Group), state.Id, [(StateFields.DryRun, dryRun.Encode())], []).WaitAsync(Ct);
-        await ApproveAsync(ApprovalKinds.Start);
     }
 
     public async Task SetStageAsync(int stage)
@@ -407,6 +399,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var input = new StepInput(
             Group,
             state,
+            [advert],
             [advert],
             new FlagViews(_driverOptions, Clock).Sample(Group, [advert], StepPlanner.StageFlagOf(state)),
             _driverOptions.AckStable,

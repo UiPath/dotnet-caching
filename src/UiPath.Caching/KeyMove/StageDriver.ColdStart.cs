@@ -18,6 +18,9 @@ internal sealed partial class StageDriver
                 {
                     return null;
                 }
+
+                Notify(group, "abandon_started", ApprovalKinds.Abandon);
+                KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.Abandon);
             }
 
             // The claim stays open until the sweep stores lswept.

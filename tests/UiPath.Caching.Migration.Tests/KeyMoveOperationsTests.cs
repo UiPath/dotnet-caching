@@ -25,9 +25,9 @@ public class KeyMoveOperationsTests
         var at = new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero);
         var values = new Dictionary<string, string>
         {
-            [StateFields.ApprovalPrefix + ApprovalKinds.Release] = new Approval(ApprovalKinds.Release, bare.Identity, Approval.EvidenceOf(ApprovalKinds.Release, bare), "op", "ok").Encode(),
-            [StateFields.ApprovalPrefix + ApprovalKinds.Start] = new Approval(ApprovalKinds.Start, "0:old", string.Empty, "op", "ok").Encode(),
-            [StateFields.Blocked] = "release_pending:release.consent:no_consent\nhold:operator",
+            [StateFields.ApprovalPrefix + ApprovalKinds.ForceReverse] = new Approval(ApprovalKinds.ForceReverse, bare.Identity, string.Empty, "op", "ok").Encode(),
+            [StateFields.ApprovalPrefix + "start"] = new Approval("start", bare.Identity, string.Empty, "op", "ok").Encode(),
+            [StateFields.Blocked] = "stage_pending:release_inventory_pending\nhold:operator",
             [StateFields.BlockedAt] = at.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
         };
         var state = bare with { HoldOp = "maintenance", HoldAuto = "canary", Values = values, FieldNames = [.. values.Keys] };
@@ -41,9 +41,9 @@ public class KeyMoveOperationsTests
             true,
             "maintenance",
             "canary",
-            [ApprovalKinds.Release],
+            [ApprovalKinds.ForceReverse],
             new Dictionary<string, long> { ["a"] = 3 },
-            ["release_pending:release.consent:no_consent", "hold:operator"],
+            ["stage_pending:release_inventory_pending", "hold:operator"],
             at));
     }
 
@@ -60,12 +60,8 @@ public class KeyMoveOperationsTests
     [Fact]
     public void A_kind_that_goes_past_a_check_names_its_exact_text_and_the_others_take_free_text()
     {
-        KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.CloseForce).Should().Be("close without the full soak or with canary keys counted");
         KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceReverse).Should().Be(ApprovalKinds.ConfirmTexts[ApprovalKinds.ForceReverse]);
-        KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.SkipBarrier).Should().Be(ApprovalKinds.ConfirmTexts[ApprovalKinds.SkipBarrier]);
         KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.Abandon).Should().Be(ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon]);
-        KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StartUnsettled).Should().Be(new StageDriverOptions().UpgradeHoldOverrideText);
-        KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.Close).Should().BeNull();
         KeyMoveApprovalKinds.ConfirmTextOf("invented").Should().BeNull();
     }
 
@@ -74,7 +70,7 @@ public class KeyMoveOperationsTests
     {
         var kinds = typeof(KeyMoveApprovalKinds).GetFields().Select(f => (string)f.GetRawConstantValue()!).ToArray();
 
-        kinds.Should().BeEquivalentTo(ApprovalKinds.All);
+        kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon);
     }
 
     [Fact]

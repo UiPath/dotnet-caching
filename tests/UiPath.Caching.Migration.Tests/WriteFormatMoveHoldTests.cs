@@ -10,6 +10,34 @@ public sealed class WriteFormatMoveHoldTests
 {
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 11, 25, 0, 0, 0, TimeSpan.Zero));
 
+    [Fact]
+    public void The_format_evidence_follows_the_requested_format_and_the_durable_switch()
+    {
+        string? answer = "messagepack";
+        var fails = false;
+        var (selector, pin, _) = Build(_ => GroupRules.Unaffected, format: () => fails ? throw new InvalidOperationException("setting unavailable") : answer);
+
+        selector.FormatSettled(pin.Group).Should().BeFalse("the configured switch has never run");
+        pin.LatchSwitched(durable: false);
+        selector.FormatSettled(pin.Group).Should().BeFalse("the switch still needs repair");
+        pin.SetDurable(true);
+        selector.FormatSettled(pin.Group).Should().BeTrue();
+        selector.FormatSettled("other").Should().BeFalse("another group's durable state does not settle this one");
+
+        answer = "json";
+        pin.EnterWriting();
+        selector.FormatSettled(pin.Group).Should().BeFalse("a MessagePack write still has to finish");
+        pin.ExitWriting();
+        selector.FormatSettled(pin.Group).Should().BeTrue();
+
+        answer = null;
+        selector.FormatSettled("other").Should().BeTrue("the group has no switch configured");
+        answer = "unknown";
+        selector.FormatSettled(pin.Group).Should().BeFalse();
+        fails = true;
+        selector.FormatSettled(pin.Group).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("S1", "fwd")]
     [InlineData("S2", "fwd")]

@@ -49,7 +49,7 @@ public class StepPlannerReverseTests
 
         (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", pin: false)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.pins:n2");
         (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", snap: 90)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.snapshot_freshness:n2");
-        (await DecideAsync(Input(Copying, facts: new FakeGroupFacts { NodeListSettled = false }, flag: lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:node_list_incomplete");
+        (await DecideAsync(Input(Copying, flag: lowered, stable: TimeSpan.Zero))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:view_changed");
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public class StepPlannerReverseTests
         var lowered = Verdict(min: 3, lowered: 1);
         var fresh = new[] { Advert("n1"), Advert("n2", km: false, snap: 90) };
 
-        var plan = await DecideAsync(Input(Copying.Approved(ApprovalKinds.ForceReverse), fresh, lowered, facts: new FakeGroupFacts { Settled = false }));
+        var plan = await DecideAsync(Input(Copying.Approved(ApprovalKinds.ForceReverse), fresh, lowered));
 
         Takes(plan, "X7", "S1", "rev", 1);
         plan.AlertList.Should().Contain(new StageAlert("gate_override", ApprovalKinds.ForceReverse));
@@ -82,27 +82,16 @@ public class StepPlannerReverseTests
     }
 
     [Fact]
-    public async Task X10_needs_the_stored_release_consent_then_sweeps_N_before_the_flip_to_S0()
+    public async Task X10_needs_current_inventory_then_sweeps_N_before_the_flip_to_S0()
     {
         var waiting = await DecideAsync(Input(CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0 } }));
-        waiting.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("stage_pending", "release_consent"));
+        waiting.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("stage_pending", "release_inventory_pending"));
 
-        var plan = await DecideAsync(Input((CopiedBack with { Claim = "tok", Residue = new Dictionary<string, long> { ["a"] = 1 } }).Approved(ApprovalKinds.Release)));
+        var plan = await DecideAsync(Input(CopiedBack with { Claim = "tok", Residue = new Dictionary<string, long> { ["a"] = 1 } }, mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 1)) }));
 
         Takes(plan, "X10", "S0", "none", 0);
         plan.Spec!.Should().Match<TransitionSpec>(s => s.Pre == PreStep.SweepStandard && s.ReleaseClaim && s.WayBack);
         KeyMoveStates.NameOf(plan.Spec.State, plan.Spec.Direction).Should().Be("off");
-    }
-
-    [Fact]
-    public async Task A_release_consent_is_void_when_the_inventory_it_covers_changes()
-    {
-        var consented = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 1 } }).Approved(ApprovalKinds.Release);
-
-        var plan = await DecideAsync(Input(consented with { Residue = new Dictionary<string, long> { ["a"] = 2 } }));
-
-        plan.Kind.Should().Be(StepKind.None);
-        plan.AlertList.Should().ContainSingle().Which.Detail.Should().Be("release_consent");
     }
 
     [Fact]
@@ -133,14 +122,14 @@ public class StepPlannerReverseTests
     [Fact]
     public async Task A_raise_during_a_reverse_waits_for_S0_and_forward_starts_again_only_when_the_flag_still_asks()
     {
-        var consented = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0 } }).Approved(ApprovalKinds.Release);
+        var consented = (CopiedBack with { Residue = new Dictionary<string, long> { ["a"] = 0 } });
         var raised = Verdict(min: 5);
 
-        Takes(await DecideAsync(Input(consented, flag: raised)), "X10", "S0", "none", 0);
+        Takes(await DecideAsync(Input(consented, flag: raised, mover: new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0)) })), "X10", "S0", "none", 0);
 
-        var back = State("S0", "none", ep: 18, prev: "S4:rev:1:17:id17").With((StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1, "ok").Encode()));
-        Takes(await DecideAsync(Input(back.Approved(ApprovalKinds.Start), flag: raised)), "X1", "S1", "fwd", 0);
-        (await DecideAsync(Input(back.Approved(ApprovalKinds.Start), flag: Verdict(min: 2)))).Kind.Should().Be(StepKind.None);
+        var back = State("S0", "none", ep: 18, prev: "S4:rev:1:17:id17").With((StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1, "ok", "id18").Encode()));
+        Takes(await DecideAsync(Input(back, flag: raised)), "X1", "S1", "fwd", 0);
+        (await DecideAsync(Input(back, flag: Verdict(min: 2)))).Kind.Should().Be(StepKind.None);
     }
 
     [Fact]

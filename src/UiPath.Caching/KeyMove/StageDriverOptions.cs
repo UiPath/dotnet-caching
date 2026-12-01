@@ -1,8 +1,8 @@
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class StageDriverOptions
+internal sealed record StageDriverOptions
 {
-    /// <summary>The age beyond which an advert is not fresh: three refresh intervals.</summary>
+    /// <summary>The age beyond which an advert is not fresh: the advertisement lifetime.</summary>
     public TimeSpan AdvertFresh { get; init; } = TimeSpan.FromSeconds(6);
 
     public TimeSpan FlagLowerHold { get; init; } = TimeSpan.FromSeconds(60);
@@ -11,7 +11,13 @@ internal sealed class StageDriverOptions
 
     public TimeSpan AckStable { get; init; } = TimeSpan.FromMinutes(2);
 
-    public TimeSpan UpgradeHold { get; init; } = TimeSpan.FromHours(2);
+    /// <summary>The required stable view duration, or two advertisement lifetimes when unspecified.</summary>
+    public TimeSpan? NodeListStableWindow { get; init; }
+
+    public TimeSpan RequiredNodeListStability => NodeListStableWindow ?? AdvertFresh * 2;
+
+    /// <summary>The operator-supplied capacity per primary, which takes precedence over the limit reported by Redis.</summary>
+    public long? MemoryCapacityBytes { get; init; }
 
     public TimeSpan CopiedSoak { get; init; } = TimeSpan.FromDays(7);
 
@@ -21,10 +27,12 @@ internal sealed class StageDriverOptions
     /// <summary>How long a transition may sit at <c>dur=0</c> before another leader step resumes it.</summary>
     public TimeSpan DurRetry { get; init; } = TimeSpan.FromSeconds(10);
 
+    public TimeSpan DryRunRetry { get; init; } = TimeSpan.FromMinutes(1);
+
     public TimeSpan DryRunMaxAge { get; init; } = TimeSpan.FromDays(7);
 
     /// <summary>Headroom the memory plan must keep after the growth of the move.</summary>
-    public double MemoryHeadroom { get; init; } = 0.2;
+    public decimal MemoryHeadroom { get; init; } = 0.2m;
 
     public long CanaryThreshold { get; init; } = 5;
 
@@ -33,7 +41,4 @@ internal sealed class StageDriverOptions
     public TimeSpan AckInterval { get; init; } = TimeSpan.FromMilliseconds(200);
 
     public TimeSpan RepeatAlertAfter { get; init; } = TimeSpan.FromDays(1);
-
-    /// <summary>The exact confirmation required to override the unchanged-view hold.</summary>
-    public string UpgradeHoldOverrideText { get; init; } = "no node runs a binary without key move support and the pin";
 }

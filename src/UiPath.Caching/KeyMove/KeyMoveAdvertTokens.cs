@@ -12,10 +12,11 @@ internal sealed class KeyMoveAdvertTokens(
     Func<string, long?>? recycled = null,
     IReadOnlyList<(string CacheId, string Version)>? versions = null)
 {
-    public void AddTo(List<string> tokens)
+    public void AddTo(List<string> tokens, Func<string, bool>? formatSettled = null)
     {
         tokens.Add(NodeAdvert.Km);
         tokens.Add(NodeAdvert.Binding);
+        tokens.Add(NodeAdvert.ReleaseFloor);
         foreach (var (cacheId, version) in versions ?? [])
         {
             tokens.Add(NodeAdvert.VersionToken(cacheId, version));
@@ -34,7 +35,18 @@ internal sealed class KeyMoveAdvertTokens(
                 continue;
             }
 
-            tokens.Add($"ca={group.Name}:{string.Join(',', caches(group.Name).Order(StringComparer.Ordinal))}");
+            var registered = caches(group.Name);
+            if (registered.Count > 0)
+            {
+                tokens.Add(NodeAdvert.InPlaceReaders(group.Name));
+            }
+
+            if (formatSettled?.Invoke(group.Name) == true)
+            {
+                tokens.Add(NodeAdvert.FormatSettled(group.Name));
+            }
+
+            tokens.Add($"ca={group.Name}:{string.Join(',', registered.Order(StringComparer.Ordinal))}");
             if (flags.ViewOf(group.Name) is { } view)
             {
                 tokens.Add(NodeAdvert.Flag(group.Name, view));

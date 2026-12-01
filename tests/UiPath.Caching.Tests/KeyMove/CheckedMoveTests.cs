@@ -136,7 +136,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
         stateReader.HashGetAllAsync(names.State("group"), CommandFlags.DemandMaster)
             .Returns([new(StateFields.State, KeyMoveStates.Copying), new(StateFields.Ep, 1), new(StateFields.Id, "id")]);
         var store = new StateStore(stateReader, names, stateScripts, null!, clock);
-        var commands = new StageCommands(store, stateScripts, names, new StageDriverOptions());
+        var commands = new StageCommands(store, stateScripts, names);
         var alerts = new List<KeyMoveAlert>();
         var broken = keyless
             ? RefusingExec(env.Db, "EXECABORT queue refused")
@@ -197,7 +197,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
 
             if (!uncertain)
             {
-                (await new StageCommands(store, env.Scripts, names, new StageDriverOptions()).ResumeAsync("group", TestContext.Current.CancellationToken)).Resumed.Should().BeTrue();
+                (await new StageCommands(store, env.Scripts, names).ResumeAsync("group", TestContext.Current.CancellationToken)).Resumed.Should().BeTrue();
             }
         }
         finally
@@ -484,7 +484,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
         var ct = TestContext.Current.CancellationToken;
         var alerts = new List<KeyMoveAlert>();
         var services = new StageDriverServices(store, scripts, names, null!, null!, null!, null!, null!, null!, null!, null!, _ => true, Alert: alerts.Add);
-        var driver = new StageDriver(services, new StageDriverOptions(), new KeyMoveStateOptions(), null!, null!, clock);
+        var driver = new StageDriver(services, new StageDriverOptions(), new KeyMoveStateOptions(), null!, new ViewStability(clock), clock);
         await FluentActions.Awaiting(() => store.HoldBrokenContractAsync("g", StateFields.ContractHoldPrefix + "test", "token", null))
             .Should().ThrowAsync<ObjectDisposedException>();
         (await store.ReadAsync("g", ct))!.HasContractHold.Should().BeTrue();
@@ -548,7 +548,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
         var names = new MoveKeyNames(string.Empty, env.KeyPrefix, false);
         var state = names.State("group");
         var store = new StateStore(env.Db, names, env.Scripts, null!, clock);
-        var commands = new StageCommands(store, env.Scripts, names, new StageDriverOptions());
+        var commands = new StageCommands(store, env.Scripts, names);
         await env.Db.HashSetAsync(state, StateFields.State, KeyMoveStates.Copying);
         try
         {
@@ -647,7 +647,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
                 : InterceptingProxy.Proceed);
             var scripts = new MoveScripts(db, false, env.ServerVersion);
             var store = new StateStore(env.Db, names, scripts, null!, clock);
-            var commands = new StageCommands(store, scripts, names, new StageDriverOptions());
+            var commands = new StageCommands(store, scripts, names);
             var result = await commands.ResumeAsync("group", TestContext.Current.CancellationToken);
             result.PendingKeys.Should().Equal("late:key");
             result.Detail.Should().Contain("pending");

@@ -5,12 +5,17 @@ namespace UiPath.Caching.KeyMove;
 internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<string> Tokens)
 {
     public const string Km = "km";
+    public const string ReleaseFloor = "km_floor";
     public const string Binding = "kmb";
     public const string Bypass = "byp";
     public const string CtlQuestion = "ctlq";
     public const int SnapshotBucket = 5;
 
+    private const string ReadersPrefix = "km_readers=";
+
     public bool HasKm => Has(Km);
+
+    public bool MeetsReleaseFloor => Has(ReleaseFloor);
 
     /// <summary>The node runs a build that keeps the marker binding: the forward generation.</summary>
     public bool HasBinding => Has(Binding);
@@ -42,6 +47,14 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         var direction = acked.Direction == "rev" ? 'r' : 'f';
         return string.Create(CultureInfo.InvariantCulture, $"{group}@{acked.Ep}:{acked.Id}:{acked.State}{direction}");
     }
+
+    public static string InPlaceReaders(string group) => ReadersPrefix + group;
+
+    public static string FormatSettled(string group) => $"km_format_settled={group}";
+
+    public bool HasInPlaceReaders(string group) => Has(InPlaceReaders(group));
+
+    public bool HasSettledFormat(string group) => Has(FormatSettled(group));
 
     public bool Has(string token) => Tokens.Contains(token, StringComparer.Ordinal);
 

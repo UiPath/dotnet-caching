@@ -2,12 +2,7 @@
 
 A key move copies the keys of a group from their in-place form to the standard keys of the library (the `{app}{sep}{keyspace}{sep}{name}` layout every direct cache uses), then retires the in-place keys. This page covers running a move once `UseKeyMove` is registered (see [Routing between an existing Redis client and the library](router.md)).
 
-Two things drive a move:
-
-- The **stage flag** of the group, which the `IMigrationStageSource` given to `UseKeyMove` reads. It says how far the group may go.
-- The **operations** of `IKeyMoveOperations`, which store the approvals, holds and dry run the gates ask for.
-
-The leader node steps the group. Nothing an operator calls moves a group to another stage by itself.
+The stage flag expresses the operator’s intent for each group. The leader attempts one transition at a time toward that stage. When a gate fails, the leader waits, records the reason in `BlockingGates`, and raises an alert. Normal stage changes need no approval.
 
 ## Get the operations
 
@@ -17,9 +12,6 @@ The leader node steps the group. Nothing an operator calls moves a group to anot
 var operations = services.GetRequiredService<IKeyMoveOperations>();
 
 await operations.InitializeAsync("orders");
-var report = await operations.RunDryRunAsync("orders");
-await operations.ApproveAsync("orders", KeyMoveApprovalKinds.Start, "release 24.10 or later on every node", "jane.doe");
-
 var status = await operations.GetStatusAsync("orders");
 // status.Stage, status.BlockingGates, status.BlockedSince, status.Approvals ...
 ```
@@ -36,14 +28,14 @@ var stages = new StringFlagStageSource((group, fallback, cancellationToken) =>
     ValueTask.FromResult<string?>(configuration[$"KeyMove:{group}:Stage"] ?? fallback));
 ```
 
-Names map to the corresponding stage numbers. The existing advancement and rollback rules remain unchanged.
+Set the flag to the stage you want the group to reach. The leader waits for the required node views and checks the gates at each transition.
 
 | Flag | The group goes to |
 | --- | --- |
 | `off` (`0`), `1`, `2` | Off. From Preparing or Switching it goes back without moving keys; from Copying or Copied it moves the keys back first. |
 | `copying` (`3`) | Copying, through Preparing and Switching. From Copied it goes back to Copying. |
 | `copied` (`4`) | Copied, once the mover finds nothing left to move. |
-| `done` (`5`) | Done, once the close gates pass and the close approval is stored. |
+| `done` (`5`) | Done once the close gates pass. |
 
 Preparing and Switching remain automatic intermediate stages. The flag names `preparing` and `switching` are rejected. Numeric flags `1` and `2` still mean off for compatibility.
 Reverse stage names and all former stage names are also rejected as flags.
@@ -54,32 +46,37 @@ A flag below `done` on a done group only raises the `flag_below_closed` alert.
 
 `GetStatusAsync` returns the stage as `KeyMoveStage`.
 
-| Stage | What happens | Check before you go on | Approvals |
-| --- | --- | --- | --- |
-| `Off` | Every cache reads and writes its in-place keys. | Run `InitializeAsync`, then `RunDryRunAsync`. Read the dry run's counts, size buckets, memory estimate and duration. | `start` if the release floor was not attested with `AttestReleaseFloor()`. `start_unsettled`, `start_no_dry_run`, `start_memory` or `control_records_evictable` when a start check fails for a known reason. |
-| `Preparing` | Every node writes the move's forms; the in-place side is still the authority. | All nodes acknowledge it. | None. |
-| `Switching` | Caches without an origin close their writes while the last in-place writers drain. | Switching ends on its own. | `skip_barrier` while a transition is still pending and a replica never confirms it. |
-| `Copying` | The standard side is the authority. Reads promote keys, and the mover copies the rest. | Watch the mover's progress and `BlockingGates`. | `force_reverse` to step back past a failing reverse gate. |
-| `Copied` | The mover found no key left. Reads still fall back to the in-place keys for the residue. | Read `Residue`. Wait for the soak. Keep the code that reads the in-place keys deployed. | `close` or `close_force` covers the residue. `close_force` also allows closing before the soak or with canary keys. |
-| `Done` | The group uses the standard keys only, and the leftover in-place keys are swept. | Nothing. | `abandon` to start every cache cold. `skip_lswept_wait` can be stored at this stage and has no effect on the sweep. |
+| Stage | What happens | What the leader checks |
+| --- | --- | --- |
+| `Off` | Every cache reads and writes its in-place keys. Initialize the group with `InitializeAsync`. | With a forward intent, the leader checks the node adverts, pin, settled format, server preflight, and standard keyspace. It runs a dry run if a report is needed. The report must account for the keys and fit each Redis primary’s memory headroom. |
+| `Preparing` | Every node writes the move's forms. The in-place side still owns the data. | All fresh nodes acknowledge the state. |
+| `Switching` | Caches without an origin close their writes while the last in-place writers drain. | The leader waits for acknowledgements and replication. |
+| `Copying` | The standard side owns the data. Reads promote keys, and the mover copies the rest. | A confirming pass and idle promotions let the group advance to `Copied`. |
+| `Copied` | The mover has accounted for the keys. Reads still fall back to the in-place keys for the residue. | Close requires a soak with no recent canary writes, confirmed node views, in-place readers on every fresh node, and an inventory covering every cache. A cache without an origin must accept refill to close with residue. |
+| `Done` | The group uses standard keys, and the leftover in-place keys are swept. | The sweep waits for replication before it records completion. |
 
-An approval holds for the state it was stored in. It is void once the state moves, or once the evidence it covers changes, such as the residue of a `close`. `Approvals` in the status lists only the valid ones.
+The dry run records counts by class, size buckets, estimated memory growth and estimated duration. The leader waits if the report contains ambiguous, blocked or unavailable keys, or keys without a mover target. Use `RunDryRunAsync` when you need an on-demand report or a reverse inventory. The start gate also refuses a server policy that permits eviction of control records.
 
-## Confirm texts
+### Start evidence
 
-An approval that goes past a check needs this exact text as `confirm`. Any other text throws `ArgumentException`. `KeyMoveApprovalKinds.ConfirmTextOf(kind)` returns it. Every other kind takes a short free text, kept with the approval.
-
-| Kind | Confirm text |
+| Gate | What passes |
 | --- | --- |
-| `close_force` | `close without the full soak or with canary keys counted` |
-| `force_reverse` | `reverse although a node does not meet the reverse gates` |
-| `skip_barrier` | `go on although a replica did not confirm the barrier` |
-| `abandon` | `abandon the move and start every cache of the group cold` |
-| `start_unsettled` | The `UpgradeHoldOverrideText` of the stage driver options. |
+| `start.memory_headroom` | On every primary with a finite capacity, `used_memory` plus the full dry-run estimate fits within 80% of that capacity. The configured capacity takes precedence. Otherwise Redis supplies the limit via `CONFIG GET maxmemory`, or a positive `INFO` limit if `CONFIG` is unavailable. Only a zero confirmed by `CONFIG` means unlimited. Missing required readings block start and name the affected primary. |
+| `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
+| `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
+
+## Exception approvals
+
+`ApproveAsync` stores an exception for the current state identity. Pass exactly the confirmation text returned by `KeyMoveApprovalKinds.ConfirmTextOf(kind)`. `Approvals` in the status lists the active exceptions.
+
+| Kind | Effect | Confirm text |
+| --- | --- | --- |
+| `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. | `reverse although a node does not meet the reverse gates` |
+| `abandon` | Starts a closed group cold when every managed cache accepts a refill. | `abandon the move and start every cache of the group cold` |
 
 ## Holds
 
-`HoldAsync(group, reason)` keeps the group at its stage until `ResumeAsync`. A step back still runs while a group is held. The move also holds itself, for example when a node without key move support joins or canary keys are counted. `AutomaticHold` shows that reason, and `ResumeAsync` clears both kinds.
+`HoldAsync(group, reason)` keeps the group at its stage until `ResumeAsync`. A step back still runs while a group is held. The move also holds itself, for example when a node without key move support joins or canary keys are counted. `AutomaticHold` shows that reason. `ResumeAsync` clears both kinds after pending contract keys are reconciled. Its result gives the refusal reason and any keys still pending.
 
 ## Why a group waits
 
@@ -92,7 +89,8 @@ Common codes:
 - `close_pending`: a close gate fails.
 - `reverse_blocked`: a reverse gate fails.
 - `held`: an operator or automatic hold.
-- `gate_override`: a stored approval went past a gate.
+- `gate_override`: a forced reverse went past a node gate.
+- `abandon_started`: the leader began an approved cold start.
 
 ## Rolling back
 
@@ -100,7 +98,7 @@ Common codes:
 | --- | --- | --- |
 | `Off` | Nothing to do. | Nothing was written. |
 | `Preparing`, `Switching` | Set the flag to `off`. | The group returns to `Off`. Nothing was moved. |
-| `Copying`, `Copied` | Set the flag to `off`. If a reverse gate fails, approve `force_reverse`. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. Approve `release` at `copied-back` to sweep the standard keys and return to `off`. If old markers block the step back, `retire_markers` lets it go on. |
+| `Copying`, `Copied` | Set the flag to `off`. If a reverse node gate fails, `force_reverse` is available. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. The retirement pass must clear the old markers. At `copied-back`, a complete, unchanged reverse inventory lets the leader sweep the standard keys and return to `Off`. A cache without an origin must accept refill if it still has residue. |
 | `Copied` | Set the flag to `copying`. | The group returns to `Copying`. |
 | `Done` | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its standard keys. |
 
@@ -109,7 +107,7 @@ A released reverse group returns to `Off`, displayed as `off`.
 
 A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
 
-Keep the code that reads the in-place keys deployed while a step back is possible. The `close.consent` gate checks for a valid close approval covering the stored residue and checks that caches without an origin accept a refill if they have residue. A step back from `Copying` or `Copied` needs that code, so attest that it is still deployed with `AttestInPlaceReadersDeployed(group, evidence)` on the key move builder. The `close.in_place_readers` gate refuses to close without it, and no approval overrides that gate.
+Keep the code that reads the in-place keys deployed throughout the move. Nodes advertise the release floor from the running library and advertise in-place readers from their group registration. Start checks the release floor on every fresh node. Close checks each node’s readiness and waits for every fresh node to advertise the group’s readers.
 
 ## Controls at a glance
 
@@ -122,12 +120,14 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 | `UseWriteFormatWhen` on the router | `null`, the envelope | Live, read on every write | `messagepack` writes MessagePack once the group is pinned, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
 | `FormatNegotiation:Mode` | `Auto` | Restart | `Auto` or `Force` | None. |
 | `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
-| `AttestReleaseFloor()` on the key move builder | Not attested | Restart | Attest it, or store the `start` approval instead. | Checked only at the start (`start.release_floor`). |
+| Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |
 | Stage flag (`IMigrationStageSource`) | No view until the first valid read, so the group stays `Off` | Live, polled every 2 seconds from `Preparing` to `Copied`, and at `Off` for a group added with `listed: true`. Polled every 60 seconds otherwise | Up at any time, one stage per step, each through its gates. Down from `Preparing` to `Copied` after the lower flag held for 60 seconds. | A missing or unknown value keeps the last view. Below `done` on a `Done` group only raises `flag_below_closed`. |
 | `HoldAsync` and `ResumeAsync` | Not held | Live command | Hold or resume at any stage. | A hold never changes the flag. A step back still runs while held. |
 | `KeyMoveMoverOptions` (the mover's rate) | 100 keys and 1 MiB per second at the start of a unit | Live, read on each evaluation | Any value the validator accepts. | A value the validator refuses, such as a rate under its floor, leaves the last valid value in use. |
-| `AttestInPlaceReadersDeployed` on the key move builder | Not attested | Restart | Attest it while the in-place readers are deployed. | `close.in_place_readers` refuses `close` and `close_force` without it. |
-| Close (`done`) | Not closed | Live, through the flag and the `close` approval | Once the close gates pass. | One way. The only exit is `abandon`, which starts every cache of the group cold. |
+| In-place reader registration | Advertised for each group with registered caches | Restart | Keep the group’s readers registered until the move is done and swept. | `close.in_place_readers` waits for every fresh node. |
+| `KeyMove:NodeListStableWindow` under the router section | Twice `Redis:FormatNegotiation:LivenessWindow` | Restart | Set a positive duration such as `00:05:00`. | A stale advertisement blocks even after the window has elapsed. |
+| `KeyMove:MemoryCapacityBytes` under the router section | Unset | Restart | Set a positive capacity in bytes per primary. Use this setting for managed Redis when the service reports a misleading or missing limit. | The setting takes precedence over the Redis limit. A primary with a finite capacity still has to report its memory usage. |
+| Close (`done`) | Not closed | Live, through the flag | Once the close gates pass. | One way. The only exit is `abandon`, which starts every cache of the group cold. |
 
 Keep `UseKeyMove` and the code that reads the in-place keys registered while a step back is possible, that is, until the group is `Done` and swept.
 
@@ -146,8 +146,9 @@ A group whose caches write entry frames with a stale window (`FailSafeDistribute
 
 The meter `UiPath.Caching.KeyMove` has these counters:
 
-- `cache.keymove.gate_overrides`, tagged `group` and `gate`: a stored approval let a step past a gate.
+- `cache.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and forced reverse.
+- `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
 - `cache.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
 - `cache.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
 
-`UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. The gate IDs are listed in [Key move stage checks](router.md#key-move-stage-checks). The same list also has `close.in_place_readers`.
+`UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. Match the IDs shown in `BlockingGates` to the checks in the stage and controls tables. A stalled replication barrier reports `transition.barrier`.

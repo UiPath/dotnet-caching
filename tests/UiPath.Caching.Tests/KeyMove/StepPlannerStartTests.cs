@@ -18,7 +18,7 @@ public class StepPlannerStartTests
     [Fact]
     public async Task A_router_group_takes_the_move_claim_at_X1()
     {
-        var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { Claims = true, ReleaseFloorAttested = true }));
+        var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { Claims = true }));
 
         Started(plan);
         plan.Spec!.TakeClaim.Should().BeTrue();
@@ -66,7 +66,7 @@ public class StepPlannerStartTests
     [Fact]
     public async Task An_incomplete_node_list_or_no_fresh_advert_blocks_the_start()
     {
-        Blocked(await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { ReleaseFloorAttested = true, NodeListSettled = false })), "start.node_list");
+        Blocked(await DecideAsync(Input(ReadyOff(), stable: TimeSpan.Zero)), "start.node_list");
         (await DecideAsync(Input(ReadyOff(), [], Verdict(fresh: 0, min: null)))).Kind.Should().Be(StepKind.None, "no advert, not even this node's own, asks for anything");
     }
 
@@ -77,61 +77,10 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task The_release_floor_is_attested_by_configuration_or_by_the_stored_start_consent()
-    {
-        var withoutFloor = new FakeGroupFacts();
-        Blocked(await DecideAsync(Input(ReadyOff(), facts: withoutFloor)), "start.release_floor");
-
-        var consented = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start), facts: withoutFloor));
-        Started(consented);
-        consented.AlertList.Should().BeEmpty("the attestation is no override");
-    }
-
-    [Fact]
-    public async Task A_view_that_changed_within_the_upgrade_hold_blocks_unless_the_exact_override_is_stored()
-    {
-        Blocked(await DecideAsync(Input(ReadyOff(), stable: TimeSpan.FromMinutes(119))), "start.view_stable");
-
-        var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.StartUnsettled), stable: TimeSpan.FromMinutes(5)));
-        Started(plan);
-        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("gate_override", ApprovalKinds.StartUnsettled));
-    }
-
-    [Fact]
     public async Task A_node_with_a_stale_snapshot_blocks_the_start()
     {
         Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", snap: 61)])), "start.snapshot_freshness");
         Started(await DecideAsync(Input(ReadyOff(), [Advert("n1", snap: 4), Advert("n2", snap: 60)])));
-    }
-
-    [Fact]
-    public async Task A_dry_run_within_seven_days_is_needed_or_the_stored_skip()
-    {
-        var none = State();
-        Blocked(await DecideAsync(Input(none)), "start.dry_run");
-
-        var old = State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(22), 1, "old").Encode()));
-        Blocked(await DecideAsync(Input(old)), "start.dry_run");
-
-        var skipped = State().Approved(ApprovalKinds.StartNoDryRun).Approved(ApprovalKinds.StartMemory);
-        var plan = await DecideAsync(Input(skipped));
-        Started(plan);
-        plan.AlertList.Single().Detail.Should().Be($"{ApprovalKinds.StartNoDryRun},{ApprovalKinds.StartMemory}");
-    }
-
-    [Fact]
-    public async Task The_memory_plan_must_fit_or_the_override_is_stored()
-    {
-        var facts = new FakeGroupFacts { ReleaseFloorAttested = true, Fits = false };
-        Blocked(await DecideAsync(Input(ReadyOff(), facts: facts)), "start.memory_headroom");
-
-        Started(await DecideAsync(Input(ReadyOff(ApprovalKinds.StartMemory), facts: facts)));
-    }
-
-    [Fact]
-    public async Task An_unsettled_format_state_blocks_the_start()
-    {
-        Blocked(await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { ReleaseFloorAttested = true, Settled = false })), "start.format_settled");
     }
 
     [Fact]
@@ -141,9 +90,9 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task A_server_that_fails_the_protocol_probe_blocks_the_start_and_the_probe_carries_the_eviction_approval()
+    public async Task A_server_that_fails_the_protocol_probe_blocks_the_start()
     {
-        var refused = new PreflightResult([new PreflightFailure("eviction_policy", "m"), new PreflightFailure("replica_unhealthy", "m")]);
+        var refused = new PreflightResult([new PreflightFailure("eviction_policy", "m"), new PreflightFailure("replica_unhealthy", "m")], [UnlimitedPrimary]);
         var plan = await DecideAsync(Input(ReadyOff(), preflight: refused));
 
         Blocked(plan, "start.server_preflight");
@@ -151,21 +100,21 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task Asks_the_probe_with_the_stored_eviction_approval()
+    public async Task Start_always_checks_the_evictable_record_policy()
     {
         bool? asked = null;
-        var input = Input(ReadyOff(ApprovalKinds.ControlRecordsEvictable)) with
+        var input = Input(ReadyOff("control_records_evictable")) with
         {
             Preflight = approved =>
             {
                 asked = approved;
-                return Task.FromResult(new PreflightResult([]));
+                return Task.FromResult(new PreflightResult([], [UnlimitedPrimary]));
             },
         };
 
         Started(await DecideAsync(input));
 
-        asked.Should().BeTrue();
+        asked.Should().BeFalse();
     }
 
     [Fact]
@@ -179,7 +128,7 @@ public class StepPlannerStartTests
     public async Task A_standard_key_blocks_the_start_with_no_override_and_the_inventory_runs_only_when_the_other_gates_hold()
     {
         var data = new FakeGroupData { Standard = 3 };
-        var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start, ApprovalKinds.StartUnsettled, ApprovalKinds.StartMemory, ApprovalKinds.StartNoDryRun), data: data));
+        var plan = await DecideAsync(Input(ReadyOff(), data: data));
 
         Blocked(plan, "start.standard_empty");
 
@@ -191,23 +140,22 @@ public class StepPlannerStartTests
     [Fact]
     public async Task Foreign_standard_keys_block_start_with_no_owned_keys()
     {
-        var plan = await DecideAsync(Input(ReadyOff(ApprovalKinds.Start), data: new FakeGroupData { Blocked = true }));
+        var plan = await DecideAsync(Input(ReadyOff(), data: new FakeGroupData { Blocked = true }));
 
         Blocked(plan, "start.standard_empty");
         plan.AlertList.Should().Contain(new StageAlert("start_blocked", "start.standard_empty:unowned_standard_keys"));
     }
 
     [Fact]
-    public async Task A_hold_pauses_the_start_and_a_stored_consent_is_void_once_the_state_has_another_identity()
+    public async Task A_hold_pauses_start_and_its_dry_run()
     {
         var held = ReadyOff() with { HoldOp = "wait" };
         var plan = await DecideAsync(Input(held));
         plan.Kind.Should().Be(StepKind.None);
         plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("held", "op:wait"));
 
-        var consented = ReadyOff(ApprovalKinds.Start, ApprovalKinds.StartUnsettled);
-        var moved = consented with { Ep = consented.Ep + 1, Id = "other" };
-        Blocked(await DecideAsync(Input(moved, facts: new FakeGroupFacts(), stable: TimeSpan.FromMinutes(1))), "start.release_floor");
+        var noDryRun = await DecideAsync(Input(State(holdOp: "wait")));
+        noDryRun.Kind.Should().Be(StepKind.None);
     }
 
     private static Task<StepPlan> DecideAsync(StepInput input) => StepPlanner.DecideAsync(input, Defaults);

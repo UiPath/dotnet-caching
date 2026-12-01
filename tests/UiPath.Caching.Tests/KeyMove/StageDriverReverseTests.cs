@@ -11,7 +11,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     private static readonly TimeSpan Ten = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task A_jump_down_from_4_to_2_waits_FlagLowerHold_then_runs_X7_X8_X9_and_X10_after_the_release_consent()
+    public async Task A_jump_down_from_4_to_2_waits_FlagLowerHold_then_runs_X7_X8_X9_and_X10_when_the_reverse_inventory_is_settled()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         var copied = await ToCopiedAsync(kit);
@@ -25,10 +25,11 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         (await kit.StepUntilAsync("S3", "rev")).NPop.Should().Be(1);
         await kit.StepUntilAsync("S4", "rev");
 
-        await StepsAsync(kit, 4, Ten);
-        (await kit.StateAsync()).State.Should().Be("S4", "X10 needs the stored release consent");
-        kit.Alerts.Should().Contain(("stage_pending", "release_consent"));
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "N residue acknowledged", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
+        kit.Mover.Report = null;
+        await kit.StepAsync();
+        (await kit.StateAsync()).State.Should().Be("S4");
+        kit.Alerts.Should().Contain(("stage_pending", "release_inventory_pending"));
+        kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
 
         var off = await kit.StepUntilAsync("S0", "none");
         off.NPop.Should().Be(0);
@@ -37,29 +38,103 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_forced_reverse_counts_each_bypassed_gate_and_retire_consent_counts_the_retire_gate()
+    public async Task A_refused_release_sweep_keeps_the_group_copied_back_with_a_durable_gate_and_alert()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await ToCopiedAsync(kit);
+        kit.Fleet.All(n => n.Fl = 2);
+        await kit.StepUntilAsync("S4", "rev", advance: Ten);
+        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException("test refusal");
+        await kit.StepAsync();
+
+        var waiting = await kit.StateAsync();
+        waiting.Direction.Should().Be("rev");
+        waiting.State.Should().Be("S4");
+        waiting.Field(StateFields.Blocked).Should().Be("stage_pending:release_sweep:test refusal");
+        kit.Alerts.Should().Contain(("stage_pending", "release_sweep:test refusal"));
+
+        (await kit.StepUntilAsync("S0", "none")).Field(StateFields.Blocked).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_forced_reverse_counts_the_exception_and_each_bypassed_gate()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
         await ToCopiedAsync(kit);
         kit.Fleet.All(n => n.Fl = 2);
         kit.Fleet.Nodes[1].Km = false;
-        kit.Facts.NodeListSettled = false;
+        kit.Fleet.Nodes.Add(new FleetNode("n3") { Age = kit.Options.AdvertFresh + Ten });
 
         await StepsAsync(kit, 10, Ten);
 
         (await kit.StateAsync()).State.Should().Be("S4");
-        kit.Alerts.Should().Contain(("reverse_blocked", "start.km_support:n2,start.node_list:node_list_incomplete"));
+        kit.Alerts.Should().Contain(("reverse_blocked", "start.node_list:stale:n3,start.km_support:n2"));
         (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.ForceReverse, ApprovalKinds.ConfirmTexts[ApprovalKinds.ForceReverse], "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
 
         await kit.StepUntilAsync("S1", "rev", advance: Ten);
         kit.Alerts.Should().Contain(("gate_override", ApprovalKinds.ForceReverse));
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.RetireMarkers, "markers may stay", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
         await kit.StepUntilAsync("S3", "rev");
-        kit.Alerts.Should().Contain(("gate_override", ApprovalKinds.RetireMarkers));
 
         overrides.Measured.Select(m => (m.Value, Gate: m.Tags["gate"])).Should().Equal(
-            (1L, "start.km_support"), (1L, "start.node_list"), (1L, "reverse.retire"));
+            (1L, "start.node_list"), (1L, "start.km_support"));
+        exceptions.Measured.Should().ContainSingle().Which.Tags["operation"].Should().Be(ApprovalKinds.ForceReverse);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reverse_completed_by_a_new_leader_counts_only_the_gates_originally_overridden(bool forced)
+    {
+        var stateOptions = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicyAttested = true };
+        await using var kit = await DriverKit.CreateAsync(fixture, state: stateOptions);
+        kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
+        kit.Kit.Topology.Wait = (_, _) => 1;
+        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
+        await ToCopiedAsync(kit);
+        kit.Fleet.All(n => n.Fl = 2);
+        if (forced)
+        {
+            kit.Fleet.Nodes[1].Age = kit.Options.AdvertFresh + Ten;
+        }
+        var confirm = ApprovalKinds.ConfirmTexts[ApprovalKinds.ForceReverse];
+        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.ForceReverse, confirm, "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
+
+        await kit.SetLeaseFenceAsync();
+        await kit.StepAsync(kit.Options.FlagLowerHold);
+        var interruptedExec = kit.Kit.Topology.Execs + 4;
+        kit.Kit.Topology.LoseBeforeApply = exec => exec == interruptedExec;
+        var first = await kit.StepAsync();
+        first!.Plan.Spec!.Code.Should().Be("X7");
+        first.Result!.Outcome.Should().Be(TransitionOutcome.CommitUncertain);
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S1" && s.Direction == "rev" && !s.Durable);
+        exceptions.Measured.Should().BeEmpty();
+        overrides.Measured.Should().BeEmpty();
+
+        kit.Kit.Topology.LoseBeforeApply = null;
+        kit.Fleet.Nodes[1].Age = TimeSpan.Zero;
+        await kit.SetLeaseFenceAsync();
+        var newLeader = kit.CreateDriver();
+        await newLeader.StepAsync(kit.Group, CancellationToken.None);
+        kit.Kit.Time.Advance(kit.Options.DurRetry);
+        var completed = await newLeader.StepAsync(kit.Group, CancellationToken.None);
+        completed!.Plan.Kind.Should().Be(StepKind.Resume);
+        completed.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.StateAsync()).Durable.Should().BeTrue();
+        await newLeader.StepAsync(kit.Group, CancellationToken.None);
+
+        if (forced)
+        {
+            exceptions.Measured.Should().ContainSingle().Which.Tags["operation"].Should().Be(ApprovalKinds.ForceReverse);
+            overrides.Measured.Select(m => (m.Value, Gate: m.Tags["gate"])).Should().Equal((1L, KeyMoveGateIds.StartNodeList));
+        }
+        else
+        {
+            exceptions.Measured.Should().BeEmpty();
+            overrides.Measured.Should().BeEmpty();
+        }
     }
 
     [Fact]
@@ -104,9 +179,9 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         await kit.StepUntilAsync("S3", "rev");
         await kit.StepUntilAsync("S4", "rev");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "ok", "op", CancellationToken.None);
         var off = await kit.StepUntilAsync("S0", "none");
 
+        await kit.SetLeaseFenceAsync();
         var again = await kit.StepUntilAsync("S1");
 
         again.Ep.Should().BeGreaterThan(off.Ep);
@@ -142,7 +217,6 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await ToCopiedAsync(kit);
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         var done = await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
         kit.Fleet.All(n => n.Fl = 1);
 

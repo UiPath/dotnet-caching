@@ -1,3 +1,5 @@
+using System.Globalization;
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -9,7 +11,210 @@ namespace UiPath.Caching.Tests.KeyMove;
 public class StageDriverWalkTests(RedisContainerFixture fixture)
 {
     [Fact]
-    public async Task A_jump_from_2_to_5_walks_S1_and_S3_waits_for_copied_then_S4_then_waits_for_the_consent_then_closes()
+    public async Task Start_waits_for_a_stale_advertised_node()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        kit.Fleet.Nodes[1].Age = kit.Options.AdvertFresh + TimeSpan.FromTicks(1);
+
+        await kit.StepAsync();
+
+        var waiting = await kit.StateAsync();
+        waiting.State.Should().Be(KeyMoveStates.Off);
+        waiting.Field(StateFields.Blocked).Should().Contain("start.node_list:stale:n2");
+        kit.Alerts.Should().Contain(a => a.Code == "start_blocked" && a.Detail.Contains("start.node_list:stale:n2", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fresh_node_set_must_hold_its_default_or_configured_window_after_joins_and_departures(bool configured)
+    {
+        var lifetime = TimeSpan.FromSeconds(5);
+        var window = configured ? TimeSpan.FromSeconds(3) : lifetime * 2;
+        var options = new StageDriverOptions { AdvertFresh = lifetime, NodeListStableWindow = configured ? window : null };
+        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
+        await kit.PrepareAsync();
+
+        await ExpectChangingViewAsync(kit, window - TimeSpan.FromTicks(1));
+        await ExpectChangingViewAsync(kit, TimeSpan.FromTicks(1));
+
+        kit.Fleet.Nodes.Add(new FleetNode("n3"));
+        await ExpectChangingViewAsync(kit, window);
+
+        kit.Fleet.Nodes.RemoveAt(2);
+        await ExpectChangingViewAsync(kit, window - TimeSpan.FromTicks(1));
+        await ExpectChangingViewAsync(kit, TimeSpan.FromTicks(1));
+
+        (await kit.StepAsync(TimeSpan.Zero))!.Plan.Spec!.Code.Should().Be("X1");
+    }
+
+    [Fact]
+    public async Task A_stale_advert_that_recovers_restarts_the_stable_window()
+    {
+        var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.FromSeconds(10) };
+        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
+        await kit.PrepareAsync();
+        await ExpectChangingViewAsync(kit, options.RequiredNodeListStability);
+
+        kit.Fleet.Nodes[1].Age = options.AdvertFresh + TimeSpan.FromTicks(1);
+        await kit.StepAsync(options.RequiredNodeListStability);
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Contain("start.node_list:stale:n2");
+
+        kit.Fleet.Nodes[1].Age = options.AdvertFresh;
+        await ExpectChangingViewAsync(kit, options.RequiredNodeListStability);
+
+        (await kit.StepAsync(TimeSpan.Zero))!.Plan.Spec!.Code.Should().Be("X1");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_stable_window_restarts_after_a_leader_or_advert_read_gap(bool leaseLost)
+    {
+        var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.FromSeconds(10) };
+        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
+        await kit.PrepareAsync();
+        await ExpectChangingViewAsync(kit, options.RequiredNodeListStability);
+
+        if (leaseLost)
+        {
+            kit.HoldsLease = false;
+            (await kit.StepAsync()).Should().BeNull();
+            kit.HoldsLease = true;
+        }
+        else
+        {
+            kit.Fleet.Fail = new TimeoutException("read missed");
+            await Assert.ThrowsAsync<TimeoutException>(() => kit.StepAsync());
+            kit.Fleet.Fail = null;
+        }
+
+        await ExpectChangingViewAsync(kit, options.RequiredNodeListStability);
+        (await kit.StepAsync())!.Plan.Spec!.Code.Should().Be("X1");
+    }
+
+    [Fact]
+    public async Task The_leader_waits_for_the_format_advert_then_starts_on_a_fresh_report()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        kit.Fleet.Nodes[1].FormatSettled = false;
+
+        await kit.StepAsync();
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Contain("start.format_settled:n2");
+        kit.Alerts.Should().Contain(("start_blocked", "start.format_settled:n2"));
+
+        kit.Fleet.Nodes[1].FormatSettled = true;
+        (await kit.StepAsync())!.Plan.Spec!.Code.Should().Be("X1");
+    }
+
+    [Theory]
+    [InlineData(null, null, 4_000L, null, "maxmemory_unknown")]
+    [InlineData(null, null, 4_000L, 10_000L, null)]
+    [InlineData(6_249L, 6_249L, 4_000L, 10_000L, null)]
+    [InlineData(6_249L, 10_000L, 4_000L, null, "insufficient_headroom")]
+    [InlineData(6_250L, null, 4_000L, null, null)]
+    [InlineData(null, 6_249L, 4_000L, null, "insufficient_headroom")]
+    [InlineData(null, 6_250L, 4_000L, null, null)]
+    [InlineData(null, null, null, 10_000L, "used_memory_unknown")]
+    [InlineData(0L, null, null, null, null)]
+    [InlineData(null, 0L, 6_000L, null, "maxmemory_unknown")]
+    [InlineData(null, 0L, 8_000L, 10_000L, "insufficient_headroom")]
+    [InlineData(null, 0L, 6_000L, 10_000L, null)]
+    public async Task The_leader_checks_dry_run_bytes_against_primary_memory(long? configLimit, long? infoLimit, long? used, long? capacity, string? reason)
+    {
+        var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, MemoryCapacityBytes = capacity };
+        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
+        await kit.PrepareAsync();
+        kit.Kit.Topology.Info = (_, info) => WithMemory(info, used, infoLimit);
+        kit.Kit.Topology.ConfigGet = name =>
+        {
+            name.Should().Be((RedisValue)"maxmemory");
+            capacity.Should().BeNull("the deployment supplied the limit");
+            return configLimit is { } limit
+                ? Task.FromResult<KeyValuePair<string, string>[]>([new("maxmemory", limit.ToString(CultureInfo.InvariantCulture))])
+                : Task.FromException<KeyValuePair<string, string>[]>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM CONFIG GET"));
+        };
+
+        var outcome = await kit.StepAsync();
+
+        if (reason is null)
+        {
+            (outcome!.Plan.Spec?.Code).Should().Be("X1");
+        }
+        else
+        {
+            var endpoint = (await kit.Kit.Topology.ReadLayoutAsync(CancellationToken.None)).Masters.Single().Endpoint;
+            var detail = $"start.memory_headroom:{reason}:{endpoint}";
+            var waiting = await kit.StateAsync();
+            waiting.State.Should().Be(KeyMoveStates.Off);
+            waiting.Field(StateFields.Blocked).Should().Contain(detail);
+            kit.Alerts.Should().Contain(("start_blocked", detail));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_null_fence_skips_the_dry_run_until_the_leader_has_a_token(bool useScripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts);
+        var off = await kit.Kit.InitAsync("a");
+        kit.Fence.Should().BeNull();
+
+        var step = await kit.StepAsync(TimeSpan.Zero);
+
+        step!.Plan.Kind.Should().Be(StepKind.RunDryRun);
+        kit.DryRuns.Should().Be(0);
+        (await kit.StateAsync()).Field(StateFields.DryRun).Should().BeEmpty();
+        (await kit.Kit.Db.KeyExistsAsync(kit.Kit.Names.DryRun(kit.Group))).Should().BeFalse();
+
+        await kit.SetLeaseFenceAsync();
+        await kit.StepAsync(TimeSpan.Zero);
+
+        kit.DryRuns.Should().Be(1);
+        DryRunStamp.TryParse((await kit.StateAsync()).Field(StateFields.DryRun))!.LeaderStateId.Should().Be(off.Id);
+        (await kit.Kit.Db.KeyExistsAsync(kit.Kit.Names.DryRun(kit.Group))).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_the_leader_stores_a_dry_run_and_retries_unsettled_inventory_on_fake_time(bool useScripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts);
+        var off = await kit.Kit.InitAsync("a");
+        kit.HoldsLease = false;
+        (await kit.StepAsync()).Should().BeNull();
+        kit.DryRuns.Should().Be(0);
+        kit.HoldsLease = true;
+
+        kit.Fence = new LeaseFence(kit.Kit.Names.Lead(kit.Group), "stale");
+        await kit.StepAsync(kit.Options.DryRunRetry);
+        (await kit.StateAsync()).Field(StateFields.DryRun).Should().BeEmpty();
+
+        await kit.SetLeaseFenceAsync();
+        kit.DryRunSummary = () => "blocked=1";
+        await kit.StepAsync();
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Contain("start.dry_run");
+
+        await kit.StepAsync(kit.Options.DryRunRetry);
+        var waiting = await kit.StateAsync();
+        waiting.State.Should().Be("S0");
+        waiting.Field(StateFields.Blocked).Should().Contain("start.unsettled_keys:blocked=1");
+        DryRunStamp.TryParse(waiting.Field(StateFields.DryRun))!.LeaderStateId.Should().Be(off.Id);
+        kit.DryRuns.Should().Be(2);
+
+        kit.DryRunSummary = () => "short_ttl=1";
+        await kit.StepAsync();
+        await kit.StepUntilAsync("S1");
+        kit.DryRuns.Should().Be(3);
+        kit.Alerts.Should().Contain(a => a.Code == "start_blocked" && a.Detail.Contains("start.unsettled_keys", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_jump_from_2_to_5_walks_S1_and_S3_waits_for_copied_then_S4_then_closes_after_the_gates_pass()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
@@ -35,89 +240,12 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         var copied = await kit.StepUntilAsync("S4");
         copied.Should().Match<StateRecord>(s => s.Residue!["a"] == 0 && s.Field(StateFields.CopiedAt).Length > 0);
 
-        for (var n = 0; n < 6; n++)
-        {
-            await kit.StepAsync(TimeSpan.FromSeconds(30));
-        }
+        await kit.StepAsync(TimeSpan.FromSeconds(30));
+        (await kit.StateAsync()).State.Should().Be("S4", "the close view has not been confirmed long enough");
+        kit.Alerts.Should().Contain(("close_pending", "close.views:views_not_confirmed"));
 
-        (await kit.StateAsync()).State.Should().Be("S4", "X5 needs the stored consent");
-        kit.Alerts.Should().Contain(("close_pending", "close.consent:no_consent"));
-
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged, old code deployed", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
         var done = await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
         done.Field(StateFields.DoneAt).Should().NotBeEmpty();
-    }
-
-    [Fact]
-    public async Task A_forced_close_counts_soak_and_canary_once_after_a_lost_fence_and_a_wait()
-    {
-        var options = new StageDriverOptions
-        {
-            UpgradeHold = TimeSpan.Zero,
-            AckStable = TimeSpan.Zero,
-            CloseConfirm = TimeSpan.Zero,
-            CopiedSoak = TimeSpan.FromDays(1),
-        };
-        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
-        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
-        await kit.PrepareAsync();
-        await kit.StepUntilAsync("S3");
-        kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
-        var copied = await kit.StepUntilAsync("S4");
-        kit.Mover.Report = FakeMoverStatus.Drained(1, ("a", 0));
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.CloseForce, ApprovalKinds.ConfirmTexts[ApprovalKinds.CloseForce], "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
-        kit.Fence = new LeaseFence(kit.Kit.Names.Lead(kit.Group), "stale");
-
-        var refused = await kit.StepAsync();
-
-        refused!.Result!.Outcome.Should().Be(TransitionOutcome.LeaseLost);
-        (await kit.StateAsync()).Id.Should().Be(copied.Id);
-        kit.Alerts.Should().Contain(("gate_override", "close.soak,close.canary"));
-        overrides.Measured.Should().BeEmpty();
-
-        kit.Fence = null;
-        kit.Fleet.Nodes[1].Acks = false;
-        (await kit.StepAsync())!.Plan.Kind.Should().Be(StepKind.None);
-        overrides.Measured.Should().BeEmpty();
-        kit.Fleet.Nodes[1].Acks = true;
-
-        (await kit.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
-        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S5" && s.Durable);
-        await kit.StepAsync();
-
-        overrides.Measured.Select(m => (m.Value, Group: m.Tags["group"], Gate: m.Tags["gate"])).Should().Equal(
-            (1L, kit.Group, "close.soak"), (1L, kit.Group, "close.canary"));
-    }
-
-    [Fact]
-    public async Task A_forced_start_counts_the_memory_gate_once()
-    {
-        await using var kit = await DriverKit.CreateAsync(fixture);
-        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
-        await kit.PrepareAsync();
-        kit.Facts.Fits = false;
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.StartMemory, "headroom accepted", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
-
-        await kit.StepUntilAsync("S1");
-        await kit.StepAsync();
-
-        kit.Alerts.Should().Contain(("gate_override", ApprovalKinds.StartMemory));
-        overrides.Measured.Select(m => (m.Value, Gate: m.Tags["gate"])).Should().Equal((1L, "start.memory_headroom"));
-    }
-
-    [Fact]
-    public async Task X1_tells_the_facts_that_a_start_was_taken_once_and_no_other_step_does()
-    {
-        await using var kit = await DriverKit.CreateAsync(fixture);
-        await kit.PrepareAsync();
-        kit.Facts.Started.Should().BeEmpty();
-
-        kit.Facts.Evidence.AddRange(["f:e1", "n:e2"]);
-        await kit.StepUntilAsync("S1");
-        var s3 = await kit.StepUntilAsync("S3");
-
-        kit.Facts.Started.Should().Equal(kit.Group);
-        s3.Field(StateFields.Attested).Should().Be("f:e1,n:e2", "the Start recorded the evidence it consumed, fenced, in the state");
     }
 
     [Fact]
@@ -199,6 +327,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).State.Should().Be("S1");
         kit.Data.Calls.Should().Contain("purge_n");
         kit.Alerts.Should().Contain(("stage_pending", "standard_keys_remain"));
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Be("stage_pending:standard_keys_remain");
 
         kit.Data.PurgeWorks = true;
         await kit.StepUntilAsync("S3");
@@ -327,7 +456,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
 
         (await kit.StateAsync()).State.Should().Be("S0");
         kit.Alerts.Should().Contain(("start_blocked", "start.server_preflight:eviction_policy"));
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.ControlRecordsEvictable, "records may be evicted", "op", CancellationToken.None);
+        kit.Kit.Topology.Probe = _ => new MasterProbe(0, "noeviction");
         await kit.StepUntilAsync("S1");
     }
 
@@ -365,6 +494,33 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         copied.FieldNames.Should().NotContain([StateFields.Blocked, StateFields.BlockedAt]);
 
         await kit.StepAsync(TimeSpan.FromSeconds(30));
-        (await kit.StateAsync()).Field(StateFields.Blocked).Split('\n').Should().ContainSingle(r => r.StartsWith("close_pending:", StringComparison.Ordinal) && r.Contains("close.consent:no_consent", StringComparison.Ordinal));
+        (await kit.StateAsync()).Field(StateFields.Blocked).Split('\n').Should().ContainSingle(r => r.StartsWith("close_pending:", StringComparison.Ordinal) && r.Contains("close.views:views_not_confirmed", StringComparison.Ordinal));
     }
+
+    private static string WithMemory(string info, long? used, long? limit)
+    {
+        var lines = info.Split('\n').Where(line => !line.StartsWith("used_memory:", StringComparison.Ordinal) && !line.StartsWith("maxmemory:", StringComparison.Ordinal));
+        var fields = new List<string>(lines);
+        if (used is { } bytes)
+        {
+            fields.Add(string.Create(CultureInfo.InvariantCulture, $"used_memory:{bytes}"));
+        }
+
+        if (limit is { } max)
+        {
+            fields.Add(string.Create(CultureInfo.InvariantCulture, $"maxmemory:{max}"));
+        }
+
+        return string.Join('\n', fields);
+    }
+
+    private static async Task ExpectChangingViewAsync(DriverKit kit, TimeSpan advance)
+    {
+        await kit.StepAsync(advance);
+        var state = await kit.StateAsync();
+        state.State.Should().Be(KeyMoveStates.Off);
+        state.Field(StateFields.Blocked).Should().Contain("start.node_list:view_changed");
+        kit.Alerts.Should().Contain(("start_blocked", "start.node_list:view_changed"));
+    }
+
 }

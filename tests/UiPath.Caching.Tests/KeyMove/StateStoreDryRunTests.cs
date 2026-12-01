@@ -86,6 +86,36 @@ public class StateStoreDryRunTests(RedisContainerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_leader_whose_lease_token_was_replaced_cannot_change_the_stamp_or_report(bool useScripts)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts);
+        var state = await kit.InitAsync("a");
+        var priorLeader = new LeaseFence(kit.Names.Lead(kit.Group), MoveScripts.NewNonce());
+        var reportKey = kit.Names.DryRun(kit.Group);
+        var stamp = Stamp with { LeaderStateId = state.Id };
+        var lifetime = TimeSpan.FromMinutes(5);
+        try
+        {
+            await kit.Db.StringSetAsync(priorLeader.Key, priorLeader.Token);
+            var original = await kit.Store.StoreDryRunAsync(kit.Group, "fwd", state.Id, stamp, Fields(("scanned", "3")), lifetime, priorLeader);
+            original.Should().BeTrue();
+            await kit.Db.StringSetAsync(priorLeader.Key, MoveScripts.NewNonce());
+
+            var stored = await kit.Store.StoreDryRunAsync(kit.Group, "fwd", state.Id, stamp with { EstimatedBytes = 1 }, Fields(("scanned", "1")), lifetime, priorLeader);
+
+            stored.Should().BeFalse();
+            (await kit.Db.HashGetAsync(kit.StateKey, StateFields.DryRun)).ToString().Should().Be(stamp.Encode());
+            (await kit.Db.HashGetAllAsync(reportKey)).Should().Equal(new HashEntry("scanned", "3"));
+        }
+        finally
+        {
+            await kit.Db.KeyDeleteAsync([priorLeader.Key, reportKey]);
+        }
+    }
+
     [Fact]
     public void A_dry_run_key_rejects_an_unknown_direction()
     {

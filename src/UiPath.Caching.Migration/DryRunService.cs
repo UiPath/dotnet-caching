@@ -22,15 +22,29 @@ internal sealed class DryRunService(KeyMoveSetup setup, KeyMoveNode node, Func<s
         var store = node.Runtime?.Store ?? throw new InvalidOperationException("The key move node is not running.");
         var id = (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false))?.Id
             ?? throw new InvalidOperationException("The group has no key move state: Init it first.");
-        var forward = direction == "fwd";
-        var report = await createRunner(group, forward ? MoveSide.InPlace : MoveSide.Standard).RunAsync(cancellationToken).ConfigureAwait(false);
-        var stamp = forward && !report.HasUnavailableKeys ? new DryRunStamp(time.GetUtcNow(), report.EstimatedStandardBytes, report.Summary()) : null;
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!await store.StoreDryRunAsync(group, direction, id, stamp, report.Fields(), setup.Driver.DryRunMaxAge).ConfigureAwait(false))
+        var (report, written) = await ScanAndStoreAsync(store, group, direction, id, null, leader: false, cancellationToken).ConfigureAwait(false);
+        if (!written)
         {
             throw new InvalidOperationException("The group's key move state changed during the dry run.");
         }
 
         return report;
+    }
+
+    public async Task<bool> RunBeforeStartAsync(StateStore store, string group, string id, LeaseFence fence, CancellationToken cancellationToken)
+    {
+        var (_, written) = await ScanAndStoreAsync(store, group, "fwd", id, fence, leader: true, cancellationToken).ConfigureAwait(false);
+        return written;
+    }
+
+    private async Task<(DryRunReport Report, bool Written)> ScanAndStoreAsync(StateStore store, string group, string direction, string id, LeaseFence? fence, bool leader, CancellationToken cancellationToken)
+    {
+        var forward = direction == "fwd";
+        var report = await createRunner(group, forward ? MoveSide.InPlace : MoveSide.Standard).RunAsync(cancellationToken).ConfigureAwait(false);
+        var leaderStateId = leader ? id : null;
+        var stamp = forward ? new DryRunStamp(time.GetUtcNow(), report.EstimatedStandardBytes, report.Summary(), leaderStateId) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        var written = await store.StoreDryRunAsync(group, direction, id, stamp, report.Fields(), setup.Driver.DryRunMaxAge, fence).ConfigureAwait(false);
+        return (report, written);
     }
 }

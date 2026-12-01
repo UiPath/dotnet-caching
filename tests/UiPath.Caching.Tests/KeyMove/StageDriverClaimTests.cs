@@ -76,6 +76,7 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         await kit.StepAsync();
         (await kit.StateAsync()).State.Should().Be("S0");
         kit.Alerts.Should().Contain(("start_blocked", "claim_held"));
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Be("start_blocked:claim_held");
         kit.Claim.Calls.Should().Equal("pend:rt");
 
         kit.Claim.Pend = ClaimOutcome.Done;
@@ -145,6 +146,7 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         await using var kit = await DriverKit.CreateAsync(fixture);
         kit.Facts.Claims = true;
         kit.Facts.AcceptRefill = true;
+        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
         var doneState = await ToDoneAsync(kit);
         kit.Claim.Calls.Clear();
 
@@ -169,6 +171,8 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         var done = await kit.StateAsync();
         done.Field(StateFields.ColdStart).Should().BeEmpty();
         done.Release.Should().Be($"{doneState.Claim}:{flipped.Ep}:S0");
+        kit.Alerts.Should().ContainSingle(a => a.Code == "abandon_started" && a.Detail == ApprovalKinds.Abandon);
+        exceptions.Measured.Should().ContainSingle().Which.Tags["operation"].Should().Be(ApprovalKinds.Abandon);
     }
 
     [Fact]
@@ -279,7 +283,6 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         kit.Mover.Inventory = new Dictionary<string, long> { ["a"] = 0 };
         await kit.StepUntilAsync("S4");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         return await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
     }
 }

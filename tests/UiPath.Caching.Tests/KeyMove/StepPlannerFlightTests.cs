@@ -35,7 +35,6 @@ public class StepPlannerFlightTests
         (await DecideAsync(Input(x2, Fleet(fl: 3), Verdict(min: 3), durZero: TimeSpan.FromSeconds(9)))).Kind.Should().Be(StepKind.None);
         var resumed = await DecideAsync(Input(x2, Fleet(fl: 3), Verdict(min: 3), durZero: TimeSpan.FromSeconds(10)));
         resumed.Kind.Should().Be(StepKind.Resume);
-        resumed.SkipBarriers.Should().BeFalse();
     }
 
     [Theory]
@@ -110,18 +109,6 @@ public class StepPlannerFlightTests
 
         var repair = InFlight("S3", "fwd", "S3:fwd:1:11:id11");
         (await DecideAsync(Input(repair, Fleet(fl: 5), Verdict(min: 5), durZero: TimeSpan.FromSeconds(10)))).Kind.Should().Be(StepKind.Resume);
-    }
-
-    [Fact]
-    public async Task A_stored_skip_barrier_consent_resumes_with_the_barriers_skipped_and_only_for_that_identity()
-    {
-        var stuck = InFlight("S2", "fwd", "S1:fwd:0:11:id11");
-
-        var plan = await DecideAsync(Input(stuck.Approved(ApprovalKinds.SkipBarrier), Fleet(fl: 3), Verdict(min: 3), durZero: TimeSpan.FromSeconds(10)));
-        plan.Should().Match<StepPlan>(p => p.Kind == StepKind.Resume && p.SkipBarriers);
-
-        var older = stuck.Approved(ApprovalKinds.SkipBarrier) with { Ep = 13, Id = "id13" };
-        (await DecideAsync(Input(older, Fleet(fl: 3), Verdict(min: 3), durZero: TimeSpan.FromSeconds(10)))).SkipBarriers.Should().BeFalse();
     }
 
     [Fact]

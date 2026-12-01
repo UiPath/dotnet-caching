@@ -76,6 +76,8 @@ internal sealed class KeyMoveNode
     /// <summary>True when the setup names a group, so the node has anything to run.</summary>
     public bool HasGroups => _setup.Groups.Count > 0;
 
+    internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? StartDryRun { get; set; }
+
     internal StageFlagPoller Stages => _poller;
 
     /// <summary>The scan units of the current connection, for the mover; null before the node is started.</summary>
@@ -324,7 +326,8 @@ internal sealed class KeyMoveNode
                 g => _leases[g].Fence,
                 wiring.Upkeep,
                 wiring.Retire,
-                wiring.Sweeper),
+                wiring.Sweeper,
+                StartDryRun),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),
@@ -337,7 +340,7 @@ internal sealed class KeyMoveNode
     }
 
     private KeyMoveRuntime RuntimeOf(Wiring w) =>
-        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, _setup.Driver), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
+        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
 
     // The connector replaces its connection after a failure and on a forced reconnect, and disposes the old one: the services are rebuilt over the new one, keeping the leases and their tokens.
     private async Task RunRewireAsync(string[] names, CancellationToken cancellationToken)

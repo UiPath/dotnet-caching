@@ -500,7 +500,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_unavailable_key_still_stores_a_report_without_a_stamp()
+    public async Task An_unavailable_key_is_named_in_the_dry_run_stamp()
     {
         Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
         var router = await ReadyDryRunRouterAsync(new Unpaced());
@@ -511,7 +511,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 
         report.Caches["items"].Counts.Should().Contain(DryRunClasses.Unavailable, 1);
         (await Db.HashGetAsync(ReportKey, "items:unavailable")).ToString().Should().Be("1");
-        (await Db.HashExistsAsync(StateKey, StateFields.DryRun)).Should().BeFalse();
+        DryRunStamp.TryParse((await Db.HashGetAsync(StateKey, StateFields.DryRun)).ToString())!.Unsettled.Should().Be("unavailable=1");
     }
 
     [Fact]
@@ -539,16 +539,16 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         missing.PendingKeys.Should().BeEmpty();
         missing.Detail.Should().Contain("no state");
         (await operations.HoldAsync(Group, "maintenance", Ct)).Should().BeFalse("there is no state to hold");
-        (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.Start, "release floor attested", "op", Ct)).Should().Be(KeyMoveApproval.NoState);
+        (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.ForceReverse, KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceReverse)!, "op", Ct)).Should().Be(KeyMoveApproval.NoState);
         (await operations.InitializeAsync(Group, Ct)).Should().BeTrue();
         (await operations.InitializeAsync(Group, Ct)).Should().BeTrue("a state that has not started takes the registered caches again");
 
         (await operations.HoldAsync(Group, "maintenance", Ct)).Should().BeTrue();
-        (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.Start, "release floor attested", "op", Ct)).Should().Be(KeyMoveApproval.Stored);
+        (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.ForceReverse, KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceReverse)!, "op", Ct)).Should().Be(KeyMoveApproval.NotApplicable);
         (await operations.ApproveAsync(Group, "invented", "x", "op", Ct)).Should().Be(KeyMoveApproval.UnknownKind);
         var held = await operations.GetStatusAsync(Group, Ct);
         held.Should().Match<KeyMoveStatus>(s => s.Group == Group && s.Stage == KeyMoveStage.Off && !s.Reverse && s.OperatorHold == "maintenance");
-        held.Approvals.Should().Equal(KeyMoveApprovalKinds.Start);
+        held.Approvals.Should().BeEmpty();
         (await Db.HashGetAsync($"{Library}mg:{{{Group}}}:state", StateFields.Caches)).ToString().Should().Be("items");
 
         await Db.StringSetAsync(L("k1"), OldClientBytes(InPlace.Envelope, new Item("k1")), TimeSpan.FromDays(1));

@@ -25,11 +25,17 @@ internal static partial class StepPlanner
         };
     }
 
+    internal static string? BarrierDetail(StateRecord state)
+    {
+        const string prefix = StagePending + ":";
+        var blocked = state.Field(StateFields.Blocked);
+        return blocked.StartsWith(prefix + KeyMoveGateIds.TransitionBarrier + ":", StringComparison.Ordinal) ? blocked[prefix.Length..] : null;
+    }
+
     // A transition at dur=0: completed when it is still asked for or already a reverse, abandoned before the commit when the flag no longer asks for it.
     private static StepPlan InFlight(StepInput i, StageDriverOptions options)
     {
         var state = i.State;
-        var skip = Approval.ValidFor(state, ApprovalKinds.SkipBarrier) is not null;
         var kind = Classify(state);
 
         // From the commit on nothing is called off: the transition completes whatever the flag shows.
@@ -48,9 +54,12 @@ internal static partial class StepPlanner
             }
         }
 
-        return i.DurZeroFor >= options.DurRetry
-            ? new StepPlan(StepKind.Resume, SkipBarriers: skip, Alerts: [new StageAlert("transition_resumed", kind ?? "X12")])
-            : StepPlan.Nothing;
+        if (i.DurZeroFor >= options.DurRetry)
+        {
+            return new StepPlan(StepKind.Resume, Alerts: [new StageAlert("transition_resumed", kind ?? "X12")]);
+        }
+
+        return BarrierDetail(state) is { } detail ? StepPlan.Wait(StagePending, detail) : StepPlan.Nothing;
     }
 
     private static bool StillAsked(StepInput i, string kind)

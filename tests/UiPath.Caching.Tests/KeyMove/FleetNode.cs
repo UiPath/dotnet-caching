@@ -2,11 +2,15 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 internal sealed class FleetNode(string name)
 {
+    public bool FormatSettled { get; set; } = true;
+
     public string Name { get; } = name;
 
     public int? Fl { get; set; } = 5;
 
     public bool Km { get; set; } = true;
+
+    public bool Readers { get; set; } = true;
 
     public bool Binding { get; set; } = true;
 

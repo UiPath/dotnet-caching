@@ -41,10 +41,10 @@ public class GenerationLifecycleTests(RedisContainerFixture fixture)
         var copyingBack = await kit.StepUntilAsync("S3", "rev");
         var afterRetire = await RecordAsync(kit);
         await kit.StepUntilAsync("S4", "rev");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "ok", "op", CancellationToken.None);
         var off = await kit.StepUntilAsync("S0", "none");
         var afterRelease = await RecordAsync(kit);
         kit.Fleet.All(n => n.Fl = 5);
+        await kit.SetLeaseFenceAsync();
         var again = await kit.StepUntilAsync("S1");
 
         reverse.ForwardGeneration.Should().BeEmpty();
@@ -144,6 +144,7 @@ public class GenerationLifecycleTests(RedisContainerFixture fixture)
 
         await kit.Kit.Sequence.AbandonAsync(kit.Group, false, 1, new SequenceOptions(), CancellationToken.None);
         var abandonedStart = await kit.StateAsync();
+        await kit.SetLeaseFenceAsync();
         await kit.StepUntilAsync("S1");
         var copied = await ToCopiedFromS3Async(kit);
         kit.Fleet.All(n => n.Fl = 2);
@@ -218,7 +219,6 @@ public class GenerationLifecycleTests(RedisContainerFixture fixture)
         await using var kit = await DriverKit.CreateAsync(fixture);
         kit.Facts.AcceptRefill = true;
         await ToCopiedAsync(kit);
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         var done = await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
         done.ForwardGeneration.Should().NotBeEmpty();
         await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);

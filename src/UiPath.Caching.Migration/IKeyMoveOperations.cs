@@ -2,7 +2,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>What an operator does to a key move group: read its status, initialize it, hold and resume it, store an approval, and run its dry run.</summary>
+/// <summary>What an operator does to a key move group: read its status, initialize it, hold and resume it, approve an exception, and inspect its dry run.</summary>
 /// <remarks>
 /// Registered by <c>UseKeyMove</c> with at least one group. A group the application did not register throws <see cref="ArgumentException"/>. Every call works on the group's state in Redis, so it gives the same answer on every node of the application;
 /// the dry run scans from the node it runs on. The stage itself follows the stage flag of <c>UseKeyMove</c>: these calls never move a group to another stage.
@@ -28,16 +28,16 @@ public interface IKeyMoveOperations
     /// <returns>Whether the holds cleared and the keys still awaiting reconciliation.</returns>
     Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default);
 
-    /// <summary>Stores an approval for the group's current state; it is void once the state moves or the evidence it covers changes.</summary>
+    /// <summary>Stores an exception approval for the group’s current state identity.</summary>
     /// <param name="group">The group.</param>
     /// <param name="kind">One of <see cref="KeyMoveApprovalKinds"/>.</param>
-    /// <param name="confirm">For a kind that goes past a check, exactly <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/>; otherwise a short free text, kept with the approval.</param>
+    /// <param name="confirm">The exact text from <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/>.</param>
     /// <param name="operatorId">Who approves, kept with the approval.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <exception cref="ArgumentException">The confirm text is not the one the kind needs, or a text is empty.</exception>
     Task<KeyMoveApproval> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken = default);
 
-    /// <summary>Runs the dry run of the group and stores its report, which the start of a move needs.</summary>
+    /// <summary>Runs a diagnostic dry run and stores its report. The leader runs a forward dry run when the start gates need a current report.</summary>
     /// <param name="group">The group.</param>
     /// <param name="reverse">Counts the standard keys for a step back instead; the start of a move does not take that report.</param>
     /// <param name="cancellationToken">Cancels the scan.</param>
