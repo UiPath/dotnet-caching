@@ -238,15 +238,22 @@ public class ClearCoordinatorTests(RedisContainerFixture fixture)
         var record = kit.Names.Control(kit.Group, 0);
         (await control.GateAsync(record, state.Id, "a", "CLOSED:crashed")).Should().Be(MoveScripts.Written);
         var lockKey = kit.Names.ClearLock(kit.Group, "a");
-        await using var expiry = await RedisSignals.ObserveExpiryAsync(kit.Mux, lockKey);
-        await kit.Db.StringSetAsync(lockKey, "dead-owner", TimeSpan.FromMilliseconds(300));
         var reopener = new StuckGateReopener(kit.Records, control, kit.Db, kit.Names, kit.Options, kit.Time);
 
-        var (reopened, _) = await reopener.CheckAsync(kit.Group, state, Ct);
-        reopened.Should().BeEmpty("the owner's lock is still live");
-        (await Gate(kit, "a")).Should().Be("CLOSED:crashed");
+        bool expired;
+        try
+        {
+            await kit.Db.StringSetAsync(lockKey, "dead-owner");
+            var (reopened, _) = await reopener.CheckAsync(kit.Group, state, Ct);
+            reopened.Should().BeEmpty("the owner's lock is still live");
+            (await Gate(kit, "a")).Should().Be("CLOSED:crashed");
+        }
+        finally
+        {
+            expired = await kit.Db.KeyExpireAsync(lockKey, TimeSpan.Zero);
+        }
 
-        await expiry.Expired.WaitAsync(Ct);
+        expired.Should().BeTrue();
         var (reopenedAfterExpiry, _) = await reopener.CheckAsync(kit.Group, state, Ct);
 
         reopenedAfterExpiry.Should().Equal("a");
