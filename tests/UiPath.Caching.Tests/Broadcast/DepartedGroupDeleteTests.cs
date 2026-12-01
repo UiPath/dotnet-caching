@@ -19,12 +19,14 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
     // so the windows are long enough that the real time a loaded run takes cannot cross one.
     private static readonly FormatNegotiationOptions Negotiation = new() { AdvertiseInterval = TimeSpan.FromSeconds(10), LivenessWindow = TimeSpan.FromSeconds(10) };
     private static readonly TimeSpan Quarantine = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan TrimInterval = TimeSpan.FromHours(1);
 
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly CacheOptions _cacheOptions = new() { Enabled = true, AppShortName = $"rp{Guid.NewGuid():N}"[..10] };
     private readonly RecordingTelemetryProvider _telemetry = new();
     private RedisConnector? _connector;
     private RedisKey _stream;
+    private string? _aclUser;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -41,9 +43,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
             return;
         }
 
-        var options = Options.Create(new RedisConnectionOptions { ConnectionString = fixture.ConnectionString, EnableHangDetection = false });
-        _connector = new RedisConnector(NullTelemetryProvider.Instance, new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options), new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance), options);
-        await _connector.ConnectAsync(Ct);
+        _connector = await ConnectAsync(fixture.ConnectionString);
         _stream = new PrefixStrategy(RedisKeyspaces.Streams, _cacheOptions).GetRedisKey("topic");
         await Db.StreamAddAsync(_stream, "field", "value");
     }
@@ -54,6 +54,11 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         {
             await Db.KeyDeleteAsync(_stream);
             await Db.KeyDeleteAsync(NodeListKey);
+            if (_aclUser is not null)
+            {
+                await RedisTestKeys.OnPrimariesAsync(Db.Multiplexer, "ACL", "DELUSER", _aclUser);
+            }
+
             _connector.Dispose();
         }
     }
@@ -131,6 +136,59 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
 
         (await Db.HashGetAsync(maintainer.QuarantineKey(_stream), owner)).HasValue.Should().BeTrue("the pass read the node list and judged the group");
         maintainer.HoldsDepartedSnapshot.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Entries_below_the_trim_cutoff_are_trimmed_by_min_id_and_the_rest_are_kept()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        Assert.SkipUnless(fixture.ServerVersion >= new Version(6, 2), "XTRIM MINID needs Redis 6.2.");
+        const string owner = "urn:live-node";
+        await StreamAtAsync("1000-0", "2499-5", "2500-0", "4000-0");
+        await JoinAsync(owner);
+        await AdvertiseAsync(owner);
+        // The cutoff is the clock less the trim interval: 2500 ms after the epoch, between the second entry and the third.
+        _clock.Advance(TrimInterval + TimeSpan.FromMilliseconds(2500));
+
+        await PassAsync();
+
+        (await EntryIdsAsync()).Should().Equal(["2500-0", "4000-0"], "XTRIM MINID removes the entries below the cutoff and keeps the one at it");
+        (await GroupsAsync()).Should().Contain(owner);
+    }
+
+    [Fact]
+    public async Task A_trim_by_min_id_the_server_refuses_leaves_the_entries_and_is_not_sent_again()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        Assert.SkipUnless(fixture.ServerVersion >= new Version(6, 2), "XTRIM MINID needs Redis 6.2.");
+        Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
+        const string owner = "urn:live-node";
+        await StreamAtAsync("1000-0", "4000-0");
+        await JoinAsync(owner);
+        await AdvertiseAsync(owner);
+        _clock.Advance(TrimInterval + TimeSpan.FromMilliseconds(2500));
+        var user = $"it-noxtrim-{Guid.NewGuid():N}"[..20];
+        await RedisTestKeys.OnPrimariesAsync(Db.Multiplexer, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-xtrim");
+        _aclUser = user;
+        using var denied = await ConnectAsync($"{fixture.ConnectionString},user={user},password=pw");
+        var trims = 0;
+        var counted = new InterceptingConnector(denied, before: (method, _) =>
+        {
+            if (method.Name == nameof(IDatabase.StreamTrimByMinIdAsync))
+            {
+                Interlocked.Increment(ref trims);
+            }
+
+            return (false, null);
+        });
+        var maintainer = Maintainer(counted);
+
+        await SweepAsync(maintainer);
+        await SweepAsync(maintainer);
+
+        Volatile.Read(ref trims).Should().Be(1, "the refusal turns trimming by minimum id off for the maintainer");
+        (await EntryIdsAsync()).Should().Equal(["1000-0", "4000-0"], "the refused trim removed nothing");
+        (await GroupsAsync()).Should().Contain(owner, "the pass goes on past the refusal");
     }
 
     [Fact]
@@ -367,6 +425,14 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
             ? (true, Task.FromException<RedisResult>(new RedisCommandException("scripts are disabled")))
             : (false, null);
 
+    private static async Task<RedisConnector> ConnectAsync(string connectionString)
+    {
+        var options = Options.Create(new RedisConnectionOptions { ConnectionString = connectionString, EnableHangDetection = false });
+        var connector = new RedisConnector(NullTelemetryProvider.Instance, new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options), new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance), options);
+        await connector.ConnectAsync(Ct);
+        return connector;
+    }
+
     private async Task AdvanceAsync(TimeSpan elapsed)
     {
         _clock.Advance(elapsed);
@@ -395,21 +461,44 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         Func<System.Reflection.MethodInfo, object?[], object?, object?>? after = null)
     {
         IRedisConnector connector = before is null && after is null ? _connector! : new InterceptingConnector(_connector!, before, after);
+        var maintainer = Maintainer(connector);
+        await SweepAsync(maintainer);
+        return maintainer;
+    }
+
+    private RedisStreamHealthMaintainer Maintainer(IRedisConnector connector)
+    {
         var maintainer = new RedisStreamHealthMaintainer(
             connector,
             _telemetry,
-            Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerQuarantineInterval = Quarantine, MaintainerCheckInterval = TimeSpan.FromMinutes(1) }),
+            Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerQuarantineInterval = Quarantine, MaintainerCheckInterval = TimeSpan.FromMinutes(1), MaintainerTrimInterval = TrimInterval }),
             Options.Create(RedisOptions),
             Options.Create(_cacheOptions),
             NullLogger<RedisStreamHealthMaintainer>.Instance,
             _clock);
         maintainer.Initialize();
-
-        // Each pass is a new maintainer; the lock of the last one would still be held for its interval.
-        await Db.KeyDeleteAsync(maintainer.LockKey);
-        await maintainer.CheckStreamsAsync(Ct);
         return maintainer;
     }
+
+    private async Task SweepAsync(RedisStreamHealthMaintainer maintainer)
+    {
+        // The lock of the last pass would still be held for its interval.
+        await Db.KeyDeleteAsync(maintainer.LockKey);
+        await maintainer.CheckStreamsAsync(Ct);
+    }
+
+    // The stream again with entries at the given ids, which place them on either side of a trim cutoff.
+    private async Task StreamAtAsync(params string[] ids)
+    {
+        await Db.KeyDeleteAsync(_stream);
+        foreach (var id in ids)
+        {
+            await Db.StreamAddAsync(_stream, "field", "value", id);
+        }
+    }
+
+    private async Task<string[]> EntryIdsAsync() =>
+        [.. (await Db.StreamRangeAsync(_stream)).Select(e => e.Id.ToString())];
 
     private async Task<string[]> GroupsAsync() =>
         [.. (await Db.StreamGroupInfoAsync(_stream)).Select(g => g.Name!)];

@@ -268,6 +268,27 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     }
 
     [Fact]
+    public async Task A_server_without_sharded_pubsub_gets_the_doorbell_over_the_literal_channel()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        Assert.SkipWhen(fixture.SupportsShardedPubSub, "Needs a server without SPUBLISH and SSUBSCRIBE, as before Redis 7.");
+        var log = new RecordingLogger();
+        // The poll is far away, so only a doorbell delivers in time.
+        var (a, _) = Topic("urn:a", FarPoll, logger: log, configure: o => o.NotifyShardedPubSub = true);
+        var (b, received) = Topic("urn:b", FarPoll, logger: log, configure: o => o.NotifyShardedPubSub = true);
+
+        await ReadyAsync();
+        await LiveAsync(a, b);
+        (a.NotifyLive && b.NotifyLive).Should().BeTrue("both subscriptions go live on the literal channel after the unknown command");
+        (await a.PublishAsync(Event("urn:a", "1"), TestContext.Current.CancellationToken)).Should().BeTrue();
+
+        await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
+        BroadcastCapability.For(_connector!).ShardedPubSubIsRefused.Should().BeTrue();
+        log.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains("Sharded Pub/Sub was refused", StringComparison.Ordinal)).Should().Be(1, "one warning per connector");
+    }
+
+    [Fact]
     public async Task A_subscription_the_server_refuses_leaves_the_topic_polling()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
