@@ -1,3 +1,4 @@
+using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -24,12 +25,13 @@ internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, 
             id = oracle.BeginRead(0);
         }
 
+        var steps = kit.Schedule.TraceFlow();
         var read = await kit.Client.ReadAsync(Key, CancellationToken.None);
         lock (_gate)
         {
             if (read.Kind is ReadOutcome.Found or ReadOutcome.Absent)
             {
-                Report(oracle.EndRead(0, id, read.Kind == ReadOutcome.Found ? read.Value!.Name : null, "fwd", false));
+                Report(oracle.EndRead(0, id, read.Kind == ReadOutcome.Found ? read.Value!.Name : null, "fwd", false, ServedByReplica(steps)));
             }
             else
             {
@@ -106,6 +108,10 @@ internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, 
             }
         }
     }
+
+    // A read answers from a replica only when its last command was the replica read of N and the connection has a replica to prefer.
+    private bool ServedByReplica(List<SchedulePointStep> steps) =>
+        steps.Count > 0 && steps[^1] == SchedulePointStep.ReadDestination && kit.Mux.GetServers().Any(s => s.IsReplica);
 
     private void Report(OracleViolation? violation)
     {
