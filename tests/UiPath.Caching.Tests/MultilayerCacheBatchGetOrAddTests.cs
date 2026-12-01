@@ -244,6 +244,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
     [Theory]
     [InlineData(4)]
     [InlineData(16)]
+    [InlineData(100)]
     public async Task All_local_hits_allocate_only_the_result_array(int count)
     {
 #if DEBUG
@@ -291,6 +292,40 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
 
         result.Select(r => r.Key).Should().Equal(States2Then1);
         result.Select(r => r.Value).Should().Equal("gen:2", "gen:1");
+        _generatorCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void The_large_batch_duplicate_check_distinguishes_hash_collisions_from_equal_states()
+    {
+        const long collidingState = 1L << 32;
+        collidingState.GetHashCode().Should().Be(1L.GetHashCode());
+        var entries = Enumerable.Range(1, 17)
+            .Select(i => new KeyValuePair<CacheKey, long>((CacheKey)("k" + i), i))
+            .Append(new((CacheKey)"other", collidingState))
+            .ToArray();
+
+        MultilayerCache.HasRepeatedState(entries).Should().BeFalse();
+
+        entries[^1] = new(entries[^1].Key, 1L);
+        MultilayerCache.HasRepeatedState(entries).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_large_batch_of_local_hits_keeps_the_first_key_for_a_repeated_state()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        _options.CacheKeyStrategy = new DefaultCacheKeyStrategy();
+        var entries = Enumerable.Range(1, 17)
+            .Select(i => new KeyValuePair<CacheKey, long>((CacheKey)("k" + i), i))
+            .Append(new((CacheKey)"other", 1L << 32)) // This state and 1L have the same hash code.
+            .ToArray();
+        var expected = await Sut.GetOrAddAsync<string, long>(entries, Generate, (CachePolicy?)null, token);
+        _generatorCalls.Clear();
+
+        var result = await Sut.GetOrAddAsync<string, long>([.. entries, new((CacheKey)"other", 1L)], Generate, (CachePolicy?)null, token);
+
+        result.Should().Equal(expected);
         _generatorCalls.Should().BeEmpty();
     }
 

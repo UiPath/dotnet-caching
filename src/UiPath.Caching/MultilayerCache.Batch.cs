@@ -1,7 +1,32 @@
+using System.Buffers;
+
 namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
+    [SuppressMessage("Major Code Smell", "S3267:Loops should be simplified with LINQ expressions", Justification = "A closure per call on the batch hit path.")]
+    internal static bool HasRepeatedState<TState>(KeyValuePair<CacheKey, TState>[] entries)
+        where TState : notnull
+    {
+        if (entries.Length <= 16)
+        {
+            for (var i = 1; i < entries.Length; i++)
+            {
+                for (var j = 0; j < i; j++)
+                {
+                    if (EqualityComparer<TState>.Default.Equals(entries[i].Value, entries[j].Value))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        return HasRepeatedStatePooled(entries);
+    }
+
     // A closure-form batch passes its generator as the argument with DirectBatch.Invoke, and gets it back unwrapped.
     private static Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> BindBatch<T, TState, TArg>(TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator)
         where TState : notnull =>
@@ -87,36 +112,43 @@ internal sealed partial class MultilayerCache
         return results;
     }
 
-    [SuppressMessage("Major Code Smell", "S3267:Loops should be simplified with LINQ expressions", Justification = "A closure per call on the batch hit path.")]
-    private static bool HasRepeatedState<TState>(KeyValuePair<CacheKey, TState>[] entries)
+    private static bool HasRepeatedStatePooled<TState>(KeyValuePair<CacheKey, TState>[] entries)
         where TState : notnull
     {
-        if (entries.Length <= 16)
+        var pool = ArrayPool<(int Entry, uint Hash)>.Shared;
+        var slots = pool.Rent((int)Math.Min(2L * entries.Length, Array.MaxLength));
+        try
         {
-            for (var i = 1; i < entries.Length; i++)
+            slots.AsSpan().Clear();
+            var comparer = EqualityComparer<TState>.Default;
+            for (var i = 0; i < entries.Length; i++)
             {
-                for (var j = 0; j < i; j++)
+                var state = entries[i].Value;
+                var hash = state is null ? 0u : unchecked((uint)comparer.GetHashCode(state));
+                var slot = (int)((hash ^ (hash >> 16)) % (uint)slots.Length);
+                while (slots[slot] is var prior && prior.Entry != 0)
                 {
-                    if (EqualityComparer<TState>.Default.Equals(entries[i].Value, entries[j].Value))
+                    if (prior.Hash == hash && comparer.Equals(entries[prior.Entry - 1].Value, state))
                     {
                         return true;
                     }
+
+                    if (++slot == slots.Length)
+                    {
+                        slot = 0;
+                    }
                 }
+
+                // Zero marks an empty slot. The state stays in entries, so the pool holds no references to it.
+                slots[slot] = (i + 1, hash);
             }
 
             return false;
         }
-
-        var seen = new HashSet<TState>(entries.Length);
-        foreach (var entry in entries)
+        finally
         {
-            if (!seen.Add(entry.Value))
-            {
-                return true;
-            }
+            pool.Return(slots);
         }
-
-        return false;
     }
 
     private ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchInternalAsync<T, TState, TArg>(
