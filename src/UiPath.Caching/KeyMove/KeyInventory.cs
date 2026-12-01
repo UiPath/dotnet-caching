@@ -52,32 +52,79 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
 
     public async Task<InventoryResult?> RunAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
+        var versions = new VersionScan(space, group);
+        await versions.ReadAsync(confirmDead: false, cancellationToken).ConfigureAwait(false);
+        var result = await ScanGroupAsync(group, state, versions, cancellationToken).ConfigureAwait(false);
+        if (result.Inventory.UnconfirmedVersions > 0 && versions.Ready)
+        {
+            await versions.ReadAsync(confirmDead: true, cancellationToken).ConfigureAwait(false);
+            if (versions.Confirming)
+            {
+                var confirmed = await ScanGroupAsync(group, state, versions, cancellationToken).ConfigureAwait(false);
+                if (await versions.IsCurrentAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    result = confirmed;
+                }
+            }
+        }
+
+        result.Alerts.Emit(alert);
+        var inventory = result.Inventory;
+        KeyMoveTelemetry.CountCanaryKeys(group, inventory.Canary ?? 0);
+        KeyMoveTelemetry.RecordInventory(group, inventory.Canary, inventory.ExpectedUnmapped);
+        return inventory;
+    }
+
+    public async Task<bool> CanReuseAsync(string group, InventoryResult? result, CancellationToken cancellationToken)
+    {
+        if (!space.ChecksVersions(group))
+        {
+            return true;
+        }
+
+        // Confirmed exclusions remain valid until the version evidence changes.
+        return result is { UnconfirmedVersions: 0, VersionEvidence: { } before }
+            && await space.ReadVersionEvidenceAsync(group, cancellationToken).ConfigureAwait(false) is { } after
+            && before.SameAs(after);
+    }
+
+    private async Task<ScanResult> ScanGroupAsync(string group, StateRecord state, VersionScan versions, CancellationToken cancellationToken)
+    {
+        var scanSpace = versions.Space;
         var side = SourceOf(state);
         var cacheIds = state.CacheIds;
         var t3 = side == MoveSide.InPlace ? state.S3AckedAt : null;
 
         var includeUnversioned = IncludesUnversioned(side);
-        var patterns = SourcePatterns(space, group, side, cacheIds);
-        var source = new ScanScope(group, side, cacheIds, t3, IncludeUnversioned: includeUnversioned);
-        var result = await ScanAsync(patterns, source, cancellationToken).ConfigureAwait(false);
+        var patterns = SourcePatterns(scanSpace, group, side, cacheIds);
+        var source = new ScanScope(group, scanSpace, side, cacheIds, t3, IncludeUnversioned: includeUnversioned);
+        var scan = await ScanAsync(patterns, source, cancellationToken).ConfigureAwait(false);
+        var result = scan.Inventory;
         var other = side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
-        var destinationPatterns = DestinationPatterns(space, group, side, cacheIds);
+        var destinationPatterns = DestinationPatterns(scanSpace, group, side, cacheIds);
         if (destinationPatterns.Count > 0)
         {
-            var destination = new ScanScope(group, other, cacheIds, null, BlockersOnly: true);
-            var blockers = await ScanAsync(destinationPatterns, destination, cancellationToken).ConfigureAwait(false);
-            result = result with { Blocking = result.Blocking + blockers.Blocking };
+            var destination = new ScanScope(group, scanSpace, other, cacheIds, null, BlockersOnly: true);
+            var destinationScan = await ScanAsync(destinationPatterns, destination, cancellationToken).ConfigureAwait(false);
+            var blockers = destinationScan.Inventory;
+            scan.Alerts.Merge(destinationScan.Alerts);
+            result = result with
+            {
+                Blocking = result.Blocking + blockers.Blocking,
+                UnconfirmedVersions = result.UnconfirmedVersions + blockers.UnconfirmedVersions,
+                DeadVersion = result.DeadVersion + blockers.DeadVersion,
+                ObsoleteStandardKeys = result.ObsoleteStandardKeys + blockers.ObsoleteStandardKeys,
+            };
         }
 
-        KeyMoveTelemetry.CountCanaryKeys(group, result.Canary ?? 0);
-        KeyMoveTelemetry.RecordInventory(group, result.Canary, result.ExpectedUnmapped);
-        return result;
+        var missing = versions.Ready ? cacheIds.Count(scanSpace.HasMissingAnchor) : 1;
+        return new ScanResult(result with { Blocking = result.Blocking + missing, VersionEvidence = versions.Evidence }, scan.Alerts);
     }
 
-    private Task<InventoryResult> ScanAsync(IReadOnlyList<string> patterns, ScanScope scope, CancellationToken cancellationToken) =>
+    private Task<ScanResult> ScanAsync(IReadOnlyList<string> patterns, ScanScope scope, CancellationToken cancellationToken) =>
         scanner.RunAsync(patterns, keys => CountAsync(keys, scope, cancellationToken), cancellationToken);
 
-    private async Task<InventoryResult> CountAsync(IAsyncEnumerable<string> keys, ScanScope scope, CancellationToken cancellationToken)
+    private async Task<ScanResult> CountAsync(IAsyncEnumerable<string> keys, ScanScope scope, CancellationToken cancellationToken)
     {
         // Each retry starts a fresh count.
         var residue = scope.CacheIds.ToDictionary(c => c, _ => 0L, StringComparer.Ordinal);
@@ -93,7 +140,12 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         }
 
         await FlushAsync(scope, residue, totals, batch).ConfigureAwait(false);
-        return new InventoryResult(residue, totals.Movable, totals.Canary, totals.Ambiguous, totals.Invalid, totals.Droppable, totals.ExpectedUnmapped, totals.Blocking);
+        var inventory = new InventoryResult(residue, totals.Movable, totals.Canary, totals.Ambiguous, totals.Invalid, totals.Droppable, totals.ExpectedUnmapped, totals.Blocking, totals.DeadVersion)
+        {
+            UnconfirmedVersions = totals.UnconfirmedVersions,
+            ObsoleteStandardKeys = totals.ObsoleteStandardKeys,
+        };
+        return new ScanResult(inventory, totals.Alerts);
     }
 
     private string? CountOwners(string group, string key, IReadOnlyList<string> owners, Dictionary<string, long> residue, AttemptTotals totals)
@@ -127,7 +179,12 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         foreach (var blocker in blockers.Where(b => residue.ContainsKey(b.Cache)))
         {
             totals.Blocking++;
-            alert?.Invoke(blocker.ToAlert(group, key));
+            if (blocker.Code == RegisteredKeySpace.UnconfirmedVersion)
+            {
+                totals.UnconfirmedVersions++;
+            }
+
+            totals.Alerts.Record(alert, blocker, group, key);
         }
     }
 
@@ -143,11 +200,19 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
                 continue;
             }
 
-            var inspection = InspectKey(space, scope.Group, scope.Side, key, types[n], scope.IncludeUnversioned, out var kind)!.Value;
+            var inspection = InspectKey(scope.Space, scope.Group, scope.Side, key, types[n], scope.IncludeUnversioned, out var kind)!.Value;
             RecordBlockers(scope.Group, key, inspection.Blockers, residue, totals);
-            if (!scope.BlockersOnly && kind is not null)
+            if (inspection.DeadVersionOf is { } dead && residue.ContainsKey(dead))
             {
-                CountSource(scope.Group, key, inspection, residue, totals, owned);
+                totals.DeadVersion++;
+            }
+            else if (inspection.ObsoleteStandardOf is { } obsolete && residue.ContainsKey(obsolete))
+            {
+                totals.ObsoleteStandardKeys++;
+            }
+            else if (!scope.BlockersOnly && kind is not null)
+            {
+                CountSource(scope, key, inspection, residue, totals, owned);
             }
         }
 
@@ -158,14 +223,14 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         }
     }
 
-    private void CountSource(string group, string key, KeyInspection inspection, Dictionary<string, long> residue, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection)> owned)
+    private void CountSource(ScanScope scope, string key, KeyInspection inspection, Dictionary<string, long> residue, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection)> owned)
     {
         if (inspection.Owners.Count == 0 && inspection.Blockers.Count == 0)
         {
             totals.ExpectedUnmapped++;
         }
 
-        if (CountOwners(group, key, inspection.Owners, residue, totals) is { } cache)
+        if (CountOwners(scope.Group, key, inspection.Owners, residue, totals) is { } cache && !scope.Space.HasMissingAnchor(cache))
         {
             owned.Add((key, cache, inspection));
         }
@@ -220,10 +285,14 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         }
     }
 
-    private readonly record struct ScanScope(string Group, MoveSide Side, IReadOnlyList<string> CacheIds, long? Cutover, bool BlockersOnly = false, bool IncludeUnversioned = false);
+    private readonly record struct ScanScope(string Group, IGroupKeySpace Space, MoveSide Side, IReadOnlyList<string> CacheIds, long? Cutover, bool BlockersOnly = false, bool IncludeUnversioned = false);
+
+    private sealed record ScanResult(InventoryResult Inventory, VersionBlockerAlerts Alerts);
 
     private sealed class AttemptTotals(long? canary)
     {
+        public VersionBlockerAlerts Alerts { get; } = new();
+
         public long Movable { get; set; }
 
         public long Droppable { get; set; }
@@ -235,6 +304,12 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         public long ExpectedUnmapped { get; set; }
 
         public long Blocking { get; set; }
+
+        public long DeadVersion { get; set; }
+
+        public long UnconfirmedVersions { get; set; }
+
+        public long ObsoleteStandardKeys { get; set; }
 
         public long? Canary { get; set; } = canary;
     }

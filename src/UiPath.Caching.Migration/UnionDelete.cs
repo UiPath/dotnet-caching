@@ -7,7 +7,7 @@ internal static class UnionDelete
     /// <param name="clients">The clients of the other versions; null while the library is not up, so none of them can be sent.</param>
     /// <param name="failed">Told of each version whose delete did not commit, one the caller's cancellation stopped included, so that version's retry worker sends it again.</param>
     /// <param name="cancellationToken">The caller's token: once it is cancelled, the call throws after every version's delete ended, and the caller keeps the key pending.</param>
-    public static async ValueTask<WriteResult> RunAsync<TClient>(WriteResult own, string[] others, VersionClients<TClient>? clients, Func<TClient, ValueTask<WriteResult>> delete, Action<string> failed, CancellationToken cancellationToken)
+    public static async ValueTask<WriteResult> RunAsync<TClient>(WriteResult own, string[] others, VersionClients<TClient>? clients, Func<TClient, ValueTask<WriteResult>> delete, Action<string> failed, CancellationToken cancellationToken, Func<string, ValueTask<WriteResult>>? sourceDelete = null)
         where TClient : class
     {
         if (own.Outcome == WriteOutcome.NotSent)
@@ -18,7 +18,7 @@ internal static class UnionDelete
         var steps = new Task<WriteResult>[others.Length];
         for (var i = 0; i < others.Length; i++)
         {
-            steps[i] = clients is null ? Task.FromResult<WriteResult>(WriteOutcome.NotSent) : StepAsync(delete, clients, others[i], cancellationToken);
+            steps[i] = StepAsync(delete, clients, others[i], sourceDelete, cancellationToken);
         }
 
         await ((Task)Task.WhenAll(steps)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -45,12 +45,17 @@ internal static class UnionDelete
     }
 
     // Once the own delete was sent, the call has an effect: a failure or a cancellation of another version that the caller did not ask for is an unknown outcome, never a throw.
-    private static async Task<WriteResult> StepAsync<TClient>(Func<TClient, ValueTask<WriteResult>> delete, VersionClients<TClient> clients, string version, CancellationToken cancellationToken)
+    private static async Task<WriteResult> StepAsync<TClient>(Func<TClient, ValueTask<WriteResult>> delete, VersionClients<TClient>? clients, string version, Func<string, ValueTask<WriteResult>>? sourceDelete, CancellationToken cancellationToken)
         where TClient : class
     {
         try
         {
-            return await delete(clients.For(version)).ConfigureAwait(false);
+            if (sourceDelete is not null)
+            {
+                return await sourceDelete(version).ConfigureAwait(false);
+            }
+
+            return clients is null ? WriteOutcome.NotSent : await delete(clients.For(version)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

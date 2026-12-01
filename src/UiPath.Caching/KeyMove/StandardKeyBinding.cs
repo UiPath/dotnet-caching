@@ -5,6 +5,9 @@ internal sealed record StandardKeyBinding(
     object Parts,
     string? Version,
     Func<string, (string? Caller, object? Parts)> Parse,
-    Func<object, bool> IsOtherVersion,
+    Func<object, string?> OtherVersion,
     Func<string, bool> IsInKeyspace,
-    string? UnversionedPrefix);
+    string? UnversionedPrefix)
+{
+    public Func<object>? CurrentParts { get; init; }
+}

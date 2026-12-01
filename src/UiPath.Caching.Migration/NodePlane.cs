@@ -46,4 +46,6 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
     public void Alert(string group, string code, string detail) => alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     public IReadOnlyList<string>? VersionsOf(string cacheId) => node.Versions.Of(cacheId);
+
+    public bool SharesStandardKeys(string cacheId) => node.Versions.SharesStandardKeys(cacheId);
 }

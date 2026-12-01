@@ -125,6 +125,58 @@ public sealed class VersionRegistrationTests : RouterTestBase
     }
 
     [Fact]
+    public void A_compat_set_names_the_standard_key_of_the_own_version_and_of_every_member_by_the_first_member()
+    {
+        var format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items", "version");
+        var setup = KeyMoveSetupOf(format, compatibleWith: ["v1", "v0"]);
+        var cache = setup.Caches.Single();
+        var anchor = format.Format("k", new StandardKeyParts(format.Parts, "v1"));
+
+        cache.FormatStandard("k").Should().Be(anchor);
+        cache.FormatStandardOf!("k", "v2").Should().Be(anchor);
+        cache.FormatStandardOf("k", "v0").Should().Be(anchor);
+        cache.FormatStandardOf("k", "v9").Should().Be(format.Format("k", new StandardKeyParts(format.Parts, "v9")), "a version outside the set keeps its own name");
+        cache.StandardPatternOf!("v0").Should().Be(format.Pattern(new StandardKeyParts(format.Parts, "v1")));
+        cache.InPlacePatternOf!("v1").Should().Be(LFormat.Pattern(SegmentVersionFormat.Of("v1")), "the in-place keys stay per version");
+        cache.InPlaceKeyOf!("k", "v1").Should().Be(Versioned("k", "v1"));
+        setup.KeySpace.OwnersOf("g1", MoveSide.Standard, anchor).Should().Equal("items");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("v1,v1")]
+    [InlineData("v1,v2")]
+    [InlineData("v 1")]
+    public void A_compat_set_that_is_empty_repeats_a_version_names_the_own_version_or_breaks_the_part_rule_is_refused(string members)
+    {
+        var act = () => KeyMoveSetupOf(new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items", "version"), compatibleWith: members.Split(',', StringSplitOptions.RemoveEmptyEntries));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*CompatibleWith*'items'*");
+    }
+
+    [Fact]
+    public void A_compat_set_on_a_cache_whose_standard_keys_carry_no_version_is_refused()
+    {
+        var act = () => new RouterBuilder()
+            .Add(Unversioned())
+            .UseKeyMove(new FixedStage(), km => km
+                .UseLibraryKeyPrefix("lib:")
+                .AddGroup("g1")
+                .AddCache(new KeyMoveCacheRegistration
+                {
+                    Name = "plain",
+                    Group = "g1",
+                    InPlacePattern = "plain:*",
+                    ParseInPlaceKey = key => key,
+                    StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "plain"),
+                    CompatibleWith = ["v1"],
+                }))
+            .BuildKeyMove();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*CompatibleWith*'plain'*version*");
+    }
+
+    [Fact]
     public void The_key_move_cache_scans_the_router_keys_of_a_version_in_place()
     {
         var setup = KeyMoveSetupOf(new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items", "version"));
@@ -358,6 +410,40 @@ public sealed class VersionRegistrationTests : RouterTestBase
     }
 
     [Fact]
+    public void A_bound_versioned_cache_gives_the_mover_a_target_per_other_version_over_that_version_keys()
+    {
+        var plane = new KeyMove.StubPlane("g1", new EpochGate());
+        plane.Versions["items"] = ["v1", "v2", "v3"];
+        var cache = KeyMoveCacheOf(withVersionPart: true);
+        var movers = new MoveTargets();
+        var routed = new RoutedCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), Registration(), "v2");
+
+        routed.Prepare(Parts(new FakeMigrationCache()) with { Binder = new KeyMoveBinder(new Strings(), new Strings(), [cache]), KeyMove = plane, Movers = movers }).Commit();
+
+        var own = movers.Of("g1")["items"];
+        var other = own.ForVersion("v3").Should().BeOfType<KeyMover<Item>>().Subject;
+        other.Parts.InPlaceKey("k").Should().Be("l:v3:k");
+        other.Parts.StandardKey("k").Should().Be(cache.FormatStandardOf!("k", "v3"));
+        own.ForVersion("v3").Should().BeSameAs(other);
+    }
+
+    [Fact]
+    public void A_bound_versioned_hash_cache_gives_the_mover_a_target_per_other_version_over_that_version_keys()
+    {
+        var plane = new KeyMove.StubPlane("g1", new EpochGate());
+        plane.Versions["items"] = ["v1", "v3"];
+        var cache = KeyMoveCacheOf(withVersionPart: true) with { Kind = KeyMoveKind.Hash };
+        var movers = new MoveTargets();
+        var routed = new RoutedHashCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), HashRegistration(), "v2");
+
+        routed.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache(), Binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], inPlaceHash: new Hashes(), standardHash: new Hashes()), KeyMove = plane, Movers = movers }).Commit();
+
+        var other = movers.Of("g1")["items"].ForVersion("v3").Should().BeOfType<HashMover<Item>>().Subject;
+        other.Parts.InPlaceKey("k").Should().Be("l:v3:k");
+        other.Parts.StandardKey("k").Should().Be(cache.FormatStandardOf!("k", "v3"));
+    }
+
+    [Fact]
     public void A_cache_without_key_move_reaches_its_previous_version_only_through_a_plain_client()
     {
         var routed = new RoutedCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), Registration(), "v2");
@@ -530,7 +616,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         };
     }
 
-    private static KeyMoveSetup KeyMoveSetupOf(IStandardKeyFormat format, bool keyMoveVersion = true, StandardKeyParts movedParts = default, IStandardKeyFormat? routerFormat = null, StandardKeyParts routerParts = default)
+    private static KeyMoveSetup KeyMoveSetupOf(IStandardKeyFormat format, bool keyMoveVersion = true, StandardKeyParts movedParts = default, IStandardKeyFormat? routerFormat = null, StandardKeyParts routerParts = default, string[]? compatibleWith = null)
     {
         var routed = routerFormat ?? LFormat;
         var routerKey = routerFormat is null ? (Func<string, string>)(key => Versioned(key, "v2")) : key => routed.Format(key, WithVersion(routed, routerParts, "v2"));
@@ -549,6 +635,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
                     Parts = movedParts,
                     Version = keyMoveVersion ? () => "v2" : null,
                     InPlaceKeysHaveNoVersion = routerFormat is not null,
+                    CompatibleWith = compatibleWith,
                 }));
         return builder.BuildKeyMove()!;
     }

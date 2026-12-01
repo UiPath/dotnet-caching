@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using UiPath.Caching.Broadcast;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -18,6 +19,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private readonly WriteFence _fence = new();
     private readonly PendingMutations _pending;
     private readonly VersionUnion? _versions;
+    private readonly VersionRegistry.ServingStamp? _versionStamp;
     private readonly VersionedRedisKeys? _versionedKeys;
     private readonly VersionDeleteRetries? _versionDeletes;
     private IVersionSweep? _sweep;
@@ -36,6 +38,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _source = new SourceHashPathClient<T>(registration.Source, registration.Name);
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
+        _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
         if (_versions is { } versions)
         {
@@ -68,25 +71,52 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     /// <summary>The library clients of the other versions; null until the library is attached, and for an unversioned cache.</summary>
     internal VersionClients<IHashPathClient<T>>? VersionClients => _versionClients;
 
+    private bool LibraryStampPending => _versionStamp is { Ready: false };
+
     public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfMoving();
-        using var admission = _core.Admit();
+        Route route = default;
+        var stampPending = LibraryStampPending;
+        using var admission = stampPending ? Admit(out route) : _core.Admit();
+        if (stampPending)
+        {
+            _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
-        Forget();
+        var started = !stampPending;
+        if (started)
+        {
+            Forget();
+        }
 
         // Writes of this cache that are under way finish first and none starts until the own clear ends, so none lands in the middle of the scan.
         await _fence.EnterClearAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ThrowIfMoving();
+            if (stampPending)
+            {
+                if (LibraryStampPending)
+                {
+                    _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+                }
+
+                started = true;
+                Forget();
+            }
+
             await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             try
             {
-                Forget();
+                if (started)
+                {
+                    Forget();
+                }
             }
             finally
             {
@@ -97,7 +127,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         // The writes of this node reach its own version only, so the sweep of the other versions holds none of them back.
         if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
         {
-            await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
+            await keys.SweepAsync(LibraryStampPending ? null : _sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -192,17 +222,28 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         library.Binder?.RegisterHash(_registration.Name, binding);
         var client = new KeyMoveHashClient<T>(KeyMoveHashClientParts<T>.From(_registration.Group, _registration.Name, binding, plain, plane, _core.Clock, library.LibrarySettleWithin));
 
-        // The mover promotes through the client's own promotion, so it helps a marked key the way the client does.
-        library.Movers?.Add(_registration.Group, new HashMover<T>(client.Parts, client.Promotion));
-        if (versioned is null)
+        VersionClients<IHashPathClient<T>>? others = null;
+        if (versioned is not null)
         {
-            return (client, null);
+            // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+            var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw RoutedCache<T>.NoStandardKeyOfVersion(_registration.Name);
+            _versions!.Attach(() => plane.VersionsOf(_registration.Name), () => plane.SharesStandardKeys(_registration.Name));
+            others = new VersionClients<IHashPathClient<T>>(v => new KeyMoveHashClient<T>(client.Parts.ForVersion(v, versioned, standardOf, Plain(key => versioned(key, v)))));
         }
 
-        // Another version runs the same state's delete steps over its own L and N, through a client of its own.
-        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw RoutedCache<T>.NoStandardKeyOfVersion(_registration.Name);
-        _versions!.Attach(() => plane.VersionsOf(_registration.Name));
-        return (client, new VersionClients<IHashPathClient<T>>(v => new KeyMoveHashClient<T>(client.Parts.ForVersion(v, versioned, standardOf, Plain(key => versioned(key, v))))));
+        if (library.Movers is { } movers)
+        {
+            RegisterMover(movers, client, others);
+        }
+
+        return (client, others);
+    }
+
+    // The mover promotes through the client's own promotion, so it helps a marked key the way the client does; another live version's keys go through that version's client.
+    private void RegisterMover(MoveTargets movers, KeyMoveHashClient<T> client, VersionClients<IHashPathClient<T>>? others)
+    {
+        var versionMovers = others is null ? null : new VersionMovers<KeyMoveHashClient<T>>(v => (KeyMoveHashClient<T>)others.For(v), c => new HashMover<T>(c.Parts, c.Promotion));
+        movers.Add(_registration.Group, new HashMover<T>(client.Parts, client.Promotion) { Versions = versionMovers is null ? null : versionMovers.For });
     }
 
     private bool Attach(IHashPathClient<T> library, VersionClients<IHashPathClient<T>>? versions, IVersionSweep? sweep)
@@ -234,13 +275,23 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _flights.TryRemove(key, out _);
     }
 
-    private IHashPathClient<T> Client(RoutePath path) => path == RoutePath.Library ? _library : _source;
+    private IHashPathClient<T> Client(RoutePath path)
+    {
+        if (path == RoutePath.Source)
+        {
+            return _source;
+        }
+
+        return LibraryStampPending ? UnavailableHashPathClient<T>.Instance : _library;
+    }
 
     private IHashPathClient<T> Client(Route route) => route.Hold ? UnavailableHashPathClient<T>.Instance : Client(route.Path);
 
-    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_cutover);
+    private bool MayFallBack(Route route) =>
+        route.Other != RoutePath.Source || (_core.MaySourceFallback(_cutover) && !_library.NoFallback);
 
-    private Admission Admit(out Route route) => _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
+    private Admission Admit(out Route route) =>
+        _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
 
     private DateTimeOffset? Deadline(CacheExpiry expiry)
     {

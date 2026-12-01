@@ -520,6 +520,14 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [];
 
+        public bool ChecksVersions(string group) => false;
+
+        public Task<VersionEvidence?> ReadVersionEvidenceAsync(string group, CancellationToken cancellationToken) => Task.FromResult<VersionEvidence?>(null);
+
+        public IGroupKeySpace WithVersionEvidence(VersionEvidence evidence, bool confirmDead = false) => this;
+
+        public bool HasMissingAnchor(string cacheId) => false;
+
         public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false) =>
             new(OwnersOf(group, side, key, kind), []);
 

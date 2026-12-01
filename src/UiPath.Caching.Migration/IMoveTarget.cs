@@ -18,6 +18,9 @@ internal interface IMoveTarget
     /// <param name="decode">Decode the value to judge it and measure its encoding; false classifies using the stored size, key mapping and remaining life without calling the codec.</param>
     ValueTask<DryRunProbe> ProbeAsync(string key, TimeSpan minTtl, bool decode, CancellationToken cancellationToken);
 
+    /// <summary>The target of the same cache for another live version, over that version's keys; null when the cache's keys carry no version.</summary>
+    IMoveTarget? ForVersion(string version) => null;
+
     /// <summary>The reverse move of a key found by a scan of N to L, with no minimum life.</summary>
     ValueTask<MoveResult> MoveBackAsync(string key, string identity, IMoveOwnership ownership, CancellationToken cancellationToken) =>
         ValueTask.FromResult(MoveResult.Skip("no_reverse"));

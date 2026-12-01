@@ -31,6 +31,20 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     private IDatabase Db => _redis!.GetDatabase();
 
     [Fact]
+    public async Task The_compat_check_of_a_hash_cache_reads_each_version_values_through_the_field_codec()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var node = NewNode(appRedis: true);
+        KeyValuePair<string, List<long>>[] own = [new("a", [1, 2]), new("b", [long.MaxValue])];
+        KeyValuePair<string, List<int>>[] members = [new("c", [3])];
+
+        var report = await RouterConformance.CheckCompatibleAsync(node, "lists", own, members, (o, m) => o.SequenceEqual(m.Select(i => (long)i)), Ct);
+
+        report.Samples.Should().Be(3);
+        report.Failures.Should().ContainSingle().Which.Should().StartWith("own sample 1:");
+    }
+
+    [Fact]
     public async Task The_expiry_assertion_uses_server_time_when_the_fake_clock_is_stale()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
@@ -374,7 +388,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(actual), deadline);
     }
 
-    private ServiceProvider NewNode(bool hasDefault = true, bool cutOver = false, bool useEnvelope = true, Func<bool>? useLibrary = null)
+    private ServiceProvider NewNode(bool hasDefault = true, bool cutOver = false, bool useEnvelope = true, Func<bool>? useLibrary = null, bool appRedis = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -390,7 +404,14 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         }).Build();
         var source = new InPlaceHashSource(_redis!, _cacheName);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new ManualTimeProvider(_serverTime));
-        services.AddCaching(configuration, builder => builder.AddRedisConnection());
+        services.AddCaching(configuration, builder =>
+        {
+            builder.AddRedisConnection();
+            if (appRedis)
+            {
+                builder.AddRedis();
+            }
+        });
         services.AddCachingRouter(
             configuration,
             router =>

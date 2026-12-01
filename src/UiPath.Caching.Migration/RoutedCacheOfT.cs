@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Broadcast;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -27,6 +28,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private readonly PendingMutations _pending;
     private readonly InvalidationRetrier _retrier;
     private readonly VersionUnion? _versions;
+    private readonly VersionRegistry.ServingStamp? _versionStamp;
     private readonly VersionedRedisKeys? _versionedKeys;
     private readonly ConcurrentDictionary<string, VersionTopic> _versionTopics = new(StringComparer.Ordinal);
     private readonly VersionDeleteRetries? _versionDeletes;
@@ -54,6 +56,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _pending = new PendingMutations(core, registration.Name, key => AnnounceRemovalAsync(key, ClearRoute), DetachKey);
         _retrier = new InvalidationRetrier(core, registration.LocalCap, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
+        _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
         if (_versions is { } versions)
         {
@@ -105,6 +108,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     /// <summary>The library stores a null as a value, so a null write stores it, and a null create or fill is allowed.</summary>
     internal bool CacheNullValues { get; set; }
+
+    private bool LibraryStampPending => _versionStamp is { Ready: false };
 
     public ValueTask<T?> GetOrAddAsync(string key, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry = default, CancellationToken cancellationToken = default) =>
         GetOrAddCoreAsync(key, factory, InvokeFactory, null, expiry, cancellationToken);
@@ -188,16 +193,38 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             throw new NotSupportedException($"Cache '{_registration.Name}' cannot be cleared by the router while its group's keys move: the move has its own clear, which closes the cache's gate on both sides.");
         }
 
-        using var admission = _core.Admit();
+        Route route = default;
+        var stampPending = LibraryStampPending;
+        using var admission = stampPending ? Admit(out route) : _core.Admit();
+        if (stampPending)
+        {
+            _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
-        ClearLocal();
-        await PublishClearAsync().ConfigureAwait(false);
+        var started = !stampPending;
+        if (started)
+        {
+            await ClearLocalAndPublishAsync().ConfigureAwait(false);
+        }
+
         try
         {
             // Writes of this cache that are under way finish first and none starts until the own clear ends, so none lands in the middle of the scan.
             await _fence.EnterClearAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                if (stampPending)
+                {
+                    if (LibraryStampPending)
+                    {
+                        _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+                    }
+
+                    started = true;
+                    await ClearLocalAndPublishAsync().ConfigureAwait(false);
+                }
+
                 await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -208,13 +235,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             // The writes of this node reach its own version only, so the sweep of the other versions holds none of them back.
             if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
             {
-                await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
+                await keys.SweepAsync(LibraryStampPending ? null : _sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
         {
-            ClearLocal();
-            await PublishClearAsync().ConfigureAwait(false);
+            if (started)
+            {
+                await ClearLocalAndPublishAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -331,22 +360,29 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
         var parts = new KeyMoveClientParts<T>(_registration.Group, _registration.Name, binding.NoOrigin, binding.InPlaceKey, binding.StandardKey, binding.InPlace, binding.Standard, plain, plane, _core.Clock, library.LibrarySettleWithin) { Options = binding.Options };
         var client = new KeyMoveClient<T>(parts);
+        VersionClients<IPathClient<T>>? others = null;
+        if (versioned is not null)
+        {
+            // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+            var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
+            _versions!.Attach(() => plane.VersionsOf(_registration.Name), () => plane.SharesStandardKeys(_registration.Name));
+            others = new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v))));
+        }
 
-        // The mover helps a marked key the way the client does.
         if (library.Movers is { } movers)
         {
-            movers.Add(_registration.Group, new KeyMover<T>(movers.Schedule is { } schedule ? parts with { Schedule = schedule } : parts, client.Supersession));
+            RegisterMover(movers, client, others);
         }
 
-        if (versioned is null)
-        {
-            return (client, null);
-        }
+        return (client, others);
+    }
 
-        // Another version runs the same state's delete steps over its own L and N, through a client of its own.
-        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
-        _versions!.Attach(() => plane.VersionsOf(_registration.Name));
-        return (client, new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v)))));
+    // The mover helps a marked key the way the client does, and moves another live version's keys through that version's client.
+    private void RegisterMover(MoveTargets movers, KeyMoveClient<T> client, VersionClients<IPathClient<T>>? others)
+    {
+        KeyMoveClientParts<T> Scheduled(KeyMoveClientParts<T> of) => movers.Schedule is { } schedule ? of with { Schedule = schedule } : of;
+        var versionMovers = others is null ? null : new VersionMovers<KeyMoveClient<T>>(v => (KeyMoveClient<T>)others.For(v), c => new KeyMover<T>(Scheduled(c.Parts), c.Supersession));
+        movers.Add(_registration.Group, new KeyMover<T>(Scheduled(client.Parts), client.Supersession) { Versions = versionMovers is null ? null : versionMovers.For });
     }
 
     private LibraryPathClient<T> PlainClient(LibraryParts library, Func<string, string> redisKey) =>
@@ -387,7 +423,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _flights.Clear();
     }
 
-    private IPathClient<T> Client(RoutePath path) => path == RoutePath.Library ? _library : _source;
+    private IPathClient<T> Client(RoutePath path)
+    {
+        if (path == RoutePath.Source)
+        {
+            return _source;
+        }
+
+        return LibraryStampPending ? UnavailablePathClient<T>.Instance : _library;
+    }
 
     private IPathClient<T> Client(Route route) => route.Hold ? UnavailablePathClient<T>.Instance : Client(route.Path);
 
@@ -395,9 +439,19 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private Func<CachePolicy?>? ReadPolicy() => _core.WriteFormats is not null && _cutover is { } cutover ? () => WriteFormatSelector.ReadPolicy(cutover) : null;
 
-    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_cutover);
+    private bool MayFallBack(Route route) =>
+        route.Other != RoutePath.Source || (_core.MaySourceFallback(_cutover) && !_library.NoFallback);
 
-    private Admission Admit(out Route route) => _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
+    private Admission Admit(out Route route)
+    {
+        var admission = _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
+        if (route.Path == RoutePath.Library && LibraryStampPending)
+        {
+            route = route with { Tier = false };
+        }
+
+        return admission;
+    }
 
     private bool TryLocal(LocalKey local, Route route, out T? value)
     {
@@ -502,7 +556,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
 
         // A group that has cut over has no other client: an answer that is not one, from the library, is no answer. The source is asked again whether it may be taken, as the state may have expired or changed since admission.
-        if (route.NoFallback || Client(route).NoFallback || !MayFallBack(route))
+        if (route.NoFallback || !MayFallBack(route))
         {
             return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : new Loaded(null, route);
         }
@@ -624,7 +678,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                 route,
                 async (client, token) =>
                 {
-                    var own = await client.RemoveAsync(key, token).ConfigureAwait(false);
+                    var sourceOnly = ReferenceEquals(client, _source) && LibraryStampPending;
+                    var standards = sourceOnly ? null : CreateStandardDeleteSet();
+                    var own = await DeleteOnAsync(client, key, standards, token).ConfigureAwait(false);
                     if (own.Outcome == WriteOutcome.NotSent)
                     {
                         return own;
@@ -632,7 +688,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
                     sent = true;
                     reached = OthersOn(route, client);
-                    return await UnionDelete.RunAsync(own, reached, _versionClients, c => c.RemoveAsync(key, token), v => VersionDeleteFailed(v, key, route), token).ConfigureAwait(false);
+                    return await DeleteOtherVersionsAsync(own, reached, key, route, standards, sourceOnly, token).ConfigureAwait(false);
                 },
                 null,
                 validate,
@@ -658,6 +714,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private string[] OthersOn(Route captured, IPathClient<T> client) =>
         captured.Bypass && ReferenceEquals(client, _source) ? [] : _versions!.Others;
 
+    private ValueTask<WriteResult> DeleteOtherVersionsAsync(WriteResult own, string[] others, string key, Route route, StandardDeleteSet? standards, bool sourceOnly, CancellationToken token) =>
+        UnionDelete.RunAsync(own, others, _versionClients, c => DeleteOnAsync(c, key, standards, token), v => VersionDeleteFailed(v, key, route), token, sourceDelete: sourceOnly ? v => _core.DeleteSourceVersionAsync(_cutover, _versionedKeys, v, key, null, token) : null);
+
     private async Task TryPublishVersionRemovalsAsync(string[] others, string key, Route route)
     {
         try
@@ -675,10 +734,14 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         VersionDeleteRetries.Failed(_core, _versionDeletes, _registration.Name, _registration.Group, version, key, route);
 
     private ValueTask<bool> RetryVersionDeleteAsync(string version, string key) =>
-        VersionDeleteRetries.SendAgainAsync(_versionClients, _versions!, version, key, static (client, k, token) => client.RemoveAsync(k, token), _core.StopToken);
+        LibraryStampPending
+            ? VersionDeleteRetries.RetrySourceAsync(_core, _cutover, _versions!, _versionedKeys, version, key)
+            : VersionDeleteRetries.SendAgainAsync(_versionClients, _versions!, version, key, static (client, k, token) => client.RemoveAsync(k, token), _core.StopToken);
 
     private ValueTask<bool> SweepVersionAsync(string version) =>
-        VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
+        LibraryStampPending
+            ? ValueTask.FromResult(false)
+            : VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
 
     private Task PublishVersionRemovalsAsync(string[] others, string key, Route route) =>
         Task.WhenAll(others.Select(v => PublishVersionRemovalAsync(v, key, route)));
@@ -785,7 +848,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         var result = await CommandAsync(Client(route), key, route, command, state, announcement, cancellationToken).ConfigureAwait(false);
 
         // A fill that lost to a stored value was sent and answered: the other client must not write over the winner.
-        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && !Client(route).NoFallback && fill?.Lost != true && MayFallBack(route))
+        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && fill?.Lost != true && MayFallBack(route))
         {
             // A token cancelled before the library sent anything must not reach the other client: that command would be sent already cancelled.
             cancellationToken.ThrowIfCancellationRequested();
@@ -880,6 +943,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
 
         await bridged.ConfigureAwait(false);
+    }
+
+    private ValueTask ClearLocalAndPublishAsync()
+    {
+        ClearLocal();
+        return PublishClearAsync();
     }
 
     private async ValueTask PublishClearAsync()

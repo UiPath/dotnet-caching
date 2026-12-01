@@ -70,6 +70,18 @@ internal sealed partial class RoutedHashCache<T>
 
     private static CacheExpiry Rel(TimeSpan expiration) => CacheExpiry.After(CacheExpiration.ThrowIfNotPositive(expiration));
 
+    private static ValueTask<WriteResult> DeleteOnAsync(IHashPathClient<T> client, string key, string[]? fields, StandardDeleteSet? standards, CancellationToken token)
+    {
+        if (fields is not null)
+        {
+            return client.RemoveFieldsAsync(key, fields, token);
+        }
+
+        return standards is not null && client is KeyMoveHashClient<T> managed
+            ? managed.RemoveSharedAsync(key, standards, token)
+            : client.RemoveAsync(key, token);
+    }
+
     private CacheExpiry Abs(DateTimeOffset expiration) => CacheExpiry.At(CacheExpiration.ThrowIfNotFuture(expiration, _core.Clock.GetUtcNow()));
 
     private CacheExpiry ExpiryOf(HashCacheEntryOptions options)
@@ -226,7 +238,7 @@ internal sealed partial class RoutedHashCache<T>
             return client.SetAsync(key, values, options, token);
         }
 
-        return options.Mode == HashCacheSetOption.KeyReplace ? UnionOf(route, key, (c, ct) => c.RemoveAsync(key, ct))(client, token) : ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
+        return options.Mode == HashCacheSetOption.KeyReplace ? UnionOf(route, key)(client, token) : ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
     }
 
     private bool IsLive(DateTimeOffset? deadline) => deadline is not { } at || at > _core.Clock.GetUtcNow();
@@ -251,7 +263,7 @@ internal sealed partial class RoutedHashCache<T>
         using var admission = Admit(out var route);
         try
         {
-            return await MutateAsync(key, route, UnionOf(route, key, (client, ct) => client.RemoveAsync(key, ct)), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
+            return await MutateAsync(key, route, UnionOf(route, key), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
         }
         catch (CacheUnavailableException)
         {
@@ -261,23 +273,28 @@ internal sealed partial class RoutedHashCache<T>
 
     // A versioned hash cache runs a delete of the whole hash or of fields for every other live version after its own; a bypass stays on the older client alone.
     // A hash cache has no local tier (its LocalCap must be zero) and no topic, so no other version has anything to evict.
-    private Command UnionOf(Route route, string key, Command own)
+    private Command UnionOf(Route route, string key, string[]? fields = null)
     {
         // Cutover can still send a bypassed call to the library, so choose its versions when the command runs.
         if (_versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _cutover is null))
         {
-            return own;
+            return (client, token) => DeleteOnAsync(client, key, fields, null, token);
         }
 
         return async (client, token) =>
         {
-            var result = await own(client, token).ConfigureAwait(false);
+            var source = ReferenceEquals(client, _source);
+            var sourceOnly = source && LibraryStampPending;
+            var standards = fields is null && versions.SharesStandardKeys && client is KeyMoveHashClient<T>
+                ? new StandardDeleteSet()
+                : null;
+            var result = await DeleteOnAsync(client, key, fields, standards, token).ConfigureAwait(false);
 
-            // The route was asked again right before the command: a bypass sends it to the older client, and a cutover that applied meanwhile sends it to the library.
-            string[] others = route.Bypass && ReferenceEquals(client, _source) ? [] : versions.Others;
+            // The route was asked again right before the command: a bypass sends it to the older client, and cutover that applied meanwhile sends it to the library.
+            string[] others = route.Bypass && source ? [] : versions.Others;
 
             // A failed delete of another version is sent again as a delete of the whole hash, which drops no less than the fields asked for.
-            return await UnionDelete.RunAsync(result, others, _versionClients, c => own(c, token), v => VersionDeleteFailed(v, key, route), token).ConfigureAwait(false);
+            return await UnionDelete.RunAsync(result, others, _versionClients, c => DeleteOnAsync(c, key, fields, standards, token), v => VersionDeleteFailed(v, key, route), token, sourceDelete: sourceOnly ? v => _core.DeleteSourceVersionAsync(_cutover, _versionedKeys, v, key, fields, token) : null).ConfigureAwait(false);
         };
     }
 
@@ -285,10 +302,14 @@ internal sealed partial class RoutedHashCache<T>
         VersionDeleteRetries.Failed(_core, _versionDeletes, _registration.Name, _registration.Group, version, key, route);
 
     private ValueTask<bool> RetryVersionDeleteAsync(string version, string key) =>
-        VersionDeleteRetries.SendAgainAsync(_versionClients, _versions!, version, key, static (client, k, token) => client.RemoveAsync(k, token), _core.StopToken);
+        LibraryStampPending
+            ? VersionDeleteRetries.RetrySourceAsync(_core, _cutover, _versions!, _versionedKeys, version, key)
+            : VersionDeleteRetries.SendAgainAsync(_versionClients, _versions!, version, key, static (client, k, token) => client.RemoveAsync(k, token), _core.StopToken);
 
     private ValueTask<bool> SweepVersionAsync(string version) =>
-        VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
+        LibraryStampPending
+            ? ValueTask.FromResult(false)
+            : VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
 
     private async ValueTask<bool> FieldsRemovedAsync(string key, string[] fields, CancellationToken token)
     {
@@ -296,7 +317,7 @@ internal sealed partial class RoutedHashCache<T>
         using var admission = Admit(out var route);
         try
         {
-            return await MutateAsync(key, route, UnionOf(route, key, (client, ct) => client.RemoveFieldsAsync(key, fields, ct)), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
+            return await MutateAsync(key, route, UnionOf(route, key, fields), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
         }
         catch (CacheUnavailableException)
         {

@@ -277,7 +277,15 @@ public static class RouterServiceCollectionExtensions
             BypassFlag = builder.BypassFlag,
             SourceTimeout = builder.SourceTimeout ?? TimeSpan.FromSeconds(30),
             CleanupBound = builder.CleanupBound,
+            SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
         };
+        async ValueTask<StackExchange.Redis.IDatabase> SourceDatabaseAsync(CancellationToken token)
+        {
+            var connector = root.GetRequiredService<IRedisConnector>();
+            await connector.ConnectAsync(token).ConfigureAwait(false);
+            return connector.Database;
+        }
+
         try
         {
             ValidateLibraryOptions(root, builder, section, logger);
@@ -285,6 +293,7 @@ public static class RouterServiceCollectionExtensions
             var keyMove = builder.KeyMove is { } phaseSetup
                 ? new KeyMoveNode(phaseSetup with { Driver = ReadKeyMoveDriver(phaseSetup.Driver, section, setup?.LivenessWindow) }, core.Clock)
                 : null;
+            core.KeyMoveVersions = keyMove?.Versions;
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             core.UseLibrary(token => StartLibraryAsync(root, builder, keyMove, setup, core, token));

@@ -9,9 +9,49 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     internal const string UnownedKey = "unowned_source_key";
     internal const string UnparseableStandardKey = "unparseable_standard_key";
     internal const string UnversionedStandardKey = "unversioned_standard_key";
+    internal const string UnconfirmedVersion = "version_unconfirmed";
+    internal const string MissingVersionAnchor = "version_anchor_missing";
 
     private readonly ConcurrentDictionary<string, byte> _alerted = new(StringComparer.Ordinal);
     private readonly IGrouping<object?, KeyMoveCache>[] _formats = [.. caches.GroupBy(c => c.StandardBinding?.Identity)];
+    private volatile Func<string, IReadOnlyList<string>?>? _versionsOf;
+    private volatile Func<string, string, string?>? _memberOf;
+    private volatile Func<string, string, bool>? _hasAnchor;
+    private volatile Func<string, CancellationToken, Task<VersionEvidence?>>? _readEvidence;
+    private VersionEvidence? _evidence;
+    private bool _confirmedDead;
+
+    private enum Liveness
+    {
+        Unknown,
+        Live,
+        Dead,
+        MissingAnchor,
+    }
+
+    /// <summary>Takes each cache's durable version set as the node last read it, so another live version's keys are owned and a dead version's keys are set apart; before it, or before a set is read, they block as an unowned key.</summary>
+    public void UseVersions(Func<string, IReadOnlyList<string>?> versionsOf, Func<string, string, string?>? memberOf = null, Func<string, string, bool>? hasAnchor = null, Func<string, CancellationToken, Task<VersionEvidence?>>? readEvidence = null)
+    {
+        _memberOf = memberOf;
+        _hasAnchor = hasAnchor;
+        _readEvidence = readEvidence;
+        _versionsOf = versionsOf;
+    }
+
+    public bool ChecksVersions(string group) => _readEvidence is not null && caches.Any(cache => cache.Group == group && cache.Version is not null);
+
+    public Task<VersionEvidence?> ReadVersionEvidenceAsync(string group, CancellationToken cancellationToken) =>
+        _readEvidence?.Invoke(group, cancellationToken) ?? Task.FromResult<VersionEvidence?>(null);
+
+    public IGroupKeySpace WithVersionEvidence(VersionEvidence evidence, bool confirmDead = false)
+    {
+        var space = (RegisteredKeySpace)MemberwiseClone();
+        space._evidence = evidence;
+        space._confirmedDead = confirmDead;
+        return space;
+    }
+
+    public bool HasMissingAnchor(string cacheId) => _evidence?.Of(cacheId)?.MissingAnchor == true;
 
     public IReadOnlyList<string> Patterns(string group, MoveSide side) =>
         [.. caches.Where(c => c.Group == group).Select(c => c.PatternOf(side)).Distinct(StringComparer.Ordinal)];
@@ -35,7 +75,9 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false)
     {
         var matches = FindMatches(group, side, key, kind, includeUnversionedStandard);
-        return new KeyInspection(Names(matches.Owners), matches.Blockers, matches.Owners is [var owner] ? ttl => Map(group, side, key, owner, ttl) : null);
+        return matches.Owners is [var owner]
+            ? new KeyInspection(Names(matches.Owners), matches.Blockers, ttl => Map(group, side, key, owner, ttl), owner.Version)
+            : new KeyInspection(Names(matches.Owners), matches.Blockers, DeadVersionOf: matches.DeadOf, ObsoleteStandardOf: matches.ObsoleteOf);
     }
 
     public bool IsMovable(string group, MoveSide side, string cacheId, string key, TimeSpan? timeToLive)
@@ -78,7 +120,36 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private static Match TryMatch(KeyMoveCache cache, MoveSide side, string key, (string? Caller, object? Parts) parsed, bool underLibrary, bool includeUnversionedStandard)
+    private static Match UnreadableStandard(StandardKeyBinding binding, string key, bool includeUnversionedStandard)
+    {
+        if (binding.IsInKeyspace(key))
+        {
+            return new Match(Blocker: UnparseableStandardKey);
+        }
+
+        return includeUnversionedStandard && binding.UnversionedPrefix is { } prefix && key.StartsWith(prefix, StringComparison.Ordinal)
+            ? new Match(Blocker: UnversionedStandardKey)
+            : default;
+    }
+
+    private static Match UnownedInPlace(KeyMoveCache cache, MoveSide side, string key) =>
+        side == MoveSide.InPlace && cache.HasStandardParts && GlobPatterns.Matches(cache.InPlacePattern, key)
+            ? new Match(Blocker: UnownedKey)
+            : default;
+
+    private static bool RoundTrips(KeyMoveCache cache, MoveSide side, string key, string? caller, string? version)
+    {
+        try
+        {
+            return caller is not null && cache.Format(side, caller, version) == key;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private Match TryMatch(KeyMoveCache cache, MoveSide side, string key, (string? Caller, object? Parts) parsed, bool underLibrary, bool includeUnversionedStandard)
     {
         try
         {
@@ -92,14 +163,14 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private static Match MatchStandard(KeyMoveCache cache, StandardKeyBinding binding, string key, (string? Caller, object? Parts) parsed, bool includeUnversionedStandard)
+    private Match MatchStandard(KeyMoveCache cache, StandardKeyBinding binding, string key, (string? Caller, object? Parts) parsed, bool includeUnversionedStandard)
     {
         if (parsed is not ({ } caller, { } parts))
         {
             return UnreadableStandard(binding, key, includeUnversionedStandard);
         }
 
-        if (Equals(binding.Parts, parts))
+        if (Equals(binding.CurrentParts?.Invoke() ?? binding.Parts, parts))
         {
             if (cache.OwnsStandard?.Invoke(key) != false)
             {
@@ -110,24 +181,27 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
 
         // Only another version of this very layout vetoes other claims: a key that differs in any other part belongs to a sibling cache, and the cache's predicate must accept the caller in its own layout.
-        var foreignVersion = binding.IsOtherVersion(parts)
+        var version = binding.OtherVersion(parts);
+        var foreignVersion = version is not null
             && (cache.OwnsStandard is null || cache.OwnsStandard(cache.FormatStandard(caller)));
-        return new Match(Blocker: UnownedKey, ForeignVersion: foreignVersion);
+        var unowned = new Match(Blocker: UnownedKey, ForeignVersion: foreignVersion);
+        return foreignVersion ? OtherStandardVersion(cache, key, caller, version!, unowned) : unowned;
     }
 
-    private static Match UnreadableStandard(StandardKeyBinding binding, string key, bool includeUnversionedStandard)
+    private Match OtherStandardVersion(KeyMoveCache cache, string key, string caller, string version, Match unknown)
     {
-        if (binding.IsInKeyspace(key))
+        var match = OtherVersion(cache, MoveSide.Standard, key, caller, version, unknown);
+        // A shared key remains live if a member still uses it after its anchor version leaves the set.
+        if (!match.Dead && !match.Obsolete && match.Blocker != UnconfirmedVersion)
         {
-            return new Match(Blocker: UnparseableStandardKey);
+            return match;
         }
 
-        return includeUnversionedStandard && binding.UnversionedPrefix is { } prefix && key.StartsWith(prefix, StringComparison.Ordinal)
-            ? new Match(Blocker: UnversionedStandardKey)
-            : default;
+        var member = _evidence?.Of(cache.Name) is { } evidence ? evidence.LiveMemberOf(version) : _memberOf?.Invoke(cache.Name, version);
+        return member is null ? match : OtherVersion(cache, MoveSide.Standard, key, caller, member, unknown);
     }
 
-    private static Match MatchUnbound(KeyMoveCache cache, MoveSide side, string key, bool underLibrary)
+    private Match MatchUnbound(KeyMoveCache cache, MoveSide side, string key, bool underLibrary)
     {
         var owns = side == MoveSide.Standard ? cache.OwnsStandard : cache.OwnsInPlace;
         if (underLibrary && owns is null)
@@ -146,20 +220,86 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
 
         var caller = cache.Parse(side, key);
-        if (caller is null || (cache.HasStandardParts && cache.Format(side, caller) != key))
+        if (caller is null)
         {
             return UnownedInPlace(cache, side, key);
+        }
+
+        if (cache.HasStandardParts && cache.Format(side, caller) != key)
+        {
+            return side == MoveSide.InPlace && cache.InPlaceVersionOf?.Invoke(key) is { } version && version != cache.Version
+                ? OtherVersion(cache, side, key, caller, version, UnownedInPlace(cache, side, key))
+                : UnownedInPlace(cache, side, key);
         }
 
         return new Match(new Claim(cache, caller, Parsed: true));
     }
 
-    private static Match UnownedInPlace(KeyMoveCache cache, MoveSide side, string key) =>
-        side == MoveSide.InPlace && cache.HasStandardParts && GlobPatterns.Matches(cache.InPlacePattern, key)
-            ? new Match(Blocker: UnownedKey)
-            : default;
+    // A key of another version is owned with its version while that version lives and the key is the one its own map gives, set apart as dead otherwise, and stays unowned while the version set is unknown.
+    private Match OtherVersion(KeyMoveCache cache, MoveSide side, string key, string caller, string version, Match unknown)
+    {
+        var liveness = LivenessOf(cache, version);
+        if (liveness == Liveness.Unknown)
+        {
+            return unknown;
+        }
 
-    private static void CollectMatches(Matches matches, string group, MoveSide side, string key, KeyMoveKind? kind, bool underLibrary, bool includeUnversionedStandard, IGrouping<object?, KeyMoveCache> format)
+        if (liveness == Liveness.MissingAnchor)
+        {
+            return new Match(Blocker: MissingVersionAnchor, ForeignVersion: true);
+        }
+
+        if (liveness == Liveness.Live && cache.Format(side, caller, version) == key)
+        {
+            return new Match(new Claim(cache, caller, Parsed: true, version));
+        }
+
+        // A cached read can only nominate a key for another look, including obsolete names of an anchored version.
+        return _confirmedDead
+            ? new Match(Dead: liveness == Liveness.Dead, Obsolete: liveness == Liveness.Live, ForeignVersion: true)
+            : new Match(Blocker: UnconfirmedVersion, ForeignVersion: true);
+    }
+
+    // A version is live while the node's last read of the durable set holds it; a cache with no version set, or a set not read yet, leaves it unknown.
+    private Liveness LivenessOf(KeyMoveCache cache, string version)
+    {
+        if (cache.Version is null)
+        {
+            return Liveness.Unknown;
+        }
+
+        if (version == cache.Version)
+        {
+            return Liveness.Live;
+        }
+
+        if (_evidence?.Of(cache.Name) is { } evidence)
+        {
+            if (!evidence.IsLive(version))
+            {
+                return Liveness.Dead;
+            }
+
+            return evidence.Anchors.ContainsKey(version) ? Liveness.Live : Liveness.MissingAnchor;
+        }
+
+        if (_versionsOf?.Invoke(cache.Name) is not { } live)
+        {
+            return Liveness.Unknown;
+        }
+
+        for (var i = 0; i < live.Count; i++)
+        {
+            if (live[i] == version)
+            {
+                return _hasAnchor?.Invoke(cache.Name, version) == false ? Liveness.MissingAnchor : Liveness.Live;
+            }
+        }
+
+        return Liveness.Dead;
+    }
+
+    private void CollectMatches(Matches matches, string group, MoveSide side, string key, KeyMoveKind? kind, bool underLibrary, bool includeUnversionedStandard, IGrouping<object?, KeyMoveCache> format)
     {
         var parsed = side == MoveSide.Standard ? Read(format.First().StandardBinding, key) : default;
         foreach (var cache in format)
@@ -170,18 +310,6 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
                 var match = TryMatch(cache, side, key, parsed, underLibrary, includeUnversionedStandard);
                 matches.Add(group, cache, match, sameKind);
             }
-        }
-    }
-
-    private static bool RoundTrips(KeyMoveCache cache, MoveSide side, string key, string? caller)
-    {
-        try
-        {
-            return caller is not null && cache.Format(side, caller) == key;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return false;
         }
     }
 
@@ -209,8 +337,8 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         try
         {
             var caller = owner.CallerFor(side, key);
-            var roundTrips = (side == MoveSide.InPlace && cache.HasStandardParts) || RoundTrips(cache, side, key, caller);
-            var valid = (!cache.HasStandardParts || roundTrips) && DestinationIsOwned(group, side, key, cache, caller);
+            var roundTrips = (side == MoveSide.InPlace && cache.HasStandardParts) || RoundTrips(cache, side, key, caller, owner.Version);
+            var valid = (!cache.HasStandardParts || roundTrips) && DestinationIsOwned(group, side, key, cache, caller, owner.Version);
             var shortLived = side == MoveSide.InPlace && !cache.NoOrigin && timeToLive is { } life && life < MoveMinTtl(group, cache.Name);
             return new KeyMapping(caller, valid, roundTrips && valid && !shortLived);
         }
@@ -220,7 +348,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private bool DestinationIsOwned(string group, MoveSide side, string key, KeyMoveCache cache, string? caller)
+    private bool DestinationIsOwned(string group, MoveSide side, string key, KeyMoveCache cache, string? caller, string? version)
     {
         if (caller is null)
         {
@@ -231,12 +359,12 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         var owned = false;
         try
         {
-            var destination = cache.Format(other, caller);
+            var destination = cache.Format(other, caller, version);
             owned = destination is not null
                 && FindMatches(group, other, destination, null).Owners is [var landing]
                 && landing.Cache.Name == cache.Name
                 && landing.CallerFor(other, destination) is { } landed
-                && cache.Format(other, landed) == destination;
+                && cache.Format(other, landed, landing.Version) == destination;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -261,9 +389,9 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         !ReservedKeys.IsReserved(libraryPrefix, key) && !IsExcluded(key)
         && (side != MoveSide.Standard || key.StartsWith(libraryPrefix, StringComparison.Ordinal));
 
-    private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false);
+    private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false, bool Dead = false, bool Obsolete = false);
 
-    private readonly record struct Claim(KeyMoveCache Cache, string? Caller, bool Parsed)
+    private readonly record struct Claim(KeyMoveCache Cache, string? Caller, bool Parsed, string? Version = null)
     {
         public string? CallerFor(MoveSide side, string key) => Parsed ? Caller : Cache.Parse(side, key);
     }
@@ -276,12 +404,27 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
         public List<KeyBlocker> Blockers { get; } = [];
 
+        /// <summary>The cache of the group whose dead version wrote the key, when no cache owns it and nothing blocks.</summary>
+        public string? DeadOf { get; private set; }
+
+        public string? ObsoleteOf { get; private set; }
+
         public void Add(string group, KeyMoveCache cache, Match match, bool sameKind)
         {
             _foreignVersion |= match.ForeignVersion;
             if (!sameKind)
             {
                 return;
+            }
+
+            if (match.Dead && cache.Group == group)
+            {
+                DeadOf ??= cache.Name;
+            }
+
+            if (match.Obsolete && cache.Group == group)
+            {
+                ObsoleteOf ??= cache.Name;
             }
 
             if (match.Owner is { } owner)
@@ -304,6 +447,12 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             else if (Owners.Count != 0)
             {
                 Blockers.Clear();
+            }
+
+            if (Blockers.Count != 0)
+            {
+                DeadOf = null;
+                ObsoleteOf = null;
             }
         }
     }

@@ -17,4 +17,6 @@ internal interface IKeyMovePlane
 
     /// <summary>The durable version set of a versioned cache as last read; the same list while it does not change, null before the first read.</summary>
     IReadOnlyList<string>? VersionsOf(string cacheId);
+
+    bool SharesStandardKeys(string cacheId) => false;
 }

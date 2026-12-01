@@ -95,6 +95,17 @@ internal sealed class MoverUnitRunner
         }
     }
 
+    /// <summary>The target of <paramref name="cacheId"/>, or of its <paramref name="version"/> when the key is another live version's; null when there is none.</summary>
+    internal static IMoveTarget? TargetOf(IReadOnlyDictionary<string, IMoveTarget> targets, string cacheId, string? version)
+    {
+        if (!targets.TryGetValue(cacheId, out var target))
+        {
+            return null;
+        }
+
+        return version is null ? target : target.ForVersion(version);
+    }
+
     internal Task<TimeSpan?> RunOnceAsync(KeyMoveData data, CancellationToken cancellationToken) =>
         RunPassAsync(data, cancellationToken);
 
@@ -145,19 +156,21 @@ internal sealed class MoverUnitRunner
         }
 
         _alertedAmbiguity = false;
+        var versions = new VersionScan(_space, _group);
+        await versions.ReadAsync(confirmDead: false, cancellationToken).ConfigureAwait(false);
         var ownership = new PassOwnership(this, data, pass.Lease, pass.LeaseMs);
+        return await ScanPassAsync(pass, cursor, patterns, versions, ownership, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TimeSpan?> ScanPassAsync(PassKeys pass, ScanCursor cursor, IReadOnlyList<MoveScan> patterns, VersionScan versions, PassOwnership ownership, CancellationToken cancellationToken)
+    {
+        var data = pass.Data;
+        var versionSkips = new Dictionary<(string Cache, string Reason), long>();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // The state moved on (a forward step, a back move, an abandon, any identity change), the acknowledgement is gone, or the lease is no longer this runner's: the pass stops here.
-            if (!await _stillAllowed(cancellationToken).ConfigureAwait(false) || !await RenewAsync(data, pass.Lease, pass.LeaseMs).ConfigureAwait(false))
-            {
-                return null;
-            }
-
-            // Paused (health, memory, schedule): nothing is scanned or published, and the lease is kept alive meanwhile.
-            if (!await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false))
+            if (!await CanScanAsync(pass, cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
@@ -172,21 +185,67 @@ internal sealed class MoverUnitRunner
             }
 
             var (next, keys, kind) = scan.Value;
-            var tally = new Tally(_group);
-            if (!await MoveBatchAsync(pass, keys, kind, tally, ownership, cancellationToken).ConfigureAwait(false))
+            var tally = new Tally(_group, versionSkips);
+            if (!await MoveBatchAsync(pass, versions.Space, keys, kind, tally, ownership, cancellationToken).ConfigureAwait(false))
             {
                 await FlushAsync(data, tally).ConfigureAwait(false);
                 return null;
             }
 
-            (cursor, wait) = await EndBatchAsync(pass, next, patterns.Count, tally).ConfigureAwait(false);
-            if (cursor is null)
+            next = await ConfirmVersionCandidatesAsync(next, versions, tally, cancellationToken).ConfigureAwait(false);
+            var clean = await CanFinishAsync(next, patterns.Count, versions, cancellationToken).ConfigureAwait(false);
+            if (next.Pattern >= patterns.Count && clean)
+            {
+                tally.ConfirmVersionSkips();
+            }
+
+            var (continued, wait) = await EndBatchAsync(pass, next, patterns.Count, tally, versions.Confirming, clean).ConfigureAwait(false);
+            if (continued is null)
             {
                 return wait;
             }
 
+            cursor = continued;
             await Task.Delay(_options.MinScanInterval, _time, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task<bool> CanScanAsync(PassKeys pass, CancellationToken cancellationToken) =>
+        await _stillAllowed(cancellationToken).ConfigureAwait(false)
+        && await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false)
+        && await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false);
+
+    private async ValueTask<ScanCursor> ConfirmVersionCandidatesAsync(ScanCursor next, VersionScan versions, Tally tally, CancellationToken cancellationToken)
+    {
+        if (!tally.Unconfirmed || versions.Confirming)
+        {
+            return next;
+        }
+
+        await versions.ReadAsync(confirmDead: true, cancellationToken).ConfigureAwait(false);
+        if (!versions.Confirming)
+        {
+            tally.Fail();
+            return next;
+        }
+
+        // A takeover starts the confirmation again from zero. The first scan is never a clean pass.
+        return ScanCursor.Start(_identity, next.Source, next.Patterns);
+    }
+
+    private async Task<bool> CanFinishAsync(ScanCursor next, int patternCount, VersionScan versions, CancellationToken cancellationToken)
+    {
+        if (next.Pattern < patternCount)
+        {
+            return true;
+        }
+
+        if (!versions.Ready || _space.CacheIds(_group).Any(cache => _plane.RulesFor(_group).IsManaged(cache) && versions.Space.HasMissingAnchor(cache)))
+        {
+            return false;
+        }
+
+        return !versions.Confirming || (await versions.IsCurrentAsync(cancellationToken).ConfigureAwait(false) && await _stillAllowed(cancellationToken).ConfigureAwait(false));
     }
 
     // The cursor to scan from: the stored one when it belongs to this identity and pattern list, else a new pass. Null, with how long to wait, when no pass may start.
@@ -228,7 +287,7 @@ internal sealed class MoverUnitRunner
     // Moves the keys of one batch. False when the pass must stop: the lease or the state was lost, or a key ended the batch.
     // The rate is charged before a key is captured: its key, and the bytes of the value published before it, which the promotion recorded after its publish.
     // Nothing waits while a fence or a marker is held, and the wait stays out of the mover's own timing.
-    private async Task<bool> MoveBatchAsync(PassKeys pass, List<string> keys, KeyMoveKind kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
+    private async Task<bool> MoveBatchAsync(PassKeys pass, IGroupKeySpace scanSpace, List<string> keys, KeyMoveKind kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
     {
         var renewal = new RenewalCount();
         foreach (var key in keys)
@@ -240,7 +299,7 @@ internal sealed class MoverUnitRunner
             }
 
             ownership.NewKey();
-            if (await MoveWithRetryAsync(pass, key, kind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) == EndBatch)
+            if (await MoveWithRetryAsync(pass, scanSpace, key, kind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) == EndBatch)
             {
                 return false;
             }
@@ -252,7 +311,7 @@ internal sealed class MoverUnitRunner
 
     // A key the server refused for memory is tried once more when the backoff has ended, through the same checks; the retry runs CAP again, which asks the ownership first.
     // The second refusal is counted and left for the next pass.
-    private async Task<long> MoveWithRetryAsync(PassKeys pass, string key, KeyMoveKind kind, Tally tally, PassOwnership ownership, RenewalCount renewal, CancellationToken cancellationToken)
+    private async Task<long> MoveWithRetryAsync(PassKeys pass, IGroupKeySpace scanSpace, string key, KeyMoveKind kind, Tally tally, PassOwnership ownership, RenewalCount renewal, CancellationToken cancellationToken)
     {
         var retryOnOom = true;
         string? writtenCache = null;
@@ -264,7 +323,7 @@ internal sealed class MoverUnitRunner
                 return EndBatch;
             }
 
-            var moved = await MoveKeyAsync(key, kind, tally, ownership, retryOnOom, ObserveWrite, cancellationToken).ConfigureAwait(false);
+            var moved = await MoveKeyAsync(scanSpace, key, kind, tally, ownership, retryOnOom, ObserveWrite, cancellationToken).ConfigureAwait(false);
             if (moved != RetryOom)
             {
                 if (moved != EndBatch && writtenCache is { } cache)
@@ -370,10 +429,11 @@ internal sealed class MoverUnitRunner
 
     // Stores the cursor after the batch, so a crash resumes from it; the batch's keys are idempotent, so the rescan of a half-moved one costs time only.
     // Returns the cursor of the next batch, or null with how long to wait when the pass finished or the lease was lost.
-    private async Task<(ScanCursor? Cursor, TimeSpan? Wait)> EndBatchAsync(PassKeys pass, ScanCursor next, int patternCount, Tally tally)
+    private async Task<(ScanCursor? Cursor, TimeSpan? Wait)> EndBatchAsync(PassKeys pass, ScanCursor next, int patternCount, Tally tally, bool confirmingVersions, bool clean)
     {
         next = next with { Failed = next.Failed + tally.Failed };
         var finished = next.Pattern >= patternCount;
+        var checkpoint = confirmingVersions ? ScanCursor.Start(_identity, next.Source, next.Patterns) : next;
 
         // The counters are written before the pass is recorded, so a finished pass is never seen with its counts missing.
         await FlushAsync(pass.Data, tally).ConfigureAwait(false);
@@ -383,10 +443,10 @@ internal sealed class MoverUnitRunner
             pass.Pass,
             _token,
             pass.LeaseMs,
-            finished ? string.Empty : next.Text,
+            finished ? string.Empty : checkpoint.Text,
 
             // A pass in which a key failed is not a pass: no record, and the next pass starts from zero.
-            finished && next.Failed == 0 ? PassRecord.Text(_identity, _moveId, _time.GetUtcNow().ToUnixTimeMilliseconds(), 0, next.Source, next.Patterns) : string.Empty,
+            finished && clean && next.Failed == 0 && !tally.Unconfirmed ? PassRecord.Text(_identity, _moveId, _time.GetUtcNow().ToUnixTimeMilliseconds(), 0, next.Source, next.Patterns) : string.Empty,
             (long)_options.CursorLife.TotalMilliseconds,
             (long)_options.PassRecordLife.TotalMilliseconds).ConfigureAwait(false);
         if (step == MoveScripts.UnitLeaseLost)
@@ -489,13 +549,13 @@ internal sealed class MoverUnitRunner
     }
 
     // Check ownership and key mapping before promotion. EndBatch ends the batch, RetryOom asks for one more try of the key, and anything else is the bytes published.
-    private async Task<long> MoveKeyAsync(string key, KeyMoveKind kind, Tally tally, IMoveOwnership ownership, bool retryOnOom, Action<string> observeWrite, CancellationToken cancellationToken)
+    private async Task<long> MoveKeyAsync(IGroupKeySpace scanSpace, string key, KeyMoveKind kind, Tally tally, IMoveOwnership ownership, bool retryOnOom, Action<string> observeWrite, CancellationToken cancellationToken)
     {
-        var inspection = _space.Inspect(_group, _side, key, kind);
+        var inspection = scanSpace.Inspect(_group, _side, key, kind);
         var owners = inspection.Owners;
         if (owners.Count == 0)
         {
-            // Another group's key, an unmanaged cache's, a direct cache's, or none: not the mover's, and not counted.
+            RecordVersionBlockers(inspection, tally);
             return 0;
         }
 
@@ -517,7 +577,13 @@ internal sealed class MoverUnitRunner
             return 0;
         }
 
-        if (!_targets.TryGetValue(cacheId, out var target))
+        if (scanSpace.HasMissingAnchor(cacheId))
+        {
+            tally.Skip(cacheId, RegisteredKeySpace.MissingVersionAnchor);
+            return 0;
+        }
+
+        if (TargetOf(_targets, cacheId, inspection.Version) is not { } target)
         {
             _alerts.Raise(new KeyMoveAlert(_group, "mover_no_target", cacheId));
             tally.Skip(cacheId, "no_target");
@@ -559,6 +625,37 @@ internal sealed class MoverUnitRunner
         }
 
         return result.Bytes;
+    }
+
+    private void RecordVersionBlockers(KeyInspection inspection, Tally tally)
+    {
+        var rules = _plane.RulesFor(_group);
+        if (inspection.DeadVersionOf is { } dead && rules.IsManaged(dead))
+        {
+            tally.DeferVersionSkip(dead, DryRunClasses.DeadVersion);
+        }
+
+        if (inspection.ObsoleteStandardOf is { } obsolete && rules.IsManaged(obsolete))
+        {
+            tally.DeferVersionSkip(obsolete, DryRunClasses.ObsoleteStandardKey);
+        }
+
+        foreach (var blocker in inspection.Blockers)
+        {
+            if (!rules.IsManaged(blocker.Cache))
+            {
+                continue;
+            }
+
+            if (blocker.Code == RegisteredKeySpace.UnconfirmedVersion)
+            {
+                tally.Unconfirmed = true;
+            }
+            else if (blocker.Code == RegisteredKeySpace.MissingVersionAnchor)
+            {
+                tally.Skip(blocker.Cache, blocker.Code);
+            }
+        }
     }
 
     private ValueTask<MoveResult> MoveOneAsync(IMoveTarget target, string caller, string cacheId, IMoveOwnership ownership, Action<string> observeWrite, CancellationToken cancellationToken) =>
@@ -628,12 +725,31 @@ internal sealed class MoverUnitRunner
         }
     }
 
-    private sealed class Tally(string group)
+    private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long> versionSkips)
     {
         public Dictionary<string, long> Counts { get; } = [];
 
         /// <summary>Keys the pass could not settle: any skip outside the accepted classes.</summary>
         public int Failed { get; private set; }
+
+        public bool Unconfirmed { get; set; }
+
+        public void Fail() => Failed++;
+
+        public void DeferVersionSkip(string cache, string reason)
+        {
+            var skip = (cache, reason);
+            versionSkips[skip] = versionSkips.GetValueOrDefault(skip) + 1;
+        }
+
+        public void ConfirmVersionSkips()
+        {
+            foreach (var ((cache, reason), count) in versionSkips)
+            {
+                RouterTelemetry.CountMoverSkipped(cache, group, reason, count);
+                Add("skipped:" + reason, count);
+            }
+        }
 
         public void Moved(string cacheId)
         {
@@ -651,7 +767,7 @@ internal sealed class MoverUnitRunner
             }
         }
 
-        private void Add(string field) => Counts[field] = Counts.GetValueOrDefault(field) + 1;
+        private void Add(string field, long count = 1) => Counts[field] = Counts.GetValueOrDefault(field) + count;
     }
 
     // The keys of a batch moved since the lease was last renewed.

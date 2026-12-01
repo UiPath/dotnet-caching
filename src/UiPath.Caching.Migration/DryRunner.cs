@@ -51,17 +51,60 @@ internal sealed class DryRunner
     {
         var data = await ConnectedDataAsync(cancellationToken).ConfigureAwait(false);
         var units = await _units.ListAsync(cancellationToken).ConfigureAwait(false);
-        var cacheIds = _space.CacheIds(_group);
+        var versions = new VersionScan(_space, _group);
+        await versions.ReadAsync(confirmDead: false, cancellationToken).ConfigureAwait(false);
+        var run = await ScanGroupAsync(data, units, versions, cancellationToken).ConfigureAwait(false);
+        if (run.Unconfirmed && versions.Ready)
+        {
+            await versions.ReadAsync(confirmDead: true, cancellationToken).ConfigureAwait(false);
+            if (versions.Confirming)
+            {
+                var confirmed = await ScanGroupAsync(data, units, versions, cancellationToken).ConfigureAwait(false);
+                if (await versions.IsCurrentAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    run = confirmed;
+                }
+            }
+        }
+
+        run.Alerts.Emit(_alert);
+        return new DryRunReport(run.Caches, units.Count, run.Scanned, _rates, _side);
+    }
+
+    // A key with no owner or several is counted here and is not looked at further.
+    private static bool CountUnowned(IReadOnlyList<string> owners, Run run)
+    {
+        if (owners.Count == 1)
+        {
+            return false;
+        }
+
+        run.Of(owners.Count == 0 ? string.Empty : string.Join('+', owners)).Count(owners.Count == 0 ? DryRunClasses.ExpectedUnmapped : DryRunClasses.Ambiguous);
+        return true;
+    }
+
+    private async Task<Run> ScanGroupAsync(KeyMoveData data, IReadOnlyList<ScanUnit> units, VersionScan versions, CancellationToken cancellationToken)
+    {
+        var space = versions.Space;
+        var cacheIds = space.CacheIds(_group);
         var other = _side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
-        var source = KeyInventory.SourcePatterns(_space, _group, _side, cacheIds);
-        var destination = KeyInventory.DestinationPatterns(_space, _group, _side, cacheIds);
+        var source = KeyInventory.SourcePatterns(space, _group, _side, cacheIds);
+        var destination = KeyInventory.DestinationPatterns(space, _group, _side, cacheIds);
         var patterns = new List<ScanPass> { new(source, _side, false) };
         if (destination.Count > 0)
         {
             patterns.Add(new ScanPass(destination, other, true));
         }
 
-        var run = new Run();
+        var run = new Run(space);
+        foreach (var cacheId in cacheIds)
+        {
+            if (!versions.Ready || space.HasMissingAnchor(cacheId))
+            {
+                run.Of(cacheId).Count(DryRunClasses.Blocked);
+            }
+        }
+
         foreach (var unit in units)
         {
             var server = unit.ScanServer;
@@ -78,19 +121,7 @@ internal sealed class DryRunner
             }
         }
 
-        return new DryRunReport(run.Caches, units.Count, run.Scanned, _rates, _side);
-    }
-
-    // A key with no owner or several is counted here and is not looked at further.
-    private static bool CountUnowned(IReadOnlyList<string> owners, Run run)
-    {
-        if (owners.Count == 1)
-        {
-            return false;
-        }
-
-        run.Of(owners.Count == 0 ? string.Empty : string.Join('+', owners)).Count(owners.Count == 0 ? DryRunClasses.ExpectedUnmapped : DryRunClasses.Ambiguous);
-        return true;
+        return run;
     }
 
     private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPass> passes, Run run, CancellationToken cancellationToken)
@@ -173,7 +204,7 @@ internal sealed class DryRunner
     private async Task InventoryKeyAsync(ScanUnit unit, string key, RedisType type, ScanPass pass, Run run, CancellationToken cancellationToken)
     {
         await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
-        if (KeyInventory.InspectKey(_space, _group, pass.Side, key, type, !pass.BlockersOnly && KeyInventory.IncludesUnversioned(pass.Side), out var kind) is not { } inspection)
+        if (KeyInventory.InspectKey(run.Space, _group, pass.Side, key, type, !pass.BlockersOnly && KeyInventory.IncludesUnversioned(pass.Side), out var kind) is not { } inspection)
         {
             return;
         }
@@ -193,6 +224,20 @@ internal sealed class DryRunner
             return;
         }
 
+        if (inspection.DeadVersionOf is { } dead)
+        {
+            run.Scanned++;
+            run.Of(dead).Count(DryRunClasses.DeadVersion);
+            return;
+        }
+
+        if (inspection.ObsoleteStandardOf is { } obsolete)
+        {
+            run.Scanned++;
+            run.Of(obsolete).Count(DryRunClasses.ObsoleteStandardKey);
+            return;
+        }
+
         run.Scanned++;
         if (!CountUnowned(inspection.Owners, run))
         {
@@ -203,6 +248,11 @@ internal sealed class DryRunner
     private Task InventoryOwnedKeyAsync(ScanUnit unit, KeyInspection inspection, Run run, CancellationToken cancellationToken)
     {
         var cacheId = inspection.Owners[0];
+        if (run.Space.HasMissingAnchor(cacheId))
+        {
+            return Task.CompletedTask;
+        }
+
         var inventory = run.Of(cacheId);
         if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && (_side == MoveSide.Standard || !_targets.ContainsKey(cacheId)))
         {
@@ -226,14 +276,15 @@ internal sealed class DryRunner
     {
         foreach (var blocker in blockers)
         {
+            run.Unconfirmed |= blocker.Code == RegisteredKeySpace.UnconfirmedVersion;
             run.Of(blocker.Cache).Count(DryRunClasses.Blocked);
-            _alert?.Invoke(blocker.ToAlert(_group, key));
+            run.Alerts.Record(_alert, blocker, _group, key);
         }
     }
 
     private async Task InventoryInPlaceKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
     {
-        if (!_targets.TryGetValue(cacheId, out var target))
+        if (MoverUnitRunner.TargetOf(_targets, cacheId, inspection.Version) is not { } target)
         {
             inventory.Count(DryRunClasses.NoTarget);
         }
@@ -274,17 +325,24 @@ internal sealed class DryRunner
 
     private readonly record struct ScanPass(IReadOnlyList<string> Patterns, MoveSide Side, bool BlockersOnly);
 
-    private sealed class Run
+    private sealed class Run(IGroupKeySpace space)
     {
         private readonly Dictionary<string, CacheInventory> _caches = new(StringComparer.Ordinal);
 
         public IReadOnlyDictionary<string, CacheInventory> Caches => _caches;
 
+        public IGroupKeySpace Space { get; } = space;
+
         public long Scanned { get; set; }
+
+        public bool Unconfirmed { get; set; }
+
+        public VersionBlockerAlerts Alerts { get; } = new();
 
         public Run Clone()
         {
-            var copy = new Run { Scanned = Scanned };
+            var copy = new Run(Space) { Scanned = Scanned, Unconfirmed = Unconfirmed };
+            copy.Alerts.Merge(Alerts);
             foreach (var (cacheId, inventory) in _caches)
             {
                 copy._caches[cacheId] = inventory.Clone();

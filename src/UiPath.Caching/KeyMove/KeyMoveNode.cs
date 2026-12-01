@@ -50,6 +50,7 @@ internal sealed class KeyMoveNode
         };
         _poller = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
         _versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
+        (setup.KeySpace as RegisteredKeySpace)?.UseVersions(_versions.Of, _versions.LiveMemberOf, _versions.HasAnchor, ReadVersionEvidenceAsync);
         Tokens = new KeyMoveAdvertTokens(
             setup.Groups,
             group => setup.Groups.FirstOrDefault(g => g.Name == group)?.CacheIds ?? [],
@@ -132,6 +133,10 @@ internal sealed class KeyMoveNode
         _wiring = wiring;
         _reader.Attach(wiring.Store);
         await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
+        if (_versions.Any && adverts is null)
+        {
+            _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "version_adverts_unavailable", "Version evidence uses the durable sets and anchors because no advert source is configured."));
+        }
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _stop.Token;
@@ -216,7 +221,7 @@ internal sealed class KeyMoveNode
 
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
 
-    /// <summary>One step of the version sets of <paramref name="group"/>: the leader records the live versions and prunes, then the node reads the sets.</summary>
+    /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
     internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)
     {
         if (!_versions.Covers(group))
@@ -234,9 +239,13 @@ internal sealed class KeyMoveNode
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
             {
-                // The node still reads the set below: a failed record must not keep it on the set it read before.
+                // A failed record does not prevent reading the sets and anchors.
                 _ambiguity.Raise(new KeyMoveAlert(group, "versions_failed", ex.Message));
             }
+        }
+        else
+        {
+            await _versions.RetryStampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
         }
 
         await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
@@ -253,6 +262,17 @@ internal sealed class KeyMoveNode
         {
             return await enumerator.MoveNextAsync().ConfigureAwait(false);
         }
+    }
+
+    private async Task<VersionEvidence?> ReadVersionEvidenceAsync(string group, CancellationToken cancellationToken)
+    {
+        if (_wiring is not { } wiring)
+        {
+            return null;
+        }
+
+        Func<CancellationToken, Task<IReadOnlyList<NodeAdvert>>>? readAdverts = _adverts is { } adverts ? adverts.ReadAsync : null;
+        return await _versions.ReadEvidenceAsync(wiring.Database, wiring.Names, group, readAdverts, _ownScope, _setup.Driver.AdvertFresh, cancellationToken).ConfigureAwait(false);
     }
 
     private Wiring Wire()
@@ -515,7 +535,7 @@ internal sealed class KeyMoveNode
         }
     }
 
-    // Before the node serves, its own versions are in the sets and it has read them, so its first delete already reaches the versions others stamped. A failure leaves both to the version loop; the start's token ends a call that does not answer.
+    // The node stamps and reads the versions and anchors before serving through the library. The version loop retries after a failure.
     private async Task StampVersionsAsync(Wiring wiring, CancellationToken cancellationToken)
     {
         foreach (var group in _setup.Groups.Select(g => g.Name).Where(_versions.Covers))
