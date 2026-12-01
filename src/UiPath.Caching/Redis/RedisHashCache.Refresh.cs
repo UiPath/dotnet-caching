@@ -2,10 +2,13 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    private static CommandFlags QueuedFlags(List<Task>? commands) =>
+        commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
+
     /// <param name="commands">Given for a traced operation: the commands are then answered, not fired and forgotten, and their tasks are collected so that a refusal reads as a failure.</param>
     private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, List<Task>? commands = null)
     {
-        var flags = commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
+        var flags = QueuedFlags(commands);
         var update = expiration != DateTimeOffset.MaxValue
             ? transaction.KeyExpireAsync(redisKey, expiration.UtcDateTime, flags)
             : transaction.KeyPersistAsync(redisKey, flags);
@@ -131,7 +134,7 @@ internal sealed partial class RedisHashCache
         var commands = trace is null ? null : new List<Task>();
         if (expiration < now)
         {
-            var deleted = transaction.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster);
+            var deleted = transaction.KeyDeleteAsync(redisKey, QueuedFlags(commands));
             deleted.Forget();
             commands?.Add(deleted);
             return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);

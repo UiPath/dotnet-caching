@@ -163,7 +163,7 @@ internal sealed partial class RedisHashCache
             try
             {
                 var hashEntries = new[] { new HashEntry(KnownFieldNames.MetadataKey, value) };
-                var set = transaction.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
+                var set = transaction.HashSetAsync(redisKey, hashEntries, QueuedFlags(commands));
                 set.Forget();
                 commands?.Add(set);
             }
@@ -177,12 +177,12 @@ internal sealed partial class RedisHashCache
         if (_cacheNullValues)
         {
             transaction.AddCondition(Condition.KeyExists(redisKey));
-            var marker = transaction.HashSetAsync(redisKey, EmptyMarkerEntries(), CommandFlags.DemandMaster);
+            var marker = transaction.HashSetAsync(redisKey, EmptyMarkerEntries(), QueuedFlags(commands));
             marker.Forget();
             commands?.Add(marker);
             return default;
         }
-        var drop = transaction.HashDeleteAsync(redisKey, new RedisValue(KnownFieldNames.MetadataKey), CommandFlags.DemandMaster);
+        var drop = transaction.HashDeleteAsync(redisKey, new RedisValue(KnownFieldNames.MetadataKey), QueuedFlags(commands));
         drop.Forget();
         commands?.Add(drop);
         return default;

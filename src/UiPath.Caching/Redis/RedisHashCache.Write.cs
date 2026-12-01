@@ -285,20 +285,21 @@ internal sealed partial class RedisHashCache
         }
 
         var commands = trace is null ? null : new List<Task>(3);
+        var flags = QueuedFlags(commands);
         if (setOption == HashCacheSetOption.KeyReplace)
         {
-            var replaced = transaction.KeyDeleteAsync(redisKey);
+            var replaced = transaction.KeyDeleteAsync(redisKey, flags);
             replaced.Forget();
             commands?.Add(replaced);
         }
 
-        var stored = transaction.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
+        var stored = transaction.HashSetAsync(redisKey, hashEntries, flags);
         stored.Forget();
         commands?.Add(stored);
         if (dropMetadata && setOption == HashCacheSetOption.HashReplace)
         {
             // In the write's own transaction, where a concurrent writer's newer metadata cannot be hit.
-            var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, CommandFlags.DemandMaster);
+            var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, flags);
             dropped.Forget();
             commands?.Add(dropped);
         }
