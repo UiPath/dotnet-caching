@@ -81,7 +81,7 @@ internal sealed partial class RedisHashCache
                 return s.Self.HashGetFieldsAsync(s.Key, s.Fields);
             },
             (Self: this, Key: redisKey, Fields: fields),
-            [],
+            default,
             token).ConfigureAwait(false);
             if (values.Length == fields.Length)
             {
@@ -91,7 +91,7 @@ internal sealed partial class RedisHashCache
                 FieldRewrites? rewrites = null;
                 for (var i = 0; i < fields.Length; i++)
                 {
-                    var v = values[i];
+                    var v = values.Span[i];
                     dict.Add(fields[i], DeserializeField<T?>(fields[i], v, format.Readable, ref unreadable, ref rewrites));
                     anyPresent |= IsCacheHit(v);
                 }
@@ -152,7 +152,7 @@ internal sealed partial class RedisHashCache
             {
                 var unreadable = 0;
                 FieldRewrites? rewrites = null;
-                (ret, found) = ReadFields<T>(hashEntries, format.Readable, ref unreadable, ref rewrites);
+                (ret, found, _) = ReadFields<T>(hashEntries, format.Readable, ref unreadable, ref rewrites);
                 if (unreadable == 0)
                 {
                     OfferRewrites<T>(redisKey, rewrites);
@@ -180,13 +180,13 @@ internal sealed partial class RedisHashCache
         return ret;
     }
 
-    private ValueTask<(bool Found, IDictionary<string, T?> Values, bool Unreadable)> GetInnerWithFoundAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
+    private ValueTask<(bool Found, IDictionary<string, T?> Values, bool RequiresKeyReplace)> GetInnerWithFoundAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
     {
         var format = FormatFor(policy, forWrite: false);
         return format.Sniff ? GetInnerWithFoundAsync<T, ValueFormat>(cacheKey, format, token) : GetInnerWithFoundAsync<T, PlainFormat>(cacheKey, default, token);
     }
 
-    private async ValueTask<(bool Found, IDictionary<string, T?> Values, bool Unreadable)> GetInnerWithFoundAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+    private async ValueTask<(bool Found, IDictionary<string, T?> Values, bool RequiresKeyReplace)> GetInnerWithFoundAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         var redisKey = ToRedisKey(cacheKey, token);
@@ -197,6 +197,7 @@ internal sealed partial class RedisHashCache
 
         var operation = StartOperation<T>(nameof(GetOrAddAsync));
         bool found = false;
+        bool tagged = false;
         var unreadable = 0;
         IDictionary<string, T?> ret = Empty<T?>();
         try
@@ -217,7 +218,7 @@ internal sealed partial class RedisHashCache
             }
 
             FieldRewrites? rewrites = null;
-            (ret, found) = ReadFields<T>(hashEntries, format.Readable, ref unreadable, ref rewrites);
+            (ret, found, tagged) = ReadFields<T>(hashEntries, format.Readable, ref unreadable, ref rewrites);
             if (unreadable == 0)
             {
                 OfferRewrites<T>(redisKey, rewrites);
@@ -241,7 +242,7 @@ internal sealed partial class RedisHashCache
             TrackRead(operation, found, redisKey);
         }
 
-        return (found, ret, unreadable != 0);
+        return (found, ret, tagged || unreadable != 0);
     }
 
     private async ValueTask<bool> RemoveIfUnreadableCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
@@ -264,8 +265,8 @@ internal sealed partial class RedisHashCache
         }
 
         var unreadable = 0;
-        ParseCacheEntry<T>(cacheKey, redisKey, entries, null, format.Readable, ref unreadable);
-        if (unreadable == 0)
+        ParseCacheEntry<T>(cacheKey, redisKey, entries, null, format.Readable, ref unreadable, out var tagged);
+        if (unreadable == 0 && !tagged)
         {
             return false;
         }
@@ -382,10 +383,13 @@ internal sealed partial class RedisHashCache
         }
 
         var unreadable = 0;
-        var entry = ParseCacheEntry<T>(cacheKey, redisKey, result.Value.Entries, result.Value.Expiration, format.Readable, ref unreadable);
-        TrackUnreadableRead(unreadable);
+        var entry = ParseCacheEntry<T>(cacheKey, redisKey, result.Value.Entries, result.Value.Expiration, format.Readable, ref unreadable, out var tagged);
+        if (!tagged)
+        {
+            TrackUnreadableRead(unreadable);
+        }
 
-        // A layered cache above reads this miss and writes the regenerated hash, and says by it whether a field is left to replace.
-        return unreadable != 0 ? new UnreadableEntry<IDictionary<string, T?>>(entry) : entry;
+        // The layered fill must replace the whole hash when it cannot read the stored contents.
+        return tagged || unreadable != 0 ? new UnreadableEntry<IDictionary<string, T?>>(entry) : entry;
     }
 }

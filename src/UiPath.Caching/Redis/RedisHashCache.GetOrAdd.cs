@@ -5,14 +5,14 @@ internal sealed partial class RedisHashCache
     private async ValueTask<IDictionary<string, T?>> GetOrAddCoreAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<IDictionary<string, T?>>> generator, DateTimeOffset effectiveExpiration, HashCacheSetOption setOption, CachePolicy? policy, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        var (found, cached, unreadable) = await GetInnerWithFoundAsync<T?>(cacheKey, policy, token).ConfigureAwait(false);
+        var (found, cached, requiresKeyReplace) = await GetInnerWithFoundAsync<T?>(cacheKey, policy, token).ConfigureAwait(false);
         if (found)
         {
             return cached;
         }
 
-        // A field this call cannot read would survive a write that only sets fields, and every read after would miss again until the key expires.
-        if (unreadable && setOption == HashCacheSetOption.HashReplace)
+        // A merge would leave the tags marker or unreadable field in place and keep later reads missing.
+        if (requiresKeyReplace && setOption == HashCacheSetOption.HashReplace)
         {
             setOption = HashCacheSetOption.KeyReplace;
         }

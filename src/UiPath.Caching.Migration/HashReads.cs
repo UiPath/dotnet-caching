@@ -20,6 +20,11 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
             return HashRead<T>.Of(snap.Kind);
         }
 
+        if (snap.Tagged)
+        {
+            return HashRead<T>.Of(ReadOutcome.Unreadable);
+        }
+
         var decoded = Decode(snap, codec);
         return decoded.Class switch
         {
@@ -32,7 +37,7 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
 
     public static HashRead<T> RecoverFields(HashSnap snap, IKeyMoveHashCodec<T> codec, string[]? fields)
     {
-        if (fields is null || snap.Entries is null)
+        if (fields is null || snap.Entries is null || snap.Tagged)
         {
             return HashRead<T>.Of(ReadOutcome.Unreadable);
         }

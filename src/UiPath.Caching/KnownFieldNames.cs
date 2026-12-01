@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace UiPath.Caching;
 
 internal static class KnownFieldNames
@@ -9,6 +11,9 @@ internal static class KnownFieldNames
 
     /// <summary>The hash field that counts a hash's writes, and the event property that names the count a write reached.</summary>
     public const string VersionKey = CacheEventPropertyNames.Version;
+
+    /// <summary>The reserved hash field that holds tag metadata.</summary>
+    public const string TagsKey = "_tags_";
 
     /// <summary>Peer-update event property: the fields a write changed, each as the bytes Redis holds, in base64.</summary>
     /// <remarks>The peer-update properties are read only by a node that applies the update; any other node drops its copy, as it would for a plain set.</remarks>
@@ -23,12 +28,30 @@ internal static class KnownFieldNames
     /// <summary>The key a topic-wide event carries: it names no entry.</summary>
     public const string AllKeys = "*";
 
+    private static readonly byte[] TagsBytes = Encoding.UTF8.GetBytes(TagsKey);
+
     /// <summary>True for any <c>_word_</c> pattern (length &gt;= 3, starts and ends with <c>'_'</c>).</summary>
     public static bool IsReserved(string field) =>
         field is not null
         && field.Length >= 3
         && field[0] == '_'
         && field[^1] == '_';
+
+    public static bool IsTags(RedisValue name) =>
+        SameBytes(name, TagsBytes);
+
+    public static bool HasTags(HashEntry[] entries)
+    {
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (IsTags(entries[i].Name))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>True for the actual system field names (kept in sync with the per-field read validation).</summary>
     public static bool IsSystemField(string field) =>

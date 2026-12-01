@@ -86,6 +86,7 @@ public partial interface IHashCache
         }
     }
 
+    /// <remarks>A Redis presence check can report that a tagged hash exists because it does not inspect <c>_tags_</c>.</remarks>
     ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default);
 
     /// <inheritdoc cref="ISpanKeyCache.GetAsync{T}(Span{char}, CachePolicy, CancellationToken)"/>
@@ -149,6 +150,7 @@ public partial interface IHashCache
         }
     }
 
+    /// <remarks>A Redis metadata read uses HGET without inspecting <c>_tags_</c>, so it can return metadata from a tagged hash.</remarks>
     ValueTask<IDictionary<string, string?>?> GetMetadataAsync<T>(CacheKey cacheKey, CancellationToken token = default);
 
     /// <inheritdoc cref="ISpanKeyCache.GetAsync{T}(Span{char}, CachePolicy, CancellationToken)"/>

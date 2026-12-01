@@ -250,12 +250,11 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         return new VersionedWrite(written, report.Version, report.Fields);
     }
 
-    public async ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default)
-    {
-        var report = new WriteReport(limits) { OnlyIfAbsent = true };
-        var written = await SetCountingAsync(cacheKey, values, options, policy, report, token).ConfigureAwait(false);
-        return new VersionedWrite(written, report.Version, report.Fields, report.Existed);
-    }
+    public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
+        FillVersionedCoreAsync(cacheKey, values, options, policy, limits, detectTaggedWinner: false, token);
+
+    public ValueTask<VersionedWrite> FillForRoutingAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token) =>
+        FillVersionedCoreAsync(cacheKey, values, options, policy, default, detectTaggedWinner: true, token);
 
     public ValueTask<bool> RemoveFieldsVersionedAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
         RemoveFieldsCoreAsync<T>(cacheKey, fields, versioned: true, token);
@@ -295,6 +294,13 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private static HashEntry[] EmptyMarkerEntries() => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)];
 
     private static ImmutableDictionary<string, T?> Empty<T>() => ImmutableDictionary<string, T?>.Empty;
+
+    private async ValueTask<VersionedWrite> FillVersionedCoreAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool detectTaggedWinner, CancellationToken token)
+    {
+        var report = new WriteReport(limits) { OnlyIfAbsent = true, DetectTaggedWinner = detectTaggedWinner };
+        var written = await SetCountingAsync(cacheKey, values, options, policy, report, token).ConfigureAwait(false);
+        return new VersionedWrite(written, report.Version, report.Fields, report.Existed, report.Tagged);
+    }
 
     private TelemetryScope StartOperation<T>([CallerMemberName] string methodName = "") =>
         new(Telemetry, Clock, Name, methodName, typeof(T));

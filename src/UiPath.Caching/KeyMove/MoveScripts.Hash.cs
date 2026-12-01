@@ -6,7 +6,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class MoveScripts
 {
     // The count is read back as a string: a Lua number holds 53 bits and a version needs 62.
-    // ARGV 1 id, 2 mode, 3 expiry, 4 drop field, 5 version field, 6 seed, 7 fence nonce, 8 fence life, 9 '1' for a fence-conditional retry, 10 the observed token, 11 marker field (setm), 12 first, 13 dl (as BUMP setm), 14.. field and value pairs.
+    // ARGV 1 id, 2 mode, 3 expiry, 4 drop field, 5 version field, 6 seed, 7 fence nonce, 8 fence life, 9 '1' for a fence-conditional retry, 10 the observed token, 11 marker field (setm), 12 first, 13 dl (as BUMP setm), 14 tag field, then field and value pairs.
     // -6 under a retry whose fence holds neither token; with setm, -6 -7 -8 as BUMP setm. Each changes nothing. A setm reply is {result, HLEN, marker}.
     private const string HSetCScript = SmHelpers + """
 
@@ -25,7 +25,8 @@ internal sealed partial class MoveScripts
         end
         if #KEYS == 3 then redis.call('SET', KEYS[3], ARGV[7], 'PX', ARGV[8]) end
         if ARGV[2] == 'key' then redis.call('DEL', KEYS[1]) end
-        for i = 14, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+        for i = 15, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+        if ARGV[2] == 'hash' then redis.call('HDEL', KEYS[1], ARGV[14]) end
         if ARGV[4] ~= '' then redis.call('HDEL', KEYS[1], ARGV[4]) end
         local r = 1
         if ARGV[5] ~= '' then
@@ -175,6 +176,11 @@ internal sealed partial class MoveScripts
             queued.Add(transaction.HashSetAsync(key, [.. write.Entries], Master));
         }
 
+        if (write.Mode == HashCacheSetOption.HashReplace)
+        {
+            queued.Add(transaction.HashDeleteAsync(key, KnownFieldNames.TagsKey, Master));
+        }
+
         if (write.DropField is { } drop)
         {
             queued.Add(transaction.HashDeleteAsync(key, drop, Master));
@@ -226,7 +232,7 @@ internal sealed partial class MoveScripts
 
     private async Task<MarkedHashWrite> HashWriteCoreAsync(RedisKey key, RedisKey control, string id, ControlledHashWrite write, FenceBump? fence, FenceRetry? retry, MarkerArguments? marker)
     {
-        var args = new RedisValue[13 + (write.Entries.Count * 2)];
+        var args = new RedisValue[14 + (write.Entries.Count * 2)];
         args[0] = id;
         args[1] = write.Mode == HashCacheSetOption.KeyReplace ? "key" : "hash";
         args[2] = write.ExpireAtMilliseconds == NoExpiry ? "-1" : write.ExpireAtMilliseconds;
@@ -240,10 +246,11 @@ internal sealed partial class MoveScripts
         args[10] = marker?.MarkerField ?? string.Empty;
         args[11] = marker is { First: true } ? "1" : "0";
         args[12] = marker?.Deadline ?? 0;
+        args[13] = KnownFieldNames.TagsKey;
         for (var i = 0; i < write.Entries.Count; i++)
         {
-            args[13 + (i * 2)] = write.Entries[i].Name;
-            args[14 + (i * 2)] = write.Entries[i].Value;
+            args[14 + (i * 2)] = write.Entries[i].Name;
+            args[15 + (i * 2)] = write.Entries[i].Value;
         }
 
         var reply = await EvaluateAsync(HSetCScript, Keys(key, control, fence), args).ConfigureAwait(false);

@@ -10,6 +10,51 @@ internal sealed partial class RedisHashCache
         }
     }
 
+    private static void AddHashWriteConditions(ITransaction transaction, RedisKey redisKey, WriteReport? report, RedisType? held)
+    {
+        if (held is { } type)
+        {
+            transaction.AddCondition(type == RedisType.Hash ? Condition.HashLengthGreaterThan(redisKey, 0) : Condition.KeyNotExists(redisKey));
+        }
+
+        if (report?.OnlyIfAbsent == true)
+        {
+            transaction.AddCondition(Condition.KeyNotExists(redisKey));
+        }
+
+        if (report?.OnlyIfTagged == true)
+        {
+            transaction.AddCondition(Condition.HashExists(redisKey, KnownFieldNames.TagsKey));
+        }
+    }
+
+    private static void QueueHashWrite(ITransaction transaction, RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, bool dropMetadata, List<Task>? commands)
+    {
+        var flags = QueuedFlags(commands);
+        if (setOption == HashCacheSetOption.KeyReplace)
+        {
+            var replaced = transaction.KeyDeleteAsync(redisKey, flags);
+            replaced.Forget();
+            commands?.Add(replaced);
+        }
+
+        var stored = transaction.HashSetAsync(redisKey, hashEntries, flags);
+        stored.Forget();
+        commands?.Add(stored);
+        if (setOption == HashCacheSetOption.HashReplace)
+        {
+            var cleared = transaction.HashDeleteAsync(redisKey, KnownFieldNames.TagsKey, flags);
+            cleared.Forget();
+            commands?.Add(cleared);
+            if (dropMetadata)
+            {
+                var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, flags);
+                dropped.Forget();
+                commands?.Add(dropped);
+            }
+        }
+    }
+
     private ValueTask<bool> SetCountingAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, WriteReport? report, CancellationToken token, SendTrace? trace = null)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
@@ -197,7 +242,7 @@ internal sealed partial class RedisHashCache
         if (expiration < now || (hashEntries.Length == 0 && !dropMetadata))
         {
             // A fill of an absent key mutates nothing it did not find absent: a hash a peer stored while its generator ran stays.
-            return absent ? new ValueTask<bool>(false) : DeleteKeyAsync(redisKey, token, trace);
+            return absent || report?.OnlyIfTagged == true ? new ValueTask<bool>(false) : DeleteKeyAsync(redisKey, token, trace);
         }
 
         // Written to a staging key and renamed under the key, so a hash that appeared meanwhile is never merged into.
@@ -276,35 +321,17 @@ internal sealed partial class RedisHashCache
     {
         await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
         var transaction = Database.CreateTransaction();
-        if (held is { } type)
+        AddHashWriteConditions(transaction, redisKey, report, held);
+        var (noTag, hash) = report?.WatchWinner(transaction, redisKey) ?? default;
+
+        List<Task>? commands = null;
+        if (trace is not null)
         {
-            transaction.AddCondition(type == RedisType.Hash ? Condition.HashLengthGreaterThan(redisKey, 0) : Condition.KeyNotExists(redisKey));
+            var capacity = setOption == HashCacheSetOption.HashReplace && dropMetadata ? 4 : 3;
+            commands = new List<Task>(capacity);
         }
 
-        if (report?.OnlyIfAbsent == true)
-        {
-            transaction.AddCondition(Condition.KeyNotExists(redisKey));
-        }
-
-        var commands = trace is null ? null : new List<Task>(3);
-        var flags = QueuedFlags(commands);
-        if (setOption == HashCacheSetOption.KeyReplace)
-        {
-            var replaced = transaction.KeyDeleteAsync(redisKey, flags);
-            replaced.Forget();
-            commands?.Add(replaced);
-        }
-
-        var stored = transaction.HashSetAsync(redisKey, hashEntries, flags);
-        stored.Forget();
-        commands?.Add(stored);
-        if (dropMetadata && setOption == HashCacheSetOption.HashReplace)
-        {
-            // In the write's own transaction, where a concurrent writer's newer metadata cannot be hit.
-            var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, flags);
-            dropped.Forget();
-            commands?.Add(dropped);
-        }
+        QueueHashWrite(transaction, redisKey, hashEntries, setOption, dropMetadata, commands);
 
         Task<long>? counted = null;
         if (report is not null)
@@ -321,6 +348,11 @@ internal sealed partial class RedisHashCache
         }
 
         var committed = await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
+        if (!committed && noTag is { WasSatisfied: false } && hash is { WasSatisfied: true })
+        {
+            report!.Tagged = true;
+        }
+
         await RecordCommitAsync(committed, report, counted).ConfigureAwait(false);
         return committed;
     }

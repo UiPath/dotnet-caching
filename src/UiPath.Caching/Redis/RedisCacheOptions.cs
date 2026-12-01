@@ -63,6 +63,7 @@ public class RedisCacheOptions : ICacheOptions
     public TimeSpan MasterReadWindow { get; set; } = RecentTouches.DefaultWindow;
 
     /// <summary>How many fields of one hash a single Redis command carries; a hash call over more is split into commands of this size, so none blocks the server for long.</summary>
+    /// <remarks>Each subset hash read includes the tags field. At a limit of 1, each command carries two fields, the requested field and the tag.</remarks>
     public int HashFieldBatchSize { get; set; } = 1000;
 
     /// <summary>Delete a value whose format header no registered serializer owns, once it is counted as unreadable; on by default. Off, the read is still a counted miss and the key is left in place until a write replaces it, as a <c>GetOrAdd</c> does after its generator runs.</summary>

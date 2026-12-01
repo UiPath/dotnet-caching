@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -123,6 +124,94 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
 
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1" });
         (await kit.Kit.FenceAsync("k")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_managed_fill_replaces_a_tagged_hash_under_the_existing_guard(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.Db.HashSetAsync(kit.N("k"), [new("old", "1"), new("_tags_", string.Empty)]);
+
+        (await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("fresh", "2")), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["fresh"] = "2" });
+        (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Found);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_watched_fill_checks_the_marker_in_its_transaction_and_loses_if_the_winner_changes_type(bool changesType)
+    {
+        RedisKey destination = default;
+        var standaloneChecks = 0;
+        var watchedChecks = 0;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, useScripts: false, interceptDb: db =>
+            InterceptingProxy.Wrap(db, (method, arguments) =>
+            {
+                if (method.Name == nameof(IDatabase.HashExistsAsync) && arguments[0] is RedisKey key && key == destination)
+                {
+                    standaloneChecks++;
+                }
+
+                return method.Name == nameof(IDatabase.CreateTransaction)
+                    ? InterceptingProxy.Wrap(db.CreateTransaction(), (command, args) =>
+                    {
+                        if (command.Name == nameof(ITransaction.AddCondition) && args[0]!.ToString()!.Contains("_tags_", StringComparison.Ordinal))
+                        {
+                            watchedChecks++;
+                            if (changesType)
+                            {
+                                db.StringSet(destination, "winner");
+                            }
+                        }
+
+                        return InterceptingProxy.Proceed;
+                    })
+                    : InterceptingProxy.Proceed;
+            }));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        destination = kit.N("k");
+        await kit.Db.HashSetAsync(destination, "old", "1");
+        if (changesType)
+        {
+            await kit.Db.HashSetAsync(destination, "_tags_", RedisValue.EmptyString);
+        }
+
+        var result = await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("fresh", "2")), Fill(), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        standaloneChecks.Should().Be(0);
+        watchedChecks.Should().Be(1);
+        if (changesType)
+        {
+            (await kit.Db.StringGetAsync(destination)).ToString().Should().Be("winner");
+        }
+        else
+        {
+            (await kit.Db.HashGetAsync(destination, "old")).ToString().Should().Be("1");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_managed_merge_clears_the_tags_marker_and_keeps_other_fields(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.Db.HashSetAsync(kit.N("k"), [new("old", "1"), new("_tags_", string.Empty)]);
+
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("fresh", "2")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.HashExistsAsync(kit.N("k"), "_tags_")).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["old"] = "1", ["fresh"] = "2" });
     }
 
     [Fact]

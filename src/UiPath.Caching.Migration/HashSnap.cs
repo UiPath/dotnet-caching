@@ -8,6 +8,8 @@ namespace UiPath.Caching.Migration;
 /// <param name="TooLarge">The field count is above the cap, so the hash was not read.</param>
 internal readonly record struct HashSnap(ReadOutcome Kind, HashEntry[]? Entries, long TtlMs, DateTimeOffset At, long Length = 0, bool TooLarge = false)
 {
+    public bool Tagged => Entries is { } entries && KnownFieldNames.HasTags(entries);
+
     public static HashSnap Of(ReadOutcome kind) => new(kind, null, -1, default);
 
     /// <summary>The stored fields as the codec takes them.</summary>

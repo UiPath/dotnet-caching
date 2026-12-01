@@ -121,7 +121,7 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
             },
             cancellationToken);
 
-    /// <summary>A miss fill is the library's own fill, which writes only when absent; a lost one leaves the winner's hash and expiration in the box.</summary>
+    /// <summary>Fills an absent key or repairs a tagged hash. A lost fill leaves the winner's hash and expiration in the box.</summary>
     public async ValueTask<WriteResult> FillAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? stored, CancellationToken cancellationToken)
     {
         var tier = Tier ?? throw new NotSupportedException("The library cache is not available for a fill.");
@@ -135,7 +135,8 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
         try
         {
             using var lease = WritePolicy?.Invoke();
-            var written = await tier.FillVersionedAsync(cacheKey, fields, new HashCacheEntryOptions(options.Deadline ?? DateTimeOffset.MaxValue, null, options.Metadata, HashCacheSetOption.KeyReplace), lease?.Policy, new PeerFieldLimits(0, 0), cancellationToken).ConfigureAwait(false);
+            var entryOptions = new HashCacheEntryOptions(options.Deadline ?? DateTimeOffset.MaxValue, null, options.Metadata, HashCacheSetOption.KeyReplace);
+            var written = await tier.FillForRoutingAsync(cacheKey, fields, entryOptions, lease?.Policy, cancellationToken).ConfigureAwait(false);
             if (written.Written)
             {
                 return WriteOutcome.Committed;
@@ -145,6 +146,20 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
             {
                 // Nothing proves the fill did not run: the library swallows a failure after the send, and a connection that dropped before the answer may have applied it. Not sent is judged before the send only.
                 return WriteResult.UnknownWithin(bound);
+            }
+
+            if (written.Tagged)
+            {
+                var repair = await tier.RepairTaggedAsync(cacheKey, fields, entryOptions, lease?.Policy, cancellationToken).ConfigureAwait(false);
+                if (repair == StoreOutcome.Committed)
+                {
+                    return WriteOutcome.Committed;
+                }
+
+                if (repair == StoreOutcome.Unknown)
+                {
+                    return WriteResult.UnknownWithin(bound);
+                }
             }
 
             if (stored is not null)

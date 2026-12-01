@@ -10,11 +10,12 @@ internal sealed partial class RedisHashCache
     /// <summary>How often the fallback transaction is sent again when its watch aborts it, as the move scripts do.</summary>
     private const int MaxChunkWatchAborts = 16;
 
-    // KEYS 1 hash. ARGV 1 absolute expiry in Unix milliseconds or -1, then field and value pairs. Nothing is changed for a key of another type. The fields go in before the expiry: an expiry that has passed deletes the key.
+    // KEYS 1 hash. ARGV 1 absolute expiry in Unix milliseconds or -1, 2 tag marker name, then field and value pairs.
     private const string GuardedChunkScript = """
         local t = redis.call('TYPE', KEYS[1])['ok']
         if t ~= 'none' and t ~= 'hash' then return -9 end
-        for i = 2, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+        for i = 3, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+        redis.call('HDEL', KEYS[1], ARGV[2])
         if ARGV[1] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIREAT', KEYS[1], ARGV[1]) end
         return 1
         """;
@@ -26,12 +27,13 @@ internal sealed partial class RedisHashCache
     /// <summary>Runs the chunk as the guarded script; false when the server refused the script and the fallback has to write it.</summary>
     private async Task<bool> TryWriteGuardedChunkScriptAsync(RedisKey target, HashEntry[] chunk, long expireAt)
     {
-        var arguments = new RedisValue[(chunk.Length * 2) + 1];
+        var arguments = new RedisValue[(chunk.Length * 2) + 2];
         arguments[0] = expireAt;
+        arguments[1] = KnownFieldNames.TagsKey;
         for (var i = 0; i < chunk.Length; i++)
         {
-            arguments[(i * 2) + 1] = chunk[i].Name;
-            arguments[(i * 2) + 2] = chunk[i].Value;
+            arguments[(i * 2) + 2] = chunk[i].Name;
+            arguments[(i * 2) + 3] = chunk[i].Value;
         }
 
         try
@@ -90,16 +92,18 @@ internal sealed partial class RedisHashCache
             var transaction = Database.CreateTransaction();
             transaction.AddCondition(type == RedisType.Hash ? Condition.HashLengthGreaterThan(target, 0) : Condition.KeyNotExists(target));
             var written = transaction.HashSetAsync(target, chunk, CommandFlags.DemandMaster);
+            var cleared = transaction.HashDeleteAsync(target, KnownFieldNames.TagsKey, CommandFlags.DemandMaster);
             var lifetime = expiration == DateTimeOffset.MaxValue
                 ? (Task)transaction.KeyPersistAsync(target, CommandFlags.DemandMaster)
                 : transaction.KeyExpireAsync(target, expiration.UtcDateTime, CommandFlags.DemandMaster);
             if (await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false))
             {
-                await ObserveAllAsync([written, lifetime]).ConfigureAwait(false);
+                await ObserveAllAsync([written, cleared, lifetime]).ConfigureAwait(false);
                 return true;
             }
 
             written.Forget();
+            cleared.Forget();
             lifetime.Forget();
         }
 

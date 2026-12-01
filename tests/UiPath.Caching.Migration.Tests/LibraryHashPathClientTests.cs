@@ -222,7 +222,7 @@ public sealed class LibraryHashPathClientTests : RouterTestBase
         var tier = InterceptingProxy.Wrap<ISharedHashTier>(null!, (method, _) =>
         {
             _connection.IsConnected = false;
-            return method.Name == nameof(ISharedHashTier.FillVersionedAsync) ? new ValueTask<VersionedWrite>(new VersionedWrite(false, 0, null)) : InterceptingProxy.Proceed;
+            return method.Name == nameof(ISharedHashTier.FillForRoutingAsync) ? new ValueTask<VersionedWrite>(new VersionedWrite(false, 0, null)) : InterceptingProxy.Proceed;
         });
         var client = new LibraryHashPathClient<Item>(_store, _connection, key => key, Settle) { Tier = tier };
 
@@ -232,6 +232,53 @@ public sealed class LibraryHashPathClientTests : RouterTestBase
         sent.Outcome.Should().Be(WriteOutcome.Unknown);
         sent.SettleWithin.Should().Be(Settle);
         unsent.Outcome.Should().Be(WriteOutcome.NotSent, "the connection was already down before this one");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_untagged_winner_is_read_only_for_a_box_and_never_repaired(bool withBox)
+    {
+        _store.Read = (_, _) => Task.FromResult<object?>(SnapshotOutcome.Unreadable);
+        var repairs = 0;
+        var tier = InterceptingProxy.Wrap<ISharedHashTier>(null!, (method, _) =>
+        {
+            if (method.Name == nameof(ISharedHashTier.RepairTaggedAsync))
+            {
+                repairs++;
+                return new ValueTask<StoreOutcome>(StoreOutcome.Failed);
+            }
+
+            return new ValueTask<VersionedWrite>(new VersionedWrite(false, 0, null, Existed: true));
+        });
+        var client = new LibraryHashPathClient<Item>(_store, _connection, key => key, Settle) { Tier = tier };
+        var box = withBox ? new HashFillBox<Item>() : null;
+
+        var result = await client.FillAsync("k", Fields(), Options(), box, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        repairs.Should().Be(0);
+        _store.Keys.Should().HaveCount(withBox ? 1 : 0);
+        if (box is not null)
+        {
+            box.Lost.Should().BeTrue();
+            box.Unreadable.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task A_reported_tagged_winner_is_repaired_without_reading_it_first()
+    {
+        var tier = InterceptingProxy.Wrap<ISharedHashTier>(null!, (method, _) =>
+            method.Name == nameof(ISharedHashTier.FillForRoutingAsync)
+                ? new ValueTask<VersionedWrite>(new VersionedWrite(false, 0, null, Existed: true, Tagged: true))
+                : new ValueTask<StoreOutcome>(StoreOutcome.Committed));
+        var client = new LibraryHashPathClient<Item>(_store, _connection, key => key, Settle) { Tier = tier };
+
+        var result = await client.FillAsync("k", Fields(), Options(), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        _store.Keys.Should().BeEmpty();
     }
 
     [Fact]

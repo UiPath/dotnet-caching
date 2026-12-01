@@ -57,6 +57,11 @@ internal sealed partial class RedisHashCache : IByteHashCodecCache
             var unreadable = 0;
             FieldRewrites? rewrites = null;
             var parsed = ParseFields<T>(entries, format.Sniff ? format.Readable : null, ref unreadable, ref rewrites, quiet);
+            if (parsed.Tagged)
+            {
+                return HashDecode<T>.Unreadable(entries.Length);
+            }
+
             if (unreadable != 0)
             {
                 if (!quiet)

@@ -21,7 +21,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private static ValueTask DiscardStagingAsync(FillAttempt fill) => HashStaging.DeleteAsync(fill.Data, fill.Staging);
 
-    // A fill is an NX write of a whole hash the origin just made: it never clobbers and never erases. A fill that loses returns the stored hash in the box and writes nothing.
+    // A fill publishes a whole hash only over an absent key or a tagged hash. A fill that loses returns the stored hash in the box.
     private async ValueTask<WriteResult> FillManagedAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? box, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         // The deadline stays absolute to the publication: staging, admission and reruns all take time, and the script refuses a fill whose deadline has passed.

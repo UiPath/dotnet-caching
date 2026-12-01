@@ -82,6 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **Tagged Redis hashes miss on full, entry, and named-field reads.** Named reads include `_tags_` in the same Redis command. `GetOrAddAsync` replaces a tagged hash on fill, and a `HashReplace` write clears the marker while merging fields, so subsequent reads can see the hash. `GetItemAsync`, `GetMetadataAsync`, and `ContainsAsync` can still see data or presence because their Redis commands do not inspect the marker.
+
 - **The circuit breaker defaults are 200 calls and a 10 s break** (were 500 and 1 minute). `ExceptionsAllowedBeforeBreaking` is the minimum number of calls in the 30 s window, and the breaker opens when 10% or more of them fail; at 500 a process with fewer calls than that never tripped. Replayed against production Redis traffic, 200 cut more timeouts during a sustained outage and opened on no rollout or normal-traffic window, and a 10 s break added fewer source-of-truth loads per timeout it cut than 1 minute and recovers within seconds. Apps that set both values are unchanged. The resilience docs now describe the failure-rate breaker.
 
 - **`IEventSourceMatcherProvider` is removed.** `CreateSourceMatcher` is now a member of `IEventFormatterProxy<T>`, so a custom formatter implements it (return null when it cannot tell the source).

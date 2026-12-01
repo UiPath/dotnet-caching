@@ -537,6 +537,69 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_named_read_returns_a_miss_when_redis_replies_with_an_empty_tags_value()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var harness = Build(FormatNegotiationMode.Force);
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var (key, redisKey) = await SeedAsync(harness, raw, ("a", JsonX), ("b", JsonY));
+        var hashes = harness.Hashes();
+        var policy = harness.Resolve(MigrateOnReadHarness.NotMigrating);
+        string[] fields = ["a"];
+
+        (await hashes.GetAsync<string>(key, fields, policy, Ct)).Should().ContainSingle().Which.Value.Should().Be("x");
+
+        var database = raw.GetDatabase();
+        await database.HashSetAsync(redisKey, "_tags_", RedisValue.EmptyString);
+
+        (await hashes.GetAsync<string>(key, fields, policy, Ct)).Should().BeEmpty();
+        (await database.HashExistsAsync(redisKey, "_tags_")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_layered_hash_replace_fill_replaces_the_tagged_redis_hash()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var harness = Build(FormatNegotiationMode.Force, layered: true);
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var (key, redisKey) = await SeedAsync(harness, raw, ("old", JsonY), ("_tags_", []));
+        var policy = harness.Resolve(MigrateOnReadHarness.Migrating);
+        var expiration = harness.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddMinutes(5);
+        var fresh = new Dictionary<string, string?> { ["new"] = "fresh" };
+
+        var value = await harness.Hashes(layered: true).GetOrAddAsync<string>(
+            key, _ => Task.FromResult<IDictionary<string, string?>>(fresh), expiration, HashCacheSetOption.HashReplace, policy, Ct);
+
+        value.Should().BeEquivalentTo(fresh);
+        var stored = await raw.GetDatabase().HashGetAllAsync(redisKey);
+        stored.Select(entry => entry.Name.ToString()).Should().Contain("new").And.NotContain(["old", "_tags_"]);
+        (await harness.Hashes().GetAsync<string>(key, policy, Ct)).Should().BeEquivalentTo(fresh);
+        await harness.Migrator.WhenIdleAsync(Ct);
+        harness.Outcomes("done").Should().Be(0);
+        harness.Telemetry.Metrics.Should().NotContain(m => m.Name == "cache.serializer.unreadable");
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1000)]
+    public async Task A_hash_replace_write_clears_the_tags_marker_and_keeps_other_fields(int batchSize)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var harness = Build(FormatNegotiationMode.Force, hashBatch: batchSize);
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var (key, redisKey) = await SeedAsync(harness, raw, ("old", JsonY), ("_tags_", []));
+        var fields = new Dictionary<string, string?> { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
+        var policy = harness.Resolve(MigrateOnReadHarness.NotMigrating);
+        var hashes = harness.Hashes();
+
+        (await hashes.SetAsync(key, fields, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy, Ct)).Should().BeTrue();
+
+        (await raw.GetDatabase().HashExistsAsync(redisKey, "_tags_")).Should().BeFalse();
+        (await hashes.GetAsync<string>(key, policy, Ct)).Should().BeEquivalentTo(
+            new Dictionary<string, string?>(fields) { ["old"] = "y" });
+    }
+
+    [Fact]
     public async Task A_field_that_changed_while_the_rewrite_waited_is_skipped_and_the_others_are_rewritten()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");

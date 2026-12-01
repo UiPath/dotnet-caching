@@ -5,8 +5,9 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisHashCache
 {
     [SuppressMessage("SonarLint.Rule", "S3776")]
-    private ICacheEntry<IDictionary<string, T?>> ParseCacheEntry<T>(CacheKey cacheKey, RedisKey redisKey, HashEntry[] hashEntries, DateTimeOffset? expireTime, ReadableFormats? readable, ref int unreadable)
+    private ICacheEntry<IDictionary<string, T?>> ParseCacheEntry<T>(CacheKey cacheKey, RedisKey redisKey, HashEntry[] hashEntries, DateTimeOffset? expireTime, ReadableFormats? readable, ref int unreadable, out bool tagged)
     {
+        tagged = false;
         if (hashEntries.Length == 0)
         {
             return Default<T>();
@@ -14,7 +15,8 @@ internal sealed partial class RedisHashCache
 
         FieldRewrites? rewrites = null;
         var parsed = ParseFields<T>(hashEntries, readable, ref unreadable, ref rewrites, quiet: false);
-        if (unreadable != 0)
+        tagged = parsed.Tagged;
+        if (tagged || unreadable != 0)
         {
             return Default<T>();
         }
@@ -38,6 +40,12 @@ internal sealed partial class RedisHashCache
     /// <summary>The one parse of a stored hash: the user fields, the metadata, the empty marker and the write count, whether the entries were just read from Redis or only decoded. <paramref name="quiet"/> logs and counts nothing and notes no rewrite.</summary>
     private ParsedHash<T> ParseFields<T>(HashEntry[] hashEntries, ReadableFormats? readable, ref int unreadable, ref FieldRewrites? rewrites, bool quiet)
     {
+        // A tagged hash can hold payloads the current serializers cannot read.
+        if (KnownFieldNames.HasTags(hashEntries))
+        {
+            return new ParsedHash<T>([], null, HasEmptyMarker: false, Tagged: true, Version: 0);
+        }
+
         Dictionary<string, T?> values = [];
         IDictionary<string, string?>? extendedProps = default;
         var hasEmptyMarker = false;
@@ -71,7 +79,7 @@ internal sealed partial class RedisHashCache
             values.Add(name.ToString(), DeserializeField<T>(name, v, readable, ref unreadable, ref rewrites, quiet));
         }
 
-        return new ParsedHash<T>(values, extendedProps, hasEmptyMarker, version);
+        return new ParsedHash<T>(values, extendedProps, hasEmptyMarker, Tagged: false, Version: version);
     }
 
     // Bytes that did not come from Redis just now (the write-behind buffer, a peer's event): not counted as a read and never offered.

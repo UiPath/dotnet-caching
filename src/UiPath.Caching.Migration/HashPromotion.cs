@@ -343,6 +343,11 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         try
         {
+            if (snap.Tagged)
+            {
+                return DecodedHash<T>.Of(DecodeClass.Unreadable, snap.Entries!.Length);
+            }
+
             if (reverse)
             {
                 return parts.Standard.DecodeFields(snap.Stored());
@@ -577,6 +582,11 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         // Pick the side using the whole-hash outcome before considering selected fields.
         var snap = await reads.SnapAsync(pass.Target, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        if (snap.Tagged)
+        {
+            return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, ReadOutcome.Unreadable);
+        }
+
         var existing = HashReads<T>.Interpret(snap, parts.Standard, authoritativeNull: true);
         if (existing.Kind != ReadOutcome.Found && !existing.Stops && uncached is { } fallback)
         {
