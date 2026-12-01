@@ -94,13 +94,15 @@ public static class RouterServiceCollectionExtensions
         ThrowIfSettleBeyondHorizon(root);
 
         // A primary is listed only for a finished connection, so this never waits for one; once seen, the configuration is kept.
+#pragma warning disable CS0618 // Preserve the router's legacy settle setting until 4.0.
         return new LibrarySettleSnapshot(() => options.Timeout, () => connector.GetPrimaries().FirstOrDefault()?.Multiplexer.Configuration).Current;
+#pragma warning restore CS0618
     }
 
     internal static void ThrowIfSettleBeyondHorizon(IServiceProvider root)
     {
         var connection = root.GetService<IOptions<RedisConnectionOptions>>()?.Value;
-        LibrarySettleBound.ThrowIfBeyondHorizon(LibrarySettleBound.Join(connection?.ConnectionString, connection?.ConnectionStringExtraParams));
+        LibrarySettleBound.ThrowIfBeyondHorizon(connection);
     }
 
     /// <summary>Both sides of a key move need a cache that can encode: the application's for the standard format and the router's own for the in-place one.</summary>

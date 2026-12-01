@@ -77,7 +77,10 @@ builder.Services.ConfigureCaching(builder.Configuration);
     "Connections": {
       "Redis": {
         "ConnectionString": "localhost:6379",
-        "ConnectionStringExtraParams": "abortConnect=false,connectRetry=2,syncTimeout=2500,connectTimeout=2500"
+        "ConnectionStringExtraParams": "abortConnect=false,connectRetry=2",
+        "ConnectTimeout": "0:00:02.500",
+        "SyncTimeout": "0:00:02.500",
+        "AsyncTimeout": "0:00:02.500"
       }
     }
   }

@@ -235,6 +235,64 @@ public class NamedCachingTests
     }
 
     [Fact]
+    public void Typed_timeouts_inherit_and_override_by_key()
+    {
+        using var root = Build(
+            ("Caching:Connections:Redis:ConnectTimeout", "0:00:02"),
+            ("Caching:Connections:Redis:SyncTimeout", "0:00:03"),
+            ("Caching:Connections:Redis:AsyncTimeout", "0:00:04"),
+            ("Caching:Connections:SecondaryRedis:SyncTimeout", "0:00:05"),
+            ("Caching:Connections:SecondaryRedis:ConnectionStringExtraParams", "connectRetry=2"));
+
+        var primary = root.GetRequiredService<IRedisConfigurationOptionsProvider>().GetConfiguration();
+        var secondary = Child(root).GetRequiredService<IRedisConfigurationOptionsProvider>().GetConfiguration();
+        (primary.ConnectTimeout, primary.SyncTimeout, primary.AsyncTimeout).Should().Be((2000, 3000, 4000));
+        (secondary.ConnectTimeout, secondary.SyncTimeout, secondary.AsyncTimeout).Should().Be((2000, 5000, 4000));
+    }
+
+    [Theory]
+    [InlineData("ConnectTimeout", "connectTimeout")]
+    [InlineData("SyncTimeout", "syncTimeout")]
+    [InlineData("AsyncTimeout", "asyncTimeout")]
+    public void An_inherited_typed_timeout_overrides_the_named_connection_string(string property, string key)
+    {
+        using var root = Build(
+            ($"Caching:Connections:Redis:{property}", "0:00:02"),
+            ("Caching:Connections:SecondaryRedis:ConnectionString", $"secondary:6380,{key}=1307"));
+
+        var config = Child(root).GetRequiredService<IRedisConfigurationOptionsProvider>().GetConfiguration();
+
+        config.ToString(includePassword: false).Split(',').Should().Contain($"{key}=2000");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_explicit_named_timeout_overrides_both_the_primary_timeout_and_connection_string(bool configureFromCode)
+    {
+        (string Path, string? Value)[] configuredTimeout = configureFromCode
+            ? []
+            : [("Caching:Connections:SecondaryRedis:SyncTimeout", "0:00:03")];
+        using var root = Build(
+            register: (services, configuration) =>
+            {
+                services.AddCaching(configuration, RootChain);
+                services.AddNamedCaching(Name, configuration, NamedChain, configureConnection: configureFromCode
+                    ? options => options.SyncTimeout = TimeSpan.FromSeconds(3)
+                    : null);
+            },
+            [
+                ("Caching:Connections:Redis:SyncTimeout", "0:00:02"),
+                ("Caching:Connections:SecondaryRedis:ConnectionString", "secondary:6380,syncTimeout=1307"),
+                .. configuredTimeout,
+            ]);
+
+        var config = Child(root).GetRequiredService<IRedisConfigurationOptionsProvider>().GetConfiguration();
+
+        config.SyncTimeout.Should().Be(3000);
+    }
+
+    [Fact]
     public void ConfigureConnection_runs_after_both_sections()
     {
         using var root = Build(register: (services, configuration) =>

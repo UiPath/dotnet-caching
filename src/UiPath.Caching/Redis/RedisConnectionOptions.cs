@@ -9,6 +9,15 @@ public class RedisConnectionOptions
 
     public string? ConnectionStringExtraParams { get; set; }
 
+    /// <summary>Connection timeout. Overrides the connection-string value when set.</summary>
+    public TimeSpan? ConnectTimeout { get; set; }
+
+    /// <summary>Synchronous command timeout. Overrides the connection-string value when set.</summary>
+    public TimeSpan? SyncTimeout { get; set; }
+
+    /// <summary>Asynchronous command timeout. Overrides the connection-string value when set.</summary>
+    public TimeSpan? AsyncTimeout { get; set; }
+
     public bool WarmUpOnStart { get; set; }
 
     public int BackOffMilliseconds { get; set; } = 1000;
