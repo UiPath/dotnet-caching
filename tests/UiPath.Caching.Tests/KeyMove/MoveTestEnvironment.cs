@@ -31,6 +31,8 @@ internal sealed class MoveTestEnvironment : IAsyncDisposable
 
     public Version ServerVersion { get; }
 
+    public string KeyPrefix { get; } = $"it-move-{Guid.NewGuid():N}:";
+
     public RedisKey Fence { get; }
 
     public RedisKey Dst { get; }
@@ -65,7 +67,7 @@ internal sealed class MoveTestEnvironment : IAsyncDisposable
 
     public RedisKey Make(string label)
     {
-        var key = new RedisKey($"it-move-{label}-{Guid.NewGuid():N}");
+        var key = new RedisKey($"{KeyPrefix}{label}-{Guid.NewGuid():N}");
         _made.Add(key);
         return key;
     }
