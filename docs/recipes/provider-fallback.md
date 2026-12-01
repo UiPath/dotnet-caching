@@ -52,6 +52,8 @@ The `redisEnabled` gate shown here is whatever boolean tells you Redis is reacha
 
 Cross-node sync is the obvious thing that changes: `InMemory` has no cross-node invalidation (unless you wire `BroadcastEnable: true` on it, which requires a connected broadcast channel anyway). That means a write on node A is invisible to node B's cache. For local-dev (single process) this is fine; for multi-host scenarios it's a correctness bug — see the "When not to use" section.
 
+Without a wrapper, `factory.CreateCache<User>(KnownCacheProviderNames.InMemoryRedis)` does the same from configuration: when the provider it names is disabled or not registered, the factory gives `Caching:DisabledProviderFallback` once you set it, for example to `InMemory`. With it set, an unknown name throws. See [reference/settings.md](../reference/settings.md#caching-cacheoptions).
+
 The `DefaultCache` setting in `appsettings.json` is the fallback for callers that don't specify a provider. Setting it to `InMemoryRedis` and having code paths force `InMemory` for local-dev is a clean split — production callers get the real cache, dev callers get the simplified one.
 
 ## When not to use

@@ -27,6 +27,13 @@ public class CacheOptions
 
     public string DefaultCache { get; set; } = KnownCacheProviderNames.InMemoryRedis;
 
+    /// <summary>
+    /// Off when null or blank, the default: a named provider that is unknown, disabled or not registered gives <see cref="DefaultCache"/>.
+    /// When set, a known provider that is disabled or not registered gives this provider instead, an unknown name throws, and this
+    /// name is checked when the factory is built. A null or blank provider name gives <see cref="DefaultCache"/> either way.
+    /// </summary>
+    public string? DisabledProviderFallback { get; set; }
+
     public string DefaultTopic { get; set; } = KnownTopicNames.RedisStreams;
 
     public Uri? SourceUri { get; set; } = MachineUri;

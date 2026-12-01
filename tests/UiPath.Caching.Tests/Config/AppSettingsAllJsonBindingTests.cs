@@ -79,6 +79,9 @@ public class AppSettingsAllJsonBindingTests
         policy.Serializer!.Write.Should().Be("messagepack");
         policy.Serializer.Read.Should().Equal("json", "messagepack");
         policy.Serializer.MigrateOnRead.Should().BeTrue();
+
+        var options = BuildConfig().GetSection("Caching").Get<CacheOptions>()!;
+        options.DisabledProviderFallback.Should().Be(KnownCacheProviderNames.InMemory);
     }
 
     [Fact]

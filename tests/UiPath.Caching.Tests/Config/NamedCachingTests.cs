@@ -214,6 +214,20 @@ public class NamedCachingTests
     }
 
     [Fact]
+    public void A_stacks_factory_gives_the_disabled_provider_fallback_for_a_known_provider_it_does_not_register()
+    {
+        using var root = Build(("Caching:DisabledProviderFallback", KnownCacheProviderNames.InMemory));
+        var factory = root.GetRequiredKeyedService<ICacheFactory>(Name);
+        var inMemory = factory.CreateCache(KnownCacheProviderNames.InMemory).Name;
+
+        inMemory.Should().NotBe(factory.CreateCache(KnownCacheProviderNames.Redis).Name);
+        // The stack registers no InMemoryRedis, so the known name degrades to DisabledProviderFallback.
+        factory.CreateCache<string>(KnownCacheProviderNames.InMemoryRedis).Name.Should().Be(inMemory);
+        factory.CreateHashCache(KnownCacheProviderNames.InMemoryRedis).Name.Should().Be(factory.CreateHashCache(KnownCacheProviderNames.InMemory).Name);
+        factory.Invoking(f => f.CreateCache("Redsi")).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void Everything_but_the_connection_is_the_same_configuration()
     {
         using var root = Build(("Caching:Redis:KeyPrefix", "shared"), ("Caching:Connections:Redis:ConnectionStringExtraParams", "syncTimeout=1234"));
