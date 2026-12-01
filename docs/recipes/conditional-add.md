@@ -117,7 +117,8 @@ hide which stores can actually arbitrate. An implementation says what its own st
   nothing, so no key pre-exists and nobody loses — and it is what `ICacheFactory.CreateCache` falls
   back to when the requested provider is missing or has `Enabled=false`. A mistyped provider name
   therefore turns at-most-once into at-least-once with no error, so assert the provider you expect at
-  startup: `if (cacheFactory.CreateCache(KnownCacheProviderNames.Redis) is NullCache) throw …`.
+  startup: `if (cacheFactory.CreateCache(KnownCacheProviderNames.Redis).Name != KnownCacheProviderNames.Redis) throw …`.
+  That check also catches a `DisabledProviderFallback` that gave another provider.
 - **The `NX` write is retryable,** so it stays on the shared `Write` resilience pipeline. Retries
   fire on exceptions only, and the ambiguous case costs nothing: if the write lands but its reply is
   lost, the retry is refused by the key it just wrote and reports `false` — the same answer the

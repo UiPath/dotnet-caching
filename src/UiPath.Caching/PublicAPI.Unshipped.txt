@@ -180,3 +180,5 @@ UiPath.Caching.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<s
 *REMOVED*override UiPath.Caching.Redis.ProfileInfo.ToString() -> string!
 *REMOVED*static UiPath.Caching.Redis.ProfileInfo.operator !=(UiPath.Caching.Redis.ProfileInfo? left, UiPath.Caching.Redis.ProfileInfo? right) -> bool
 *REMOVED*static UiPath.Caching.Redis.ProfileInfo.operator ==(UiPath.Caching.Redis.ProfileInfo? left, UiPath.Caching.Redis.ProfileInfo? right) -> bool
+static UiPath.Caching.CacheFactoryExtensions.CreateCache<T>(this UiPath.Caching.ICacheFactory! factory, string! providerName, UiPath.Caching.ICacheKeyStrategy? keyStrategy = null, UiPath.Caching.CachePolicy? policy = null) -> UiPath.Caching.ICache<T>!
+static UiPath.Caching.CacheFactoryExtensions.CreateHashCache<T>(this UiPath.Caching.ICacheFactory! factory, string! providerName, UiPath.Caching.ICacheKeyStrategy? keyStrategy = null) -> UiPath.Caching.IHashCache<T>!

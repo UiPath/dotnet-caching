@@ -25,7 +25,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Redis.FormatNegotiation.MaxViewAge=00:02:00", "Redis.FormatNegotiation.Mode=Auto", "Redis.FormatNegotiation.UpgradeHold=01:00:00",
         "Redis.FormatNegotiation.ViewInterval=00:00:15",
         "Caching.AppShortName=none", "Caching.AuditEnabled=true", "Caching.BroadcastEnabled=true", "Caching.ConnectionMonitorEnabled=true",
-        "Caching.DefaultCache=InMemoryRedis", "Caching.DefaultCachePolicy=none", "Caching.DefaultTopic=RedisStreams",
+        "Caching.DefaultCache=InMemoryRedis", "Caching.DefaultCachePolicy=none", "Caching.DefaultTopic=RedisStreams", "Caching.DisabledProviderFallback=none",
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
         "Caching.KeyCasing=Insensitive", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
         "Caching.TelemetryEnabled=true",

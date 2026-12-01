@@ -2,8 +2,11 @@ namespace UiPath.Caching;
 
 public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
 {
+    private const string NotAProvider = "which is neither a registered cache provider nor a known provider name";
+
     private readonly Dictionary<string, ICacheProvider> _providers = new(StringComparer.OrdinalIgnoreCase);
     private readonly CacheOptions _options;
+    private readonly string? _disabledProviderFallback;
     private volatile bool _disposed;
 
     public CacheFactory(IOptions<CacheOptions> cacheOptions)
@@ -24,6 +27,8 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
         {
             AddProvider(provider);
         }
+
+        _disabledProviderFallback = ValidatedFallback(_options.DisabledProviderFallback);
     }
 
     public IEnumerable<string> ProviderNames => _providers.Values.Where(p => p.Enabled).Select(p => p.Name);
@@ -37,10 +42,14 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
     }
 
     public ICache CreateCache(string? providerName = null) =>
-        GetProvider(providerName ?? _options.DefaultCache)?.CreateCache() ?? DefaultCache();
+        _disabledProviderFallback is null || string.IsNullOrWhiteSpace(providerName)
+            ? GetProvider(providerName ?? _options.DefaultCache)?.CreateCache() ?? DefaultCache()
+            : ResolveProvider(providerName, _disabledProviderFallback)?.CreateCache() ?? NullCache.Instance;
 
     public IHashCache CreateHashCache(string? providerName = null) =>
-        GetProvider(providerName ?? _options.DefaultCache)?.CreateHashCache() ?? DefaultHashCache();
+        _disabledProviderFallback is null || string.IsNullOrWhiteSpace(providerName)
+            ? GetProvider(providerName ?? _options.DefaultCache)?.CreateHashCache() ?? DefaultHashCache()
+            : ResolveProvider(providerName, _disabledProviderFallback)?.CreateHashCache() ?? NullHashCache.Instance;
 
     public void Dispose()
     {
@@ -62,6 +71,31 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
     private ICache DefaultCache() => GetProvider(_options.DefaultCache)?.CreateCache() ?? NullCache.Instance;
 
     private IHashCache DefaultHashCache() => GetProvider(_options.DefaultCache)?.CreateHashCache() ?? NullHashCache.Instance;
+
+    // With DisabledProviderFallback set, a known provider that is off takes it, and that one off gives the null cache.
+    private ICacheProvider? ResolveProvider(string providerName, string fallback) =>
+        IsKnown(providerName)
+            ? GetProvider(providerName) ?? GetProvider(fallback)
+            : throw new ArgumentException($"'{providerName}' {NotAProvider}.", nameof(providerName));
+
+    // Unset or blank leaves the factory as it always was; a name is checked when the factory is built, not at first use.
+    private string? ValidatedFallback(string? fallback)
+    {
+        if (string.IsNullOrWhiteSpace(fallback))
+        {
+            return null;
+        }
+
+        return IsKnown(fallback)
+            ? fallback
+            : throw new OptionsValidationException(Options.DefaultName, typeof(CacheOptions), [$"DisabledProviderFallback names '{fallback}', {NotAProvider}."]);
+    }
+
+    private bool IsKnown(string providerName) =>
+        _providers.ContainsKey(providerName)
+        || string.Equals(providerName, KnownCacheProviderNames.InMemory, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(providerName, KnownCacheProviderNames.Redis, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(providerName, KnownCacheProviderNames.InMemoryRedis, StringComparison.OrdinalIgnoreCase);
 
     private ICacheProvider? GetProvider(string providerName) =>
         _providers.TryGetValue(providerName, out var provider) && provider.Enabled ? provider : null;
