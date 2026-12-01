@@ -13,6 +13,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="HashStore">The library hash cache behind the hash caches of the router; none when the router has no hash cache.</param>
 /// <param name="HashCache">The hash cache behind <paramref name="HashStore"/>, for a presence check and an expiry.</param>
 /// <param name="HashTier">The shared tier of that hash cache, which a miss fill writes through.</param>
+/// <param name="Sweep">Deletes the keys of a versioned cache's other versions when the router clears it.</param>
 internal sealed record LibraryParts(
     IMigrationCache Store,
     IConnectionState Connection,
@@ -30,7 +31,8 @@ internal sealed record LibraryParts(
     IMigrationHashCache? HashStore = null,
     IHashCache? HashCache = null,
     ISharedHashTier? HashTier = null,
-    DryRunService? DryRuns = null)
+    DryRunService? DryRuns = null,
+    IVersionSweep? Sweep = null)
 {
     public IReadOnlyList<IHostedService> Started { get; } = Started ?? [];
 

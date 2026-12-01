@@ -21,6 +21,7 @@ internal sealed class KeyMoveNode
     private readonly BarrierLedger _ledger;
     private readonly ThrottledAlerts _ambiguity;
     private readonly ClockSkewCheck? _skew;
+    private readonly VersionRegistry _versions;
     private readonly ConcurrentDictionary<string, long> _recycled = new(StringComparer.Ordinal);
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
@@ -48,6 +49,7 @@ internal sealed class KeyMoveNode
             PollScheduled = setup.SnapshotPollScheduled,
         };
         _poller = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
+        _versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
         Tokens = new KeyMoveAdvertTokens(
             setup.Groups,
             group => setup.Groups.FirstOrDefault(g => g.Name == group)?.CacheIds ?? [],
@@ -55,7 +57,8 @@ internal sealed class KeyMoveNode
             _monitor,
             _gate,
             _monitor,
-            group => _recycled.TryGetValue(group, out var ep) ? ep : null);
+            group => _recycled.TryGetValue(group, out var ep) ? ep : null,
+            _versions.Own);
     }
 
     public KeyMoveAdvertTokens Tokens { get; }
@@ -63,6 +66,9 @@ internal sealed class KeyMoveNode
     public GroupStateMonitor Monitor => _monitor;
 
     public EpochGate Gate => _gate;
+
+    /// <summary>The durable version sets as this node last read them.</summary>
+    public VersionRegistry Versions => _versions;
 
     /// <summary>Set once the node is started.</summary>
     public KeyMoveRuntime? Runtime { get; private set; }
@@ -123,6 +129,7 @@ internal sealed class KeyMoveNode
         _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
         _wiring = wiring;
         _reader.Attach(wiring.Store);
+        await StampVersionsAsync(wiring).ConfigureAwait(false);
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _stop.Token;
@@ -139,6 +146,11 @@ internal sealed class KeyMoveNode
         if (_skew is not null)
         {
             loops.Add(Task.Run(() => RunClockSkewAsync(_skew, token), CancellationToken.None));
+        }
+
+        if (_versions.Any)
+        {
+            loops.Add(Task.Run(() => RunVersionsAsync(names, token), CancellationToken.None));
         }
 
         if (adverts is not null)
@@ -202,6 +214,45 @@ internal sealed class KeyMoveNode
 
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
 
+    /// <summary>One step of the version sets of <paramref name="group"/>: the leader records the live versions and prunes, then the node reads the sets.</summary>
+    internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)
+    {
+        if (!_versions.Covers(group))
+        {
+            return;
+        }
+
+        var wiring = _wiring!;
+        if (_adverts is { } adverts && _leases[group].HoldsLease)
+        {
+            try
+            {
+                var fresh = (await adverts.ReadAsync(cancellationToken).ConfigureAwait(false)).Where(a => a.Age <= _setup.Driver.AdvertFresh).ToArray();
+                await _versions.RecordAsync(wiring.Database, wiring.Names, group, _ownScope, fresh, (pattern, token) => HasKeysAsync(wiring.Scanner, pattern, token), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+            {
+                // The node still reads the set below: a failed record must not keep it on the set it read before.
+                _ambiguity.Raise(new KeyMoveAlert(group, "versions_failed", ex.Message));
+            }
+        }
+
+        await _versions.ReadAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
+    }
+
+    private static Task<bool> HasKeysAsync(MasterScanner scanner, string pattern, CancellationToken cancellationToken) =>
+        scanner.RunAsync([pattern], AnyAsync, cancellationToken);
+
+    // One step of the scan answers: a first key means the version still holds keys.
+    private static async Task<bool> AnyAsync(IAsyncEnumerable<string> keys)
+    {
+        var enumerator = keys.GetAsyncEnumerator();
+        await using (enumerator.ConfigureAwait(false))
+        {
+            return await enumerator.MoveNextAsync().ConfigureAwait(false);
+        }
+    }
+
     private Wiring Wire()
     {
         var connector = _connector!;
@@ -246,7 +297,9 @@ internal sealed class KeyMoveNode
             new GroupRemoval(store, stateScripts, controlScripts, names, _setup.DropClaim),
             control,
             units,
-            new MoverPasses(units, control, names, _setup.KeySpace, store.ReadAsync));
+            new MoverPasses(units, control, names, _setup.KeySpace, store.ReadAsync),
+            database,
+            scanner);
     }
 
     private void StartDriver(Wiring wiring, string[] names, CancellationToken token)
@@ -459,6 +512,52 @@ internal sealed class KeyMoveNode
         }
     }
 
+    // Before the node serves, its own versions are in the sets and it has read them, so its first delete already reaches the versions others stamped. A failure leaves both to the version loop.
+    private async Task StampVersionsAsync(Wiring wiring)
+    {
+        foreach (var group in _setup.Groups.Select(g => g.Name).Where(_versions.Covers))
+        {
+            try
+            {
+                await _versions.StampAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
+                await _versions.ReadAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _ambiguity.Raise(new KeyMoveAlert(group, "versions_failed", ex.Message));
+            }
+        }
+    }
+
+    // Every node reads the sets at the snapshot cadence after the read at start; the leader also records and prunes. A failed step is retried at the next one.
+    private async Task RunVersionsAsync(string[] groups, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                var nextPoll = Task.Delay(_setup.State.PollInterval, _time, cancellationToken);
+                _setup.VersionPollScheduled?.Invoke(nextPoll);
+                await nextPoll.ConfigureAwait(false);
+                foreach (var group in groups)
+                {
+                    try
+                    {
+                        await StepVersionsAsync(group, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _ambiguity.Raise(new KeyMoveAlert(group, "versions_failed", ex.Message));
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped.
+        }
+    }
+
     private async Task CheckUpkeepAsync(string group, CancellationToken cancellationToken)
     {
         var wiring = _wiring!;
@@ -505,5 +604,7 @@ internal sealed class KeyMoveNode
         GroupRemoval Removal,
         IDatabase Control,
         MultiplexerScanUnits Units,
-        MoverPasses Passes);
+        MoverPasses Passes,
+        IDatabase Database,
+        MasterScanner Scanner);
 }

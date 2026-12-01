@@ -6,6 +6,8 @@ namespace UiPath.Caching.Migration;
 /// <summary>Registers the groups, caches and attestations of a key move move with <c>RouterBuilder.UseKeyMove</c>; every rule is checked when the router is built.</summary>
 public sealed class KeyMoveBuilder
 {
+    private const string VersionPart = "version";
+
     // An evidence id is written into a comma- and colon-separated record, so neither may appear in it, nor whitespace.
     private static readonly SearchValues<char> EvidenceIdSeparators = SearchValues.Create(",: \t\r\n");
     private static readonly SearchValues<char> GlobCharacters = SearchValues.Create("*?[]\\");
@@ -137,7 +139,7 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -192,7 +194,7 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames)
     {
         MoveKeyNames.ValidateName(cache.Name, nameof(cache));
         if (cache.ParseInPlaceKey is null || cache.StandardKeyFormat is null)
@@ -215,6 +217,7 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The key move cache '{cache.Name}' is not registered with the router in the group '{cache.Group}'.");
         }
 
+        RefuseOtherParts(cache, router);
         var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
         var format = cache.StandardKeyFormat;
         var pattern = format.Pattern(StandardKeyParts.None);
@@ -222,12 +225,35 @@ public sealed class KeyMoveBuilder
         ValidateStandardFormat(cache, parts, prefix, pattern);
         string Format(string key) => format.Format(key, parts);
         string? Parse(string key) => format.TryParse(key, out var caller, out var found) && found == parts ? caller : null;
+        var versioned = VersionedParts(format, parts);
 
         return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, Format, Parse, cache.OwnsInPlaceKey, cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
         {
             StandardBinding = BindFormat(format, parts),
             HasStandardParts = format.Parts.Count != 0,
+            Version = router.Version ?? (parts.TryGet(VersionPart, out var own) ? own : null),
+            PreviousVersion = router.PreviousVersion,
+            StandardPatternOf = versioned is null ? null : version => format.Pattern(versioned(version)),
+            FormatStandardOf = versioned is null ? null : (key, version) => format.Format(key, versioned(version)),
         };
+    }
+
+    // The parts of another version: the own parts with the version replaced, made once per version.
+    private static Func<string, StandardKeyParts>? VersionedParts(IStandardKeyFormat format, StandardKeyParts parts)
+    {
+        var names = format.Parts.ToArray();
+        var index = Array.IndexOf(names, VersionPart);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        var made = new System.Collections.Concurrent.ConcurrentDictionary<string, StandardKeyParts>(StringComparer.Ordinal);
+        return version => made.GetOrAdd(version, v =>
+        {
+            var values = names.Select((_, i) => i == index ? v : parts[i]).ToArray();
+            return new StandardKeyParts(names, values);
+        });
     }
 
     private static StandardKeyBinding BindFormat(IStandardKeyFormat format, StandardKeyParts parts)
@@ -249,7 +275,7 @@ public sealed class KeyMoveBuilder
 
             for (var i = 0; i < format.Parts.Count; i++)
             {
-                if (format.Parts[i] != "version" && found[i] != parts[i])
+                if (format.Parts[i] != VersionPart && found[i] != parts[i])
                 {
                     return false;
                 }
@@ -258,19 +284,53 @@ public sealed class KeyMoveBuilder
             return true;
         }
 
-        static string? VersionOf(StandardKeyParts values) => values.TryGet("version", out var found) ? found : null;
+        static string? VersionOf(StandardKeyParts values) => values.TryGet(VersionPart, out var found) ? found : null;
+    }
+
+    // One version concept: a versioned router cache and its key move registration declare the same parts with the same values, and the version is checked against the router's after.
+    private static void RefuseOtherParts(KeyMoveCacheRegistration cache, RoutedEntry router)
+    {
+        if (router.Format is not { } format)
+        {
+            return;
+        }
+
+        var names = format.Parts;
+        var moved = cache.StandardKeyFormat.Parts;
+        if (names.Count != moved.Count || names.Except(moved, StringComparer.Ordinal).Any())
+        {
+            throw new InvalidOperationException($"The standard key format of '{cache.Name}' must declare the same parts as its router format ({string.Join(", ", names)}).");
+        }
+
+        RefusePartsOutOfOrder(cache, moved);
+
+        foreach (var name in names.Where(n => n != VersionPart))
+        {
+            var routerValue = router.Parts == StandardKeyParts.None ? null : router.Parts[name];
+            var movedValue = cache.Parts == StandardKeyParts.None ? null : cache.Parts[name];
+            if (routerValue != movedValue)
+            {
+                throw new InvalidOperationException($"The part '{name}' of '{cache.Name}' is '{movedValue}' for the key move and '{routerValue}' for the router.");
+            }
+        }
+    }
+
+    // Before any part is read by name: parts declared for other names would throw a lookup error instead of naming the registration.
+    private static void RefusePartsOutOfOrder(KeyMoveCacheRegistration cache, IReadOnlyList<string> names)
+    {
+        if (cache.Parts != StandardKeyParts.None && !cache.Parts.IsFor(names))
+        {
+            throw new InvalidOperationException($"The standard parts of '{cache.Name}' must follow the format's declared order.");
+        }
     }
 
     private static StandardKeyParts CurrentParts(KeyMoveCacheRegistration cache, string? routerVersion, Func<string, string> inPlaceKey, Func<Func<string>, string?> readVersion)
     {
         var names = cache.StandardKeyFormat.Parts.ToArray();
-        if (cache.Parts != StandardKeyParts.None && !cache.Parts.IsFor(names))
-        {
-            throw new InvalidOperationException($"The standard parts of '{cache.Name}' must follow the format's declared order.");
-        }
+        RefusePartsOutOfOrder(cache, names);
 
         var values = names.Select((_, i) => cache.Parts[i]).ToArray();
-        var versionIndex = Array.IndexOf(names, "version");
+        var versionIndex = Array.IndexOf(names, VersionPart);
         SetVersion(cache, routerVersion, inPlaceKey, readVersion, values, versionIndex);
         return new StandardKeyParts(names, values);
     }
@@ -510,7 +570,7 @@ public sealed class KeyMoveBuilder
         return groups;
     }
 
-    private void ValidateRelationships(HashSet<string> groups, List<KeyMoveCache> caches, HashSet<string> names, IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> routed)
+    private void ValidateRelationships(HashSet<string> groups, List<KeyMoveCache> caches, HashSet<string> names, IReadOnlyDictionary<string, RoutedEntry> routed)
     {
         var named = _moveMinTtl.Keys.FirstOrDefault(g => !groups.Contains(g));
         if (named is not null)

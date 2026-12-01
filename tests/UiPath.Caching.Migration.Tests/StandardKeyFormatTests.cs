@@ -113,14 +113,11 @@ public sealed class StandardKeyFormatTests
         parsed.Should().Be(unset);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("2")]
-    [InlineData("2026/11")]
-    public void A_router_version_does_not_change_an_unversioned_standard_key(string? version)
+    [Fact]
+    public void An_unversioned_router_cache_keeps_an_unversioned_standard_key()
     {
         var format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "app", "cache");
-        var setup = Build(format, routerVersion: version);
+        var setup = Build(format);
         setup.Caches.Single().FormatStandard("one@2").Should().Be("app:cache:one@2");
     }
 
@@ -130,7 +127,7 @@ public sealed class StandardKeyFormatTests
     public void Standard_parts_require_a_key_move_version(string part)
     {
         var format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "app", "cache", part);
-        Assert.Throws<InvalidOperationException>(() => Build(format, routerVersion: "2"));
+        Assert.Throws<InvalidOperationException>(() => Build(format));
     }
 
     [Theory]
@@ -140,7 +137,7 @@ public sealed class StandardKeyFormatTests
     {
         var reads = 0;
         var format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "app", "cache", "version");
-        Build(format, ReadVersion, hash: hash, routerProvider: ReadVersion).Caches.Single().FormatStandard("key").Should().Be("app:~1~cache:key");
+        Build(format, ReadVersion, hash: hash, routerProvider: ReadVersion, inPlaceKey: key => "legacy:" + format.Format(key, new StandardKeyParts(format.Parts, "1"))).Caches.Single().FormatStandard("key").Should().Be("app:~1~cache:key");
         reads.Should().Be(1);
 
         string ReadVersion() => (++reads).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -253,9 +250,10 @@ public sealed class StandardKeyFormatTests
     public void Router_and_key_move_versions_must_agree(bool hash)
     {
         var format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "app", "cache", "version");
-        var differs = () => Build(format, () => "2", "3", hash);
+        string Legacy(string key, string version) => "legacy:" + format.Format(key, new StandardKeyParts(format.Parts, version));
+        var differs = () => Build(format, () => "2", hash, routerProvider: () => "3", inPlaceKey: key => Legacy(key, "3"));
         differs.Should().Throw<InvalidOperationException>().WithMessage("*differs*");
-        Build(format, () => "2", "2", hash).Caches.Single().FormatStandard("key").Should().Be("app:~2~cache:key");
+        Build(format, () => "2", hash, routerProvider: () => "2", inPlaceKey: key => Legacy(key, "2")).Caches.Single().FormatStandard("key").Should().Be("app:~2~cache:key");
     }
 
     [Fact]
@@ -446,15 +444,15 @@ public sealed class StandardKeyFormatTests
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
-    private static KeyMoveSetup Build(IStandardKeyFormat format, Func<string>? version = null, string? routerVersion = null, bool hash = false, StandardKeyParts parts = default, Func<string>? routerProvider = null, string inPlacePattern = "legacy:*", string? sample = null, Func<string, string>? inPlaceKey = null, bool? versionless = null)
+    private static KeyMoveSetup Build(IStandardKeyFormat format, Func<string>? version = null, bool hash = false, StandardKeyParts parts = default, Func<string>? routerProvider = null, string inPlacePattern = "legacy:*", string? sample = null, Func<string, string>? inPlaceKey = null, bool? versionless = null)
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
-        var router = routerProvider ?? (routerVersion is null ? (Func<string>?)null : () => routerVersion);
+        var router = routerProvider;
         versionless ??= inPlaceKey is null;
         inPlaceKey ??= key => "legacy:" + key;
         var builder = hash
-            ? new RouterBuilder().AddHash(new RouterHashCacheRegistration<Item> { Name = "cache", Group = "group", RedisKey = inPlaceKey, Version = router, Source = new FakeHashBackend([], clock) })
-            : new RouterBuilder().Add(new RouterCacheRegistration<Item> { Name = "cache", Group = "group", RedisKey = inPlaceKey, Version = router, Source = new FakeBackend([], clock) });
+            ? new RouterBuilder().AddHash(new RouterHashCacheRegistration<Item> { Name = "cache", Group = "group", RedisKey = inPlaceKey, Version = router, StandardKeyFormat = router is null ? null : format, Source = new FakeHashBackend([], clock) })
+            : new RouterBuilder().Add(new RouterCacheRegistration<Item> { Name = "cache", Group = "group", RedisKey = inPlaceKey, Version = router, StandardKeyFormat = router is null ? null : format, Source = new FakeBackend([], clock) });
         return builder.UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(3)), moves => moves
             .UseLibraryKeyPrefix("app:").AddGroup("group").AddCache(new KeyMoveCacheRegistration
             {

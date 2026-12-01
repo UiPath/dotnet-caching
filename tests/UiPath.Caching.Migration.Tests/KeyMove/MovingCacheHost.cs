@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Threading.Channels;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -27,6 +28,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly string _name = $"move{Guid.NewGuid():N}";
     private readonly DateTimeOffset _dryRunAt;
     private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
+    private readonly Channel<Task> _versionPolls = Channel.CreateUnbounded<Task>();
     private readonly ConcurrentDictionary<string, DateTime> _expirations = new();
     private readonly object _utcSync = new();
     private readonly InPlaceSource _in_place;
@@ -48,20 +50,24 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly SwitchableMoveRate _rate = new();
     private readonly SwitchableSchedulePoint _moverSchedule = new();
     private readonly ManualTimeProvider _inventoryRetryClock;
+    private readonly bool _versioned;
+    private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
     private Router _router = null!;
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned)
     {
+        _versioned = versioned;
         _redis = redis;
         Clock = clock;
         MoverClock = new ObservedClock(clock.GetUtcNow());
         RateClock = new ObservedClock(MoverClock.Manual);
         _inventoryRetryClock = new ManualTimeProvider(clock.GetUtcNow());
         _dryRunAt = clock.GetUtcNow();
-        _in_place = new InPlaceSource(redis, _name);
+        _versionFormat = new SegmentVersionFormat($"n:{_name}~", ",c:");
+        _in_place = new InPlaceSource(redis, versioned ? _name + "~v2" : _name);
         _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
         {
@@ -91,10 +97,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             Standard("*"),
             Standard,
             key => key.EndsWith('}') ? Parse(key[..^1], Prefix + "standard:{") : null);
-        _space = new RegisteredKeySpace([cache], Prefix);
-        Registration = cache;
+
+        // A versioned cache writes v2, follows v1, and keeps a version in its set for an hour after it was last seen.
+        Registration = versioned ? cache with { Version = "v2", PreviousVersion = "v1", MaxSourceTtl = TimeSpan.FromHours(1) } : cache;
+        _space = new RegisteredKeySpace([Registration], Prefix);
         _facts = new RegisteredGroupFacts(
-            [cache],
+            [Registration],
             true,
             new Dictionary<string, string> { [Group] = "format" },
             new Dictionary<string, string> { [Group] = "nodes" },
@@ -120,6 +128,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public ICache<List<long>> Cache => _router.Get<List<long>>(CacheId);
 
+    public IReadOnlyList<string>? VersionsAtStart { get; private set; }
+
+    public IReadOnlyList<string>? DurableVersions => Node.Versions.Of(CacheId);
+
+    public IReadOnlyList<string> UnionOthers => ((RoutedCache<List<long>>)Cache).Versions!.Others;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private string Prefix => _name + ":";
@@ -140,7 +154,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -173,7 +187,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned);
         try
         {
             await host.StartRouterAsync(redisOptions.ToString(), wrapInventoryTopology);
@@ -327,6 +341,32 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     }
 
     public Task UpkeepAsync() => Node.StepUpkeepAsync(Group, Ct);
+
+    /// <summary>The in-place key of a version of the versioned cache: the version stands in the cache name, <c>n:{name}~{version},c:{key}</c>.</summary>
+    public string InPlaceOf(string key, string version) => _versionFormat.Format(key, SegmentVersionFormat.Of(version));
+
+    /// <summary>The router's Clear of the cache.</summary>
+    public Task ClearAsync() => _router.ClearAsync(CacheId, Ct);
+
+    /// <summary>Returns once the node's version loop waits for a poll the clock has not reached, so no step of it runs beside the test's own; each scheduled poll is a signal, read in order.</summary>
+    public async Task VersionLoopIdleAsync()
+    {
+        while (true)
+        {
+            var poll = await _versionPolls.Reader.ReadAsync(Ct);
+            if (!poll.IsCompleted)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>The leader's step of the version sets and the node's read of them.</summary>
+    public async Task StepVersionsAsync()
+    {
+        (await Node.HoldLeaseAsync(Group)).Should().BeTrue();
+        await Node.StepVersionsAsync(Group, Ct);
+    }
 
     public void ExpireDrainInventory() => Clock.Advance(InventoryMoverStatus.ReuseFor);
 
@@ -613,6 +653,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             State = _stateOptions,
             Driver = _driverOptions,
             Alert = _alerts.Enqueue,
+            VersionPollScheduled = poll => _versionPolls.Writer.TryWrite(poll),
             InventoryScanOverride = (_inventoryRetryClock, wrapInventoryTopology),
             ClockRead = _clockRead,
         };
@@ -645,7 +686,16 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseSourceConnection(() => adverts)
                 .UseKeyMoveSetup(state)
-                .Add(new RouterCacheRegistration<List<long>> { Name = CacheId, Group = Group, Source = _in_place, RedisKey = InPlace });
+                .Add(new RouterCacheRegistration<List<long>>
+                {
+                    Name = CacheId,
+                    Group = Group,
+                    Source = _in_place,
+                    RedisKey = InPlace,
+                    Version = _versioned ? () => "v2" : null,
+                    PreviousVersion = _versioned ? "v1" : null,
+                    StandardKeyFormat = _versioned ? _versionFormat : null,
+                });
             },
             "RouterCaching");
         _services = services.BuildServiceProvider();
@@ -673,6 +723,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             _router.ModeChanged -= OnMode;
         }
 
+        // No fake time has passed since the node started, so no version loop step has run yet.
+        VersionsAtStart = Node.Versions.Of(CacheId);
         await Driver.StopAsync();
         await Node.Monitor.StopAsync();
         await Node.Stages.StopAsync();

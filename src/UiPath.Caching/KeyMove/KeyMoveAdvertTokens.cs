@@ -1,6 +1,7 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <param name="recycled">The <c>ep</c> of the off identity after which the node recycled its data connections, or null.</param>
+/// <param name="versions">The version this node writes for each versioned cache, advertised whatever the state of its group.</param>
 internal sealed class KeyMoveAdvertTokens(
     IReadOnlyList<GroupRegistration> groups,
     Func<string, IReadOnlyList<string>> caches,
@@ -8,12 +9,18 @@ internal sealed class KeyMoveAdvertTokens(
     IAckedIdentitySource acks,
     EpochGate gate,
     GroupStateMonitor monitor,
-    Func<string, long?>? recycled = null)
+    Func<string, long?>? recycled = null,
+    IReadOnlyList<(string CacheId, string Version)>? versions = null)
 {
     public void AddTo(List<string> tokens)
     {
         tokens.Add(NodeAdvert.Km);
         tokens.Add(NodeAdvert.Binding);
+        foreach (var (cacheId, version) in versions ?? [])
+        {
+            tokens.Add(NodeAdvert.VersionToken(cacheId, version));
+        }
+
         foreach (var group in groups)
         {
             var rules = monitor.RulesFor(group.Name);

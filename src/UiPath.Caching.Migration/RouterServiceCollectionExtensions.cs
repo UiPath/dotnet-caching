@@ -433,7 +433,8 @@ public static class RouterServiceCollectionExtensions
             hash.Store,
             hash.Cache,
             hash.Tier,
-            dryRuns);
+            dryRuns,
+            new VersionKeySweep(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock));
     }
 
     // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the standard side is the application's Redis cache, with its serializers and effective format.

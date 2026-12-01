@@ -332,6 +332,12 @@ internal sealed partial class RoutedCache<T>
             }
         }
 
+        // The plain batch reaches the own version only, so a versioned cache with other live versions writes key by key when the batch deletes, or when its deadline passed while it waited for its keys.
+        if (removes.Count > 0 && _versions?.Others is { Length: > 0 })
+        {
+            return AllTrue(await Task.WhenAll(keyValues.Select(kv => StoredAsync(KeyOf(kv.Key), kv.Value, expiry, token).AsTask())).ConfigureAwait(false));
+        }
+
         var written = await TryPlainBatchWriteAsync(
             [.. sets.Select(s => s.Key)],
             [.. removes],
@@ -349,7 +355,8 @@ internal sealed partial class RoutedCache<T>
             keys[i] = KeyOf(cacheKeys[i]);
         }
 
-        var written = await TryPlainBatchWriteAsync([], keys, null, batch => batch.RemoveAsync(keys, token), token).ConfigureAwait(false);
+        // The plain batch reaches the own version only, so a versioned cache with other live versions deletes key by key.
+        var written = _versions?.Others is { Length: > 0 } ? null : await TryPlainBatchWriteAsync([], keys, null, batch => batch.RemoveAsync(keys, token), token).ConfigureAwait(false);
         return written ?? AllTrue(await Task.WhenAll(keys.Select(k => RemovedAsync(k, token).AsTask())).ConfigureAwait(false));
     }
 
@@ -420,7 +427,12 @@ internal sealed partial class RoutedCache<T>
             }
 
             var keys = setKeys.Concat(removeKeys).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            var (stored, failure) = await WritePlainBatchAsync(keys, batch, call, route, token).ConfigureAwait(false);
+            var (stored, failure) = await WritePlainBatchAsync(keys, batch, call, deadline, route, token).ConfigureAwait(false);
+            if (stored is not { } sent)
+            {
+                return null;
+            }
+
             var setNames = setKeys.ToHashSet(StringComparer.Ordinal);
             await Task.WhenAll(keys.Select(k => PublishKeyAsync(k, setNames.Contains(k) ? deadline ?? DateTimeOffset.MaxValue : null, route).AsTask())).ConfigureAwait(false);
             if (failure is OperationCanceledException)
@@ -428,7 +440,7 @@ internal sealed partial class RoutedCache<T>
                 throw failure;
             }
 
-            return stored;
+            return sent;
         }
         finally
         {
@@ -436,7 +448,8 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private async ValueTask<(bool Stored, Exception? Failure)> WritePlainBatchAsync(string[] keys, ILibraryBatch<T> batch, Func<ILibraryBatch<T>, ValueTask<bool>> call, Route route, CancellationToken token)
+    // Null when nothing was sent: a deadline that passed while the batch waited for its keys is a delete, which the plain batch cannot send to the other versions.
+    private async ValueTask<(bool? Stored, Exception? Failure)> WritePlainBatchAsync(string[] keys, ILibraryBatch<T> batch, Func<ILibraryBatch<T>, ValueTask<bool>> call, DateTimeOffset? deadline, Route route, CancellationToken token)
     {
         await _fence.EnterWriteAsync(token).ConfigureAwait(false);
         var states = new KeyState[keys.Length];
@@ -450,6 +463,11 @@ internal sealed partial class RoutedCache<T>
             }
 
             token.ThrowIfCancellationRequested();
+            if (deadline is { } at && _versions?.Others is { Length: > 0 } && at <= _core.Clock.GetUtcNow())
+            {
+                return (null, null);
+            }
+
             foreach (var state in states)
             {
                 state.Advance();

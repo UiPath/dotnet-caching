@@ -44,4 +44,6 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
     public AdmittedUnit? Enter(string group, bool promotion) => node.Gate.Enter(group, promotion);
 
     public void Alert(string group, string code, string detail) => alert?.Invoke(new KeyMoveAlert(group, code, detail));
+
+    public IReadOnlyList<string>? VersionsOf(string cacheId) => node.Versions.Of(cacheId);
 }

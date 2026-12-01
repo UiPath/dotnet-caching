@@ -82,6 +82,17 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
         _retries.Dispose();
     }
 
+    /// <summary>A client of another version of the cache: the steps of the same state over that version's L and N, with its own in-place side.</summary>
+    /// <param name="standardOf">The caller key and a version to N; null when N carries no version, so every version shares the own N.</param>
+    internal static KeyMoveClient<T> ForVersion(KeyMoveClientParts<T> parts, string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IPathClient<T> plain) =>
+        new(parts with
+        {
+            InPlaceKey = key => versionedKey(key, version),
+            StandardKey = standardOf is null ? parts.StandardKey : key => standardOf(key, version),
+            Plain = plain,
+            Source = null,
+        });
+
     internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
 
     private static RedisKey Key(string text) => text;

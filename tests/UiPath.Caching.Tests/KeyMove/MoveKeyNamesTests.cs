@@ -231,6 +231,16 @@ public class MoveKeyNamesTests
     }
 
     [Fact]
+    public void The_seed_marker_of_a_cache_is_never_the_version_set_of_another_cache()
+    {
+        var names = new MoveKeyNames("", "", cluster: true);
+
+        names.VersionSeed(Group, "x").Should().NotBe(names.Versions(Group, "x:seed"));
+        names.VersionSeed(Group, "x:seed").Should().NotBe(names.Versions(Group, "x:seed:seed"));
+        names.SlotOf(names.VersionSeed(Group, "x").ToString()).Should().Be(names.SlotOf(names.Versions(Group, "x").ToString()));
+    }
+
+    [Fact]
     public void Validate_name_accepts_an_ordinary_name()
     {
         var act = () => MoveKeyNames.ValidateName("cache-1_x", "p");

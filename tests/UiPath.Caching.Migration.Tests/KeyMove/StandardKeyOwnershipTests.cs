@@ -418,7 +418,7 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
     private static KeyMoveSetup BuildHash(KeyMoveKit kit, IStandardKeyFormat format) => new RouterBuilder()
         .AddHash(new RouterHashCacheRegistration<Item>
         {
-            Name = kit.Cid, Group = kit.Group, Source = new FakeHashBackend([], (ManualTimeProvider)kit.Clock), RedisKey = kit.L, Version = () => "2",
+            Name = kit.Cid, Group = kit.Group, Source = new FakeHashBackend([], (ManualTimeProvider)kit.Clock), RedisKey = kit.L,
         })
         .UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(3)), moves => moves
             .UseLibraryKeyPrefix(kit.Names.LibraryPrefix).AddGroup(kit.Group).AddCache(new KeyMoveCacheRegistration

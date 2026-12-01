@@ -11,6 +11,10 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
     public Func<string, string>? StandardKeyWithParts(string name) =>
         caches.FirstOrDefault(c => c.Name == name && c.HasStandardParts)?.FormatStandard;
 
+    /// <summary>The caller key and a version to the standard key of that version; null when the cache is not a key move cache or its standard keys carry no version.</summary>
+    public Func<string, string, string>? StandardKeyOfVersion(string name) =>
+        caches.FirstOrDefault(c => c.Name == name)?.FormatStandardOf;
+
     /// <summary>The binding of the cache named <paramref name="name"/>, or null when it is not a key move cache.</summary>
     public KeyMoveBinding<T>? Bind<T>(string name)
         where T : class

@@ -139,6 +139,12 @@ UiPath.Caching.Migration.RouterCacheRegistration<T>.CacheNulls.get -> bool
 UiPath.Caching.Migration.RouterCacheRegistration<T>.CacheNulls.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Version.get -> System.Func<string!>?
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Version.init -> void
+UiPath.Caching.Migration.RouterCacheRegistration<T>.StandardKeyFormat.get -> UiPath.Caching.Migration.IStandardKeyFormat?
+UiPath.Caching.Migration.RouterCacheRegistration<T>.StandardKeyFormat.init -> void
+UiPath.Caching.Migration.RouterCacheRegistration<T>.Parts.get -> UiPath.Caching.Migration.StandardKeyParts
+UiPath.Caching.Migration.RouterCacheRegistration<T>.Parts.init -> void
+UiPath.Caching.Migration.RouterCacheRegistration<T>.PreviousVersion.get -> string?
+UiPath.Caching.Migration.RouterCacheRegistration<T>.PreviousVersion.init -> void
 UiPath.Caching.Migration.BridgeMessage
 UiPath.Caching.Migration.BridgeMessage.BridgeMessage() -> void
 UiPath.Caching.Migration.BridgeMessage.BridgeMessage(UiPath.Caching.Migration.BridgeMessageKind Kind, string? CacheName, string? Key = null, string? Tag = null, string? Origin = null) -> void
@@ -363,6 +369,12 @@ UiPath.Caching.Migration.RedisStandardKeyFormat.RedisStandardKeyFormat(UiPath.Ca
 UiPath.Caching.Migration.RedisStandardKeyFormat.TryParse(string! standardKey, out string! key, out UiPath.Caching.Migration.StandardKeyParts parts) -> bool
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.get -> System.Func<string!>?
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.init -> void
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.StandardKeyFormat.get -> UiPath.Caching.Migration.IStandardKeyFormat?
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.StandardKeyFormat.init -> void
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Parts.get -> UiPath.Caching.Migration.StandardKeyParts
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Parts.init -> void
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.PreviousVersion.get -> string?
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.PreviousVersion.init -> void
 override UiPath.Caching.Migration.StandardKeyParts.Equals(object? obj) -> bool
 override UiPath.Caching.Migration.StandardKeyParts.GetHashCode() -> int
 static UiPath.Caching.Migration.StandardKeyParts.None.get -> UiPath.Caching.Migration.StandardKeyParts

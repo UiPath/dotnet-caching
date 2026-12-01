@@ -1,0 +1,278 @@
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.Tests.Support;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+// The leader keeps the durable version set of a versioned cache: it stamps the live versions, seeds the previous version once, and prunes a version that aged out with no standard key left.
+[Collection("RedisIntegration")]
+[Trait("Category", "Integration")]
+public sealed class VersionRegistryTests(RedisFixture fixture) : IAsyncLifetime
+{
+    private static readonly TimeSpan Life = TimeSpan.FromHours(1);
+    private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+    private readonly string _unique = Guid.NewGuid().ToString("N")[..10];
+    private readonly List<string> _scanned = [];
+    private readonly List<KeyMoveAlert> _alerts = [];
+    private ConnectionMultiplexer? _mux;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private IDatabase Db => _mux!.GetDatabase();
+
+    private MoveKeyNames Names => new(string.Empty, $"lib{_unique}:", false);
+
+    public async ValueTask InitializeAsync()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        _mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_mux is not null)
+        {
+            await Db.KeyDeleteAsync([Names.Versions("g", "c"), Names.VersionSeed("g", "c")]);
+            await _mux.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_leader_records_its_own_and_every_advertised_version_and_seeds_the_previous_one()
+    {
+        var registry = Registry(Cache());
+
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3"), Advert("v:other=v9")], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v1", "v2", "v3");
+        (await Db.SortedSetScoreAsync(Names.Versions("g", "c"), "v3")).Should().Be(_clock.GetUtcNow().ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public async Task A_version_that_aged_out_with_no_standard_key_is_pruned_and_the_previous_one_is_not_seeded_again()
+    {
+        var registry = Registry(Cache());
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v2");
+        _scanned.Should().Contain(["n:v1:*", "n:v3:*"]);
+    }
+
+    [Fact]
+    public async Task An_aged_version_that_a_standard_key_still_holds_stays()
+    {
+        var registry = Registry(Cache());
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], (pattern, _) => Task.FromResult(pattern == "n:v3:*"), Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v2", "v3");
+    }
+
+    [Fact]
+    public async Task A_version_inside_its_life_or_still_advertised_stays_and_a_cache_with_no_known_life_prunes_nothing()
+    {
+        var bounded = Registry(Cache());
+        await bounded.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3"), Advert("v:c=v4")], NoKeys, Ct);
+        _clock.Advance(Life - TimeSpan.FromSeconds(1));
+        await bounded.RecordAsync(Db, Names, "g", null, [Advert("v:c=v4")], NoKeys, Ct);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await bounded.RecordAsync(Db, Names, "g", null, [Advert("v:c=v4")], NoKeys, Ct);
+        await bounded.ReadAsync(Db, Names, "g");
+        bounded.Of("c").Should().Equal("v2", "v4");
+
+        var unbounded = Registry(Cache() with { MaxSourceTtl = null });
+        _clock.Advance(TimeSpan.FromDays(30));
+        await unbounded.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        await unbounded.ReadAsync(Db, Names, "g");
+        unbounded.Of("c").Should().Equal("v2", "v4");
+    }
+
+    [Fact]
+    public async Task A_cache_whose_standard_keys_carry_no_version_never_prunes_a_version()
+    {
+        var registry = Registry(Cache() with { StandardPatternOf = null });
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+
+        _clock.Advance(Life * 3);
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v1", "v2", "v3");
+    }
+
+    [Fact]
+    public async Task An_aged_version_that_keeps_its_standard_keys_is_scanned_again_only_after_a_quarter_of_its_life()
+    {
+        var registry = Registry(Cache());
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        var scans = 0;
+        Task<bool> Held(string pattern, CancellationToken token)
+        {
+            scans += pattern == "n:v3:*" ? 1 : 0;
+            return Task.FromResult(pattern == "n:v3:*");
+        }
+
+        await registry.RecordAsync(Db, Names, "g", null, [], Held, Ct);
+        _clock.Advance(Life / 4 - TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], Held, Ct);
+        scans.Should().Be(1);
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], Held, Ct);
+        scans.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_scan_that_failed_is_due_again_on_the_next_step()
+    {
+        var registry = Registry(Cache());
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        var failing = () => registry.RecordAsync(Db, Names, "g", null, [], (pattern, _) => pattern == "n:v3:*" ? throw new InvalidOperationException("scan failed") : Task.FromResult(true), Ct);
+        await failing.Should().ThrowAsync<InvalidOperationException>();
+        var scans = 0;
+
+        await registry.RecordAsync(
+            Db,
+            Names,
+            "g",
+            null,
+            [],
+            (pattern, _) =>
+            {
+                scans += pattern == "n:v3:*" ? 1 : 0;
+                return Task.FromResult(true);
+            },
+            Ct);
+
+        scans.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task An_advertised_version_that_breaks_the_part_rules_is_skipped_and_reported_and_one_of_another_scope_is_skipped()
+    {
+        var registry = Registry(Cache());
+
+        await registry.RecordAsync(Db, Names, "g", "s1", [new NodeAdvert("a", TimeSpan.Zero, ["v:c=bad version", "sc=s1"]), new NodeAdvert("b", TimeSpan.Zero, ["v:c=v7", "sc=s2"]), new NodeAdvert("c", TimeSpan.Zero, ["v:c=v3", "sc=s1"])], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v1", "v2", "v3");
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("invalid_version");
+    }
+
+    [Fact]
+    public async Task A_member_that_breaks_the_part_rules_is_skipped_on_read_and_reported()
+    {
+        var registry = Registry(Cache());
+        await registry.StampAsync(Db, Names, "g");
+        await Db.SortedSetAddAsync(Names.Versions("g", "c"), "bad version", _clock.GetUtcNow().ToUnixTimeMilliseconds());
+
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v1", "v2");
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("invalid_version");
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        _scanned.Should().NotContain("n:bad version:*");
+    }
+
+    [Fact]
+    public async Task A_version_stamped_while_the_leader_checked_it_is_not_pruned()
+    {
+        var registry = Registry(Cache());
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+
+        // A node of v3 starts and stamps its version between the leader's read of the aged versions and its removal.
+        async Task<bool> StampedMeanwhile(string pattern, CancellationToken token)
+        {
+            if (pattern == "n:v3:*")
+            {
+                await Db.SortedSetAddAsync(Names.Versions("g", "c"), "v3", _clock.GetUtcNow().ToUnixTimeMilliseconds());
+            }
+
+            return false;
+        }
+
+        await registry.RecordAsync(Db, Names, "g", null, [], StampedMeanwhile, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v2", "v3");
+    }
+
+    [Fact]
+    public async Task A_starting_node_stamps_its_own_version_before_any_leader_runs()
+    {
+        var registry = Registry(Cache());
+
+        await registry.StampAsync(Db, Names, "g");
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v1", "v2");
+        (await Db.SortedSetScoreAsync(Names.Versions("g", "c"), "v2")).Should().Be(_clock.GetUtcNow().ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public async Task A_previous_version_the_leader_pruned_is_not_seeded_again_by_a_starting_node()
+    {
+        var registry = Registry(Cache());
+        await registry.StampAsync(Db, Names, "g");
+        _clock.Advance(Life + TimeSpan.FromSeconds(1));
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+
+        await Registry(Cache()).StampAsync(Db, Names, "g");
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().Equal("v2");
+    }
+
+    [Fact]
+    public async Task A_read_that_finds_the_same_members_returns_the_same_list()
+    {
+        var registry = Registry(Cache());
+        registry.Of("c").Should().BeNull("nothing was read yet");
+        await registry.RecordAsync(Db, Names, "g", null, [], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g");
+        var first = registry.Of("c");
+
+        await registry.ReadAsync(Db, Names, "g");
+
+        registry.Of("c").Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public void An_unversioned_cache_is_neither_advertised_nor_recorded()
+    {
+        var registry = Registry(Cache() with { Version = null });
+
+        registry.Any.Should().BeFalse();
+        registry.Own.Should().BeEmpty();
+    }
+
+    private static NodeAdvert Advert(string token) => new("n", TimeSpan.Zero, [token]);
+
+    private static KeyMoveCache Cache() => new("c", "g", false, false, false, Life, "l:*", k => k, k => k, "n:*", k => k, k => k)
+    {
+        Version = "v2",
+        PreviousVersion = "v1",
+        StandardPatternOf = v => $"n:{v}:*",
+    };
+
+    private VersionRegistry Registry(KeyMoveCache cache) => new([cache], _clock, _alerts.Add);
+
+    private Task<bool> NoKeys(string pattern, CancellationToken token)
+    {
+        _scanned.Add(pattern);
+        return Task.FromResult(false);
+    }
+}

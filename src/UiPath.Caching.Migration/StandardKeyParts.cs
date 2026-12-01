@@ -1,11 +1,10 @@
-using System.Buffers;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
 /// <summary>An immutable set of standard key part values in the order declared by a format.</summary>
 public readonly struct StandardKeyParts : IEquatable<StandardKeyParts>
 {
-    private static readonly SearchValues<char> Allowed = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
     private readonly string[]? _names;
     private readonly string?[]? _values;
 
@@ -72,7 +71,7 @@ public readonly struct StandardKeyParts : IEquatable<StandardKeyParts>
 
     internal static StandardKeyParts Wrap(string[] names, string?[] values) => new(names, values);
 
-    internal static bool IsValidValue(ReadOnlySpan<char> value) => value.Length is >= 1 and <= 64 && !value.ContainsAnyExcept(Allowed);
+    internal static bool IsValidValue(ReadOnlySpan<char> value) => StandardKeyPartValue.IsValid(value);
 
     internal bool IsFor(IReadOnlyList<string> names)
     {
