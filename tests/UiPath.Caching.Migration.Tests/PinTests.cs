@@ -325,9 +325,11 @@ public sealed class PinTests : RouterTestBase
         var node = NewNode(useLibrary: _ => false, pinWhen: _ => false, pinStore: _store);
         var pins = node.Core.Pins!;
         await Settled(node);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource();
-        var running = node.Cache.GetOrAddAsync("k", async _ => { await release.Task; return new Item("made"); }, default, Ct).AsTask();
-        await UntilAsync(() => node.SourceBackend.Reads == 1);
+        var running = node.Cache.GetOrAddAsync("k", _ => HoldFactoryAsync(entered, release.Task), default, Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        node.SourceBackend.Reads.Should().Be(1);
 
         _store.Down = true;
         Clock.Advance(pins.StateValidity + TimeSpan.FromSeconds(1));
@@ -343,9 +345,11 @@ public sealed class PinTests : RouterTestBase
     {
         var node = NewNode(useLibrary: _ => true, pinWhen: _ => false, pinStore: _store);
         await Settled(node);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource();
-        var running = node.Cache.GetOrAddAsync("k", async _ => { await release.Task; return new Item("made"); }, default, Ct).AsTask();
-        await UntilAsync(() => node.LibraryBackend.Reads >= 1);
+        var running = node.Cache.GetOrAddAsync("k", _ => HoldFactoryAsync(entered, release.Task), default, Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        node.LibraryBackend.Reads.Should().BeGreaterThanOrEqualTo(1);
         await node.LibraryBackend.SetAsync("k", new Item("winner"), null, Ct);
         var writes = node.LibraryBackend.Writes;
         release.SetResult();
@@ -381,9 +385,11 @@ public sealed class PinTests : RouterTestBase
         var pins = node.Core.Pins!;
         await Settled(node);
         node.LibraryBackend.ReadOverride = ReadOutcome.Unavailable;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource();
-        var running = node.Cache.GetOrAddAsync("k", async _ => { await release.Task; return new Item("made"); }, default, Ct).AsTask();
-        await UntilAsync(() => node.SourceBackend.Reads == 1);
+        var running = node.Cache.GetOrAddAsync("k", _ => HoldFactoryAsync(entered, release.Task), default, Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        node.SourceBackend.Reads.Should().Be(1);
 
         _store.Down = true;
         Clock.Advance(pins.StateValidity + TimeSpan.FromSeconds(1));
@@ -399,9 +405,11 @@ public sealed class PinTests : RouterTestBase
         var node = NewNode(useLibrary: _ => false, pinWhen: _ => _pinned, pinStore: _store);
         var pins = node.Core.Pins!;
         await Settled(node);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource();
-        var running = node.Cache.GetOrAddAsync("k", async _ => { await release.Task; return new Item("made"); }, default, Ct).AsTask();
-        await UntilAsync(() => node.SourceBackend.Reads == 1);
+        var running = node.Cache.GetOrAddAsync("k", _ => HoldFactoryAsync(entered, release.Task), default, Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        node.SourceBackend.Reads.Should().Be(1);
 
         _pinned = true;
         pins.EvaluatePins();
@@ -656,6 +664,13 @@ public sealed class PinTests : RouterTestBase
         var tokens = new List<string>();
         pins.AddTo(tokens);
         return tokens;
+    }
+
+    private static async Task<Item?> HoldFactoryAsync(TaskCompletionSource entered, Task release)
+    {
+        entered.SetResult();
+        await release;
+        return new Item("made");
     }
 
     private static async Task Settled(TestNode node)

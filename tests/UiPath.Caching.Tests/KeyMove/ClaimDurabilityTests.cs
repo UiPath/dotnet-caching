@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-/// <summary>WAIT against a real replica that stalls: set CLAIM_REPLICA_CONNECTION_STRING to the replica (with the debug command enabled) of the test master.</summary>
+/// <summary>WAIT against a real replica that stalls: set CLAIM_REPLICA_CONNECTION_STRING to the disposable replica of the test master.</summary>
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class ClaimDurabilityTests
@@ -69,22 +69,23 @@ public sealed class ClaimDurabilityTests
         await using var first = await ConnectionMultiplexer.ConnectAsync($"{Master},allowAdmin=true");
         await using var fresh = await ConnectionMultiplexer.ConnectAsync($"{Master},allowAdmin=true,syncTimeout=10000");
         await using var replica = await ConnectionMultiplexer.ConnectAsync($"{Replica},allowAdmin=true,syncTimeout=10000");
+        var replicaServer = replica.GetServer(replica.GetEndPoints()[0]);
         var key = (RedisKey)$"claimtest:mx:{{{Guid.NewGuid():N}}}";
         try
         {
             (await new ClaimStore(first.GetDatabase(), key, scripts, new Version(7, 4)).OpenAsync("rt:a", T1, "rt", restore: true)).Durability.Should().Be(ClaimDurability.Confirmed);
-            var sleeping = replica.GetServer(replica.GetEndPoints()[0]).ExecuteAsync("DEBUG", "SLEEP", "2");
-            await Task.Delay(100, TestContext.Current.CancellationToken);
+            await PauseReplicaWritesAsync(replicaServer);
 
             // The fresh connection never wrote: without the rewrite of the repeat, its WAIT would return at once with the replica's count.
+            ((long)await fresh.GetServer(fresh.GetEndPoints()[0]).ExecuteAsync("WAIT", 1, 200)).Should().Be(1);
             var repeat = await new ClaimStore(fresh.GetDatabase(), key, scripts, new Version(7, 4)) { BarrierTimeout = TimeSpan.FromMilliseconds(200), BarrierRetries = 1 }
                 .OpenAsync("rt:a", T1, "rt", restore: true);
 
             repeat.Should().Be(new ClaimResult(2, ClaimDurability.NotConfirmed));
-            await sleeping;
         }
         finally
         {
+            await replicaServer.ExecuteAsync("CLIENT", "UNPAUSE");
             await first.GetDatabase().KeyDeleteAsync(key);
         }
     }
@@ -95,22 +96,22 @@ public sealed class ClaimDurabilityTests
         Assert.SkipUnless(Master is not null && Replica is not null, "Set REDIS_CONNECTION_STRING and CLAIM_REPLICA_CONNECTION_STRING to run.");
         await using var master = await ConnectionMultiplexer.ConnectAsync($"{Master},allowAdmin=true,syncTimeout=10000");
         await using var replica = await ConnectionMultiplexer.ConnectAsync($"{Replica},allowAdmin=true,syncTimeout=10000");
+        var replicaServer = replica.GetServer(replica.GetEndPoints()[0]);
         var db = master.GetDatabase();
         var key = (RedisKey)$"claimtest:mx:{{{Guid.NewGuid():N}}}";
         try
         {
             await db.HashSetAsync(key, "rt:r", $"open|{T1}|rt|");
             var store = new ClaimStore(db, key, useScripts: true, new Version(7, 4)) { BarrierTimeout = TimeSpan.FromMilliseconds(200), BarrierRetries = 1 };
-            var sleeping = replica.GetServer(replica.GetEndPoints()[0]).ExecuteAsync("DEBUG", "SLEEP", "2");
-            await Task.Delay(100, TestContext.Current.CancellationToken);
+            await PauseReplicaWritesAsync(replicaServer);
 
             var outcome = await new ClaimOperator(store, new TerminalEvidence()).CertifyAsync("rt:r", $"open|{T1}|rt|", "n", TestContext.Current.CancellationToken);
 
             outcome.Should().Be(ClaimCommandOutcome.DoneUnconfirmed, "the caller raises wait_skipped for the claim");
-            await sleeping;
         }
         finally
         {
+            await replicaServer.ExecuteAsync("CLIENT", "UNPAUSE");
             await db.KeyDeleteAsync(key);
         }
     }
@@ -143,19 +144,12 @@ public sealed class ClaimDurabilityTests
         }
     }
 
+    // Redis replies after it has paused replication writes. The tests release the pause explicitly.
+    private static Task<RedisResult> PauseReplicaWritesAsync(IServer replica) => replica.ExecuteAsync("CLIENT", "PAUSE", int.MaxValue, "WRITE");
+
     private static async Task<RedisResult> KillThenWaitAsync(IServer real, ConnectionMultiplexer admin, object[] args)
     {
-        var id = (long)await real.ExecuteAsync("CLIENT", "ID");
-        await admin.GetServer(admin.GetEndPoints()[0]).ExecuteAsync("CLIENT", "KILL", "ID", id);
-        await Task.Run(
-            async () =>
-            {
-                while ((long)await real.ExecuteAsync("CLIENT", "ID") == id)
-                {
-                    await Task.Delay(20, TestContext.Current.CancellationToken);
-                }
-            },
-            TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await RedisSignals.ReplaceConnectionAsync(real.Multiplexer, admin, real);
         return await real.ExecuteAsync("WAIT", args);
     }
 

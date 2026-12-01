@@ -6,6 +6,7 @@ internal static class RedisSignals
 {
     public static async Task ReplaceConnectionAsync(IConnectionMultiplexer connection, IConnectionMultiplexer admin, IServer server)
     {
+        var id = (long)await server.ExecuteAsync("CLIENT", "ID");
         var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnRestored(object? sender, ConnectionFailedEventArgs args)
         {
@@ -18,9 +19,8 @@ internal static class RedisSignals
         connection.ConnectionRestored += OnRestored;
         try
         {
-            var id = (long)await server.ExecuteAsync("CLIENT", "ID");
-            await admin.GetServer(server.EndPoint).ExecuteAsync("CLIENT", "KILL", "ID", id);
-            await restored.Task.WaitAsync(TestContext.Current.CancellationToken);
+            ((long)await admin.GetServer(server.EndPoint).ExecuteAsync("CLIENT", "KILL", "ID", id)).Should().Be(1);
+            await restored.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             ((long)await server.ExecuteAsync("CLIENT", "ID")).Should().NotBe(id);
         }
         finally

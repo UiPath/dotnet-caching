@@ -3,44 +3,38 @@
 [*.cs]
 dotnet_diagnostic.RS0030.severity = error
 
-[UiPath.Caching.Migration.Tests/BridgeTests.cs]
-dotnet_diagnostic.RS0030.severity = none
-
+# Hash publication compares the captured source TTL against Redis server time.
 [UiPath.Caching.Migration.Tests/KeyMove/KeyMoveHashPromotionOutcomeTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# The newer destination hash must expire on Redis before the read.
 [UiPath.Caching.Migration.Tests/KeyMove/KeyMoveHashPromotionTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# Publication checks the deadline computed from the source TTL against Redis server time.
 [UiPath.Caching.Migration.Tests/KeyMove/KeyMoveReadTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
-[UiPath.Caching.Migration.Tests/KeyMove/MoveRateTests.cs]
-dotnet_diagnostic.RS0030.severity = none
-
+# Redis must expire the crashed mover's unit lease before a successor can resume.
 [UiPath.Caching.Migration.Tests/KeyMove/MoverLeaseTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# Polls wait for server-side cluster settlement, election, failover and replication.
 [UiPath.Caching.Migration.Tests/Support/ClusterKit.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# The cluster fault harness measures the write stall enforced by Redis CLIENT PAUSE.
 [UiPath.Caching.Migration.Tests/Support/ClusterKitTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
-[UiPath.Caching.Migration.Tests/Support/RouterTestBase.cs]
-dotnet_diagnostic.RS0030.severity = none
-
-[UiPath.Caching.Migration.Tests/Support/TestPoll.cs]
-dotnet_diagnostic.RS0030.severity = none
-
-[UiPath.Caching.Tests/KeyMove/ClaimDurabilityTests.cs]
-dotnet_diagnostic.RS0030.severity = none
-
+# The leader's lease must expire on Redis before another node can acquire it.
 [UiPath.Caching.Tests/KeyMove/LeaderLeaseTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# Redis must expire the cached value before the fallback or generator runs.
 [UiPath.Caching.Tests/Redis/FailSafeIntegrationTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
+# Redis expires the tombstone according to its server-side TTL.
 [UiPath.Caching.Tests/Redis/RemoveTombstoneRedisIntegrationTests.cs]
 dotnet_diagnostic.RS0030.severity = none

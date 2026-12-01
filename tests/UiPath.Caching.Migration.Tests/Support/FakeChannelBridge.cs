@@ -10,6 +10,8 @@ internal sealed class FakeChannelBridge : IChannelBridge
     private int _disposals;
     private int _entered;
 
+    public TestSignal? Changes { get; set; }
+
     public Exception? PublishFails { get; set; }
 
     /// <summary>How many subscribe calls throw before one succeeds.</summary>
@@ -34,7 +36,7 @@ internal sealed class FakeChannelBridge : IChannelBridge
     /// <summary>Holds every publish until it completes.</summary>
     public TaskCompletionSource? PublishGate { get; set; }
 
-    public bool Subscribed => _subscriber is not null;
+    public bool Subscribed => Volatile.Read(ref _subscriber) is not null;
 
     public TaskCompletionSource SubscriptionCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -55,9 +57,10 @@ internal sealed class FakeChannelBridge : IChannelBridge
         {
             _published.Add(message);
         }
+        Changes?.Pulse();
 
         // This latch simulates a send that cannot be interrupted by cancellation.
-        BlockBeforeReturn?.Wait(TimeSpan.FromSeconds(30), CancellationToken.None);
+        BlockBeforeReturn?.Wait(CancellationToken.None);
         if (PublishGate is { } gate)
         {
             try
@@ -67,6 +70,7 @@ internal sealed class FakeChannelBridge : IChannelBridge
             catch (OperationCanceledException)
             {
                 Interlocked.Increment(ref _cancelled);
+                Changes?.Pulse();
                 throw;
             }
         }
@@ -80,25 +84,29 @@ internal sealed class FakeChannelBridge : IChannelBridge
     public IDisposable Subscribe(Action<BridgeMessage> onMessage)
     {
         Volatile.Write(ref _entered, 1);
+        Changes?.Pulse();
         SubscribeGate?.Wait();
-        if (Interlocked.Increment(ref _subscribeCalls) <= SubscribeFailures)
+        var calls = Interlocked.Increment(ref _subscribeCalls);
+        Changes?.Pulse();
+        if (calls <= SubscribeFailures)
         {
             throw new InvalidOperationException("channel unavailable");
         }
 
-        _subscriber = onMessage;
+        Volatile.Write(ref _subscriber, onMessage);
         SubscriptionCompleted.TrySetResult();
         return new Unsubscriber(this);
     }
 
-    public void Deliver(BridgeMessage message) => _subscriber?.Invoke(message);
+    public void Deliver(BridgeMessage message) => Volatile.Read(ref _subscriber)?.Invoke(message);
 
     private sealed class Unsubscriber(FakeChannelBridge owner) : IDisposable
     {
         public void Dispose()
         {
+            Volatile.Write(ref owner._subscriber, null);
             Interlocked.Increment(ref owner._disposals);
-            owner._subscriber = null;
+            owner.Changes?.Pulse();
             if (owner.DisposeFails)
             {
                 throw new InvalidOperationException("dispose failed");

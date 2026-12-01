@@ -89,9 +89,6 @@ internal sealed class MoverKit : IAsyncDisposable
         }
     }
 
-    public static Task WaitAsync(Func<Task<bool>> done) =>
-        TestPoll.WaitAsync(done, () => "The condition did not hold in time.");
-
     /// <summary>Values by key; the keys get control records, then the group goes to S3.</summary>
     public async Task SeedAsync(IReadOnlyDictionary<string, (string Value, TimeSpan? Ttl)> keys)
     {

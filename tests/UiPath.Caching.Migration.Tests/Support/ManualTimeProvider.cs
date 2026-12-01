@@ -9,6 +9,8 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
     private TimeSpan _elapsed;
     private TimeSpan _wallJump;
 
+    public event Action? TimersChanged;
+
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     /// <summary>How many timers are waiting to fire.</summary>
@@ -32,6 +34,15 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
             {
                 return _timers.Count > 0;
             }
+        }
+    }
+
+    /// <summary>Whether a timer is due after the given delay relative to now.</summary>
+    public bool HasTimerDueIn(TimeSpan delay)
+    {
+        lock (_gate)
+        {
+            return _timers.Exists(timer => timer.Due == _elapsed + delay);
         }
     }
 
@@ -96,6 +107,7 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
             }
         }
 
+        TimersChanged?.Invoke();
         foreach (var timer in due)
         {
             timer.Run();
@@ -119,13 +131,16 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
                 if (dueTime == Timeout.InfiniteTimeSpan)
                 {
                     Due = TimeSpan.MaxValue;
-                    return true;
                 }
-
-                Due = owner._elapsed + dueTime;
-                owner._timers.Add(this);
-                return true;
+                else
+                {
+                    Due = owner._elapsed + dueTime;
+                    owner._timers.Add(this);
+                }
             }
+
+            owner.TimersChanged?.Invoke();
+            return true;
         }
 
         /// <summary>Under the provider's lock: reschedules a periodic timer, retires a one-shot one.</summary>
@@ -151,6 +166,8 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
             {
                 owner._timers.Remove(this);
             }
+
+            owner.TimersChanged?.Invoke();
         }
 
         public ValueTask DisposeAsync()
