@@ -48,6 +48,9 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
     public Func<Task>? BeforeWrite { get; set; }
 
+    /// <summary>Runs inside each delete of a hash or of fields, with the caller's token, before the delete applies.</summary>
+    public Func<CancellationToken, Task>? InFlight { get; set; }
+
     public Action? OnGap { get; set; }
 
     public Action? OnKeyChanged { get; set; }
@@ -152,6 +155,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
         Removes++;
         ThrowIfFailing();
         Note($"remove:{key}");
+        if (InFlight is { } inFlight)
+        {
+            await inFlight(cancellationToken).ConfigureAwait(false);
+        }
+
         await Task.Yield();
         return Result(Apply(WriteOutcome, () => Drop(key)));
     }
@@ -162,6 +170,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
         ThrowIfFailing();
         LastRemovedFields = fields;
         Note($"fields:{key}");
+        if (InFlight is { } inFlight)
+        {
+            await inFlight(cancellationToken).ConfigureAwait(false);
+        }
+
         await Task.Yield();
         return Result(Apply(WriteOutcome, () => DropFields(key, fields)));
     }

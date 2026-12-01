@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace UiPath.Caching.Migration;
 
 // The ICache<T> surface of a routed cache: every abstract member is implemented here, explicitly, and has one rule in the test table CacheMemberRules (Migration tests, Support/SurfaceRules).
@@ -126,6 +128,60 @@ internal sealed partial class RoutedCache<T>
         {
             // The commands may have landed before the failure surfaced.
             return (false, ex);
+        }
+    }
+
+    // One command when the client has a batch; otherwise every key's delete is sent before any answer is awaited, so the keys pipeline on the connection. A key that threw or did not answer did not commit; the caller's cancellation is thrown after every key ended.
+    private static async Task RemoveVersionKeysAsync(IPathClient<T> client, string[] keys, bool[] committed, CancellationToken token)
+    {
+        if (client.PlainBatch is { } batch)
+        {
+            try
+            {
+                Array.Fill(committed, await batch.RemoveAsync(keys, token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The batch may have landed in part; the retry worker sends every key again.
+                _ = ex;
+            }
+
+            return;
+        }
+
+        var removes = new Task<bool>[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            removes[i] = RemoveVersionKeyAsync(client, keys[i], token);
+        }
+
+        await ((Task)Task.WhenAll(removes)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        for (var i = 0; i < keys.Length; i++)
+        {
+            committed[i] = removes[i].IsCompletedSuccessfully && removes[i].Result;
+        }
+
+        token.ThrowIfCancellationRequested();
+    }
+
+    private static async Task<bool> RemoveVersionKeyAsync(IPathClient<T> client, string key, CancellationToken token)
+    {
+        try
+        {
+            return (await client.RemoveAsync(key, token).ConfigureAwait(false)).Outcome == WriteOutcome.Committed;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _ = ex;
+            return false;
         }
     }
 
@@ -332,10 +388,11 @@ internal sealed partial class RoutedCache<T>
             }
         }
 
-        // The plain batch reaches the own version only, so a versioned cache with other live versions writes key by key when the batch deletes, or when its deadline passed while it waited for its keys.
+        // The plain batch reaches the own version only: with other live versions, the deletes of the batch reach each of them by one batch of its own, and the sets stay on the own version.
         if (removes.Count > 0 && _versions?.Others is { Length: > 0 })
         {
-            return AllTrue(await Task.WhenAll(keyValues.Select(kv => StoredAsync(KeyOf(kv.Key), kv.Value, expiry, token).AsTask())).ConfigureAwait(false));
+            var stored = sets.Count == 0 || await StoredSetsAsync(sets, deadline, expiry, token).ConfigureAwait(false);
+            return await RemovedEverywhereAsync([.. removes], token).ConfigureAwait(false) && stored;
         }
 
         var written = await TryPlainBatchWriteAsync(
@@ -344,7 +401,35 @@ internal sealed partial class RoutedCache<T>
             deadline,
             async batch => (sets.Count == 0 || await batch.SetAsync(sets, deadline, token).ConfigureAwait(false)) && (removes.Count == 0 || await batch.RemoveAsync(removes, token).ConfigureAwait(false)),
             token).ConfigureAwait(false);
-        return written ?? AllTrue(await Task.WhenAll(keyValues.Select(kv => StoredAsync(KeyOf(kv.Key), kv.Value, expiry, token).AsTask())).ConfigureAwait(false));
+        if (written is { } done)
+        {
+            return done;
+        }
+
+        // A deadline that passed while the batch waited for its keys makes every key a delete.
+        if (deadline is { } at && at <= _core.Clock.GetUtcNow() && _versions?.Others is { Length: > 0 })
+        {
+            return await RemovedEverywhereAsync([.. keyValues.Select(kv => KeyOf(kv.Key))], token).ConfigureAwait(false);
+        }
+
+        return AllTrue(await Task.WhenAll(keyValues.Select(kv => StoredAsync(KeyOf(kv.Key), kv.Value, expiry, token).AsTask())).ConfigureAwait(false));
+    }
+
+    private async ValueTask<bool> StoredSetsAsync(List<KeyValuePair<string, T?>> sets, DateTimeOffset? deadline, CacheExpiry expiry, CancellationToken token)
+    {
+        string[] keys = [.. sets.Select(s => s.Key)];
+        if (await TryPlainBatchWriteAsync(keys, [], deadline, batch => batch.SetAsync(sets, deadline, token), token).ConfigureAwait(false) is { } done)
+        {
+            return done;
+        }
+
+        // A deadline that passed while the batch waited for its keys makes every key a delete.
+        if (deadline is { } at && at <= _core.Clock.GetUtcNow())
+        {
+            return await RemovedEverywhereAsync(keys, token).ConfigureAwait(false);
+        }
+
+        return AllTrue(await Task.WhenAll(sets.Select(s => StoredAsync(s.Key, s.Value, expiry, token).AsTask())).ConfigureAwait(false));
     }
 
     private async ValueTask<bool> RemovedManyAsync(CacheKey[] cacheKeys, CancellationToken token)
@@ -355,9 +440,87 @@ internal sealed partial class RoutedCache<T>
             keys[i] = KeyOf(cacheKeys[i]);
         }
 
-        // The plain batch reaches the own version only, so a versioned cache with other live versions deletes key by key.
-        var written = _versions?.Others is { Length: > 0 } ? null : await TryPlainBatchWriteAsync([], keys, null, batch => batch.RemoveAsync(keys, token), token).ConfigureAwait(false);
+        if (_versions?.Others is { Length: > 0 })
+        {
+            return await RemovedEverywhereAsync(keys, token).ConfigureAwait(false);
+        }
+
+        var written = await TryPlainBatchWriteAsync([], keys, null, batch => batch.RemoveAsync(keys, token), token).ConfigureAwait(false);
         return written ?? AllTrue(await Task.WhenAll(keys.Select(k => RemovedAsync(k, token).AsTask())).ConfigureAwait(false));
+    }
+
+    // A batch delete with other live versions: the own version first, by the plain batch or key by key on its own client, then every other version over the keys the own delete sent, each by one batch command or one pipeline of its keys.
+    private async ValueTask<bool> RemovedEverywhereAsync(string[] keys, CancellationToken token)
+    {
+        var sent = keys;
+        var committed = await TryPlainBatchWriteAsync([], keys, null, batch => batch.RemoveAsync(keys, token), token).ConfigureAwait(false);
+        if (committed is null)
+        {
+            var outcomes = await Task.WhenAll(keys.Select(k => OwnRemoveAsync(k, token))).ConfigureAwait(false);
+            committed = outcomes.All(o => o == WriteOutcome.Committed);
+            sent = [.. keys.Where((_, i) => outcomes[i] != WriteOutcome.NotSent)];
+        }
+
+        using var admission = Admit(out var admitted);
+        var route = _core.Revalidate(_pin, admitted);
+        if (sent.Length == 0 || route.Bypass)
+        {
+            return committed.Value;
+        }
+
+        var versions = await Task.WhenAll(_versions!.Others.Select(v => RemoveFromVersionAsync(v, sent, route, token))).ConfigureAwait(false);
+        return committed.Value && AllTrue(versions);
+    }
+
+    private async Task<WriteOutcome> OwnRemoveAsync(string key, CancellationToken token)
+    {
+        try
+        {
+            using var admission = Admit(out var route);
+            return await MutateAsync(key, route, (client, ct) => client.RemoveAsync(key, ct), null, null, fill: null, token).ConfigureAwait(false);
+        }
+        catch (CacheUnavailableException)
+        {
+            return WriteOutcome.NotSent;
+        }
+    }
+
+    // One version's share of a batch delete: one batch command when its client has one, its keys pipelined otherwise. A key that did not commit, the caller's cancellation included, stays pending and goes to the version's retry worker before the call ends.
+    private async Task<bool> RemoveFromVersionAsync(string version, string[] keys, Route route, CancellationToken token)
+    {
+        var committed = new bool[keys.Length];
+        OperationCanceledException? cancelled = null;
+        if (_versionClients is { } clients)
+        {
+            try
+            {
+                await RemoveVersionKeysAsync(clients.For(version), keys, committed, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (token.IsCancellationRequested)
+            {
+                cancelled = ex;
+            }
+        }
+
+        var all = true;
+        for (var i = 0; i < keys.Length; i++)
+        {
+            if (!committed[i])
+            {
+                all = false;
+                VersionDeleteFailed(version, keys[i], route);
+                _pending.Begin(keys[i], _registration.PendingWindow);
+                RouterTelemetry.CountPending(_registration.Name, _registration.Group, route);
+            }
+        }
+
+        await Task.WhenAll(keys.Select(key => PublishVersionRemovalAsync(version, key, route))).ConfigureAwait(false);
+        if (cancelled is not null)
+        {
+            ExceptionDispatchInfo.Capture(cancelled).Throw();
+        }
+
+        return all;
     }
 
     // One generator call for the keys that missed; each made value is stored by a single get-or-add fill.
@@ -437,7 +600,7 @@ internal sealed partial class RoutedCache<T>
             await Task.WhenAll(keys.Select(k => PublishKeyAsync(k, setNames.Contains(k) ? deadline ?? DateTimeOffset.MaxValue : null, route).AsTask())).ConfigureAwait(false);
             if (failure is OperationCanceledException)
             {
-                throw failure;
+                ExceptionDispatchInfo.Capture(failure).Throw();
             }
 
             return sent;

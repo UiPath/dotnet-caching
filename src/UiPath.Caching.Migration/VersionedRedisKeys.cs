@@ -30,7 +30,7 @@ internal sealed class VersionedRedisKeys
     public string SweepPattern { get; }
 
     /// <summary>Checks the format against the router's key and returns the keys of the cache's versions.</summary>
-    /// <exception cref="ArgumentException">The format has no version part, the parts set the version or leave the declared order, or the own version's key is not the one <paramref name="redisKey"/> gives.</exception>
+    /// <exception cref="ArgumentException">The format has no version part, the parts set the version or leave the declared order, the own version's key is not the one <paramref name="redisKey"/> gives, or either throws on a probe key.</exception>
     public static VersionedRedisKeys Create(IStandardKeyFormat format, StandardKeyParts parts, string version, Func<string, string> redisKey, string name, string parameterName)
     {
         var names = format.Parts.ToArray();
@@ -52,16 +52,12 @@ internal sealed class VersionedRedisKeys
 
         // The prefix is what RedisKey puts before the format's key; a second key proves it is the same for every key.
         var probe = new VersionedRedisKeys(format, names, index, parts, string.Empty);
-        var own = probe.KeyOf(Probe, version);
-        var full = redisKey(Probe);
-        var prefix = full.EndsWith(own, StringComparison.Ordinal) ? full[..^own.Length] : null;
-        if (prefix is null || !string.Equals(prefix + probe.KeyOf(Check, version), redisKey(Check), StringComparison.Ordinal))
-        {
-            throw new ArgumentException($"The StandardKeyFormat of cache '{name}' must give, for its own version and after a fixed prefix, the key RedisKey gives.", parameterName);
-        }
-
+        var prefix = ProbePrefix(probe, version, redisKey, name, parameterName);
         return new VersionedRedisKeys(format, names, index, parts, prefix);
     }
+
+    /// <summary>The glob over the keys of one version: the prefix, then the format's pattern with the version part set.</summary>
+    public string PatternOf(string version) => MasterScanner.EscapeGlob(_prefix) + _format.Pattern(PartsOf(version));
 
     /// <summary>The Redis key of <paramref name="key"/> in <paramref name="version"/>.</summary>
     public string KeyOf(string key, string version)
@@ -112,6 +108,28 @@ internal sealed class VersionedRedisKeys
             // A key the format cannot read or write back is not the cache's.
             return null;
         }
+    }
+
+    // The format and RedisKey are the application's: one that throws on the probe keys is named with the cause, not left as a bare error from the router's build.
+    private static string ProbePrefix(VersionedRedisKeys probe, string version, Func<string, string> redisKey, string name, string parameterName)
+    {
+        string? prefix;
+        try
+        {
+            var own = probe.KeyOf(Probe, version);
+            var full = redisKey(Probe);
+            prefix = full.EndsWith(own, StringComparison.Ordinal) ? full[..^own.Length] : null;
+            if (prefix is not null && !string.Equals(prefix + probe.KeyOf(Check, version), redisKey(Check), StringComparison.Ordinal))
+            {
+                prefix = null;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new ArgumentException($"The StandardKeyFormat or RedisKey of cache '{name}' threw on a probe key while its versioned keys were checked: {ex.Message}", parameterName, ex);
+        }
+
+        return prefix ?? throw new ArgumentException($"The StandardKeyFormat of cache '{name}' must give, for its own version and after a fixed prefix, the key RedisKey gives.", parameterName);
     }
 
     private bool OtherPartsMatch(StandardKeyParts found)

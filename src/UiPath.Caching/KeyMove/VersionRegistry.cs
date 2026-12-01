@@ -35,12 +35,12 @@ internal sealed class VersionRegistry
     public bool Covers(string group) => _caches.Any(c => c.Group == group);
 
     /// <summary>Reads the set of every versioned cache of <paramref name="group"/>.</summary>
-    public async Task ReadAsync(IDatabase database, MoveKeyNames names, string group)
+    public async Task ReadAsync(IDatabase database, MoveKeyNames names, string group, CancellationToken cancellationToken = default)
     {
         // The poll loop's read, so LINQ is fine here.
         foreach (var name in CachesOf(group).Select(c => c.Name))
         {
-            var members = await database.SortedSetRangeByRankAsync(names.Versions(group, name), flags: Master).ConfigureAwait(false);
+            var members = await database.SortedSetRangeByRankAsync(names.Versions(group, name), flags: Master).WaitAsync(cancellationToken).ConfigureAwait(false);
             var versions = members.Select(m => m.ToString()).Where(v => Valid(group, name, v)).Order(StringComparer.Ordinal).ToArray();
             if (!_read.TryGetValue(name, out var held) || !held.AsSpan().SequenceEqual(versions))
             {
@@ -50,35 +50,35 @@ internal sealed class VersionRegistry
     }
 
     /// <summary>A starting node's step, before it serves: stamps its own version of every versioned cache of <paramref name="group"/> with the time now and seeds the previous version once, so the other nodes learn its version on their next read and its own deletes reach the previous version until it is pruned, without waiting for a leader.</summary>
-    public async Task StampAsync(IDatabase database, MoveKeyNames names, string group)
+    /// <param name="cancellationToken">The start's token: a Redis call that does not answer does not hold the start past it.</param>
+    public async Task StampAsync(IDatabase database, MoveKeyNames names, string group, CancellationToken cancellationToken = default)
     {
         var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         foreach (var cache in CachesOf(group))
         {
             var key = names.Versions(group, cache.Name);
-            await database.SortedSetAddAsync(key, cache.Version!, now, flags: Master).ConfigureAwait(false);
-            await SeedAsync(database, key, names.VersionSeed(group, cache.Name), cache.PreviousVersion, now).ConfigureAwait(false);
+            await database.SortedSetAddAsync(key, cache.Version!, now, flags: Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await SeedAsync(database, key, names.VersionSeed(group, cache.Name), cache.PreviousVersion, now).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>The leader's step: stamps the own and advertised versions with the time now, seeds the previous version once, and prunes the versions older than the cache's longest entry life that no standard key holds.</summary>
     /// <param name="ownScope">The scope token of this node's adverts: a node of another scope adds no version.</param>
     /// <param name="fresh">The adverts of the live nodes.</param>
-    /// <param name="hasStandardKeys">Whether any standard key matches the glob.</param>
+    /// <param name="hasStandardKeys">Whether any key matches the glob.</param>
     public async Task RecordAsync(IDatabase database, MoveKeyNames names, string group, string? ownScope, IReadOnlyList<NodeAdvert> fresh, Func<string, CancellationToken, Task<bool>> hasStandardKeys, CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         foreach (var cache in CachesOf(group))
         {
-            var key = names.Versions(group, cache.Name);
-            var live = fresh.Where(a => a.Scope == ownScope).Select(a => a.VersionOf(cache.Name)).OfType<string>().Where(v => Valid(group, cache.Name, v)).Append(cache.Version!).ToHashSet(StringComparer.Ordinal);
-            await database.SortedSetAddAsync(key, [.. live.Select(v => new SortedSetEntry(v, now))], Master).ConfigureAwait(false);
-            await SeedAsync(database, key, names.VersionSeed(group, cache.Name), cache.PreviousVersion, now).ConfigureAwait(false);
-            // Without a version in the standard keys, nothing tells whether a version still holds keys, so none is pruned.
-            if (cache.MaxSourceTtl is { } life && cache.StandardPatternOf is { } pattern)
+            // One cache that fails is reported and the next one is still recorded.
+            try
             {
-                var prune = new Prune(key, cache.Name, pattern, live, now, (long)life.TotalMilliseconds);
-                await PruneAsync(database, prune, hasStandardKeys, cancellationToken).ConfigureAwait(false);
+                await RecordCacheAsync(database, names, cache, ownScope, fresh, hasStandardKeys, now, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+            {
+                Failed(group, cache.Name, ex);
             }
         }
     }
@@ -100,6 +100,21 @@ internal sealed class VersionRegistry
         await database.StringSetAsync(seed, previous, flags: Master).ConfigureAwait(false);
     }
 
+    private async Task RecordCacheAsync(IDatabase database, MoveKeyNames names, KeyMoveCache cache, string? ownScope, IReadOnlyList<NodeAdvert> fresh, Func<string, CancellationToken, Task<bool>> hasStandardKeys, long now, CancellationToken cancellationToken)
+    {
+        var group = cache.Group;
+        var key = names.Versions(group, cache.Name);
+        var live = fresh.Where(a => a.Scope == ownScope).Select(a => a.VersionOf(cache.Name)).OfType<string>().Where(v => Valid(group, cache.Name, v)).Append(cache.Version!).ToHashSet(StringComparer.Ordinal);
+        await database.SortedSetAddAsync(key, [.. live.Select(v => new SortedSetEntry(v, now))], Master).ConfigureAwait(false);
+        await SeedAsync(database, key, names.VersionSeed(group, cache.Name), cache.PreviousVersion, now).ConfigureAwait(false);
+        // Without a version in the standard keys, nothing tells whether a version still holds keys, so none is pruned.
+        if (cache.MaxSourceTtl is { } life && cache.StandardPatternOf is { } pattern)
+        {
+            var prune = new Prune(key, group, cache.Name, pattern, cache.InPlacePatternOf, live, now, (long)life.TotalMilliseconds);
+            await PruneAsync(database, prune, hasStandardKeys, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task PruneAsync(IDatabase database, Prune prune, Func<string, CancellationToken, Task<bool>> hasStandardKeys, CancellationToken cancellationToken)
     {
         var aged = await database.SortedSetRangeByScoreWithScoresAsync(prune.Key, double.NegativeInfinity, prune.Now - prune.Life, Exclude.Stop, flags: Master).ConfigureAwait(false);
@@ -112,22 +127,36 @@ internal sealed class VersionRegistry
                 continue;
             }
 
-            // A key with no expiry outlives every life: the version stays while any standard key of it remains. A scan that failed is due again on the next step.
-            var held = await hasStandardKeys(prune.Pattern(version), cancellationToken).ConfigureAwait(false);
-            _scanned[(prune.CacheId, version)] = prune.Now;
-            if (held)
+            // One candidate that fails is reported and the next one is still checked; its scan is due again on the next step.
+            try
             {
-                continue;
+                await PruneVersionAsync(database, prune, entry, version, hasStandardKeys, cancellationToken).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+            {
+                Failed(prune.Group, prune.CacheId, ex);
+            }
+        }
+    }
 
-            // Removed only while it holds the score read above: a node that stamped it meanwhile keeps it.
-            var remove = database.CreateTransaction();
-            remove.AddCondition(Condition.SortedSetEqual(prune.Key, entry.Element, entry.Score));
-            _ = remove.SortedSetRemoveAsync(prune.Key, entry.Element, Master);
-            if (await remove.ExecuteAsync(Master).ConfigureAwait(false))
-            {
-                _scanned.TryRemove((prune.CacheId, version), out _);
-            }
+    private async Task PruneVersionAsync(IDatabase database, Prune prune, SortedSetEntry entry, string version, Func<string, CancellationToken, Task<bool>> hasStandardKeys, CancellationToken cancellationToken)
+    {
+        // A key with no expiry outlives every life: the version stays while any standard key of it, or any key the router wrote for it in place, remains.
+        var held = await hasStandardKeys(prune.Pattern(version), cancellationToken).ConfigureAwait(false)
+            || (prune.InPlacePattern is { } inPlace && await hasStandardKeys(inPlace(version), cancellationToken).ConfigureAwait(false));
+        _scanned[(prune.CacheId, version)] = prune.Now;
+        if (held)
+        {
+            return;
+        }
+
+        // Removed only while it holds the score read above: a node that stamped it meanwhile keeps it.
+        var remove = database.CreateTransaction();
+        remove.AddCondition(Condition.SortedSetEqual(prune.Key, entry.Element, entry.Score));
+        _ = remove.SortedSetRemoveAsync(prune.Key, entry.Element, Master);
+        if (await remove.ExecuteAsync(Master).ConfigureAwait(false))
+        {
+            _scanned.TryRemove((prune.CacheId, version), out _);
         }
     }
 
@@ -147,7 +176,10 @@ internal sealed class VersionRegistry
         return false;
     }
 
+    private void Failed(string group, string cacheId, Exception ex) =>
+        _alert?.Invoke(new KeyMoveAlert(group, "versions_failed", cacheId, () => $"{cacheId}: {ex.Message}"));
+
     private IEnumerable<KeyMoveCache> CachesOf(string group) => _caches.Where(c => c.Group == group);
 
-    private sealed record Prune(RedisKey Key, string CacheId, Func<string, string> Pattern, HashSet<string> Live, long Now, long Life);
+    private sealed record Prune(RedisKey Key, string Group, string CacheId, Func<string, string> Pattern, Func<string, string>? InPlacePattern, HashSet<string> Live, long Now, long Life);
 }

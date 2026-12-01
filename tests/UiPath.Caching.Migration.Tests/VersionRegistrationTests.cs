@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
@@ -121,6 +122,166 @@ public sealed class VersionRegistrationTests : RouterTestBase
         cache.FormatStandardOf!("k", "v1").Should().Be(format.Format("k", new StandardKeyParts(format.Parts, "v1")));
         cache.FormatStandardOf("k", "v2").Should().Be(cache.FormatStandard("k"));
         cache.StandardPatternOf!("v1").Should().Be(format.Pattern(new StandardKeyParts(format.Parts, "v1")));
+    }
+
+    [Fact]
+    public void The_key_move_cache_scans_the_router_keys_of_a_version_in_place()
+    {
+        var setup = KeyMoveSetupOf(new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items", "version"));
+
+        setup.Caches.Single().InPlacePatternOf!("v1").Should().Be(LFormat.Pattern(SegmentVersionFormat.Of("v1")));
+    }
+
+    [Fact]
+    public void A_key_move_cache_takes_its_version_from_the_router_only()
+    {
+        var standard = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items", "version");
+        var setup = new RouterBuilder()
+            .Add(new RouterCacheRegistration<Item>
+            {
+                Name = "items",
+                Group = "g1",
+                Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)),
+                RedisKey = key => "l:" + key,
+            })
+            .UseKeyMove(new FixedStage(), km => km
+                .UseLibraryKeyPrefix("lib:")
+                .AddGroup("g1")
+                .AddCache(new KeyMoveCacheRegistration
+                {
+                    Name = "items",
+                    Group = "g1",
+                    InPlacePattern = "l:*",
+                    ParseInPlaceKey = key => key.StartsWith("l:", StringComparison.Ordinal) ? key[2..] : null,
+                    StandardKeyFormat = standard,
+                    Version = () => "v7",
+                    InPlaceKeysHaveNoVersion = true,
+                }))
+            .BuildKeyMove()!;
+
+        var cache = setup.Caches.Single();
+
+        cache.Version.Should().BeNull("an unversioned router cache keeps no version set");
+        cache.FormatStandard("k").Should().Be(standard.Format("k", new StandardKeyParts(standard.Parts, "v7")));
+    }
+
+    [Fact]
+    public void A_router_key_that_throws_on_the_probe_is_refused_with_the_cache_and_the_cause()
+    {
+        var act = () => VersionedRedisKeys.Create(LFormat, StandardKeyParts.None, "v2", _ => throw new FormatException("no such tenant"), "items", "registration");
+
+        act.Should().Throw<ArgumentException>().WithMessage("*'items'*no such tenant*").WithInnerException<FormatException>();
+    }
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public void A_bound_versioned_cache_whose_versions_have_no_standard_key_of_their_own_is_refused_when_its_client_is_built(bool hash)
+    {
+        var plane = new KeyMove.StubPlane("g1", new EpochGate());
+        var core = new RouterCore(Clock, _ => true, NullLogger.Instance);
+        Func<IRouterParticipant.IAttachment> prepare;
+        if (hash)
+        {
+            var registration = HashRegistration();
+            var bound = new RouterHashCacheRegistration<Item>
+            {
+                Name = registration.Name,
+                Group = registration.Group,
+                Source = registration.Source,
+                RedisKey = registration.RedisKey,
+                Version = registration.Version,
+                PreviousVersion = registration.PreviousVersion,
+                StandardKeyFormat = registration.StandardKeyFormat,
+                KeyMove = new KeyMoveHashBinding<Item>(new KeyMove.ItemHashCodec(), new KeyMove.ItemHashCodec(), registration.RedisKey, key => "lib:n:" + key, false, 4096),
+            };
+            var routed = new RoutedHashCache<Item>(core, bound, "v2");
+            prepare = () => routed.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache(), KeyMove = plane });
+        }
+        else
+        {
+            var registration = Registration();
+            var bound = new RouterCacheRegistration<Item>
+            {
+                Name = registration.Name,
+                Group = registration.Group,
+                Source = registration.Source,
+                RedisKey = registration.RedisKey,
+                Version = registration.Version,
+                PreviousVersion = registration.PreviousVersion,
+                StandardKeyFormat = registration.StandardKeyFormat,
+                KeyMove = new KeyMoveBinding<Item>(KeyMove.ItemCodec.Instance, KeyMove.ItemCodec.Instance, registration.RedisKey, key => "lib:n:" + key, false),
+            };
+            var routed = new RoutedCache<Item>(core, bound, "v2");
+            prepare = () => routed.Prepare(Parts(new FakeMigrationCache()) with { KeyMove = plane });
+        }
+
+        prepare.Should().Throw<InvalidOperationException>().WithMessage("*'items'*'version' part*");
+    }
+
+    [Fact]
+    public void A_versioned_cache_in_no_key_move_group_warns_that_the_version_set_is_unavailable()
+    {
+        var logger = new RecordingLogger();
+        var core = new RouterCore(Clock, _ => true, logger);
+        var routed = new RoutedCache<Item>(core, Registration(), "v2");
+        var hash = new RoutedHashCache<Item>(core, HashRegistration(), "v2");
+        var plain = new RoutedCache<Item>(core, Unversioned());
+
+        routed.Prepare(Parts(new FakeMigrationCache())).Commit();
+        hash.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache() }).Commit();
+        plain.Prepare(Parts(new FakeMigrationCache())).Commit();
+
+        logger.Entries.Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("durable version set is unavailable", StringComparison.Ordinal)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void A_library_start_tried_again_warns_of_the_missing_version_set_once_per_cache()
+    {
+        var logger = new RecordingLogger();
+        var core = new RouterCore(Clock, _ => true, logger);
+        var routed = new RoutedCache<Item>(core, Registration(), "v2");
+        var hash = new RoutedHashCache<Item>(core, HashRegistration(), "v2");
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            routed.Prepare(Parts(new FakeMigrationCache())).Dispose();
+            hash.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache() }).Dispose();
+        }
+
+        logger.Entries.Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("durable version set is unavailable", StringComparison.Ordinal)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void Retain_drops_and_disposes_the_client_of_every_version_left_out()
+    {
+        using var clients = new VersionClients<Tracked>(_ => new Tracked());
+        var v1 = clients.For("v1");
+        var v3 = clients.For("v3");
+
+        clients.Retain(["v3"]);
+
+        v1.Disposed.Should().BeTrue();
+        v3.Disposed.Should().BeFalse();
+        clients.All.Should().Equal(v3);
+    }
+
+    [Fact]
+    public async Task A_connector_prefix_that_is_not_utf8_fails_the_sweep_when_it_is_made()
+    {
+        var database = InterceptingProxy.Wrap<IDatabase>(null!, (method, args) =>
+            method.Name == nameof(IDatabase.ExecuteAsync) && args[0] is "ECHO" && args[1] is ICollection<object> echoed
+                ? Task.FromResult(RedisResult.Create((RedisValue)(byte[])[0x61, 0xFF, .. ((byte[]?)(RedisKey)echoed.Single())!]))
+                : InterceptingProxy.Proceed);
+        var connector = InterceptingProxy.Wrap<IRedisConnector>(null!, (method, _) => method.Name switch
+        {
+            "get_Database" => database,
+            nameof(IRedisConnector.ConnectAsync) => ValueTask.CompletedTask,
+            _ => InterceptingProxy.Proceed,
+        });
+
+        var act = () => VersionKeySweep.CreateAsync(connector, string.Empty, Clock, Ct);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*not UTF-8*");
     }
 
     [Fact]
@@ -415,6 +576,14 @@ public sealed class VersionRegistrationTests : RouterTestBase
         Parts = parts,
     };
 
+    private static RouterCacheRegistration<Item> Unversioned() => new()
+    {
+        Name = "plain",
+        Group = "g1",
+        Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)),
+        RedisKey = key => key,
+    };
+
     private static RouterHashCacheRegistration<Item> HashRegistration() => new()
     {
         Name = "items",
@@ -453,6 +622,13 @@ public sealed class VersionRegistrationTests : RouterTestBase
                 StandardKeyFormat = chosen,
                 Parts = parts,
             });
+    }
+
+    private sealed class Tracked : IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
     }
 
     private sealed class FixedStage : IMigrationStageSource

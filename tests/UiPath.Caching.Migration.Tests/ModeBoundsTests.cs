@@ -212,6 +212,20 @@ public sealed class ModeBoundsTests : RouterTestBase
     }
 
     [Fact]
+    public async Task Waiting_for_the_library_fails_at_once_with_the_error_of_a_start_that_failed()
+    {
+        var core = new RouterCore(new SignalingTimeProvider(Clock), _ => true, NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => throw new InvalidOperationException("no library"));
+        router.Start();
+
+        var wait = WaitForLibraryAsync(router, Ct);
+
+        wait.IsFaulted.Should().BeTrue("the retry of the start waits on a clock the test does not advance, so nothing else would end the wait");
+        await wait.Awaiting(w => w).Should().ThrowAsync<InvalidOperationException>().WithMessage("no library");
+    }
+
+    [Fact]
     public async Task A_cache_that_cannot_attach_gives_back_what_the_earlier_ones_took_and_the_retry_attaches_all()
     {
         var hosted = new FakeHostedService();

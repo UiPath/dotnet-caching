@@ -129,7 +129,7 @@ internal sealed class KeyMoveNode
         _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
         _wiring = wiring;
         _reader.Attach(wiring.Store);
-        await StampVersionsAsync(wiring).ConfigureAwait(false);
+        await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _stop.Token;
@@ -237,7 +237,7 @@ internal sealed class KeyMoveNode
             }
         }
 
-        await _versions.ReadAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
+        await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
     }
 
     private static Task<bool> HasKeysAsync(MasterScanner scanner, string pattern, CancellationToken cancellationToken) =>
@@ -512,15 +512,15 @@ internal sealed class KeyMoveNode
         }
     }
 
-    // Before the node serves, its own versions are in the sets and it has read them, so its first delete already reaches the versions others stamped. A failure leaves both to the version loop.
-    private async Task StampVersionsAsync(Wiring wiring)
+    // Before the node serves, its own versions are in the sets and it has read them, so its first delete already reaches the versions others stamped. A failure leaves both to the version loop; the start's token ends a call that does not answer.
+    private async Task StampVersionsAsync(Wiring wiring, CancellationToken cancellationToken)
     {
         foreach (var group in _setup.Groups.Select(g => g.Name).Where(_versions.Covers))
         {
             try
             {
-                await _versions.StampAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
-                await _versions.ReadAsync(wiring.Database, wiring.Names, group).ConfigureAwait(false);
+                await _versions.StampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
+                await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

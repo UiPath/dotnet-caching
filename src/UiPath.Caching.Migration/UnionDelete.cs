@@ -5,7 +5,7 @@ internal static class UnionDelete
 {
     /// <summary>Committed only when every version committed. Nothing more runs when the own delete was not sent, so a fallback to the other path repeats none of it; any other version that did not commit, failed or was cancelled makes the call unknown.</summary>
     /// <param name="clients">The clients of the other versions; null while the library is not up, so none of them can be sent.</param>
-    /// <param name="failed">Told of each version whose delete did not commit, except one the caller's cancellation stopped.</param>
+    /// <param name="failed">Told of each version whose delete did not commit, one the caller's cancellation stopped included, so that version's retry worker sends it again.</param>
     /// <param name="cancellationToken">The caller's token: once it is cancelled, the call throws after every version's delete ended, and the caller keeps the key pending.</param>
     public static async ValueTask<WriteResult> RunAsync<TClient>(WriteResult own, string[] others, VersionClients<TClient>? clients, Func<TClient, ValueTask<WriteResult>> delete, Action<string> failed, CancellationToken cancellationToken)
         where TClient : class
@@ -27,6 +27,8 @@ internal static class UnionDelete
         {
             if (steps[i].IsCanceled)
             {
+                // The own delete was sent: the caller's cancellation leaves the other version to its retry worker, bound to the router's stop, not to the caller.
+                failed(others[i]);
                 continue;
             }
 

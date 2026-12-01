@@ -19,10 +19,12 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private readonly PendingMutations _pending;
     private readonly VersionUnion? _versions;
     private readonly VersionedRedisKeys? _versionedKeys;
+    private readonly VersionDeleteRetries? _versionDeletes;
     private IVersionSweep? _sweep;
     private VersionClients<IHashPathClient<T>>? _versionClients;
     private volatile IHashPathClient<T> _library = UnavailableHashPathClient<T>.Instance;
     private int _attached;
+    private int _noVersionSetLogged;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
     /// <param name="version">The value <see cref="RouterHashCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
@@ -35,6 +37,12 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
+        if (_versions is { } versions)
+        {
+            versions.Changed = others => _versionClients?.Retain(others);
+            _versionDeletes = new VersionDeleteRetries(core, VersionDeleteRetries.LifeOf(registration.DefaultExpiry, registration.PendingWindow), RetryVersionDeleteAsync, SweepVersionAsync);
+        }
+
         core.Register(this);
     }
 
@@ -67,16 +75,12 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         cancellationToken.ThrowIfCancellationRequested();
         Forget();
 
-        // Writes of this cache that are under way finish first and none starts until the clear ends, so none lands in the middle of the scan.
+        // Writes of this cache that are under way finish first and none starts until the own clear ends, so none lands in the middle of the scan.
         await _fence.EnterClearAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ThrowIfMoving();
             await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
-            if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
-            {
-                await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
-            }
         }
         finally
         {
@@ -88,6 +92,12 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
             {
                 _fence.ExitClear();
             }
+        }
+
+        // The writes of this node reach its own version only, so the sweep of the other versions holds none of them back.
+        if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
+        {
+            await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -126,7 +136,17 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     public Task InvalidateAsync() => Task.CompletedTask;
 
-    public Task FlushAsync() => _pending.FlushAsync();
+    public async Task FlushAsync()
+    {
+        await _pending.FlushAsync().ConfigureAwait(false);
+        if (_versionDeletes is { } deletes)
+        {
+            await deletes.FlushAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The worker that sends the failed deletes of another version again; null until a delete of it failed.</summary>
+    internal InvalidationRetrier? VersionDeleteRetrier(string version) => _versionDeletes?.For(version);
 
     private void ThrowIfMoving()
     {
@@ -148,7 +168,19 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         var binding = _registration.KeyMove ?? library.Binder?.BindHash<T>(_registration.Name, _registration.MaxHashFields);
         if (library.KeyMove is not { } plane || binding is null)
         {
-            return (plain, versioned is null ? null : new VersionClients<IHashPathClient<T>>(v => Plain(key => versioned(key, v))));
+            if (versioned is null)
+            {
+                return (plain, null);
+            }
+
+            // Without a key move group no node keeps a version set, so the union is the own and the previous version.
+            // Once per cache: a library start that keeps failing prepares the cache on every attempt.
+            if (Interlocked.Exchange(ref _noVersionSetLogged, 1) == 0)
+            {
+                _core.LogNoVersionSet(_registration.Name);
+            }
+
+            return (plain, new VersionClients<IHashPathClient<T>>(v => Plain(key => versioned(key, v))));
         }
 
         if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
@@ -168,8 +200,8 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         }
 
         // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw RoutedCache<T>.NoStandardKeyOfVersion(_registration.Name);
         _versions!.Attach(() => plane.VersionsOf(_registration.Name));
-        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name);
         return (client, new VersionClients<IHashPathClient<T>>(v => new KeyMoveHashClient<T>(client.Parts.ForVersion(v, versioned, standardOf, Plain(key => versioned(key, v))))));
     }
 

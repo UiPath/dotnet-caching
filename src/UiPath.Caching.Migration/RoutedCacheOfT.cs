@@ -29,6 +29,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private readonly VersionUnion? _versions;
     private readonly VersionedRedisKeys? _versionedKeys;
     private readonly ConcurrentDictionary<string, VersionTopic> _versionTopics = new(StringComparer.Ordinal);
+    private readonly VersionDeleteRetries? _versionDeletes;
     private IVersionSweep? _sweep;
     private volatile IPathClient<T> _library = UnavailablePathClient<T>.Instance;
     private volatile CacheEventPublisher? _publisher;
@@ -38,6 +39,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private ITopicProvider? _topics;
     private ICacheEventFactory? _events;
     private int _attached;
+    private int _noVersionSetLogged;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
     /// <param name="version">The value <see cref="RouterCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
@@ -53,6 +55,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _retrier = new InvalidationRetrier(core, registration.LocalCap, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
+        if (_versions is { } versions)
+        {
+            versions.Changed = others => _versionClients?.Retain(others);
+            _versionDeletes = new VersionDeleteRetries(core, VersionDeleteRetries.LifeOf(registration.DefaultExpiry, registration.PendingWindow), RetryVersionDeleteAsync, SweepVersionAsync);
+        }
+
         core.Register(this);
     }
 
@@ -186,19 +194,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         await PublishClearAsync().ConfigureAwait(false);
         try
         {
-            // Writes of this cache that are under way finish first and none starts until the clear ends, so none lands in the middle of the scan.
+            // Writes of this cache that are under way finish first and none starts until the own clear ends, so none lands in the middle of the scan.
             await _fence.EnterClearAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
-                if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
-                {
-                    await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
-                }
             }
             finally
             {
                 _fence.ExitClear();
+            }
+
+            // The writes of this node reach its own version only, so the sweep of the other versions holds none of them back.
+            if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
+            {
+                await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -263,10 +273,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                 await version.Retrier.FlushAsync().ConfigureAwait(false);
             }
         }
+
+        if (_versionDeletes is { } deletes)
+        {
+            await deletes.FlushAsync().ConfigureAwait(false);
+        }
     }
+
+    internal static InvalidOperationException NoStandardKeyOfVersion(string name) =>
+        new($"Cache '{name}' is versioned and bound to a key move group, but no key move registration maps another version to its standard key, so a delete would reach the own version's standard key: register it with a StandardKeyFormat that declares the 'version' part.");
 
     /// <summary>The retry worker of another version's topic; null until a publish to it was tried.</summary>
     internal InvalidationRetrier? VersionRetrier(string version) => _versionTopics.TryGetValue(version, out var topic) ? topic.Retrier : null;
+
+    /// <summary>The worker that sends the failed deletes of another version again; null until a delete of it failed.</summary>
+    internal InvalidationRetrier? VersionDeleteRetrier(string version) => _versionDeletes?.For(version);
 
     private static void ThrowIfNeitherClientAnswered(bool firstUnavailable, PathRead<T> second, string name)
     {
@@ -285,7 +306,19 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         var binding = _registration.KeyMove ?? library.Binder?.Bind<T>(_registration.Name);
         if (library.KeyMove is not { } plane || binding is null)
         {
-            return (plain, versioned is null ? null : new VersionClients<IPathClient<T>>(v => PlainClient(library, key => versioned(key, v))));
+            if (versioned is null)
+            {
+                return (plain, null);
+            }
+
+            // Without a key move group no node keeps a version set, so the union is the own and the previous version.
+            // Once per cache: a library start that keeps failing prepares the cache on every attempt.
+            if (Interlocked.Exchange(ref _noVersionSetLogged, 1) == 0)
+            {
+                _core.LogNoVersionSet(_registration.Name);
+            }
+
+            return (plain, new VersionClients<IPathClient<T>>(v => PlainClient(library, key => versioned(key, v))));
         }
 
         if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
@@ -311,8 +344,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
 
         // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
         _versions!.Attach(() => plane.VersionsOf(_registration.Name));
-        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name);
         return (client, new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v)))));
     }
 
@@ -572,15 +605,17 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     // A versioned cache deletes the key of every other live version after its own, and tells the peers of each version; a bypass stays on the older client alone.
     private ValueTask<WriteOutcome> RemoveCoreAsync(string key, Route route, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
     {
-        string[] others = route.Bypass ? [] : _versions?.Others ?? [];
-        return others.Length == 0
+        // A bypass that a pin can still send to the library chooses its versions when the command runs.
+        var plain = _versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _pin is null);
+        return plain
             ? MutateAsync(key, route, (client, token) => client.RemoveAsync(key, token), null, validate, fill: null, cancellationToken)
-            : RemoveVersionsAsync(key, route, others, validate, cancellationToken);
+            : RemoveVersionsAsync(key, route, validate, cancellationToken);
     }
 
-    private async ValueTask<WriteOutcome> RemoveVersionsAsync(string key, Route route, string[] others, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
+    private async ValueTask<WriteOutcome> RemoveVersionsAsync(string key, Route route, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
     {
         var sent = false;
+        string[] reached = [];
         WriteOutcome outcome;
         try
         {
@@ -589,8 +624,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                 route,
                 async (client, token) =>
                 {
+                    var own = await client.RemoveAsync(key, token).ConfigureAwait(false);
+                    if (own.Outcome == WriteOutcome.NotSent)
+                    {
+                        return own;
+                    }
+
                     sent = true;
-                    return await UnionDelete.RunAsync(await client.RemoveAsync(key, token).ConfigureAwait(false), others, _versionClients, c => c.RemoveAsync(key, token), _ => CountVersionFailed(), token).ConfigureAwait(false);
+                    reached = OthersOn(route, client);
+                    return await UnionDelete.RunAsync(own, reached, _versionClients, c => c.RemoveAsync(key, token), v => VersionDeleteFailed(v, key, route), token).ConfigureAwait(false);
                 },
                 null,
                 validate,
@@ -599,23 +641,47 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && sent)
         {
-            // The delete may have landed: the peers of the other versions hear of it before the call throws.
-            await PublishVersionRemovalsAsync(others, key, route).ConfigureAwait(false);
+            // The delete may have landed: the peers of the other versions hear of it before the call throws, and nothing in that tells replaces the cause.
+            await TryPublishVersionRemovalsAsync(reached, key, route).ConfigureAwait(false);
             throw;
         }
 
-        if (outcome != WriteOutcome.NotSent)
+        if (sent)
         {
-            await PublishVersionRemovalsAsync(others, key, route).ConfigureAwait(false);
+            await PublishVersionRemovalsAsync(reached, key, route).ConfigureAwait(false);
         }
 
         return outcome;
     }
 
+    // The route was asked again right before the command: a bypass sends it to the older client and reaches no other version, and a pin that applied meanwhile sends it to the library, which reaches every one.
+    private string[] OthersOn(Route captured, IPathClient<T> client) =>
+        captured.Bypass && ReferenceEquals(client, _source) ? [] : _versions!.Others;
+
+    private async Task TryPublishVersionRemovalsAsync(string[] others, string key, Route route)
+    {
+        try
+        {
+            await PublishVersionRemovalsAsync(others, key, route).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The caller's exception is the one to report; a publish that did not reach a peer leaves it to its local cap.
+            _ = ex;
+        }
+    }
+
+    private void VersionDeleteFailed(string version, string key, Route route) =>
+        VersionDeleteRetries.Failed(_core, _versionDeletes, _registration.Name, _registration.Group, version, key, route);
+
+    private ValueTask<bool> RetryVersionDeleteAsync(string version, string key) =>
+        VersionDeleteRetries.SendAgainAsync(_versionClients, _versions!, version, key, static (client, k, token) => client.RemoveAsync(k, token), _core.StopToken);
+
+    private ValueTask<bool> SweepVersionAsync(string version) =>
+        VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
+
     private Task PublishVersionRemovalsAsync(string[] others, string key, Route route) =>
         Task.WhenAll(others.Select(v => PublishVersionRemovalAsync(v, key, route)));
-
-    private void CountVersionFailed() => RouterTelemetry.CountMove("version_delete_failed", _registration.Name, _registration.Group);
 
     // The peers of another version listen on that version's topic only; a publish that failed is retried by that version's own worker, as the own topic's is.
     private async Task PublishVersionRemovalAsync(string version, string key, Route route)

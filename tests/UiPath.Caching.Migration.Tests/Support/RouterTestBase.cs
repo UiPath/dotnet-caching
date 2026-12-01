@@ -42,6 +42,7 @@ public abstract class RouterTestBase : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>Waits for the library; a start that failed, before or during the wait, fails it at once with that error, since the retry waits on a clock the test may never advance.</summary>
     internal static async Task WaitForLibraryAsync(IRouter router, CancellationToken token)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,15 +54,32 @@ public abstract class RouterTestBase : IAsyncDisposable
             }
         }
 
+        void Failed(Exception exception) => ready.TrySetException(exception);
+
+        var core = (router as Router)?.Core;
         router.ModeChanged += Changed;
+        if (core is not null)
+        {
+            core.StartFailed += Failed;
+        }
+
         try
         {
             Changed(router.Mode, router.ModeReason);
+            if (core?.LastStartFailure is { } failure)
+            {
+                Failed(failure);
+            }
+
             await ready.Task.WaitAsync(token);
         }
         finally
         {
             router.ModeChanged -= Changed;
+            if (core is not null)
+            {
+                core.StartFailed -= Failed;
+            }
         }
     }
 

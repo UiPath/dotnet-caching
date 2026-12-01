@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -91,7 +92,7 @@ public sealed class VersionDeleteTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_batch_delete_reaches_every_version_key_by_key_instead_of_the_plain_batch()
+    public async Task A_batch_delete_reaches_every_version_and_the_own_one_by_its_plain_batch()
     {
         var node = Versioned("v2", previous: "v1");
         node.LibraryBackend.UsesPlainBatch = true;
@@ -101,7 +102,67 @@ public sealed class VersionDeleteTests : RouterTestBase
         await ((ICache<Item>)node.Cache).RemoveAsync([new CacheKey("a"), new CacheKey("b")], Ct);
 
         _stores["v1"].Should().BeEmpty();
-        node.LibraryBackend.BatchCalls.Should().BeEmpty();
+        node.LibraryBackend.BatchCalls.Should().Equal("remove");
+    }
+
+    [Fact]
+    public async Task A_batch_delete_reaches_each_other_version_by_one_batch_of_its_own()
+    {
+        var node = Versioned("v2", previous: "v1");
+        node.Cache.Versions!.Attach(() => ["v1", "v3"]);
+        Client("v1").UsesPlainBatch = true;
+        Client("v3").UsesPlainBatch = true;
+        _stores["v1"]["a"] = new Item("old");
+        _stores["v3"]["b"] = new Item("old");
+        CacheKey[] keys = [new("a"), new("b"), new("c")];
+
+        (await ((ICache<Item>)node.Cache).RemoveAsync(keys, Ct)).Should().BeTrue();
+
+        _stores["v1"].Should().BeEmpty();
+        _stores["v3"].Should().BeEmpty();
+        Client("v1").BatchCalls.Should().Equal("remove");
+        Client("v3").BatchCalls.Should().Equal("remove");
+        Client("v1").Removes.Should().Be(0);
+        node.LibraryBackend.Removes.Should().Be(3, "without a plain batch the own version is deleted key by key");
+    }
+
+    [Fact]
+    public async Task A_batch_delete_whose_version_client_has_no_batch_sends_all_its_keys_before_it_awaits_an_answer()
+    {
+        var node = Versioned("v2", previous: "v1");
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        Client("v1").InFlight = _ =>
+        {
+            sent++;
+            return answer.Task;
+        };
+
+        // The fakes answer the own version at once, so the call reaches the other version's deletes before it returns.
+        var removal = ((ICache<Item>)node.Cache).RemoveAsync([new CacheKey("a"), new CacheKey("b"), new CacheKey("c")], Ct).AsTask();
+        var sentBeforeAnyAnswer = sent;
+        answer.SetResult();
+
+        (await removal).Should().BeTrue();
+        sentBeforeAnyAnswer.Should().Be(3);
+        Client("v1").Removes.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task A_pipelined_batch_delete_of_another_version_keeps_the_outcome_of_each_key()
+    {
+        var node = Versioned("v2", previous: "v1");
+        _stores["v1"]["a"] = new Item("old");
+        _stores["v1"]["b"] = new Item("old");
+        _stores["v1"]["c"] = new Item("old");
+        var calls = 0;
+        Client("v1").InFlight = _ => Interlocked.Increment(ref calls) == 2 ? Task.FromException(new TimeoutException("timed out")) : Task.CompletedTask;
+
+        (await ((ICache<Item>)node.Cache).RemoveAsync([new CacheKey("a"), new CacheKey("b"), new CacheKey("c")], Ct)).Should().BeFalse();
+
+        _stores["v1"].Keys.Should().Equal("b");
+        node.Cache.PendingKeyCount.Should().Be(1);
+        node.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(1);
     }
 
     [Fact]
@@ -114,7 +175,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         await ((ICache<Item>)node.Cache).SetAsync([new KeyValuePair<CacheKey, Item?>(new CacheKey("a"), null)], Ct);
 
         _stores["v1"].Should().NotContainKey("a");
-        node.LibraryBackend.BatchCalls.Should().BeEmpty();
+        node.LibraryBackend.BatchCalls.Should().Equal("remove");
     }
 
     [Fact]
@@ -172,7 +233,7 @@ public sealed class VersionDeleteTests : RouterTestBase
 
         _stores["v1"].Should().NotContainKey("a");
         _stores["v2"].Should().NotContainKey("a");
-        node.LibraryBackend.BatchCalls.Should().BeEmpty();
+        node.LibraryBackend.BatchCalls.Should().Equal("remove");
     }
 
     [Fact]
@@ -285,7 +346,34 @@ public sealed class VersionDeleteTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_caller_cancellation_during_another_version_delete_throws_counts_no_version_failure_and_keeps_the_key_pending()
+    public async Task A_caller_cancellation_during_another_version_delete_hands_that_version_to_its_retry_worker_and_keeps_the_key_pending()
+    {
+        using var meters = new MeterCollector(CacheName);
+        var logger = new RecordingLogger();
+        var current = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, defaultExpiry: TimeSpan.FromMinutes(5), version: () => "v2", previousVersion: "v1", versionClient: Client, logger: logger));
+        _stores["v1"]["k"] = new Item("old");
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Client("v1").InFlight = token =>
+        {
+            cancel.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = () => current.Cache.RemoveAsync("k", cancel.Token).AsTask();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        current.Cache.PendingKeyCount.Should().Be(1);
+        meters.Count("move_version_delete_failed").Should().Be(1);
+        logger.Entries.Count(e => e.Message.Contains("did not commit on its version v1", StringComparison.Ordinal)).Should().Be(1);
+        current.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(1);
+        Client("v1").InFlight = null;
+        await RunBackgroundAsync(current, TimeSpan.FromMilliseconds(100));
+        _stores["v1"].Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_caller_cancellation_during_a_batch_delete_of_another_version_hands_its_keys_to_the_retry_worker()
     {
         using var meters = new MeterCollector(CacheName);
         var node = Versioned("v2", previous: "v1");
@@ -297,11 +385,34 @@ public sealed class VersionDeleteTests : RouterTestBase
             return Task.CompletedTask;
         };
 
-        var act = () => node.Cache.RemoveAsync("k", cancel.Token).AsTask();
+        var act = () => ((ICache<Item>)node.Cache).RemoveAsync([new CacheKey("a"), new CacheKey("b")], cancel.Token).AsTask();
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        meters.Count("move_version_delete_failed").Should().Be(0);
-        node.Cache.PendingKeyCount.Should().Be(1);
+        node.Cache.PendingKeyCount.Should().Be(2);
+        meters.Count("move_version_delete_failed").Should().Be(2);
+        node.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_caller_cancellation_during_a_field_delete_of_another_version_hands_the_hash_to_its_retry_worker()
+    {
+        var old = new Dictionary<string, StoredHash> { ["h"] = new() { Fields = { ["a"] = new Item("x") } } };
+        var previous = new FakeHashBackend(old, Clock);
+        var cache = Hash(old, previous: previous);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        previous.InFlight = token =>
+        {
+            cancel.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = () => ((ISpanKeyHashCache<Item>)cache).RemoveFieldsAsync(new CacheKey("h"), ["a"], cancel.Token).AsTask();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var worker = cache.VersionDeleteRetrier("v1");
+        worker.Should().NotBeNull("a version whose delete the caller cancelled is handed to its retry worker");
+        worker!.WaitingKeys.Should().Be(1);
     }
 
     [Fact]
@@ -312,7 +423,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         _stores["v1"]["k"] = new Item("old");
         await old.Cache.TryGetAsync("k", Ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        current.LibraryBackend.InFlight = token =>
+        Client("v1").InFlight = token =>
         {
             cancel.Cancel();
             token.ThrowIfCancellationRequested();
@@ -323,6 +434,181 @@ public sealed class VersionDeleteTests : RouterTestBase
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         old.IsLocal("k").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_delete_whose_own_version_was_not_sent_tells_no_other_version_when_the_fallback_is_cancelled()
+    {
+        var old = Versioned("v1");
+        var current = Versioned("v2", previous: "v1");
+        _stores["v1"]["k"] = new Item("old");
+        await old.Cache.TryGetAsync("k", Ct);
+        current.LibraryBackend.WriteOutcome = WriteOutcome.NotSent;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        current.SourceBackend.InFlight = token =>
+        {
+            cancel.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = () => current.Cache.RemoveAsync("k", cancel.Token).AsTask();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        old.IsLocal("k").Should().BeTrue("no delete was sent, so no version heard of one");
+        _clients.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_publish_that_throws_while_a_sent_delete_fails_does_not_replace_the_cause()
+    {
+        var current = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, logger: new ThrowingLogger("Publishing")));
+        Bus.FailCreateFor = "@v1";
+        Bus.FailCreate = new InvalidOperationException("down");
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Client("v1").InFlight = token =>
+        {
+            cancel.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = () => current.Cache.RemoveAsync("k", cancel.Token).AsTask();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task A_bypassed_delete_that_a_pin_sends_to_the_library_reaches_every_version()
+    {
+        var pinned = false;
+        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, bypass: () => true, pinWhen: _ => pinned, pinStore: new FakePinStore(), sweep: _sweep));
+        node.Core.Pins!.EvaluatePins();
+        (await node.Core.Pins.RefreshAsync(Ct)).Should().BeTrue();
+        _stores["v1"]["k"] = new Item("old");
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.SourceBackend.InFlight = _ => hold.Task;
+        var first = node.Cache.SetAsync("k", new Item("first"), CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct).AsTask();
+        var remove = node.Cache.RemoveAsync("k", Ct).AsTask();
+
+        pinned = true;
+        node.Core.Pins.EvaluatePins();
+        node.SourceBackend.InFlight = null;
+        hold.SetResult();
+        await first;
+        await remove;
+
+        node.LibraryBackend.Removes.Should().Be(1, "the pin sent the delete to the library");
+        _stores["v1"].Should().NotContainKey("k");
+    }
+
+    [Fact]
+    public async Task A_delete_that_did_not_commit_on_another_version_is_sent_again_until_it_commits_and_logged_once()
+    {
+        var logger = new RecordingLogger();
+        var current = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, defaultExpiry: TimeSpan.FromMinutes(5), version: () => "v2", previousVersion: "v1", versionClient: Client, logger: logger));
+        _stores["v1"]["a"] = new Item("old");
+        _stores["v1"]["b"] = new Item("old");
+        Client("v1").WriteOutcome = WriteOutcome.NotSent;
+
+        (await current.Cache.RemoveAsync("a", Ct)).Should().Be(WriteOutcome.Unknown);
+        (await current.Cache.RemoveAsync("b", Ct)).Should().Be(WriteOutcome.Unknown);
+
+        current.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(2);
+        logger.Entries.Count(e => e.Message.Contains("did not commit on its version v1", StringComparison.Ordinal)).Should().Be(1);
+        _stores["v1"].Should().ContainKeys("a", "b");
+        Client("v1").WriteOutcome = WriteOutcome.Committed;
+        await RunBackgroundAsync(current, TimeSpan.FromMilliseconds(100));
+        _stores["v1"].Should().BeEmpty();
+        current.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_failed_batch_delete_of_another_version_keeps_its_keys_pending_and_retries_them()
+    {
+        var current = Versioned("v2", previous: "v1");
+        Client("v1").UsesPlainBatch = true;
+        Client("v1").BatchFails = new TimeoutException("timed out");
+        _stores["v1"]["a"] = new Item("old");
+
+        (await ((ICache<Item>)current.Cache).RemoveAsync([new CacheKey("a"), new CacheKey("b")], Ct)).Should().BeFalse();
+
+        current.Cache.PendingKeyCount.Should().Be(2);
+        current.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_clear_lets_the_writes_of_the_own_version_through_while_it_sweeps_the_other_versions()
+    {
+        var current = Versioned("v2", previous: "v1");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sweep.Hold = () =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+
+        var clear = current.Cache.ClearAsync(Ct).AsTask();
+        await entered.Task;
+        var set = current.Cache.SetAsync("k", new Item("during"), CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct).AsTask();
+        var landed = _stores["v2"].ContainsKey("k");
+        release.SetResult();
+        await clear;
+        await set;
+
+        landed.Should().BeTrue("the sweep of the other versions holds no write of the own version back");
+    }
+
+    [Fact]
+    public async Task A_hash_clear_lets_the_writes_of_the_own_version_through_while_it_sweeps_the_other_versions()
+    {
+        var own = new FakeHashBackend([], Clock);
+        var cache = Hash([], own: own);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sweep.Hold = () =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+
+        var clear = cache.ClearAsync(Ct).AsTask();
+        await entered.Task;
+        var remove = ((IHashCache<Item>)cache).RemoveAsync(new CacheKey("g"), Ct).AsTask();
+        var landed = own.Removes == 1;
+        release.SetResult();
+        await clear;
+        await remove;
+
+        landed.Should().BeTrue("the sweep of the other versions holds no write of the own version back");
+    }
+
+    [Fact]
+    public async Task A_batch_cancelled_in_flight_rethrows_with_the_stack_of_its_cause()
+    {
+        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName + "u"));
+        node.LibraryBackend.UsesPlainBatch = true;
+        node.LibraryBackend.BatchFails = new OperationCanceledException("cancelled in flight");
+
+        var act = () => ((ICache<Item>)node.Cache).SetAsync([new KeyValuePair<CacheKey, Item?>(new CacheKey("a"), new Item("x"))], TimeSpan.FromMinutes(1), Ct).AsTask();
+
+        (await act.Should().ThrowAsync<OperationCanceledException>()).Which.StackTrace.Should().Contain(nameof(FakeBatch));
+    }
+
+    [Fact]
+    public async Task A_version_that_leaves_the_union_has_its_client_dropped()
+    {
+        var node = Versioned("v2", previous: "v1");
+        IReadOnlyList<string> durable = ["v1", "v3"];
+        node.Cache.Versions!.Attach(() => durable);
+        await node.Cache.RemoveAsync("k", Ct);
+        node.Cache.VersionClients!.All.Should().HaveCount(2);
+
+        durable = ["v3"];
+        await node.Cache.RemoveAsync("k", Ct);
+
+        node.Cache.VersionClients.All.Should().ContainSingle().Which.Should().BeSameAs(Client("v3"));
     }
 
     [Fact]
@@ -439,7 +725,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         old.Should().ContainKey("g");
     }
 
-    private RoutedHashCache<Item> Hash(Dictionary<string, StoredHash> old, bool bypass = false, FakeHashBackend? own = null)
+    private RoutedHashCache<Item> Hash(Dictionary<string, StoredHash> old, bool bypass = false, FakeHashBackend? own = null, FakeHashBackend? previous = null)
     {
         var core = new RouterCore(Clock, _ => true, NullLogger.Instance) { BypassFlag = bypass ? () => true : null };
         var registration = new RouterHashCacheRegistration<Item>
@@ -452,8 +738,8 @@ public sealed class VersionDeleteTests : RouterTestBase
             PreviousVersion = "v1",
             StandardKeyFormat = TestNode.Versions,
         };
-        var previous = new FakeHashBackend(old, Clock);
-        return new RoutedHashCache<Item>(core, registration, own ?? new FakeHashBackend([], Clock), "v2", v => v == "v1" ? previous : throw new InvalidOperationException(v), _sweep);
+        var older = previous ?? new FakeHashBackend(old, Clock);
+        return new RoutedHashCache<Item>(core, registration, own ?? new FakeHashBackend([], Clock), "v2", v => v == "v1" ? older : throw new InvalidOperationException(v), _sweep);
     }
 
     private TestNode Versioned(string version, string? previous = null, Func<bool>? bypass = null) =>
@@ -468,5 +754,22 @@ public sealed class VersionDeleteTests : RouterTestBase
         }
 
         return client;
+    }
+
+    // A logger that throws on the messages that hold the given text, as a broken log sink does.
+    private sealed class ThrowingLogger(string text) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains(text, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("log sink down");
+            }
+        }
     }
 }

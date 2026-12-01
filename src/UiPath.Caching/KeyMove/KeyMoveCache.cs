@@ -42,6 +42,9 @@ internal sealed record KeyMoveCache(
     /// <summary>The glob over the standard keys of one version, or null when the standard keys carry no version.</summary>
     public Func<string, string>? StandardPatternOf { get; init; }
 
+    /// <summary>The glob over the keys the router writes in place for one version, under the connector prefix, or null when the router keys carry no version.</summary>
+    public Func<string, string>? InPlacePatternOf { get; init; }
+
     /// <summary>The caller key and a version to the standard key of that version, or null when the standard keys carry no version.</summary>
     public Func<string, string, string>? FormatStandardOf { get; init; }
 
