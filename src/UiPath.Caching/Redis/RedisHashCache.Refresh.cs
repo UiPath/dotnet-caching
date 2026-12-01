@@ -14,25 +14,20 @@ internal sealed partial class RedisHashCache
     }
 
     /// <summary>Runs the transaction; a traced one is answered only when its commands succeeded too, because EXEC commits even when one of them fails, for example on a key of another type.</summary>
-    private static async ValueTask<bool> ExecuteTracedAsync(ITransaction transaction, SendTrace? trace, List<Task> commands, CancellationToken token)
+    private static async ValueTask<bool> ExecuteTracedAsync(ITransaction transaction, SendTrace trace, List<Task> commands, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        trace?.MarkSent();
+        trace.MarkSent();
         bool executed;
         try
         {
             executed = await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false);
         }
-        catch (RedisServerException) when (trace is not null)
+        catch (RedisServerException)
         {
             // The server answered with an error, to a condition for example: nothing was applied.
             trace.MarkAnswered(false);
             return false;
-        }
-
-        if (trace is null)
-        {
-            return executed;
         }
 
         if (executed && !await SucceededAsync(commands).ConfigureAwait(false))
@@ -45,6 +40,12 @@ internal sealed partial class RedisHashCache
         }
 
         return executed;
+    }
+
+    private static ValueTask<bool> ExecuteUntracedAsync(ITransaction transaction, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
     }
 
     private static async ValueTask<bool> SucceededAsync(List<Task> commands)
@@ -60,18 +61,11 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private ValueTask<bool> CommitTracedAsync(ITransaction transaction, SendTrace? trace, List<Task>? commands, CancellationToken token) =>
-        trace is null
-            ? _write.ExecuteAsync(
-                static (s, token) =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    return s.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
-                },
-                transaction,
-                default,
-                token)
-            : _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands!), default, token);
+    /// <summary>An untraced commit carries only the transaction, so the write path allocates no trace state.</summary>
+    private ValueTask<bool> CommitAsync(ITransaction transaction, SendTrace? trace, List<Task>? commands, CancellationToken token) =>
+        trace is not null && commands is not null
+            ? _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands), default, token)
+            : _write.ExecuteAsync(static (s, token) => ExecuteUntracedAsync(s, token), transaction, default, token);
 
     private async ValueTask<bool> RefreshWithOptionsAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, ICacheValueSerializer? writer, CancellationToken token, SendTrace? trace = null, bool requireKey = false, bool expiryOnly = false)
     {
@@ -140,13 +134,13 @@ internal sealed partial class RedisHashCache
             var deleted = transaction.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster);
             deleted.Forget();
             commands.Add(deleted);
-            return await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
+            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
 
         using (expiryOnly ? default : QueueMetadataWrite(transaction, Logged(cacheKey, redisKey, typeof(T)), redisKey, options.Metadata, writer, commands))
         {
             QueueExpirationUpdate(transaction, redisKey, expiration, trace is null ? null : commands);
-            return await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
+            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
     }
 

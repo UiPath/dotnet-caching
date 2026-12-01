@@ -317,7 +317,7 @@ internal sealed partial class RedisHashCache
             QueueExpirationUpdate(transaction, redisKey, expiration, commands);
         }
 
-        var committed = await CommitTracedAsync(transaction, trace, commands, token).ConfigureAwait(false);
+        var committed = await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         await RecordCommitAsync(committed, report, counted).ConfigureAwait(false);
         return committed;
     }
