@@ -29,15 +29,18 @@ internal sealed partial class MoveScripts
     private readonly IDatabase _db;
     private readonly Version? _serverVersion;
     private readonly Action<Exception>? _scriptRefused;
+    private readonly bool _allowFallback;
     private int _useScripts;
 
     /// <param name="serverVersion">The oldest server version of the deployment; the fallback runs only on 6.0.9 or later, and never when this is unknown.</param>
     /// <param name="scriptRefused">Told once, when the server first refuses a script.</param>
-    public MoveScripts(IDatabase db, bool useScripts, Version? serverVersion, Action<Exception>? scriptRefused = null)
+    /// <param name="allowFallback">Whether a script refusal may switch this instance to the watched path. Instance moves keep their preflight selection.</param>
+    public MoveScripts(IDatabase db, bool useScripts, Version? serverVersion, Action<Exception>? scriptRefused = null, bool allowFallback = true)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
         _serverVersion = serverVersion;
         _scriptRefused = scriptRefused;
+        _allowFallback = allowFallback;
         _useScripts = useScripts ? 1 : 0;
         if (!useScripts)
         {
@@ -69,7 +72,7 @@ internal sealed partial class MoveScripts
 
     private static Task<long> WatchedAsync(Func<Task<long?>> attempt, Func<bool>? owned = null) => WatchedOfAsync(attempt, owned);
 
-    private static async Task<TResult> WatchedOfAsync<TResult>(Func<Task<TResult?>> attempt, Func<bool>? owned = null)
+    private static async Task<TResult> WatchedOfAsync<TResult>(Func<Task<TResult?>> attempt, Func<bool>? owned = null, Func<TResult>? exhausted = null)
         where TResult : struct
     {
         for (var i = 0; i < MaxWatchAborts; i++)
@@ -80,6 +83,11 @@ internal sealed partial class MoveScripts
             {
                 return result;
             }
+        }
+
+        if (exhausted is not null)
+        {
+            return exhausted();
         }
 
         throw new RedisException($"A move transaction aborted {MaxWatchAborts} times while its conditions held; the outcome is unknown.");
@@ -123,7 +131,7 @@ internal sealed partial class MoveScripts
             {
                 return await _db.ScriptEvaluateAsync(script, keys, args, Master).ConfigureAwait(false);
             }
-            catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex))
+            catch (Exception ex) when (_allowFallback && RedisUtils.ScriptNeverRan(ex))
             {
                 // Only a refusal of the EVAL itself turns to the fallback: an error from inside a running script comes after commands that may have applied, and goes to the caller as it is.
                 if (Interlocked.Exchange(ref _useScripts, 0) == 1)

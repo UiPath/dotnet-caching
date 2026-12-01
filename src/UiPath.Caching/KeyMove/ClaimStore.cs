@@ -47,6 +47,8 @@ internal sealed class ClaimStore
 
     public bool UsesScripts => Volatile.Read(ref _useScripts) == 1;
 
+    internal bool AllowScriptFallback { get; init; } = true;
+
     /// <summary>Admission's read: HGETALL on the master, never a replica, so a confirmed step is always visible.</summary>
     public async Task<ClaimRecord> ReadAsync()
     {
@@ -311,7 +313,7 @@ internal sealed class ClaimStore
             var code = (long)await result.ConfigureAwait(false);
             return new(code, await ProofOf(clientId, info).ConfigureAwait(false));
         }
-        catch (Exception ex) when (ex is ScriptsRefusedException || RedisUtils.RefusesScript(ex))
+        catch (Exception ex) when (AllowScriptFallback && (ex is ScriptsRefusedException || RedisUtils.ScriptNeverRan(ex)))
         {
             Volatile.Write(ref _useScripts, 0);
             return null;

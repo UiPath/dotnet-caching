@@ -37,4 +37,7 @@ internal sealed record FakePrimary(
     Exception? Type = null,
     string AofConfig = "no",
     string? AofInfo = null,
-    Exception? PersistenceFault = null);
+    Exception? PersistenceFault = null)
+{
+    public string LuaTransactionMode { get; init; } = string.Empty;
+}

@@ -42,6 +42,41 @@ public sealed class ClaimStoreTests(RedisContainerFixture fixture) : IAsyncLifet
         act.Should().Throw<ArgumentException>();
     }
 
+    [Theory]
+    [InlineData("NOPERM User mover has no permissions to run the 'eval' command", true)]
+    [InlineData("ERR ACL failure in script: User mover has no permissions to run the 'hset' command on @user_script:2.", false)]
+    public async Task Default_fallback_switches_only_when_the_script_never_ran(string error, bool fallback)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var clock = new ManualTimeProvider(fixture.TimeOrigin);
+        var fault = new RedisServerException(RedisErrorKind.None, CommandFlags.None, error);
+        var db = InterceptingProxy.Wrap(Db, (method, _) =>
+        {
+            if (method.Name != nameof(IDatabase.ScriptEvaluateAsync))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            return Task.FromException<RedisResult>(fault);
+        });
+        var store = new ClaimStore(db, _key, true, fixture.ServerVersion);
+
+        var attempt = store.PendAsync("rt:a", T1, "rt", string.Empty);
+        if (fallback)
+        {
+            (await attempt).Should().Be(ClaimCodes.Done);
+        }
+        else
+        {
+            var actual = await FluentActions.Awaiting(() => attempt).Should().ThrowAsync<RedisServerException>();
+            actual.Which.Should().BeSameAs(fault);
+            (await Db.KeyExistsAsync(_key)).Should().BeFalse();
+        }
+
+        store.UsesScripts.Should().Be(!fallback);
+    }
+
     [Fact]
     public void Admission_parses_moves_and_the_pointer_and_flags_anything_malformed()
     {

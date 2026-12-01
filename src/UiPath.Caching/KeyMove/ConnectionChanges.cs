@@ -1,3 +1,4 @@
+using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 
@@ -19,6 +20,7 @@ internal sealed class ConnectionChanges : IDisposable
     private readonly IRedisConnector[] _connectors;
     private readonly EventHandler[] _handlers;
     private readonly List<(IConnectionMultiplexer Multiplexer, RecordSide Side)> _watched = [];
+    private readonly Dictionary<(RecordSide, EndPoint), long> _clientIds = [];
     private long _count;
     private long _sourceCount;
     private long _destinationCount;
@@ -68,6 +70,38 @@ internal sealed class ConnectionChanges : IDisposable
 
     /// <summary>Whether the events of one side changed since <paramref name="mark"/>, a value of <see cref="SourceCurrent"/> or <see cref="DestinationCurrent"/>.</summary>
     public bool ChangedSince(RecordSide side, long mark) => (side == RecordSide.Src ? SourceCurrent : DestinationCurrent) != mark;
+
+    /// <summary>Samples the optional restore signal on a dedicated side connection during control-plane checks.</summary>
+    /// <remarks>A reconnect can produce both an event and a new connection ID. The counter is used to detect change, so both increments are valid.</remarks>
+    public async Task SampleClientIdAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
+    {
+        long id;
+        try
+        {
+            id = (long)await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // Connection events and the witness remain available when CLIENT ID is refused or unreachable.
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            var key = (side, server.EndPoint);
+            if (_clientIds.TryGetValue(key, out var previous) && previous != id)
+            {
+                Observe(side);
+            }
+
+            _clientIds[key] = id;
+        }
+    }
 
     /// <summary>Counts the events of one more multiplexer for a side, for example the dedicated connection of a barrier; the caller detaches nothing, the multiplexer's life is its own.</summary>
     public void Watch(IConnectionMultiplexer multiplexer, RecordSide side)

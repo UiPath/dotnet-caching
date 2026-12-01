@@ -107,6 +107,10 @@ internal static partial class SideProbe
             await subscriber.PublishAsync(channel, "probe", CommandFlags.DemandMaster).ConfigureAwait(false);
             return true;
         }
+        catch (RedisServerException ex) when (command == "SPUBLISH" && ex.Message.Equals("ERR This instance has cluster support disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
         catch (Exception ex) when (CapabilityRefused(ex))
         {
             ReportCapabilityDenial(ex, command, endpoint, denied);

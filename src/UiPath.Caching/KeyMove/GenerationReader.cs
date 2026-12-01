@@ -3,13 +3,14 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Use plain INFO because Redis 6 refuses multiple section arguments.
-internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> multiplexer) : IGenerationSource
+internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> multiplexer, Func<ConnectionChanges?>? restores = null) : IGenerationSource
 {
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken)
     {
         try
         {
-            var servers = multiplexer(side).GetEndPoints().Select(e => multiplexer(side).GetServer(e)).Where(static s => !s.IsReplica).ToArray();
+            var connection = multiplexer(side);
+            var servers = connection.GetEndPoints().Select(e => connection.GetServer(e)).Where(static s => !s.IsReplica).ToArray();
             if (servers.Length == 0)
             {
                 return null;
@@ -22,6 +23,11 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
                 if (!server.IsConnected)
                 {
                     return null;
+                }
+
+                if (restores?.Invoke() is { } changes)
+                {
+                    await changes.SampleClientIdAsync(side, server, cancellationToken).ConfigureAwait(false);
                 }
 
                 var text = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);

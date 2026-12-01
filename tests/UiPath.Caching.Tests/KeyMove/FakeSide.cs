@@ -41,6 +41,10 @@ internal sealed class FakeSide
 
     public Exception? PublishFault { get; init; }
 
+    public int AtomicProbeReply { get; init; }
+
+    public EndPoint? InterleavingEndpoint { get; init; }
+
     /// <summary>Every key a command touched, in order.</summary>
     public List<string> WrittenKeys { get; } = [];
 
@@ -91,6 +95,8 @@ internal sealed class FakeSide
             "get_Database" => DatabaseIndex,
             nameof(IDatabase.CreateTransaction) => InterceptingProxy.Wrap<ITransaction>(null!, InterceptTransaction),
             nameof(IDatabase.HashSetAsync) when DatabaseFault is not null => Task.FromException<bool>(DatabaseFault),
+            nameof(IDatabase.ScriptEvaluateAsync) when args[0] is string script && script.StartsWith("-- Key move atomicity probe", StringComparison.Ordinal) =>
+                Number(Equals(InterleavingEndpoint, Owner(((RedisKey[])args[1]!)[0].ToString())) ? 1 : AtomicProbeReply),
             nameof(IDatabase.KeyDeleteAsync) when args[0] is RedisKey[] keys => Delete(keys),
             nameof(IDatabase.KeyExpireAsync) when ExpireFault is not null => Task.FromException<bool>(ExpireFault),
             nameof(IDatabase.ExecuteAsync) when args[0] is "TYPE" && args[1] is object[] items && items is [RedisKey key] => KeyType(key),
@@ -163,7 +169,12 @@ internal sealed class FakeSide
                 }
 
                 var name = (string)args[1];
-                var value = name == "appendonly" ? primary.AofConfig : "noeviction";
+                var value = name switch
+                {
+                    "appendonly" => primary.AofConfig,
+                    "lua-transaction-mode" => primary.LuaTransactionMode,
+                    _ => "noeviction",
+                };
                 return Task.FromResult(RedisResult.Create([RedisResult.Create(name, ResultType.BulkString), RedisResult.Create(value, ResultType.BulkString)]));
             case "CLIENT":
                 return primary.Client is not null ? Task.FromException<RedisResult>(primary.Client) : Number(7);

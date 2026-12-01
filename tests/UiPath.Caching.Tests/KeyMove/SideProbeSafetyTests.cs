@@ -212,6 +212,23 @@ public sealed class SideProbeSafetyTests(RedisContainerFixture fixture)
             caps.Denied.Should().Contain(d => d.StartsWith(command + "@", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("-sadd", "SADD")]
+    [InlineData("-sismember", "SISMEMBER")]
+    [InlineData("-hget", "HGET")]
+    public async Task Missing_checked_commands_refuse_both_paths_and_name_the_command(string rule, string command)
+    {
+        await ProbeWithAclAsync(rule, caps =>
+        {
+            caps.Scripts.Should().BeFalse();
+            caps.Masters.Single().Transactions.Should().BeFalse();
+            var endpoint = caps.Masters.Single().EndPoint;
+            caps.Failures("dst").Should().Contain(reason =>
+                reason.StartsWith("dst:", StringComparison.Ordinal) &&
+                reason.Contains(command + "@" + endpoint, StringComparison.OrdinalIgnoreCase));
+        });
+    }
+
     [Fact]
     public async Task The_scan_budget_follows_the_injected_clock()
     {

@@ -20,6 +20,12 @@ internal sealed record MasterCapabilities(
     int? Replicas,
     string? EvictionPolicy)
 {
+    /// <summary>Two clients observed the checked script's fence, data effect and token as a single step.</summary>
+    public bool ScriptAtomic { get; init; }
+
+    /// <summary>The master passed both the command checks and the script interference probe.</summary>
+    public bool CheckedScripts => Scripts && ScriptAtomic;
+
     /// <summary>The connection cannot use <c>DEL</c> to delete keys on this master.</summary>
     public bool DeleteUnavailable { get; init; }
 
@@ -67,7 +73,7 @@ internal sealed record MasterCapabilities(
     /// <summary>Control records are never evicted: <c>noeviction</c> or a <c>volatile-*</c> policy; unknown needs the operator's attestation.</summary>
     public bool? EvictionSafe => EvictionPolicy is null ? null : EvictionPolicy == "noeviction" || EvictionPolicy.StartsWith("volatile-", StringComparison.Ordinal);
 
-    public IEnumerable<string> Failures(string side)
+    public IEnumerable<string> Failures(string side, string commandRefusals = "")
     {
         if (UnsafeProbeWrites)
         {
@@ -82,14 +88,14 @@ internal sealed record MasterCapabilities(
 
             if (!Hashes)
             {
-                yield return $"{side}: {EndPoint} refuses the hash commands of the control records";
+                yield return $"{side}: {EndPoint} refuses the hash commands of the control records{commandRefusals}";
             }
 
-            if (!Scripts && !(FallbackAllowed && Transactions))
+            if (!DeleteUnavailable && !CheckedScripts && !(FallbackAllowed && Transactions))
             {
                 yield return FallbackAllowed
-                    ? $"{side}: {EndPoint} refuses scripts and watched transactions, so neither scripts nor the fallback run"
-                    : $"{side}: {EndPoint} refuses scripts and Redis {Version} is older than {MoveScripts.FallbackMinimum}, so neither scripts nor the fallback run";
+                    ? $"{side}: {EndPoint} lacks verified atomic scripts and watched transactions, so neither scripts nor the fallback run{commandRefusals}"
+                    : $"{side}: {EndPoint} lacks verified atomic scripts and Redis {Version} is older than {MoveScripts.FallbackMinimum}, so neither scripts nor the fallback run{commandRefusals}";
             }
         }
 

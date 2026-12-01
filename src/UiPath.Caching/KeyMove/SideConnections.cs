@@ -11,6 +11,7 @@ internal sealed class SideConnections : IAsyncDisposable
     private readonly IDatabase _dst;
     private readonly KeyMoveStateOptions _options;
     private readonly IAsyncDisposable? _owned;
+    private ConnectionChanges? _changes;
 
     internal SideConnections(IDatabase src, IDatabase dst, KeyMoveStateOptions options, IAsyncDisposable? owned = null)
     {
@@ -49,20 +50,22 @@ internal sealed class SideConnections : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(placement);
         ArgumentNullException.ThrowIfNull(caps);
-        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.Scripts, caps.Version)
+        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.UseScripts(), caps.Version)
         {
+            AllowScriptFallback = false,
             BarrierRetries = _options.BarrierRetries,
             BarrierTimeout = _options.BarrierWait,
         };
     }
 
-    public GenerationReader Generations() => new(side => Barrier(side).Multiplexer);
+    public GenerationReader Generations() => new(side => Barrier(side).Multiplexer, () => Volatile.Read(ref _changes));
 
     public void Attach(ConnectionChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
         changes.Watch(_src.Multiplexer, RecordSide.Src);
         changes.Watch(_dst.Multiplexer, RecordSide.Dst);
+        Volatile.Write(ref _changes, changes);
     }
 
     public ValueTask DisposeAsync() => _owned?.DisposeAsync() ?? ValueTask.CompletedTask;

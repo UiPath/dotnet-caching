@@ -31,6 +31,9 @@ internal sealed record StateRecord(
 
     public string Identity => $"{Ep}:{Id}";
 
+    /// <summary>A checked write broke the move's contract. The group waits for operator reconciliation.</summary>
+    public bool HasContractHold => HoldAuto.StartsWith(StateFields.ContractHoldPrefix, StringComparison.Ordinal);
+
     /// <summary>The copying acknowledgement time in Unix milliseconds, when it belongs to this state ID.</summary>
     public long? S3AckedAt =>
         AllAck == Id && long.TryParse(Field(StateFields.T3At), NumberStyles.None, CultureInfo.InvariantCulture, out var at) ? at : null;
