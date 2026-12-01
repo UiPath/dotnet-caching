@@ -81,7 +81,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             ClockSkewCheckInterval = clockSkewInterval,
         };
         Names = new MoveKeyNames(string.Empty, Prefix, cluster);
-        var version = redis.GetServers().Where(server => !server.IsReplica).Min(server => server.Version)!;
+        var version = RedisFixture.GetPrimaryVersion(redis);
         Scripts = new MoveScripts(Db, true, version);
         Topology = new MultiplexerTopology(redis, string.Empty, true, version, _stateOptions.ExpectedReplicasPerMaster, barrierWait: _stateOptions.BarrierWait);
         var cache = new KeyMoveCache(
@@ -224,7 +224,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         Assert.True(await Db.StringSetAsync(InPlace(key), InPlaceEnvelope.Write(value), expiry).WaitAsync(Ct));
         if (deadline is not null)
         {
-            _expirations[key] = (await Db.KeyExpireTimeAsync(InPlace(key)).WaitAsync(Ct))!.Value;
+            _expirations[key] = (await RedisFixture.ReadExpiryAsync(Db, InPlace(key), Ct))!.Value.Latest;
         }
         else
         {
@@ -513,8 +513,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             : await Cache.SetAsync(CacheKey.Verbatim(key), value, token);
         if (acknowledged && deadline is not null)
         {
-            _expirations[key] = (await Db.KeyExpireTimeAsync(Standard(key)).WaitAsync(token)
-                ?? await Db.KeyExpireTimeAsync(InPlace(key)).WaitAsync(token))!.Value;
+            _expirations[key] = (await RedisFixture.ReadExpiryAsync(Db, Standard(key), token)
+                ?? await RedisFixture.ReadExpiryAsync(Db, InPlace(key), token))!.Value.Latest;
         }
         else if (acknowledged)
         {
@@ -536,9 +536,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var bytesAfterMove = (byte[]?)(await Db.StringGetAsync(Standard(key), CommandFlags.DemandMaster).WaitAsync(Ct));
         Assert.NotNull(bytesWrittenByLibrary);
         Assert.Equal(bytesWrittenByLibrary, bytesAfterMove);
-        var movedExpiry = await Db.KeyExpireTimeAsync(Standard(key), CommandFlags.DemandMaster).WaitAsync(Ct);
+        var movedExpiry = await RedisFixture.ReadExpiryAsync(Db, Standard(key), Ct);
         // Promotion subtracts the capture-to-snapshot time from the lifetime, so it may expire earlier but never later.
-        movedExpiry.Should().NotBeNull().And.BeOnOrBefore(_expirations[key], $"moving {key} must not extend its lifetime");
+        (movedExpiry?.Earliest).Should().NotBeNull().And.BeOnOrBefore(_expirations[key], $"moving {key} must not extend its lifetime");
     }
 
     public async Task AssertStandardLedgerAsync(IReadOnlyDictionary<string, List<long>?> ledger)

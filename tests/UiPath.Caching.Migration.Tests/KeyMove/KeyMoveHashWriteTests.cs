@@ -141,7 +141,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         var until = kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(10));
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(until), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["x"] = "9" });
-        (await kit.Db.KeyExpireTimeAsync(kit.L("k"))).Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(until.ToUnixTimeMilliseconds()).UtcDateTime);
+        await RedisFixture.AssertExpiryAsync(kit.Db, kit.L("k"), until);
         (await kit.AllFieldsAsync(kit.L("k"))).Should().NotContainKey("_version_", "the in-place side keeps no system field");
 
         (await kit.Client.RemoveFieldsAsync("k", ["x"], Ct)).Outcome.Should().Be(WriteOutcome.Committed);
@@ -212,7 +212,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         var stored = await kit.AllFieldsAsync(kit.N("k"));
         stored.Keys.Should().BeEquivalentTo("x", "_version_");
         (await kit.Kit.FenceAsync("k")).Should().NotBe(before);
-        (await kit.Db.KeyExpireTimeAsync(kit.N("k"))).Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(deadline.ToUnixTimeMilliseconds()).UtcDateTime);
+        await RedisFixture.AssertExpiryAsync(kit.Db, kit.N("k"), deadline);
     }
 
     [Theory]
@@ -301,7 +301,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         merged.Outcome.Should().Be(WriteOutcome.Committed);
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "11", ["b"] = "2", ["c"] = "3", ["d"] = "4" });
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
-        (await kit.Db.KeyExpireTimeAsync(kit.N("k"))).Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(deadline.ToUnixTimeMilliseconds()).UtcDateTime);
+        await RedisFixture.AssertExpiryAsync(kit.Db, kit.N("k"), deadline);
         kit.Kit.Schedule.Steps.Should().ContainInOrder(SchedulePointStep.ProbeSource, SchedulePointStep.Capture, SchedulePointStep.Publish, SchedulePointStep.CompareDelete, SchedulePointStep.HashWrite);
     }
 

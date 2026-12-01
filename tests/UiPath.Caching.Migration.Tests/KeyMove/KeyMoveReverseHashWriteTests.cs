@@ -377,13 +377,14 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
-        await kit.SetAsync(kit.L("k"), Original, TimeSpan.FromMinutes(1));
-        var expiry = await kit.Db.KeyExpireTimeAsync(kit.L("k"));
+        var key = kit.L("k");
+        var deadline = kit.Kit.Clock.GetUtcNow().AddMinutes(1);
+        await kit.SetAsync(key, Original, deadline);
 
         var refresh = async () => await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(30)), new Dictionary<string, string?> { ["owner"] = "me" }, Ct);
 
         var refused = await refresh.Should().ThrowAsync<NotSupportedException>();
-        (await kit.Db.KeyExpireTimeAsync(kit.L("k"))).Should().Be(expiry);
+        await RedisFixture.AssertExpiryAsync(kit.Db, key, deadline);
         refused.Which.Message.Should().Contain($"the metadata field has no checked form for a refresh in state {stageName}");
     }
 
@@ -399,8 +400,9 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
-        await kit.SetAsync(kit.L("k"), Original, TimeSpan.FromMinutes(1));
-        var expiry = await kit.Db.KeyExpireTimeAsync(kit.L("k"));
+        var key = kit.L("k");
+        var deadline = kit.Kit.Clock.GetUtcNow().AddMinutes(1);
+        await kit.SetAsync(key, Original, deadline);
 
         var requestedExpiry = CacheExpiry.After(TimeSpan.FromMinutes(30));
         var refresh = async () => withMetadata
@@ -408,7 +410,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
             : await kit.Client.RefreshAsync("k", requestedExpiry, Ct);
 
         await refresh.Should().ThrowAsync<CacheUnavailableException>();
-        (await kit.Db.KeyExpireTimeAsync(kit.L("k"))).Should().Be(expiry);
+        await RedisFixture.AssertExpiryAsync(kit.Db, key, deadline);
     }
 
     [Theory]

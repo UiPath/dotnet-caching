@@ -100,7 +100,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         var unique = Guid.NewGuid().ToString("N")[..10];
         try
         {
-            var version = mux.GetServers().Where(s => !s.IsReplica).Select(s => s.Version).Min() ?? new Version(7, 0);
+            var version = RedisFixture.GetPrimaryVersion(mux);
             return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix);
         }
         catch
