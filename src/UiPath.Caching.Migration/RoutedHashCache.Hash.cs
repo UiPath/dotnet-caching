@@ -209,7 +209,7 @@ internal sealed partial class RoutedHashCache<T>
         var path = metadata is null ? route : route with { NoFallback = true };
         try
         {
-            var outcome = await MutateAsync(key, path, (client, ct) => StoreOnClientAsync(client, key, values, options, ct), null, token).ConfigureAwait(false);
+            var outcome = await MutateAsync(key, path, (client, ct) => StoreOnClientAsync(client, key, path, values, options, ct), null, token).ConfigureAwait(false);
             return outcome == WriteOutcome.Committed;
         }
         catch (CacheUnavailableException)
@@ -218,14 +218,15 @@ internal sealed partial class RoutedHashCache<T>
         }
     }
 
-    private ValueTask<WriteResult> StoreOnClientAsync(IHashPathClient<T> client, string key, IDictionary<string, T?> values, HashWriteOptions options, CancellationToken token)
+    // The deadline is judged when the command runs, after the key's lock: a replace whose deadline passed meanwhile is a delete, and a delete reaches every live version.
+    private ValueTask<WriteResult> StoreOnClientAsync(IHashPathClient<T> client, string key, Route route, IDictionary<string, T?> values, HashWriteOptions options, CancellationToken token)
     {
         if (IsLive(options.Deadline))
         {
             return client.SetAsync(key, values, options, token);
         }
 
-        return options.Mode == HashCacheSetOption.KeyReplace ? client.RemoveAsync(key, token) : ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
+        return options.Mode == HashCacheSetOption.KeyReplace ? UnionOf(route, (c, ct) => c.RemoveAsync(key, ct))(client, token) : ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
     }
 
     private bool IsLive(DateTimeOffset? deadline) => deadline is not { } at || at > _core.Clock.GetUtcNow();
@@ -250,12 +251,31 @@ internal sealed partial class RoutedHashCache<T>
         using var admission = Admit(out var route);
         try
         {
-            return await MutateAsync(key, route, (client, ct) => client.RemoveAsync(key, ct), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
+            return await MutateAsync(key, route, UnionOf(route, (client, ct) => client.RemoveAsync(key, ct)), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
         }
         catch (CacheUnavailableException)
         {
             return false;
         }
+    }
+
+    // A versioned hash cache runs a delete of the whole hash or of fields for every other live version after its own; a bypass stays on the older client alone.
+    // A hash cache has no local tier (its LocalCap must be zero) and no topic, so no other version has anything to evict.
+    private Command UnionOf(Route route, Command own)
+    {
+        string[] others = route.Bypass ? [] : _versions?.Others ?? [];
+        if (others.Length == 0)
+        {
+            return own;
+        }
+
+        return async (client, token) => await UnionDelete.RunAsync(
+            await own(client, token).ConfigureAwait(false),
+            others,
+            _versionClients,
+            c => own(c, token),
+            _ => RouterTelemetry.CountMove("version_delete_failed", _registration.Name, _registration.Group),
+            token).ConfigureAwait(false);
     }
 
     private async ValueTask<bool> FieldsRemovedAsync(string key, string[] fields, CancellationToken token)
@@ -264,7 +284,7 @@ internal sealed partial class RoutedHashCache<T>
         using var admission = Admit(out var route);
         try
         {
-            return await MutateAsync(key, route, (client, ct) => client.RemoveFieldsAsync(key, fields, ct), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
+            return await MutateAsync(key, route, UnionOf(route, (client, ct) => client.RemoveFieldsAsync(key, fields, ct)), null, token).ConfigureAwait(false) == WriteOutcome.Committed;
         }
         catch (CacheUnavailableException)
         {

@@ -175,8 +175,9 @@ public sealed class RegistrationTests(RedisFixture fixture)
             Name = "items",
             Group = "g",
             Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)),
-            RedisKey = key => key,
+            RedisKey = key => TestNode.Versions.Format(key, SegmentVersionFormat.Of("v1")),
             Version = () => ++calls == 1 ? "v1" : "v2",
+            StandardKeyFormat = TestNode.Versions,
         };
         var builder = new RouterBuilder().Add(registration);
         var core = new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => true, NullLogger.Instance);

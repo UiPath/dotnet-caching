@@ -36,6 +36,30 @@ public sealed class KeyMoveAdvertTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public void A_node_advertises_the_version_of_each_versioned_cache_even_in_a_quiet_group_and_the_leader_reads_it()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var node = new KeyMoveAdvertTokens(
+            [new GroupRegistration("quiet", false, false)],
+            _ => ["c"],
+            new StageFlagPoller(new Source(4), _ => true, new KeyMoveStateOptions(), clock),
+            new Acks(new AckedIdentity(1, "a", "S1", "fwd")),
+            new EpochGate(),
+            new GroupStateMonitor(new NoReader(), new KeyMoveStateOptions(), clock),
+            versions: [("c", "v2"), ("d", "1.0")]);
+        var tokens = new List<string>();
+        node.AddTo(tokens);
+
+        RouterAdvertisement.TryParse(new RouterAdvertisement("urn:a", "b1", tokens).Encode(), out var parsed).Should().BeTrue();
+        var advert = new NodeAdvert("urn:a#router", TimeSpan.Zero, parsed!.Tokens);
+
+        advert.VersionOf("c").Should().Be("v2");
+        advert.VersionOf("d").Should().Be("1.0");
+        advert.VersionOf("e").Should().BeNull();
+        advert.CachesOf("quiet").Should().BeNull();
+    }
+
+    [Fact]
     public void The_tokens_survive_the_router_entry_encoding_and_parse_as_the_leader_reads_them()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);

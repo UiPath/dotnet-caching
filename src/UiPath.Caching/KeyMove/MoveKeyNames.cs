@@ -137,6 +137,22 @@ internal sealed class MoveKeyNames
         return $"{LibraryPrefix}{Keyspace}:{{{group}}}:prog";
     }
 
+    /// <summary>The durable version set of a versioned cache: each version with the Unix time in milliseconds it was last seen, in the slot of the group's state hash.</summary>
+    public RedisKey Versions(string group, string cacheId)
+    {
+        ValidateName(group, nameof(group));
+        ValidateName(cacheId, nameof(cacheId));
+        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers:{cacheId}";
+    }
+
+    /// <summary>The previous version last seeded into <see cref="Versions"/>, so a pruned previous version is not seeded again; under its own prefix, so no cache name ends on it.</summary>
+    public RedisKey VersionSeed(string group, string cacheId)
+    {
+        ValidateName(group, nameof(group));
+        ValidateName(cacheId, nameof(cacheId));
+        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers-seed:{cacheId}";
+    }
+
     /// <summary>The lock of one Clear at a time for a cache, in the slot of the group's state hash.</summary>
     public RedisKey ClearLock(string group, string cacheId)
     {

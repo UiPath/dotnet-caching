@@ -14,4 +14,7 @@ internal interface IKeyMovePlane
     AdmittedUnit? Enter(string group, bool promotion);
 
     void Alert(string group, string code, string detail);
+
+    /// <summary>The durable version set of a versioned cache as last read; the same list while it does not change, null before the first read.</summary>
+    IReadOnlyList<string>? VersionsOf(string cacheId);
 }

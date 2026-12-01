@@ -33,6 +33,18 @@ internal sealed record KeyMoveCache(
 
     public bool HasStandardParts { get; init; }
 
+    /// <summary>The version this node writes, for a cache whose keys carry one; null otherwise.</summary>
+    public string? Version { get; init; }
+
+    /// <summary>The version the release before this one wrote, which the durable version set is seeded with once.</summary>
+    public string? PreviousVersion { get; init; }
+
+    /// <summary>The glob over the standard keys of one version, or null when the standard keys carry no version.</summary>
+    public Func<string, string>? StandardPatternOf { get; init; }
+
+    /// <summary>The caller key and a version to the standard key of that version, or null when the standard keys carry no version.</summary>
+    public Func<string, string, string>? FormatStandardOf { get; init; }
+
     public string PatternOf(MoveSide side) => side == MoveSide.Standard ? StandardPattern : InPlacePattern;
 
     public string? Parse(MoveSide side, string key) => side == MoveSide.Standard ? ParseStandard(key) : ParseInPlace(key);

@@ -27,6 +27,8 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public List<KeyMoveAlert> Alerts { get; } = [];
 
+    public Dictionary<string, string[]> Versions { get; } = new(StringComparer.Ordinal);
+
     public GroupRules RulesFor(string group) => Rules;
 
     public bool KeepsSourceFallback(string group, string cacheId) => Residue;
@@ -34,4 +36,5 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
     public AdmittedUnit? Enter(string group, bool promotion) => RefuseEntry ? null : gate.Enter(registeredGroup, promotion);
 
     public void Alert(string group, string code, string detail) => Alerts.Add(new KeyMoveAlert(group, code, detail));
+    public IReadOnlyList<string>? VersionsOf(string cacheId) => Versions.TryGetValue(cacheId, out var versions) ? versions : null;
 }

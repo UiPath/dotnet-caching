@@ -9,7 +9,7 @@ public sealed class RouterBuilder
 {
     private static readonly SearchValues<char> ForbiddenVersionCharacters = SearchValues.Create("@+={} ");
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
-    private readonly Dictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> _routed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RoutedEntry> _routed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
@@ -59,7 +59,7 @@ public sealed class RouterBuilder
 
     internal KeyMoveSetup? KeyMove { get; private set; }
 
-    internal IReadOnlyDictionary<string, (string Group, Func<string, string> InPlaceKey, string? Version)> Routed => _routed;
+    internal IReadOnlyDictionary<string, RoutedEntry> Routed => _routed;
 
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
@@ -73,7 +73,7 @@ public sealed class RouterBuilder
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
-        var version = ReadVersion(registration.Version, registration.Name, nameof(registration));
+        var (version, previous) = ReadVersions(registration.Version, registration.PreviousVersion, registration.StandardKeyFormat, registration.Parts, registration.RedisKey, registration.Name, nameof(registration));
 
         if (_excluded.ContainsKey(registration.Name))
         {
@@ -85,7 +85,7 @@ public sealed class RouterBuilder
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
-        _routed[registration.Name] = (registration.Group, registration.RedisKey, version);
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts);
         _registrations.Add(core => (
             registration.Name,
             typeof(T),
@@ -152,15 +152,15 @@ public sealed class RouterBuilder
             throw new ArgumentException($"Cache '{registration.Name}' is listed as excluded, so it cannot also be registered.", nameof(registration));
         }
 
-        var version = ReadVersion(registration.Version, registration.Name, nameof(registration));
+        var (version, previous) = ReadVersions(registration.Version, registration.PreviousVersion, registration.StandardKeyFormat, registration.Parts, registration.RedisKey, registration.Name, nameof(registration));
         if (!_names.Add(registration.Name))
         {
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
         _hashNames.Add(registration.Name);
-        _routed[registration.Name] = (registration.Group, registration.RedisKey, version);
-        _registrations.Add(core => (registration.Name, typeof(IHashCache<T>), new RoutedHashCache<T>(core, registration)));
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts);
+        _registrations.Add(core => (registration.Name, typeof(IHashCache<T>), new RoutedHashCache<T>(core, registration, version)));
         return this;
     }
 
@@ -282,6 +282,33 @@ public sealed class RouterBuilder
         return KeyMove;
     }
 
+    private static bool IsVersionText(string version) => !string.IsNullOrWhiteSpace(version) && version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) < 0;
+
+    // A versioned cache maps every version to its key through its format, which must give the router's own key for its own version.
+    private (string? Version, string? Previous) ReadVersions(Func<string>? provider, string? previous, IStandardKeyFormat? format, StandardKeyParts parts, Func<string, string> redisKey, string name, string parameterName)
+    {
+        var version = ReadVersion(provider, name, parameterName);
+        if (version is null)
+        {
+            return previous is null && format is null && parts == StandardKeyParts.None
+                ? (null, null)
+                : throw new ArgumentException($"Cache '{name}' sets PreviousVersion, StandardKeyFormat or Parts but no Version.", parameterName);
+        }
+
+        if (format is null)
+        {
+            throw new ArgumentException($"Cache '{name}' has a Version, so it needs a StandardKeyFormat with a 'version' part: a delete reaches the keys of every live version.", parameterName);
+        }
+
+        if (previous is not null && (previous == version || !StandardKeyParts.IsValidValue(previous)))
+        {
+            throw new ArgumentException($"The PreviousVersion of cache '{name}' must differ from its Version and have 1–64 characters from [A-Za-z0-9._-].", parameterName);
+        }
+
+        _ = VersionedRedisKeys.Create(format, parts, version, redisKey, name, parameterName);
+        return (version, previous);
+    }
+
     private string? ReadVersion(Func<string>? provider, string name, string parameterName)
     {
         if (provider is null)
@@ -290,7 +317,7 @@ public sealed class RouterBuilder
         }
 
         var version = VersionOf(provider) ?? throw new ArgumentException($"The version provider of cache '{name}' returned null.", parameterName);
-        if (string.IsNullOrWhiteSpace(version) || version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) >= 0)
+        if (!IsVersionText(version))
         {
             throw new ArgumentException($"The version of cache '{name}' must be non-empty and hold no '@', '+', '=', braces or spaces.", parameterName);
         }

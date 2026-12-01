@@ -27,6 +27,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     /// <summary>The age rounded up to the next 5 seconds, so the token changes at most every 5 seconds and never understates the age.</summary>
     public static string Snapshot(TimeSpan age) => string.Create(CultureInfo.InvariantCulture, $"snap={(int)(Math.Ceiling(Math.Max(age.TotalSeconds, 0) / SnapshotBucket) * SnapshotBucket)}");
 
+    /// <summary>The token of the version this node writes for a versioned cache.</summary>
+    public static string VersionToken(string cacheId, string version) => $"v:{cacheId}={version}";
+
     public static string Flag(string group, int stage) => string.Create(CultureInfo.InvariantCulture, $"fl={group}:{stage}");
 
     public static string Identity(string group, AckedIdentity? acked)
@@ -62,6 +65,22 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         }
 
         return ids.Length == 0 ? [] : [.. ids.Split(',').Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>The version the node advertised for <paramref name="cacheId"/>; null when it advertised none.</summary>
+    public string? VersionOf(string cacheId)
+    {
+        // v:<cache>=<version>, matched without building the prefix.
+        foreach (var token in Tokens)
+        {
+            var end = 2 + cacheId.Length;
+            if (token.Length > end + 1 && token.StartsWith("v:", StringComparison.Ordinal) && token[end] == '=' && token.AsSpan(2, cacheId.Length).SequenceEqual(cacheId))
+            {
+                return token[(end + 1)..];
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The identity the node runs; null for none (<c>&lt;g&gt;@0</c>, or no token).</summary>

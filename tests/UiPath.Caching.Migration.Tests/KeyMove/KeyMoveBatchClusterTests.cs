@@ -15,6 +15,19 @@ public sealed class KeyMoveBatchClusterTests(RedisFixture fixture)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // A router Clear of a versioned cache sweeps the other versions' keys of every master and unlinks them one slot per command; a hash-tag connector prefix puts them all in one slot.
+    [Theory]
+    [InlineData("")]
+    [InlineData("{vc}:")]
+    public async Task A_versioned_clear_removes_every_live_version_across_the_masters_and_leaves_dead_versions_and_other_caches(string connectorPrefix)
+    {
+        var connection = Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING");
+        Assert.SkipWhen(!fixture.Enabled || string.IsNullOrWhiteSpace(connection), "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CLUSTER_CONNECTION_STRING to run the cluster tests.");
+        await using var scenario = new VersionClearScenario(connection!, connectorPrefix);
+
+        await scenario.RunAsync(Ct);
+    }
+
     [Fact]
     public async Task A_batch_read_serves_N_promotes_L_under_each_keys_own_fence_and_misses_the_rest_across_the_slots()
     {

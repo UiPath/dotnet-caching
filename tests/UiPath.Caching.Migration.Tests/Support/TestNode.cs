@@ -26,6 +26,9 @@ internal sealed class TestNode : IAsyncDisposable
         LibraryBackend = libraryBackend;
     }
 
+    /// <summary>The key format of a versioned node: <c>v:{version}:{key}</c>.</summary>
+    public static SegmentVersionFormat Versions { get; } = new("v:", ":");
+
     public string CacheName { get; }
 
     public Router Router { get; }
@@ -69,7 +72,10 @@ internal sealed class TestNode : IAsyncDisposable
         IPinStore? pinStore = null,
         string? scope = null,
         ILogger? logger = null,
-        SignalingTimeProvider? time = null)
+        SignalingTimeProvider? time = null,
+        string? previousVersion = null,
+        Func<string, IPathClient<Item>>? versionClient = null,
+        IVersionSweep? sweep = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -96,18 +102,20 @@ internal sealed class TestNode : IAsyncDisposable
             Name = cacheName,
             Group = group,
             Source = sourceBackend,
-            RedisKey = key => key,
+            RedisKey = version is null ? key => key : key => Versions.Format(key, SegmentVersionFormat.Of(version())),
             LocalCap = localCap ?? TimeSpan.FromMinutes(1),
             PendingWindow = pendingWindow ?? TimeSpan.FromSeconds(30),
             DefaultExpiry = defaultExpiry,
             Version = version,
+            StandardKeyFormat = version is null ? null : Versions,
+            PreviousVersion = previousVersion,
             CacheNulls = cacheNulls,
         };
         var events = new CacheEventFactory(Options.Create(new CacheOptions { SourceUri = source }));
         RoutedCache<Item> cache;
         if (lazyLibrary is null && lazyLibraryAsync is null)
         {
-            cache = new RoutedCache<Item>(core, registration, library ?? libraryBackend, bus.For(source), events, source, version?.Invoke());
+            cache = new RoutedCache<Item>(core, registration, library ?? libraryBackend, bus.For(source), events, source, version?.Invoke(), versionClient, sweep);
             var started = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock);
             started.Router.AttachBridge();
             return started;

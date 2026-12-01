@@ -4,7 +4,7 @@ namespace UiPath.Caching.KeyMove;
 /// <remarks>
 /// Codes raised by the registration and the data operations: <c>ambiguous_ownership</c> (a key two caches own, left in place),
 /// <c>unmovable_destination</c> (a cache maps a key outside its own namespace),
-/// <c>rewire_failed</c>, <c>gate_stuck</c>, <c>gate_reopened</c>, <c>upkeep_failed</c>, and <c>clock_skew</c> with <c>clock_skew_cleared</c> (a server clock further from the node's than the bound, or unreadable; writes are not refused). The leader also reports blocked transitions, skipped replication waits, and other transition outcomes.
+/// <c>rewire_failed</c>, <c>versions_failed</c> (a step of the durable version sets failed), <c>invalid_version</c> (a version in an advert or a durable set that breaks the standard key part rule, skipped), <c>gate_stuck</c>, <c>gate_reopened</c>, <c>upkeep_failed</c>, and <c>clock_skew</c> with <c>clock_skew_cleared</c> (a server clock further from the node's than the bound, or unreadable; writes are not refused). The leader also reports blocked transitions, skipped replication waits, and other transition outcomes.
 /// </remarks>
 public sealed class KeyMoveAlert
 {

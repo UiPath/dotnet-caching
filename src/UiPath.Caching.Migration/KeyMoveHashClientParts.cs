@@ -35,4 +35,14 @@ internal sealed record KeyMoveHashClientParts<T>(
     /// <summary>The parts a binding makes: its codecs, key maps and caps.</summary>
     public static KeyMoveHashClientParts<T> From(string group, string cacheId, KeyMoveHashBinding<T> binding, IHashPathClient<T> plain, IKeyMovePlane plane, TimeProvider clock, Func<TimeSpan> settleWithin) =>
         new(group, cacheId, binding.NoOrigin, binding.InPlaceKey, binding.StandardKey, binding.InPlace, binding.Standard, binding.MaxHashFields, plain, plane, clock, settleWithin) { Options = binding.Options };
+
+    /// <summary>The parts of another version of the cache: the same steps over that version's L and N.</summary>
+    /// <param name="standardOf">The caller key and a version to N; null when N carries no version, so every version shares the own N.</param>
+    public KeyMoveHashClientParts<T> ForVersion(string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IHashPathClient<T> plain) =>
+        this with
+        {
+            InPlaceKey = key => versionedKey(key, version),
+            StandardKey = standardOf is null ? StandardKey : key => standardOf(key, version),
+            Plain = plain,
+        };
 }

@@ -17,22 +17,29 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private readonly KeyGates _keys = new();
     private readonly WriteFence _fence = new();
     private readonly PendingMutations _pending;
+    private readonly VersionUnion? _versions;
+    private readonly VersionedRedisKeys? _versionedKeys;
+    private IVersionSweep? _sweep;
+    private VersionClients<IHashPathClient<T>>? _versionClients;
     private volatile IHashPathClient<T> _library = UnavailableHashPathClient<T>.Instance;
     private int _attached;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
-    public RoutedHashCache(RouterCore core, RouterHashCacheRegistration<T> registration)
+    /// <param name="version">The value <see cref="RouterHashCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
+    public RoutedHashCache(RouterCore core, RouterHashCacheRegistration<T> registration, string? version = null)
     {
         _core = core;
         _registration = registration;
         _pin = core.PinFor(registration.Group);
         _source = new SourceHashPathClient<T>(registration.Source, registration.Name);
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
+        _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
+        _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
         core.Register(this);
     }
 
-    public RoutedHashCache(RouterCore core, RouterHashCacheRegistration<T> registration, IHashPathClient<T> library)
-        : this(core, registration) => Attach(library);
+    public RoutedHashCache(RouterCore core, RouterHashCacheRegistration<T> registration, IHashPathClient<T> library, string? version = null, Func<string, IHashPathClient<T>>? versionClient = null, IVersionSweep? sweep = null)
+        : this(core, registration, version) => Attach(library, versionClient is null ? null : new VersionClients<IHashPathClient<T>>(versionClient), sweep);
 
     public bool IsSubscribed => Volatile.Read(ref _attached) == 1;
 
@@ -47,6 +54,12 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     internal PendingMutations Pending => _pending;
 
+    /// <summary>The versions a delete reaches besides the own one; null for an unversioned cache.</summary>
+    internal VersionUnion? Versions => _versions;
+
+    /// <summary>The library clients of the other versions; null until the library is attached, and for an unversioned cache.</summary>
+    internal VersionClients<IHashPathClient<T>>? VersionClients => _versionClients;
+
     public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfMoving();
@@ -60,6 +73,10 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         {
             ThrowIfMoving();
             await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
+            if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
+            {
+                await keys.SweepAsync(_sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -74,7 +91,11 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         }
     }
 
-    public void Dispose() => (_library as IDisposable)?.Dispose();
+    public void Dispose()
+    {
+        (_library as IDisposable)?.Dispose();
+        _versionClients?.Dispose();
+    }
 
     public void ResetLocal() => Forget();
 
@@ -82,11 +103,17 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     public IReadOnlyList<(string Cache, string Key, DateTimeOffset Until)> PendingKeys() => [.. _pending.Snapshot().Select(p => (_registration.Name, p.Key, p.Until))];
 
-    public IRouterParticipant.IAttachment Prepare(LibraryParts library) => new LibraryAttachment(this, LibraryClient(library));
+    public IRouterParticipant.IAttachment Prepare(LibraryParts library)
+    {
+        var (client, versions) = LibraryClient(library);
+        return new LibraryAttachment(this, client, versions, library.Sweep);
+    }
 
     public Task WhenPendingSettledAsync() => _pending.WhenEmptyAsync();
 
-    public Task StopRetriesAsync() => _library.StopRetriesAsync();
+    public Task StopRetriesAsync() => _versionClients is { } versions
+        ? Task.WhenAll(versions.All.Select(c => c.StopRetriesAsync()).Append(_library.StopRetriesAsync()))
+        : _library.StopRetriesAsync();
 
     public void WarnRetriesInFlight()
     {
@@ -109,17 +136,19 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         }
     }
 
-    private IHashPathClient<T> LibraryClient(LibraryParts library)
+    private (IHashPathClient<T> Client, VersionClients<IHashPathClient<T>>? Versions) LibraryClient(LibraryParts library)
     {
         var store = library.HashStore ?? throw new InvalidOperationException($"The router has no library hash cache for '{_registration.Name}'.");
         Func<WriteLease>? writePolicy = _core.WriteFormats is { } formats && _pin is { } pin ? () => formats.Select(pin) : null;
-        var plain = new LibraryHashPathClient<T>(store, library.Connection, _registration.RedisKey, library.LibrarySettleWithin) { Cache = library.HashCache, Tier = library.HashTier, WritePolicy = writePolicy };
+        LibraryHashPathClient<T> Plain(Func<string, string> redisKey) => new(store, library.Connection, redisKey, library.LibrarySettleWithin) { Cache = library.HashCache, Tier = library.HashTier, WritePolicy = writePolicy };
+        var plain = Plain(_registration.RedisKey);
+        Func<string, string, string>? versioned = _versionedKeys is { } keys ? keys.KeyOf : null;
 
         // A registration that carries its own binding keeps it; otherwise the key move setup binds the library's codecs.
         var binding = _registration.KeyMove ?? library.Binder?.BindHash<T>(_registration.Name, _registration.MaxHashFields);
         if (library.KeyMove is not { } plane || binding is null)
         {
-            return plain;
+            return (plain, versioned is null ? null : new VersionClients<IHashPathClient<T>>(v => Plain(key => versioned(key, v))));
         }
 
         if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
@@ -133,16 +162,26 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
         // The mover promotes through the client's own promotion, so it helps a marked key the way the client does.
         library.Movers?.Add(_registration.Group, new HashMover<T>(client.Parts, client.Promotion));
-        return client;
+        if (versioned is null)
+        {
+            return (client, null);
+        }
+
+        // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+        _versions!.Attach(() => plane.VersionsOf(_registration.Name));
+        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name);
+        return (client, new VersionClients<IHashPathClient<T>>(v => new KeyMoveHashClient<T>(client.Parts.ForVersion(v, versioned, standardOf, Plain(key => versioned(key, v))))));
     }
 
-    private bool Attach(IHashPathClient<T> library)
+    private bool Attach(IHashPathClient<T> library, VersionClients<IHashPathClient<T>>? versions, IVersionSweep? sweep)
     {
         if (Interlocked.CompareExchange(ref _attached, 1, 0) != 0)
         {
             return false;
         }
 
+        _versionClients = versions;
+        _sweep = sweep;
         _library = library;
         return true;
     }
@@ -184,17 +223,18 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     private readonly record struct Loaded(HashRead<T> Read, Route Write);
 
-    private sealed class LibraryAttachment(RoutedHashCache<T> owner, IHashPathClient<T> library) : IRouterParticipant.IAttachment
+    private sealed class LibraryAttachment(RoutedHashCache<T> owner, IHashPathClient<T> library, VersionClients<IHashPathClient<T>>? versions, IVersionSweep? sweep) : IRouterParticipant.IAttachment
     {
         private bool _committed;
 
-        public void Commit() => _committed = owner.Attach(library);
+        public void Commit() => _committed = owner.Attach(library, versions, sweep);
 
         public void Dispose()
         {
             if (!_committed)
             {
                 (library as IDisposable)?.Dispose();
+                versions?.Dispose();
             }
         }
     }

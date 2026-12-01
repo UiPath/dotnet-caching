@@ -27,6 +27,16 @@ public sealed class RouterHashCacheRegistration<T>
     /// <summary>The cache version read once at registration and checked against the key move version.</summary>
     public Func<string>? Version { get; init; }
 
+    /// <summary>The format for standard keys in the application namespace, without the connector prefix.</summary>
+    /// <remarks>Required with <see cref="Version"/>, and it must declare a <c>version</c> part. With the own version, after the prefix <see cref="RedisKey"/> puts before it, it gives the key <see cref="RedisKey"/> gives; with another live version it gives that version's key, which a delete removes too.</remarks>
+    public IStandardKeyFormat? StandardKeyFormat { get; init; }
+
+    /// <summary>The current values in the format's declared order, leaving the version to <see cref="Version"/>.</summary>
+    public StandardKeyParts Parts { get; init; }
+
+    /// <summary>The version of the release before this one, which a delete also covers until the version ages out; set it in the first versioned release.</summary>
+    public string? PreviousVersion { get; init; }
+
     /// <summary>The codecs and key maps of the key move forms; without them the cache keeps the plain path whatever its group's state.</summary>
     internal KeyMoveHashBinding<T>? KeyMove { get; init; }
 }
