@@ -235,6 +235,41 @@ public sealed class CacheContractTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_routed_batch_awaits_every_read_and_reports_a_fault_before_a_cancellation()
+    {
+        var node = NewNode();
+        TaskCompletionSource[] reads =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+        ];
+        var started = 0;
+        node.LibraryBackend.AfterRead = () => reads[Interlocked.Increment(ref started) - 1].Task;
+        ICache<Item> cache = node.Cache;
+        KeyValuePair<CacheKey, int>[] entries = [new("a", 1), new("b", 2), new("c", 3)];
+        var batch = cache.GetOrAddAsync(entries, static (_, _) => throw new InvalidOperationException("The read did not succeed."), Ct).AsTask();
+
+        try
+        {
+            started.Should().Be(reads.Length);
+            reads[0].SetCanceled(Ct);
+            reads[1].SetException(new IOException("The second read failed."));
+            batch.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            foreach (var read in reads)
+            {
+                read.TrySetResult();
+            }
+        }
+
+        var failure = await Assert.ThrowsAsync<IOException>(() => batch);
+        failure.Message.Should().Be("The second read failed.");
+    }
+
+    [Fact]
     public async Task A_batch_write_that_throws_after_it_was_sent_keeps_every_key_pending_off_the_tier_and_announced()
     {
         var node = NewNode(localCap: TimeSpan.FromMinutes(1), pendingWindow: TimeSpan.FromSeconds(30));

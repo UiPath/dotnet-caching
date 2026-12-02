@@ -12,6 +12,8 @@ internal sealed partial class RedisCache
     /// <summary>Whether this cache may write entry frames at all; a layered cache hands its write anchors on only then.</summary>
     internal bool EntryMetadataEnabled { get; private init; }
 
+    internal bool FrameWritesConfigured => EntryMetadataEnabled && FrameWrites.Configured;
+
     /// <summary>Whether <typeparamref name="TFormat"/> is the plain or the format branch, which never frames; the JIT folds it.</summary>
     internal static bool NeverFramed<TFormat>()
         where TFormat : struct, IValueFormat =>

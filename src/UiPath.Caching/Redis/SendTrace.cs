@@ -27,6 +27,7 @@ internal sealed class SendTrace
         MarkAnswered(false);
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> AcknowledgeAsync(Task<bool> pending)
     {
         bool result;
@@ -46,6 +47,7 @@ internal sealed class SendTrace
     }
 
     /// <summary>A command whose answer only says that it ran, as a delete's does whether or not the key existed: any answer commits.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> AcknowledgeRanAsync(Task pending)
     {
         try

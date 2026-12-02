@@ -9,6 +9,7 @@ internal sealed class KeyGates
     private readonly object _gate = new();
 #endif
     private readonly Dictionary<string, KeyState> _states = new(StringComparer.Ordinal);
+    private KeyState? _spare;
 
     public int Count
     {
@@ -27,7 +28,8 @@ internal sealed class KeyGates
         {
             if (!_states.TryGetValue(key, out var state))
             {
-                state = new KeyState();
+                state = _spare ?? new KeyState();
+                _spare = null;
                 _states[key] = state;
             }
 
@@ -43,7 +45,15 @@ internal sealed class KeyGates
             if (--state.Users == 0)
             {
                 _states.Remove(key);
-                state.Dispose();
+                if (_spare is null)
+                {
+                    // The last user released both its reference and the semaphore.
+                    _spare = state;
+                }
+                else
+                {
+                    state.Dispose();
+                }
             }
         }
     }

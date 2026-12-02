@@ -103,6 +103,8 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
 
     public bool Gated => _writeGate is not null;
 
+    bool IEntryFrameWrites.Configured => _frameSlot >= 0;
+
     bool IEntryFrameWrites.Allowed => WritesFrames;
 
     public bool Allows(ICacheValueSerializer writer)

@@ -185,6 +185,8 @@ public class EntryFrameSendTests
     {
         public bool Open { get; set; } = true;
 
+        public bool Configured => true;
+
         public bool Allowed => Open;
     }
 }

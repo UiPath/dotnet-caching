@@ -6,6 +6,7 @@ internal readonly struct KeyLife
     private const byte LateKind = 1;
     private const byte AnchoredKind = 2;
     private const byte JudgedKind = 3;
+    private const byte EmbeddedKind = 4;
 
     private readonly long _ticks;
     private readonly long _sentAt;
@@ -26,11 +27,16 @@ internal readonly struct KeyLife
     /// <summary>The value came from a judged read, which judged it from its own send and dropped the deadline.</summary>
     public static KeyLife Judged { get; } = new(JudgedKind, 0, 0, false);
 
+    /// <summary>A point read with no local tier judges freshness by the deadline in the frame.</summary>
+    public static KeyLife Embedded { get; } = new(EmbeddedKind, 0, 0, false);
+
     public bool IsLate => _kind == LateKind;
 
     public bool IsAnchored => _kind == AnchoredKind;
 
     public bool IsJudged => _kind == JudgedKind;
+
+    public bool IsEmbedded => _kind == EmbeddedKind;
 
     /// <summary>The deadline of a late read; null for a key without a TTL.</summary>
     public DateTimeOffset? Deadline => IsLate && _bounded ? new DateTimeOffset(_ticks, TimeSpan.Zero) : null;

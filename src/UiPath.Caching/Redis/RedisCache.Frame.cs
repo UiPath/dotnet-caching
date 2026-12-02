@@ -641,6 +641,13 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
 
         MarkWindowedFrame();
+        if (life.IsEmbedded)
+        {
+            var fresh = entry.Expiration > Clock.GetUtcNow();
+            frame = new FrameRead(true, true, false, !fresh, entry.Expiration, validators);
+            return fresh;
+        }
+
         if (life.IsJudged)
         {
             frame = new FrameRead(true, true, false, false, null, validators);
