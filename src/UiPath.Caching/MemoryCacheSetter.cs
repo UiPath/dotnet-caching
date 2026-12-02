@@ -48,6 +48,9 @@ internal abstract class MemoryCacheSetter(
     /// <summary>On a layered string cache with a shared tier: an event never rebuilds the entry it changes.</summary>
     internal bool DropsOnRefreshEvent { get; init; }
 
+    /// <summary>Records the local deadline for snapshots on a local-only string cache.</summary>
+    internal bool RecordsLocalDeadline { get; init; }
+
     /// <summary>Told when the token of an entry a peer's write refreshes changes, for any reason.</summary>
     internal Action<RefreshMetadataState>? PeerRefreshChanged { get; init; }
 
@@ -111,8 +114,13 @@ internal abstract class MemoryCacheSetter(
 
                 if (item is ILocalEntry recorded)
                 {
-                    // In place, not on a copy: the stored entry is compared by reference. A promoted item is rewritten in its key's turn, and the later write wins.
-                    recorded.LocalDeadline = deadline;
+                    if (RecordsLocalDeadline)
+                    {
+                        // Stamp the stored entry in place because it is compared by reference.
+                        // A promoted entry is rewritten in its key's turn, so the later write wins.
+                        recorded.LocalDeadline = deadline;
+                    }
+
                     if (recorded.Observed is { IsSet: true } observed)
                     {
                         // Every store of the item carries it again, so the copy leaves at its bound however often it is rewritten.

@@ -34,6 +34,31 @@ public class CacheEntryFactoryTests
         entry.LastRead.Should().Be(ILocalEntry.NeverRead);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Local_deadlines_and_peer_refresh_sequences_share_storage(bool observed)
+    {
+        var expiration = DateTimeOffset.UnixEpoch;
+        var entry = (ILocalEntry)(observed
+            ? CacheEntryFactory.CreateObserved("v", expiration, new ObservedBounds(1, 2))
+            : new CacheEntryFactory().Create("v", expiration));
+        const long refresh = 42;
+
+        entry.ReplacedBy = refresh;
+        entry.LocalDeadline = DateTimeOffset.MaxValue;
+        entry.LocalDeadline.Should().Be(DateTimeOffset.MaxValue);
+        entry.ReplacedBy.Should().Be(ILocalEntry.NoRefresh);
+
+        entry.ReplacedBy = refresh;
+        entry.ReplacedBy.Should().Be(refresh);
+        entry.LocalDeadline.Should().Be(DateTimeOffset.MinValue);
+
+        entry.LocalDeadline = DateTimeOffset.MinValue;
+        entry.LocalDeadline.Should().Be(DateTimeOffset.MinValue);
+        entry.ReplacedBy.Should().Be(ILocalEntry.NoRefresh);
+    }
+
     [Fact]
     public void An_untracked_entry_that_is_tracked_again_takes_read_marks()
     {

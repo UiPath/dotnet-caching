@@ -11,15 +11,12 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
-        token.ThrowIfCancellationRequested();
-        var redisKey = ToRedisKey(cacheKey, token);
-        if (!IsConnected)
+        var ret = StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
+        if (!connected)
         {
-            return TShape.Of(DefaultEntry<T>(), false, redisKey, default);
+            return TShape.Of(ret, false, redisKey, operation);
         }
 
-        var operation = StartOperation<T>(methodName);
-        ICacheEntry<T?> ret = DefaultEntry<T>();
         var expired = false;
         try
         {
@@ -29,14 +26,10 @@ internal sealed partial class RedisCache
                 return TShape.Of(ret, false, redisKey, operation);
             }
 
-            var (entry, _, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
+            (var entry, _, expired, var unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
             ret = entry ?? ret;
-            expired = frameExpired;
 
-            if (unreadable != 0)
-            {
-                await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
-            }
+            await RemoveUnreadableEntryAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -49,11 +42,7 @@ internal sealed partial class RedisCache
         }
         finally
         {
-            if (!TShape.DeferTelemetry)
-            {
-                operation.Stop();
-                TrackRead(operation, ret.Found, redisKey);
-            }
+            TrackEntryRead(ref operation, ret, redisKey, TShape.DeferTelemetry);
         }
 
         return TShape.Of(ret, expired, redisKey, operation);

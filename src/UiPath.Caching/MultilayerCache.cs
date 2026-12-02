@@ -61,6 +61,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             // A keep that lands while a peer's event is dispatched is heard by the entry's token, not by the store.
             TokenChanged = (name, entry) => StaleOrNull?.Drop(name, entry),
             DropsOnRefreshEvent = _innerTier.IsShared,
+            RecordsLocalDeadline = !_innerTier.IsShared,
         };
         _sharedInner = _innerTier.IsShared;
     }
