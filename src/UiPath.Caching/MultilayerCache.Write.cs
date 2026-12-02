@@ -153,6 +153,9 @@ internal sealed partial class MultilayerCache
         RefreshCoreAsync<T>(cacheKey, GetExpiration(expiration), policy ?? _defaultPolicy, token);
 
     // Not async, so the add has one state machine; a refusal before it starts still faults the task.
+    private static async ValueTask<bool> AwaitPublishedAsync(ValueTask<bool> published, bool kept) =>
+        await published.ConfigureAwait(false) && kept;
+
     private ValueTask<bool> TryAddCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
     {
         try
@@ -321,7 +324,57 @@ internal sealed partial class MultilayerCache
         return true;
     }
 
-    private async ValueTask<bool> SetCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    private ValueTask<bool> SetCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    {
+        // With no inner tier and no write order to keep, the write is a local one: made here, so no inner write, turn or state machine is entered.
+        if (_sharedInner || _background.Counting || (value is null && !_multiLayerCacheOptions.CacheNullValues) || policy.BackgroundDistributedWrite == true || GetInnerCacheDisconnected())
+        {
+            return SetThroughTiersAsync(cacheKey, value, expiration, policy, token);
+        }
+
+        CacheEntryOptions options;
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            options = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
+            LogReplacingCachedKey(Logged(options, typeof(T)));
+            _background.NoteChange(options.CacheKey.Name);
+            if (!LateStillCurrent(options))
+            {
+                return new(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            return FailedAsync<bool>(ex);
+        }
+
+        var kept = KeepWrittenLocally(options, value, policy);
+        try
+        {
+            var published = Layered<T>().PublishSetAsync(options);
+            return published.IsCompletedSuccessfully ? new(published.Result && kept) : AwaitPublishedAsync(published, kept);
+        }
+        catch (Exception ex)
+        {
+            return FailedAsync<bool>(ex);
+        }
+    }
+
+    private bool KeepWrittenLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy)
+    {
+        try
+        {
+            return ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), null, s.Policy));
+        }
+        catch (Exception ex)
+        {
+            LogInnerCacheSetError(ex, Logged(options, typeof(T)));
+            return false;
+        }
+    }
+
+    private async ValueTask<bool> SetThroughTiersAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
@@ -431,7 +484,47 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> RemoveAsync<T>(CacheEntryOptions options)
+    private ValueTask<bool> RemoveAsync<T>(CacheEntryOptions options)
+    {
+        if (_sharedInner || _background.Counting)
+        {
+            return RemoveThroughTiersAsync<T>(options);
+        }
+
+        // No inner tier to delete from and no write order to keep: the local removal is made here, in no turn.
+        LogClearingLocalCached(Logged(options, typeof(T)));
+        try
+        {
+            _background.NoteChange(options.CacheKey.Name);
+            RemoveLocal(options.CacheKey.Name);
+            var fired = _eventPublisher.CacheRemovedAsync(options, typeof(T));
+            return fired.IsCompletedSuccessfully ? fired : AwaitRemovedEventAsync<T>(fired, options);
+        }
+        catch (Exception ex)
+        {
+            LogInnerCacheRemoveError(ex, Logged(options, typeof(T)));
+            return new(false);
+        }
+    }
+
+    private async ValueTask<bool> AwaitRemovedEventAsync<T>(ValueTask<bool> fired, CacheEntryOptions options)
+    {
+        try
+        {
+            return await fired.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (options.Token.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LogInnerCacheRemoveError(ex, Logged(options, typeof(T)));
+            return false;
+        }
+    }
+
+    private async ValueTask<bool> RemoveThroughTiersAsync<T>(CacheEntryOptions options)
     {
         LogClearingLocalCached(Logged(options, typeof(T)));
         try
