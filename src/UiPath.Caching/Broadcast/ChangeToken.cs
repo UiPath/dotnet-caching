@@ -19,9 +19,11 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
     // Set for a cache that turned ClearLocalOnReconnect off: it keeps entries over a subscription gap, but not over a known loss.
     private readonly bool _ignoreSubscriptionGaps;
 
+    // Also the lock over itself and the token's state, so that a local entry does not pay for one more object. No change callback runs under it: a memory cache
+    // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
     private readonly List<(Action<object?> callback, object? state)> _callbacks = [];
 
-    // An event and a loss report can arrive on different threads; each notification and registration takes its turn.
+    // An event and a loss report can arrive on different threads; each notification takes its turn, callbacks included. No registration takes it.
     private readonly Lock _notifyLock = new();
 
     // Set once a removal, a loss or an error expired the entry: a refresh the dispatcher delivers after it would re-insert the old value.
@@ -155,21 +157,23 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
 
     void IInvalidationSource.RegisterInvalidatingCallback(Action<object?, bool> callback, object? state)
     {
-        lock (_notifyLock)
+        lock (_callbacks)
         {
             // The state first: Notify reads the callback without the lock, and must see its state with it.
             _invalidatingState = state;
             Volatile.Write(ref _invalidating, callback);
-            if (HasChanged)
+            if (!HasChanged)
             {
-                callback(state, _eventsLost);
+                return;
             }
         }
+
+        callback(state, Volatile.Read(ref _eventsLost));
     }
 
     void IPeerRefreshSource.RegisterPeerRefresh(Func<object?, bool> refresh, object? state)
     {
-        lock (_notifyLock)
+        lock (_callbacks)
         {
             // The state first: Notify reads the hook without the lock, and must see its state with it.
             _peerRefreshState = state;
@@ -179,19 +183,17 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
 
     public IDisposable RegisterChangeCallback(Action<object?> callback, object? state)
     {
-        lock (_notifyLock)
+        lock (_callbacks)
         {
-            // A token can change while it subscribes, before its holder registers: a late registration runs at once.
-            if (HasChanged)
-            {
-                callback(state);
-            }
-            else
+            if (!HasChanged)
             {
                 _callbacks.Add(new(callback, state));
+                return this;
             }
         }
 
+        // A token can change while it subscribes, before its holder registers: a late registration runs at once.
+        callback(state);
         return this;
     }
 
@@ -225,29 +227,33 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
 
         lock (_notifyLock)
         {
-            // Registered while this ran: told here, still before the token changes.
-            if (invalidating is null && _invalidating is { } late)
+            lock (_callbacks)
             {
-                late(_invalidatingState, _eventsLost);
+                // Registered while this ran: told here, still before the token changes.
+                if (invalidating is null && _invalidating is { } late)
+                {
+                    late(_invalidatingState, _eventsLost);
+                }
+
+                HasChanged = true;
+                // A write that carried fields and was not applied is a removal to this copy, as every write was before fields were carried.
+                // A pending token drops a refresh event too: it would rebuild the pre-write value with a fresh expiry.
+                if (data?.Properties != null && !pending && !_expired && !CarriesWriteFields(data.Properties))
+                {
+                    ExtractExpiration(data.Properties);
+                    ExtractMetadata(data.Properties);
+                }
+                else
+                {
+                    // A removal or a loss carries nothing to refresh with: what an earlier refresh left would re-insert the value.
+                    _expired = true;
+                    Expiration = null;
+                    Metadata = null;
+                    MetadataHasChanged = false;
+                }
             }
 
-            HasChanged = true;
-            // A write that carried fields and was not applied is a removal to this copy, as every write was before fields were carried.
-            // A pending token drops a refresh event too: it would rebuild the pre-write value with a fresh expiry.
-            if (data?.Properties != null && !pending && !_expired && !CarriesWriteFields(data.Properties))
-            {
-                ExtractExpiration(data.Properties);
-                ExtractMetadata(data.Properties);
-            }
-            else
-            {
-                // A removal or a loss carries nothing to refresh with: what an earlier refresh left would re-insert the value.
-                _expired = true;
-                Expiration = null;
-                Metadata = null;
-                MetadataHasChanged = false;
-            }
-
+            // A changed token adds no more callbacks, so the list is read without its lock.
             _callbacks.ForEach(kv => kv.callback(kv.state));
         }
     }
@@ -261,8 +267,8 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, IKeyedObserver<I
             return peerWrite && HandToRefresh(peerRefresh!);
         }
 
-        // Before the token changes, since a changed token reads as expired to the cache that holds its entry, and outside its lock: the
-        // update takes the key's merge lock, and a merge holding that lock can be waiting for this one to register on the token.
+        // Before the token changes, since a changed token reads as expired to the cache that holds its entry, and outside its locks: the
+        // update takes the key's merge lock, and a merge holding that lock registers on the token.
         if (data?.Properties != null && !Volatile.Read(ref _expired) && _peerUpdateHandler is { } apply && ExtractPeerUpdate(data.Properties) is { } update && apply(update))
         {
             return true;
