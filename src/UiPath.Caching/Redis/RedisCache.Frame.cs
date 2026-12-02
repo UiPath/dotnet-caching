@@ -271,17 +271,61 @@ internal sealed partial class RedisCache : IValidatorWriteTier
             token);
 
     /// <summary>The batch form of <see cref="ReadAtomicAsync"/>. Failed slots have no value and no anchored life.</summary>
-    private async ValueTask<(RedisValue[] Values, KeyLife[] Lives)> ReadManyAtomicAsync(RedisKey[] redisKeys, CancellationToken token, bool onMaster = false)
+    private ValueTask<(RedisValue[] Values, KeyLife[] Lives)> ReadManyAtomicAsync(RedisKey[] redisKeys, CancellationToken token, bool onMaster = false)
+    {
+        return TryCompleteAtomicBatchRead(redisKeys, onMaster, out var result, out var pending, token)
+            ? new(result)
+            : new(pending);
+    }
+
+    // Keep the result inline when the read completed and use a task awaiter on suspension.
+    private bool TryCompleteAtomicBatchRead(
+        RedisKey[] redisKeys,
+        bool onMaster,
+        out (RedisValue[] Values, KeyLife[] Lives) result,
+        [NotNullWhen(false)] out Task<(RedisValue[] Values, KeyLife[] Lives)>? pending,
+        CancellationToken token)
     {
         try
         {
-            return await ReadManyAtomicCoreAsync(redisKeys, onMaster, token).ConfigureAwait(false);
+            var read = new ConfiguredRead<(RedisValue[] Values, KeyLife[] Lives)>(ReadManyAtomicCoreAsync(redisKeys, onMaster, token));
+            var awaiter = read.GetAwaiter();
+            if (awaiter.IsCompleted)
+            {
+                result = awaiter.GetResult();
+                pending = null;
+                return true;
+            }
+
+            result = default;
+            pending = CompleteAtomicBatchReadAsync(read, redisKeys.Length);
+            return false;
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
-            LogRedisCacheException(ex);
-            return (new RedisValue[redisKeys.Length], new KeyLife[redisKeys.Length]);
+            result = FailedAtomicBatchRead(ex, redisKeys.Length);
+            pending = null;
+            return true;
         }
+    }
+
+    private async Task<(RedisValue[] Values, KeyLife[] Lives)> CompleteAtomicBatchReadAsync(
+        ConfiguredRead<(RedisValue[] Values, KeyLife[] Lives)> pending, int count)
+    {
+        try
+        {
+            return await pending;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            return FailedAtomicBatchRead(ex, count);
+        }
+    }
+
+    private (RedisValue[] Values, KeyLife[] Lives) FailedAtomicBatchRead(Exception exception, int count)
+    {
+        LogRedisCacheException(exception);
+        return (new RedisValue[count], new KeyLife[count]);
     }
 
     /// <summary>Whether a plain read under <paramref name="policy"/> may return the confirmed expired copy. Warns once when it cannot, unless the policy turned fail-safe off.</summary>
@@ -670,5 +714,12 @@ internal sealed partial class RedisCache : IValidatorWriteTier
 
         frame = new FrameRead(false, false, false, false, end, null);
         return true;
+    }
+
+    private readonly struct ConfiguredRead<TResult>(ValueTask<TResult> pending)
+    {
+        private readonly ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter _awaiter = pending.ConfigureAwait(false).GetAwaiter();
+
+        public ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter GetAwaiter() => _awaiter;
     }
 }

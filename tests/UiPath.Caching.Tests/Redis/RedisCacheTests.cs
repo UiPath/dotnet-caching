@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
@@ -8,6 +10,7 @@ using UiPath.Caching;
 using UiPath.Caching.Logging;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Redis;
+using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
@@ -49,6 +52,22 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     private int HitCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Hits."));
     private int MissCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Misses."));
     private IEnumerable<DependencyRecord> ReadDeps => _telemetry.Dependencies.Where(d => d.Type == TelemetryScope.DependencyType);
+
+    [Fact]
+    public void A_plain_batch_entry_read_has_a_bounded_state_machine()
+    {
+#if DEBUG
+        Assert.Skip("Allocation pins are measured in Release.");
+#endif
+        Assert.SkipUnless(IntPtr.Size == 8, "The state-machine layout is pinned on 64-bit runtimes.");
+        const int stateSizeLimit = 192;
+        var method = typeof(RedisCache).GetMethod("GetCacheEntriesInternalAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var state = method.GetCustomAttribute<AsyncStateMachineAttribute>()!.StateMachineType
+            .MakeGenericType(typeof(string), typeof(PlainFormat));
+        // Measure the state carried by a suspended read independently of Redis and the Task wrapper.
+        var sizeOfState = typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(state);
+        Assert.IsType<int>(sizeOfState.Invoke(null, null)).Should().BeLessThanOrEqualTo(stateSizeLimit);
+    }
 
     [Fact]
     public async Task Get_works_as_expected()

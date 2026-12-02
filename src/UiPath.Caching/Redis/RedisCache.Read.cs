@@ -1,4 +1,5 @@
 using UiPath.Caching.Serialization;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
@@ -643,21 +644,39 @@ internal sealed partial class RedisCache
             ? GetCacheEntryAnchoredAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token)
             : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token);
 
+    private ICacheEntry<T?> StartEntryRead<T>(
+        CacheKey cacheKey, string methodName, out RedisKey redisKey, out TelemetryScope operation, out bool connected, CancellationToken token)
+    {
+        redisKey = ToRedisKey(cacheKey, token);
+        connected = IsConnected;
+        operation = connected ? StartOperation<T>(methodName) : default;
+        return DefaultEntry<T>();
+    }
+
+    private void TrackEntryRead(ref TelemetryScope operation, ICacheEntry entry, RedisKey redisKey, bool deferTelemetry)
+    {
+        if (!deferTelemetry)
+        {
+            operation.Stop();
+            TrackRead(operation, entry.Found, redisKey);
+        }
+    }
+
+    private ValueTask<bool> RemoveUnreadableEntryAsync<T>(RedisKey key, RedisValue value, int unreadable, CancellationToken token) =>
+        unreadable == 0 ? default : RemoveUnreadableAsync<T>(key, value, unreadable, token);
+
     /// <summary>The entry read starting with a plain value and TTL pair.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch. The entry value and shaped result types are separate type parameters.")]
     private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token)
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
-        token.ThrowIfCancellationRequested();
-        var redisKey = ToRedisKey(cacheKey, token);
-        if (!IsConnected)
+        var ret = StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
+        if (!connected)
         {
-            return TShape.Of(DefaultEntry<T>(), false, redisKey, default);
+            return TShape.Of(ret, false, redisKey, operation);
         }
 
-        var operation = StartOperation<T>(methodName);
-        ICacheEntry<T?> ret = DefaultEntry<T>();
         var expired = false;
         try
         {
@@ -690,10 +709,7 @@ internal sealed partial class RedisCache
             ret = entry ?? ret;
             expired = frameExpired;
 
-            if (unreadable != 0)
-            {
-                await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
-            }
+            await RemoveUnreadableEntryAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -706,11 +722,7 @@ internal sealed partial class RedisCache
         }
         finally
         {
-            if (!TShape.DeferTelemetry)
-            {
-                operation.Stop();
-                TrackRead(operation, ret.Found, redisKey);
-            }
+            TrackEntryRead(ref operation, ret, redisKey, TShape.DeferTelemetry);
         }
 
         return TShape.Of(ret, expired, redisKey, operation);
@@ -869,7 +881,12 @@ internal sealed partial class RedisCache
         {
             return [];
         }
-        var redisKeys = Array.ConvertAll(keys, k => ToRedisKey(k, token));
+        var redisKeys = new RedisKey[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            redisKeys[i] = ToRedisKey(keys[i], token);
+        }
+
         if (!IsConnected)
         {
             return GetDefaultEntries<T>(keys);
@@ -908,17 +925,12 @@ internal sealed partial class RedisCache
             {
                 // A late read never accepts a frame with a window: those keys again, through the anchored read, whose answers alone make the entries.
                 var positions = again.ToArray();
-                var (values, lives) = await ReadManyAtomicAsync(Pick(redisKeys, positions), token).ConfigureAwait(false);
-                for (var k = 0; k < positions.Length; k++)
+                if (!TryCompleteAtomicBatchRead(Pick(redisKeys, positions), onMaster: false, out var batch, out var pending, token))
                 {
-                    var i = positions[k];
-                    var (found, deserialized) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[k], lives[k], format, ref unreadableKeys, out var frame);
-                    if (found)
-                    {
-                        reads[i].Hit = true;
-                        retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame));
-                    }
+                    batch = await pending.ConfigureAwait(false);
                 }
+
+                RecordAnchoredEntries(keys, reads, positions, batch, retValues, format, ref unreadableKeys);
             }
 
             operation.Stop();
@@ -946,6 +958,21 @@ internal sealed partial class RedisCache
         }
 
         return retValues;
+    }
+
+    private void RecordAnchoredEntries<T, TFormat>(CacheKey[] keys, (RedisKey Key, bool Hit)[] reads, int[] positions, (RedisValue[] Values, KeyLife[] Lives) batch, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+        where TFormat : struct, IValueFormat
+    {
+        for (var k = 0; k < positions.Length; k++)
+        {
+            var i = positions[k];
+            var (found, deserialized) = InterpretBatchRead<T, TFormat>(reads[i].Key, batch.Values[k], batch.Lives[k], format, ref unreadableKeys, out var frame);
+            if (found)
+            {
+                reads[i].Hit = true;
+                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame));
+            }
+        }
     }
 
     private List<int>? RecordEntryGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?[] groupReads, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)

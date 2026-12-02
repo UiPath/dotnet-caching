@@ -9,7 +9,8 @@ namespace UiPath.Caching.Tests;
 public class ObservedEntryLocalTests
 {
     /// <summary>The allocated size of a plain entry on the base build: the header, its marks, the value, the expiration and the metadata.</summary>
-    private const long PlainEntryBytes = 80;
+    private const long PlainEntryBytes = 72;
+    private const long WindowedEntryBytes = 96;
 
     private static readonly TimeSpan Fresh = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(120);
@@ -84,6 +85,22 @@ public class ObservedEntryLocalTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         GC.KeepAlive(entry);
         allocated.Should().Be(PlainEntryBytes);
+    }
+
+    [Fact]
+    public void A_windowed_entry_allocates_its_pinned_size()
+    {
+#if DEBUG
+        Assert.Skip("Allocation pins are measured in Release.");
+#endif
+        var expiration = DateTimeOffset.UnixEpoch.AddDays(1);
+        var bounds = new ObservedBounds(1, 2);
+        GC.KeepAlive(CacheEntryFactory.CreateObserved("v", expiration, bounds));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var entry = CacheEntryFactory.CreateObserved("v", expiration, bounds);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(entry);
+        allocated.Should().Be(WindowedEntryBytes);
     }
 
     [Theory]
