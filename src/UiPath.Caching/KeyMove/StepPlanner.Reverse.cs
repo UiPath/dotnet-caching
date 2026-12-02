@@ -21,7 +21,7 @@ internal static partial class StepPlanner
         return overrides.Count == 0 ? plan : plan.WithOverrides(ApprovalKinds.ForceReverse, overrides);
     }
 
-    // returning is the NoOrigin barrier; every fresh advert acknowledges it. Retirement requires no markers of the retiring generation, or operator consent to leave them.
+    // returning is the NoOrigin barrier; every fresh advert acknowledges it. Retirement requires a complete pass with no markers of the retiring generation.
     private static async Task<StepPlan> FromReturningAsync(StepInput i, StageDriverOptions options)
     {
         if (!AllAcknowledge(i))
@@ -29,25 +29,19 @@ internal static partial class StepPlanner
             return StepPlan.Wait(StagePending, $"ack:{Outstanding(i)}");
         }
 
-        var plan = new StepPlan(StepKind.Transit, new TransitionSpec("X8", KeyMoveStates.Copying, "rev", 1, WayBack: true, Binding: BindingChange.ClearRetiring));
-        if (Approval.ValidFor(i.State, ApprovalKinds.RetireMarkers) is not null)
-        {
-            return plan.WithOverrides(ApprovalKinds.RetireMarkers, [KeyMoveGateIds.ReverseRetire]);
-        }
-
         var verdict = await i.Retire().ConfigureAwait(false);
-        if (verdict.Clear)
+        if (verdict is { Clear: true, Complete: true })
         {
-            return plan;
+            return new StepPlan(StepKind.Transit, new TransitionSpec("X8", KeyMoveStates.Copying, "rev", 1, WayBack: true, Binding: BindingChange.ClearRetiring));
         }
 
         // Blocked is said only by complete passes that found markers, and only after they kept finding them for RetireWait.
         if (verdict.Complete && verdict.BlockedFor >= options.RetireWait)
         {
-            return StepPlan.Wait("reverse_blocked", $"retire:{verdict.Remaining}");
+            return StepPlan.Wait("reverse_blocked", $"{KeyMoveGateIds.ReverseRetire}:{verdict.Remaining}");
         }
 
-        return StepPlan.Wait(StagePending, verdict.Complete ? $"retire:{verdict.Remaining}" : "retire:scanning");
+        return StepPlan.Wait(StagePending, verdict.Complete ? $"{KeyMoveGateIds.ReverseRetire}:{verdict.Remaining}" : $"{KeyMoveGateIds.ReverseRetire}:scanning");
     }
 
     // The reverse pass inventories standard keys and is independent of the canary and holds.
@@ -65,9 +59,14 @@ internal static partial class StepPlanner
         return new StepPlan(StepKind.Transit, new TransitionSpec("X9", KeyMoveStates.Copied, "rev", 1, WayBack: true, PostFields: post, PostDelete: delete));
     }
 
-    // Sweep only after a complete inventory under this identity. Changed counts invalidate release consent.
-    private static StepPlan FromCopiedBack(StepInput i, StepSide side)
+    // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
+    private static async Task<StepPlan> FromCopiedBackAsync(StepInput i, StepSide side)
     {
+        if (!AllAcknowledge(i))
+        {
+            return StepPlan.Wait(StagePending, $"release_ack:{Outstanding(i)}");
+        }
+
         if (i.State.Field(StateFields.ResidueId) != i.State.Id)
         {
             return StepPlan.Wait(StagePending, "release_inventory_pending");
@@ -83,9 +82,15 @@ internal static partial class StepPlanner
             return StepPlan.Wait(StagePending, $"release_residue_unknown:{string.Join(',', unknown)}");
         }
 
-        if (Approval.ValidFor(i.State, ApprovalKinds.Release) is null)
+        if (await i.Drain().ConfigureAwait(false) is not { } inventory || i.State.CacheIds.Any(c => !inventory.Residue.ContainsKey(c)))
         {
-            return StepPlan.Wait(StagePending, "release_consent");
+            return StepPlan.Wait(StagePending, "release_inventory_pending");
+        }
+
+        var withoutRefill = i.State.CacheIds.Where(c => inventory.Residue[c] > 0 && i.Facts.HasNoOrigin(i.Group, [c]) && !i.Facts.AllAcceptRefill(i.Group, [c])).ToArray();
+        if (withoutRefill.Length > 0)
+        {
+            return StepPlan.Wait("reverse_blocked", $"release_noorigin_residue:{string.Join(',', withoutRefill)}");
         }
 
         return new StepPlan(StepKind.Transit, new TransitionSpec("X10", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Pre: PreStep.SweepStandard, Binding: BindingChange.ClearAll));

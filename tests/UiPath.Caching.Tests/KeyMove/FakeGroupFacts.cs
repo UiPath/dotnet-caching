@@ -6,25 +6,13 @@ internal sealed class FakeGroupFacts : IGroupFacts
 {
     public bool NoOrigin { get; set; }
 
+    public bool Wired { get; set; } = true;
+
     public bool Claims { get; set; }
 
     public bool AcceptRefill { get; set; }
 
-    public bool Settled { get; set; } = true;
-
-    public bool Fits { get; set; } = true;
-
-    public bool NodeListSettled { get; set; } = true;
-
-    public bool ReadersDeployed { get; set; } = true;
-
-    public bool ReleaseFloorAttested { get; set; }
-
     public TimeSpan? SourceTtl { get; set; }
-
-    public List<string> Started { get; } = [];
-
-    public List<string> Evidence { get; } = [];
 
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => NoOrigin;
 
@@ -36,19 +24,5 @@ internal sealed class FakeGroupFacts : IGroupFacts
 
     public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) => AcceptRefill;
 
-    public IReadOnlyList<string> StartTaken(string group)
-    {
-        Started.Add(group);
-        return Evidence;
-    }
-
-    public bool ClaimWired(string group) => true;
-
-    public bool FormatSettled(string group, StateRecord state) => Settled;
-
-    public bool NodeListComplete(string group, StateRecord state) => NodeListSettled;
-
-    public bool MemoryFits(string group, string reportId, long estimatedBytes, double headroom) => Fits;
-
-    public bool InPlaceReadersDeployed(string group) => ReadersDeployed;
+    public bool ClaimWired(string group) => Wired;
 }

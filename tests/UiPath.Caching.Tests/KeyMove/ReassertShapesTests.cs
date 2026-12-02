@@ -42,7 +42,7 @@ public class ReassertShapesTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_reasserted_S4_group_cannot_close_until_an_operator_resumes_and_a_inventory_stores_the_counts()
     {
-        var state = State("S4", ep: 41, nPop: 1, caches: "a+b", prev: "S3:fwd:1:40:id40", holdOp: "reassert").Approved(ApprovalKinds.Close);
+        var state = State("S4", ep: 41, nPop: 1, caches: "a+b", prev: "S3:fwd:1:40:id40", holdOp: "reassert");
 
         var held = await StepPlanner.DecideAsync(Input(state), Defaults);
 

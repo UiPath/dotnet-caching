@@ -6,7 +6,6 @@ namespace UiPath.Caching.KeyMove;
 internal sealed record StepPlan(
     StepKind Kind,
     TransitionSpec? Spec = null,
-    bool SkipBarriers = false,
     IReadOnlyList<StageAlert>? Alerts = null,
     string? AutoHoldSet = null,
     bool AutoHoldClear = false,

@@ -155,21 +155,18 @@ public class StepPlannerForwardTests
     }
 
     [Fact]
-    public async Task X5_needs_the_flag_at_5_a_stored_close_consent_and_every_close_gate_and_names_the_ones_that_fail()
+    public async Task X5_needs_the_flag_at_5_and_every_close_gate()
     {
         var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };
-        var consented = soaked.Approved(ApprovalKinds.Close);
         var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 2 } };
         var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2));
 
-        var plan = await DecideAsync(Input(consented, flag: confirmed, mover: mover));
+        var plan = await DecideAsync(Input(soaked, flag: confirmed, mover: mover));
 
         Takes(plan, "X5", "S5", "fwd", 1);
         plan.Spec!.RecheckViews.Should().BeTrue();
         plan.Spec.PostFields.Should().ContainSingle(f => f.Field == StateFields.DoneAt);
 
-        var noConsent = await DecideAsync(Input(soaked, flag: confirmed, mover: mover));
-        noConsent.AlertList.Should().ContainSingle(a => a.Code == "close_pending").Which.Detail.Should().Be("close.consent:no_consent");
     }
 
     [Fact]
@@ -178,58 +175,33 @@ public class StepPlannerForwardTests
         var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 0 } };
         var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained() };
 
-        var plan = await DecideAsync(Input(soaked.Approved(ApprovalKinds.Close), [Advert("n1", fl: 5, acks: soaked), Advert("n2", fl: 5, acks: Copying)], Verdict(min: 5, confirmed: TimeSpan.FromMinutes(3)), mover: mover));
+        var plan = await DecideAsync(Input(soaked, [Advert("n1", fl: 5, acks: soaked), Advert("n2", fl: 5, acks: Copying)], Verdict(min: 5, confirmed: TimeSpan.FromMinutes(3)), mover: mover));
 
         plan.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.acks:n2");
     }
 
     [Fact]
-    public async Task Close_refuses_unmet_gates_and_force_overrides_only_the_soak_and_canary()
+    public async Task Close_names_each_failing_gate()
     {
         var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };
         var good = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 2 } };
         var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2));
-        var consented = soaked.Approved(ApprovalKinds.Close);
 
-        var early = soaked.With((StateFields.CopiedAt, DateTimeOffset.UnixEpoch.AddDays(29).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture))).Approved(ApprovalKinds.Close);
+        var early = soaked.With((StateFields.CopiedAt, DateTimeOffset.UnixEpoch.AddDays(29).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
         (await DecideAsync(Input(early, flag: confirmed, mover: good))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.soak:soak");
 
         var canary = new FakeMoverStatus { Report = FakeMoverStatus.Drained(canary: 2), Inventory = good.Inventory };
-        (await DecideAsync(Input(consented, flag: confirmed, mover: canary))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.canary:canary");
+        (await DecideAsync(Input(soaked, flag: confirmed, mover: canary))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.canary:canary");
 
         var bypass = new[] { Advert("n1", fl: 5, acks: soaked), Advert("n2", fl: 5, acks: soaked, byp: true) };
-        (await DecideAsync(Input(consented, bypass, confirmed, mover: good))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.node_readiness:n2");
+        (await DecideAsync(Input(soaked, bypass, confirmed, mover: good))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.node_readiness:n2");
 
         var grown = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 3 } };
-        (await DecideAsync(Input(consented, flag: confirmed, mover: grown))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.inventory:a");
+        (await DecideAsync(Input(soaked, flag: confirmed, mover: grown))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.inventory:a");
 
-        (await DecideAsync(Input(consented, flag: Verdict(min: 5, confirmed: TimeSpan.FromSeconds(30)), mover: good))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.views:views_not_confirmed");
+        (await DecideAsync(Input(soaked, flag: Verdict(min: 5, confirmed: TimeSpan.FromSeconds(30)), mover: good))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.views:views_not_confirmed");
 
-        var forced = soaked.With((StateFields.CopiedAt, DateTimeOffset.UnixEpoch.AddDays(29).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture))).Approved(ApprovalKinds.CloseForce);
-        var plan = await DecideAsync(Input(forced, flag: confirmed, mover: canary));
-        Takes(plan, "X5", "S5", "fwd", 1);
-        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("gate_override", "close.soak,close.canary"));
 
-        var stillBlocked = await DecideAsync(Input(forced, bypass, confirmed, mover: canary));
-        stillBlocked.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.node_readiness:n2");
-    }
-
-    // Close is the point of no return: it waits until the app attests that the code that reads the in-place keys is still deployed, and a forced close cannot skip that.
-    [Fact]
-    public async Task Close_waits_for_the_attestation_that_the_in_place_readers_are_still_deployed_and_no_force_skips_it()
-    {
-        var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };
-        var good = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 2 } };
-        var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2));
-        var retired = new FakeGroupFacts { ReleaseFloorAttested = true, ReadersDeployed = false };
-
-        var consented = await DecideAsync(Input(soaked.Approved(ApprovalKinds.Close), flag: confirmed, facts: retired, mover: good));
-        var forced = await DecideAsync(Input(soaked.Approved(ApprovalKinds.CloseForce), flag: confirmed, facts: retired, mover: good));
-
-        consented.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.in_place_readers:in_place_readers_not_attested");
-        forced.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Contain("close.in_place_readers");
-        consented.Spec.Should().BeNull();
-        forced.Spec.Should().BeNull();
     }
 
     [Fact]
@@ -239,30 +211,15 @@ public class StepPlannerForwardTests
         var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained() };
         var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2));
 
-        var plan = await DecideAsync(Input(unknown.Approved(ApprovalKinds.Close), flag: confirmed, mover: mover));
-        plan.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.consent:residue_unknown:a");
+        var plan = await DecideAsync(Input(unknown, flag: confirmed, mover: mover));
+        plan.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.inventory:residue_unknown:a");
 
         var withResidue = unknown with { Residue = new Dictionary<string, long> { ["a"] = 4 } };
-        var noOrigin = await DecideAsync(Input(withResidue.Approved(ApprovalKinds.Close), flag: confirmed, mover: mover, facts: new FakeGroupFacts { NoOrigin = true }));
-        noOrigin.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.consent:noorigin_residue:a");
+        var noOrigin = await DecideAsync(Input(withResidue, flag: confirmed, mover: mover, facts: new FakeGroupFacts { NoOrigin = true }));
+        noOrigin.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.inventory:noorigin_residue:a");
 
-        var refill = await DecideAsync(Input(withResidue.Approved(ApprovalKinds.Close), flag: confirmed, mover: new FakeMoverStatus { Report = mover.Report, Inventory = withResidue.Residue! }, facts: new FakeGroupFacts { NoOrigin = true, AcceptRefill = true }));
+        var refill = await DecideAsync(Input(withResidue, flag: confirmed, mover: new FakeMoverStatus { Report = mover.Report, Inventory = withResidue.Residue! }, facts: new FakeGroupFacts { NoOrigin = true, AcceptRefill = true }));
         Takes(refill, "X5", "S5", "fwd", 1);
-    }
-
-    [Fact]
-    public async Task A_stored_close_consent_is_void_when_the_residue_it_covers_changes_or_the_state_moves()
-    {
-        var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };
-        var consented = soaked.Approved(ApprovalKinds.Close);
-        var changed = consented with { Residue = new Dictionary<string, long> { ["a"] = 1 } };
-        var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 1 } };
-        var confirmed = Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2));
-
-        (await DecideAsync(Input(changed, flag: confirmed, mover: mover))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.consent:no_consent");
-
-        var moved = consented with { Ep = 99, Id = "other" };
-        (await DecideAsync(Input(moved, flag: confirmed, mover: mover))).AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.consent:no_consent");
     }
 
     [Fact]
@@ -272,7 +229,7 @@ public class StepPlannerForwardTests
         var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 0 } };
 
         (await DecideAsync(Input(Copying, flag: Verdict(min: 3), mover: mover))).Kind.Should().Be(StepKind.None);
-        (await DecideAsync(Input(soaked.Approved(ApprovalKinds.Close), flag: Verdict(min: 4, confirmed: TimeSpan.FromHours(1)), mover: mover))).Kind.Should().Be(StepKind.None);
+        (await DecideAsync(Input(soaked, flag: Verdict(min: 4, confirmed: TimeSpan.FromHours(1)), mover: mover))).Kind.Should().Be(StepKind.None);
     }
 
     [Fact]
@@ -303,9 +260,9 @@ public class StepPlannerForwardTests
     }
 
     [Fact]
-    public async Task A_jump_from_2_to_5_walks_S1_then_S2_then_S3_then_waits_for_copied_then_S4_then_waits_for_the_consent()
+    public async Task A_jump_from_2_to_5_walks_S1_then_S2_then_S3_then_waits_for_copied_then_S4_then_closes_when_the_gates_pass()
     {
-        var facts = new FakeGroupFacts { NoOrigin = true, ReleaseFloorAttested = true };
+        var facts = new FakeGroupFacts { NoOrigin = true };
         var mover = new FakeMoverStatus();
         var five = Verdict(min: 5);
 
@@ -316,8 +273,7 @@ public class StepPlannerForwardTests
         mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         Takes(await DecideAsync(Input(Copying, flag: five, facts: facts, mover: mover)), "X4", "S4", "fwd", 1);
         var atFour = await DecideAsync(Input(Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 0 } }, flag: Verdict(min: 5, confirmed: TimeSpan.FromHours(1)), facts: facts, mover: mover));
-        atFour.Kind.Should().Be(StepKind.None);
-        atFour.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be("close.consent:no_consent");
+        Takes(atFour, "X5", "S5", "fwd", 1);
     }
 
     private static Task<StepPlan> DecideAsync(StepInput input) => StepPlanner.DecideAsync(input, Defaults);

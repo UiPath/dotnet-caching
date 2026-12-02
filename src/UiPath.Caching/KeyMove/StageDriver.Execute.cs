@@ -1,3 +1,5 @@
+using StackExchange.Redis;
+
 namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class StageDriver
@@ -6,6 +8,27 @@ internal sealed partial class StageDriver
     internal const string ClaimRefused = "the move claim refused to open";
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
+
+    private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
+    {
+        if (gates is not { Count: > 0 })
+        {
+            return;
+        }
+
+        KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.ForceReverse);
+        foreach (var gate in gates)
+        {
+            KeyMoveTelemetry.CountGateOverride(group, gate);
+        }
+    }
+
+    private static string[] ForceReverseGates(StateRecord state)
+    {
+        var saved = state.Field(StateFields.ForceReverseGates);
+        var prefix = state.Id + ":";
+        return saved.StartsWith(prefix, StringComparison.Ordinal) ? saved[prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries) : [];
+    }
 
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
@@ -17,13 +40,35 @@ internal sealed partial class StageDriver
 
         return plan.Kind switch
         {
+            StepKind.RunDryRun => await RunDryRunAsync(group, state, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Transit => await TransitAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Abandon => await AbandonAsync(group, state, input, cancellationToken).ConfigureAwait(false),
-            StepKind.Resume => await ResumeAsync(group, state, input, plan.SkipBarriers, true, cancellationToken).ConfigureAwait(false),
+            StepKind.Resume => await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false),
             StepKind.ColdStart => await ColdStartAsync(group, state, input, cancellationToken).ConfigureAwait(false),
             StepKind.RebuildCaches => await RebuildCachesAsync(group, state, plan, cancellationToken).ConfigureAwait(false),
             _ => null,
         };
+    }
+
+    private async Task<TransitionResult?> RunDryRunAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (services.DryRun is not { } dryRun || Fence(group) is not { } fence ||
+            (memory.LastDryRun is { } last && last.Id == state.Id && time.GetElapsedTime(last.Timestamp) < options.DryRunRetry))
+        {
+            return null;
+        }
+
+        memory.LastDryRun = (state.Id, time.GetTimestamp());
+        try
+        {
+            await dryRun(services.Store, group, state.Id, fence, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            Notify(group, "start_dry_run_failed", ex.Message);
+        }
+
+        return null;
     }
 
     private async Task SideEffectsAsync(string group, StateRecord state, StepPlan plan, CancellationToken cancellationToken)
@@ -80,7 +125,7 @@ internal sealed partial class StageDriver
         var token = state.Claim;
         if (spec.TakeClaim)
         {
-            if (await AcquireClaimAsync(group, cancellationToken).ConfigureAwait(false) is not { } acquired)
+            if (await AcquireClaimAsync(group, state, cancellationToken).ConfigureAwait(false) is not { } acquired)
             {
                 return null;
             }
@@ -89,7 +134,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep);
+        var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
         var sequence = SequenceFor(group, spec, token, ep, state);
         var result = await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
@@ -99,7 +144,7 @@ internal sealed partial class StageDriver
 
         if (result.Outcome == TransitionOutcome.Completed)
         {
-            CountOverrides(group, plan.OverriddenGates ?? []);
+            CountForceReverse(group, plan.OverriddenGates);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain)
@@ -110,12 +155,12 @@ internal sealed partial class StageDriver
         return result;
     }
 
-    private async Task<string?> AcquireClaimAsync(string group, CancellationToken cancellationToken)
+    private async Task<string?> AcquireClaimAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         // Persist the token before PEND so a retry recognizes a write whose reply was lost.
         if (await services.Claim.AcquireTokenAsync(group, Fence(group), cancellationToken).ConfigureAwait(false) is not { } token)
         {
-            Notify(group, "claim_failed", "claim_token");
+            await RecordGateAsync(group, state, "claim_failed", "claim_token").ConfigureAwait(false);
             return null;
         }
 
@@ -125,14 +170,18 @@ internal sealed partial class StageDriver
             return token;
         }
 
-        Notify(group, pended == ClaimOutcome.Refused ? "start_blocked" : "claim_failed", "claim_held");
+        await RecordGateAsync(group, state, pended == ClaimOutcome.Refused ? "start_blocked" : "claim_failed", "claim_held").ConfigureAwait(false);
         return null;
     }
 
-    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep)
+    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep, IReadOnlyList<string>? overriddenGates)
     {
         var id = MoveScripts.NewNonce();
         var (generationSet, generationClear) = Generations.Of(spec.Binding, state, id);
+        // Keep the gates with the transition so a new leader can count the same overrides on completion.
+        var fields = overriddenGates is { Count: > 0 }
+            ? [.. generationSet, (StateFields.ForceReverseGates, $"{id}:{string.Join(',', overriddenGates)}")]
+            : generationSet;
         return new(
             spec.State,
             spec.Direction,
@@ -145,7 +194,7 @@ internal sealed partial class StageDriver
             Claim: spec.TakeClaim ? token : null,
             Move: spec.TakeClaim ? services.Facts.ClaimDescriptor(group) : null,
             Clear: spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear,
-            Set: generationSet);
+            Set: fields);
     }
 
     private SequenceOptions SequenceFor(string group, TransitionSpec spec, string token, long ep, StateRecord state)
@@ -164,11 +213,7 @@ internal sealed partial class StageDriver
         }
         else if (spec.RecheckViews)
         {
-            beforeCommit = async ct =>
-            {
-                var fresh = await FreshAsync(ct).ConfigureAwait(false);
-                return fresh.Count == 0 || fresh.Any(a => a.FlagOf(group) is not { } v || v < 5) ? new TransitionResult(TransitionOutcome.StateChanged, Detail: ViewsFell) : null;
-            };
+            beforeCommit = ct => RecheckCloseAsync(group, state.CacheIds, ct);
         }
 
         return new SequenceOptions(
@@ -181,6 +226,33 @@ internal sealed partial class StageDriver
             BeforeDurable: release.Length == 0 ? null : ct => CertifyAsync(group, token, ep, ct),
             AfterMarker: spec.TakeClaim ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null,
             ContractJournalAvailable: CheckedJournal(state));
+    }
+
+    private async Task<TransitionResult?> RecheckCloseAsync(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken)
+    {
+        var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
+        var fresh = Fresh(advertised);
+        var stable = stability.Observe(group, advertised, options.AdvertFresh);
+        var nodeList = StartGates.NodeListReason(advertised, stable, options);
+        if (fresh.Count == 0 || fresh.Any(a => a.FlagOf(group) is not { } v || v < 5))
+        {
+            return new TransitionResult(TransitionOutcome.StateChanged, Detail: ViewsFell);
+        }
+
+        var failures = CloseGates.AdvertFailures(fresh, group, caches);
+        if (nodeList is not null)
+        {
+            failures = failures.Append(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));
+        }
+
+        var gates = string.Join(',', failures);
+        if (gates.Length == 0)
+        {
+            return null;
+        }
+
+        Notify(group, "close_pending", gates);
+        return new TransitionResult(TransitionOutcome.StateChanged, Detail: ViewsFell);
     }
 
     private async Task<TransitionResult?> CertifyAsync(string group, string token, long ep, CancellationToken cancellationToken) =>
@@ -200,8 +272,16 @@ internal sealed partial class StageDriver
                 return false;
             }
 
-            await services.Data.PurgeStandardAsync(group, sweep, cancellationToken).ConfigureAwait(false);
-            return true;
+            try
+            {
+                await services.Data.PurgeStandardAsync(group, sweep, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (ex is PurgeRefusedException or RedisException or TimeoutException)
+            {
+                await RecordGateAsync(group, state, "stage_pending", $"release_sweep:{ex.Message}").ConfigureAwait(false);
+                return false;
+            }
         }
 
         if (spec.Pre != PreStep.StandardInventory)
@@ -224,7 +304,7 @@ internal sealed partial class StageDriver
 
         if (owned > 0 || blocked)
         {
-            Notify(group, "stage_pending", "standard_keys_remain");
+            await RecordGateAsync(group, state, "stage_pending", "standard_keys_remain").ConfigureAwait(false);
             return false;
         }
 
@@ -245,26 +325,8 @@ internal sealed partial class StageDriver
         return null;
     }
 
-    // The evidence a Start consumed goes into the state under the identity of the move, fenced, so no later Start on any node can use it again.
-    private async Task RecordStartAsync(string group, string id, CancellationToken cancellationToken)
-    {
-        var entries = services.Facts.StartTaken(group);
-        if (entries.Count == 0 || await services.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Id != id)
-        {
-            return;
-        }
-
-        var joined = RegisteredGroupFacts.Join(current.Field(StateFields.Attested), entries);
-        await services.Scripts.FieldsAsync(services.Names.State(group), id, [(StateFields.Attested, joined)], [], Fence(group)).ConfigureAwait(false);
-    }
-
     private async Task AfterCompletedAsync(string group, TransitionSpec spec, string token, long ep, string id, CancellationToken cancellationToken)
     {
-        if (spec.Code == "X1")
-        {
-            await RecordStartAsync(group, id, cancellationToken).ConfigureAwait(false);
-        }
-
         if (spec.PostFields is { Count: > 0 } || spec.PostDelete is { Count: > 0 })
         {
             // The reverse inventory is evidence for the release only when it was written under the identity it was taken for.
@@ -292,7 +354,7 @@ internal sealed partial class StageDriver
         if (result.Outcome == TransitionOutcome.AbandonRefused)
         {
             // The commit began or a node acknowledged: the transition is completed, and the flag is read again from the new state.
-            return await ResumeAsync(group, state, input, false, false, cancellationToken).ConfigureAwait(false);
+            return await ResumeAsync(group, state, input, false, cancellationToken).ConfigureAwait(false);
         }
 
         if (result.Outcome == TransitionOutcome.Completed && abandoning && status != ClaimStatus.Absent)
@@ -307,13 +369,13 @@ internal sealed partial class StageDriver
         return result;
     }
 
-    private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool skipBarriers, bool recheck, CancellationToken cancellationToken)
+    private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool recheck, CancellationToken cancellationToken)
     {
         var kind = StepPlanner.Classify(state);
         var wayBack = kind is "X6" or "X7" || (state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" }) || state.State == KeyMoveStates.Off;
         var into0 = state.State == KeyMoveStates.Off && state.Claim.Length > 0 && await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false) == ClaimStatus.Open;
         var spec = new TransitionSpec(kind ?? "X12", state.State, state.Direction, state.NPop, WayBack: wayBack, TakeClaim: kind == "X1" && state.Claim.Length > 0, ReleaseClaim: into0, RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
-        var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state) with { SkipBarriers = skipBarriers };
+        var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state);
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);
         if (recheck && result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
@@ -321,15 +383,19 @@ internal sealed partial class StageDriver
             return await AbandonAsync(group, state, input, cancellationToken).ConfigureAwait(false);
         }
 
-        if (result.Outcome == TransitionOutcome.Completed && into0)
+        if (result.Outcome != TransitionOutcome.Completed)
+        {
+            return result;
+        }
+
+        if (into0)
         {
             Settle(group, await services.Claim.ReleaseIdleAsync(group, state.Claim, Fence(group), cancellationToken).ConfigureAwait(false));
         }
 
-        if (result.Outcome == TransitionOutcome.Completed && kind == "X1")
+        if (kind == "X7" && !state.Durable)
         {
-            // An X1 that was stuck and then completed is a Start taken, as much as one that completed at once.
-            await RecordStartAsync(group, state.Id, cancellationToken).ConfigureAwait(false);
+            CountForceReverse(group, ForceReverseGates(state));
         }
 
         return result;

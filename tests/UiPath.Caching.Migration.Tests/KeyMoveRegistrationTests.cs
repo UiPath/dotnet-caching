@@ -10,46 +10,55 @@ public class KeyMoveRegistrationTests
 {
     private static readonly string[] ExpectedCacheIds = ["a", "b"];
 
-    private static StateRecord Fresh { get; } = new("S0", "none", 1, "id1", true, 0, string.Empty, null, "a", "cs", string.Empty, string.Empty, string.Empty, string.Empty);
+    [Fact]
+    public static void Key_move_evidence_settings_use_the_router_configuration_and_advert_lifetime()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:KeyMove:NodeListStableWindow"] = "00:00:25",
+            ["Router:KeyMove:MemoryCapacityBytes"] = "2000000",
+        }).Build();
+        var lifetime = TimeSpan.FromSeconds(7);
+
+        var defaults = RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), config.GetSection("Other"), lifetime);
+        var configured = RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), config.GetSection("Router"), lifetime);
+
+        defaults.AdvertFresh.Should().Be(lifetime);
+        defaults.RequiredNodeListStability.Should().Be(lifetime * 2);
+        defaults.MemoryCapacityBytes.Should().BeNull();
+        configured.AdvertFresh.Should().Be(lifetime);
+        configured.RequiredNodeListStability.Should().Be(TimeSpan.FromSeconds(25));
+        configured.MemoryCapacityBytes.Should().Be(2_000_000);
+    }
+
+    [Theory]
+    [InlineData("MemoryCapacityBytes", "0")]
+    [InlineData("NodeListStableWindow", "-00:00:01")]
+    public static void A_nonpositive_key_move_evidence_setting_is_rejected(string name, string value)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [$"Router:KeyMove:{name}"] = value }).Build();
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), config.GetSection("Router"), null);
+
+        read.Should().Throw<InvalidOperationException>().WithMessage($"*{name} must be positive*");
+    }
 
     [Fact]
     public static void A_valid_registration_builds_a_setup_with_the_traits_the_driver_reads()
     {
         var setup = Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p
             .UseLibraryKeyPrefix("lib:")
-            .AttestReleaseFloor()
             .AddGroup("g1", listed: true)
             .AddCache(Cache("a", noOrigin: true, ttl: TimeSpan.FromHours(1)))
             .AddCache(Cache("b", refill: true, ttl: TimeSpan.FromHours(3)))).BuildKeyMove()!;
 
         setup.LibraryPrefix.Should().Be("lib:");
         setup.Groups.Should().ContainSingle().Which.Should().Match<GroupRegistration>(g => g.Name == "g1" && g.Flagged && g.Listed && g.CacheIds != null && g.CacheIds.SequenceEqual(ExpectedCacheIds));
-        setup.Facts.ReleaseFloorAttested.Should().BeTrue();
         setup.Facts.HasNoOrigin("g1", ["a", "b"]).Should().BeTrue("a NoOrigin cache takes the S2 barrier");
         setup.Facts.HasNoOrigin("g1", ["b"]).Should().BeFalse();
         setup.Facts.AllAcceptRefill("g1", ["b"]).Should().BeTrue();
         setup.Facts.AllAcceptRefill("g1", ["a", "b"]).Should().BeFalse();
         setup.Facts.LongestSourceTtl("g1").Should().Be(TimeSpan.FromHours(3));
-    }
-
-    [Fact]
-    public static void The_facts_no_registration_holds_are_unknown_until_attested_and_an_unknown_fact_refuses_Start()
-    {
-        var bare = Valid().BuildKeyMove()!.Facts;
-        bare.FormatSettled("g1", Fresh).Should().BeFalse();
-        bare.NodeListComplete("g1", Fresh).Should().BeFalse();
-        bare.MemoryFits("g1", "report-1", 1, 0.2).Should().BeFalse();
-        bare.ReleaseFloorAttested.Should().BeFalse();
-        bare.InPlaceReadersDeployed("g1").Should().BeFalse();
-
-        var attested = Builder(Routed("a", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestFormatSettled("g1", "e1").AttestNodeListComplete("g1", "e2").AttestMemoryFits("g1", "report-1").AttestInPlaceReadersDeployed("g1", "e3")).BuildKeyMove()!.Facts;
-        attested.FormatSettled("g1", Fresh).Should().BeTrue();
-        attested.NodeListComplete("g1", Fresh).Should().BeTrue();
-        attested.MemoryFits("g1", "report-1", 1, 0.2).Should().BeTrue();
-        attested.MemoryFits("g1", "report-2", 1, 0.2).Should().BeFalse("a newer dry-run report is not the one attested");
-        attested.FormatSettled("g2", Fresh).Should().BeFalse("another group");
-        attested.InPlaceReadersDeployed("g1").Should().BeTrue();
-        attested.InPlaceReadersDeployed("g2").Should().BeFalse("another group");
     }
 
     [Fact]
@@ -217,17 +226,6 @@ public class KeyMoveRegistrationTests
         seen.Should().Be(1);
     }
 
-    [Fact]
-    public static void An_attestation_needs_a_group_and_an_evidence_id()
-    {
-        var builder = new KeyMoveBuilder();
-
-        ((Action)(() => builder.AttestFormatSettled(" ", "e"))).Should().Throw<ArgumentException>();
-        ((Action)(() => builder.AttestNodeListComplete("g1", string.Empty))).Should().Throw<ArgumentException>();
-        ((Action)(() => builder.AttestMemoryFits("g1", " "))).Should().Throw<ArgumentException>();
-        ((Action)(() => builder.AttestInPlaceReadersDeployed("g1", " "))).Should().Throw<ArgumentException>();
-    }
-
     private static KeyMoveCacheRegistration NullParse() => new()
     {
         Name = "a",
@@ -258,12 +256,8 @@ public class KeyMoveRegistrationTests
         ("router cache of the group left out of AddCache", () => Builder(Routed("a", "g1"), Routed("forgotten", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with AddCache"),
         ("pattern shared across groups without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g2")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddGroup("g2").AddCache(Cache("a", standardPattern: "lib:n:*")).AddCache(Cache("b", group: "g2", standardPattern: "lib:n:*"))), "ownership predicate"),
         ("second UseKeyMove", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))).UseKeyMove(new Stage(), _ => { }), "already called"),
-        ("attested twice", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestFormatSettled("g1", "e1").AttestFormatSettled("g1", "e2")), "attested twice"),
-        ("evidence id with a comma", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestNodeListComplete("g1", "a,b")), "comma, a colon or whitespace"),
         ("null cache name", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache(null!))), "cannot take part"),
         ("null parse delegate", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(NullParse())), "needs ParseInPlaceKey"),
-        ("attestation for a group that was not added", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestMemoryFits("ghost", "r")), "which was not added"),
-        ("in-place readers attested for a group that was not added", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).AttestInPlaceReadersDeployed("ghost", "r")), "which was not added"),
         ("cache group not added", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", group: "other"))), "was not added"),
         ("cache not routed", () => Builder().UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with the router"),
         ("cache routed in another group", () => Builder(Routed("a", "g2")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with the router in the group 'g1'"),

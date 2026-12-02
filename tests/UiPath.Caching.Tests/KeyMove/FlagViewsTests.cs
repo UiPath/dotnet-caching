@@ -129,13 +129,13 @@ public class FlagViewsTests
         var stability = new ViewStability(_time);
         var two = new[] { Advert("n1"), Advert("n2") };
 
-        stability.Observe(Group, two);
+        stability.Observe(Group, two, Defaults.AdvertFresh);
         _time.Advance(TimeSpan.FromMinutes(5));
-        stability.Observe(Group, two).Should().Be(TimeSpan.FromMinutes(5));
-        stability.Observe(Group, [.. two, Advert("n3")]).Should().Be(TimeSpan.Zero);
+        stability.Observe(Group, two, Defaults.AdvertFresh).Should().Be(TimeSpan.FromMinutes(5));
+        stability.Observe(Group, [.. two, Advert("n3")], Defaults.AdvertFresh).Should().Be(TimeSpan.Zero);
         _time.Advance(TimeSpan.FromMinutes(1));
-        stability.Observe(Group, [.. two, Advert("n3")]).Should().Be(TimeSpan.FromMinutes(1));
-        stability.Observe(Group, two).Should().Be(TimeSpan.Zero);
+        stability.Observe(Group, [.. two, Advert("n3")], Defaults.AdvertFresh).Should().Be(TimeSpan.FromMinutes(1));
+        stability.Observe(Group, two, Defaults.AdvertFresh).Should().Be(TimeSpan.Zero);
     }
 
     private FlagViews Views() => new(new StageDriverOptions(), _time);

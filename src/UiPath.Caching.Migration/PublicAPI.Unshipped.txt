@@ -179,7 +179,6 @@ UiPath.Caching.Migration.RouterBuilder.UseWriteFormatWhen(System.Func<string!, s
 UiPath.Caching.Migration.KeyMoveBuilder
 UiPath.Caching.Migration.KeyMoveBuilder.AddCache(UiPath.Caching.Migration.KeyMoveCacheRegistration! cache) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.AddGroup(string! name, bool listed = false) -> UiPath.Caching.Migration.KeyMoveBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.AttestReleaseFloor() -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.UseLibraryKeyPrefix(string! prefix) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveCacheRegistration
 UiPath.Caching.Migration.KeyMoveCacheRegistration.AcceptRefill.get -> bool
@@ -204,10 +203,6 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.get -> System.
 UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.KeyMoveCacheRegistration() -> void
 UiPath.Caching.Migration.RouterBuilder.UseKeyMove(UiPath.Caching.KeyMove.IMigrationStageSource! stageSource, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.AttestFormatSettled(string! group, string! evidenceId) -> UiPath.Caching.Migration.KeyMoveBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.AttestInPlaceReadersDeployed(string! group, string! evidenceId) -> UiPath.Caching.Migration.KeyMoveBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.AttestMemoryFits(string! group, string! dryRunReportId) -> UiPath.Caching.Migration.KeyMoveBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.AttestNodeListComplete(string! group, string! evidenceId) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.OnAlert(System.Action<UiPath.Caching.KeyMove.KeyMoveAlert!>! alert) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.ExcludeKeyspace(string! pattern) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.UseMoveMinTtl(string! group, System.TimeSpan minTtl) -> UiPath.Caching.Migration.KeyMoveBuilder!
@@ -308,18 +303,7 @@ UiPath.Caching.Migration.KeyMoveStatus.Reverse.init -> void
 UiPath.Caching.Migration.KeyMoveStatus.Stage.get -> UiPath.Caching.Migration.KeyMoveStage
 UiPath.Caching.Migration.KeyMoveStatus.Stage.init -> void
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.Abandon = "abandon" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.Close = "close" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.CloseForce = "close_force" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.ControlRecordsEvictable = "control_records_evictable" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.ForceReverse = "force_reverse" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.Release = "release" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.RetireMarkers = "retire_markers" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.SkipBarrier = "skip_barrier" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.SkipSweptWait = "skip_lswept_wait" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.Start = "start" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.StartMemory = "start_memory" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.StartNoDryRun = "start_no_dry_run" -> string!
-const UiPath.Caching.Migration.KeyMoveApprovalKinds.StartUnsettled = "start_unsettled" -> string!
 override UiPath.Caching.Migration.KeyMoveDryRun.Equals(object? obj) -> bool
 override UiPath.Caching.Migration.KeyMoveDryRun.GetHashCode() -> int
 override UiPath.Caching.Migration.KeyMoveDryRun.ToString() -> string!

@@ -2,13 +2,11 @@ namespace UiPath.Caching.KeyMove;
 
 internal static class CloseGates
 {
-    /// <summary>The configuration attests that the in-place readers are still deployed, the consent acknowledges the residue, and the inventory runs only after these checks pass.</summary>
-    public static async Task<CloseGateResult> CheapAsync(StepInput i, StageDriverOptions options)
+    /// <summary>Checks the fleet, soak and stored residue before reading the master inventory.</summary>
+    public static async Task<List<GateFailure>> CheapAsync(StepInput i, StageDriverOptions options)
     {
         var state = i.State;
         var failures = new List<GateFailure>();
-        var overrides = new List<string>();
-        var forced = Approval.ValidFor(state, ApprovalKinds.CloseForce) is not null;
         if (i.Fresh.Count == 0 || i.Fresh.Any(a => !a.Acknowledges(i.Group, state)))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseAcks, string.Join(',', i.Fresh.Where(a => !a.Acknowledges(i.Group, state)).Select(a => a.Node))));
@@ -18,7 +16,7 @@ internal static class CloseGates
         var drainedAt = Moment(state.Field(StateFields.CopiedAt));
         if (drainedAt is null || i.Now - drainedAt < soak)
         {
-            Overridable(KeyMoveGateIds.CloseSoak, drainedAt is null ? "drained_at_unknown" : "soak", forced, failures, overrides);
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseSoak, drainedAt is null ? "drained_at_unknown" : "soak"));
         }
 
         // The soak restarts when a pass counts a post-transition write. An absent mover report adds no evidence.
@@ -26,19 +24,14 @@ internal static class CloseGates
         var drain = await i.Drain().ConfigureAwait(false);
         if ((drain is { Canary: > 0 }) || (canaryAt is not null && i.Now - canaryAt < soak))
         {
-            Overridable(KeyMoveGateIds.CloseCanary, "canary", forced, failures, overrides);
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseCanary, "canary"));
         }
 
-        failures.AddRange(Acknowledged(i, state));
-        if (i.Fresh.Where(a => a.Bypasses || !a.HasKm).Select(a => a.Node).ToArray() is { Length: > 0 } bad)
+        failures.AddRange(ResidueFailures(i, state));
+        failures.AddRange(AdvertFailures(i.Fresh, i.Group, state.CacheIds));
+        if (StartGates.NodeListReason(i.Advertised, i.ViewStable, options) is { } nodeList)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, string.Join(',', bad)));
-        }
-
-        // No override: Close is the point of no return, so the code that could take the group back must still be there.
-        if (!i.Facts.InPlaceReadersDeployed(i.Group))
-        {
-            failures.Add(new GateFailure(KeyMoveGateIds.CloseInPlaceReaders, "in_place_readers_not_attested"));
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));
         }
 
         if (i.Flag.Confirmed < options.CloseConfirm)
@@ -46,10 +39,25 @@ internal static class CloseGates
             failures.Add(new GateFailure(KeyMoveGateIds.CloseViews, "views_not_confirmed"));
         }
 
-        return new CloseGateResult(failures, overrides);
+        return failures;
     }
 
-    /// <summary>Checks current residue on the masters against the approved counts.</summary>
+    public static IEnumerable<GateFailure> AdvertFailures(IReadOnlyList<NodeAdvert> fresh, string group, IReadOnlyList<string> managed)
+    {
+        var unready = string.Join(',', fresh.Where(a => a.Bypasses || !a.HasKm || !a.MeetsReleaseFloor || !a.Pinned(group)).Select(a => a.Node));
+        if (unready.Length > 0)
+        {
+            yield return new GateFailure(KeyMoveGateIds.CloseNodeReadiness, unready);
+        }
+
+        var missingReaders = string.Join(',', fresh.Where(a => !HasManagedReaders(a, group, managed)).Select(a => a.Node));
+        if (missingReaders.Length > 0)
+        {
+            yield return new GateFailure(KeyMoveGateIds.CloseInPlaceReaders, missingReaders);
+        }
+    }
+
+    /// <summary>Checks current residue on the masters against the stored counts.</summary>
     public static async Task<GateFailure?> InventoryAsync(StepInput i)
     {
         var inventory = await i.ResidueInventory().ConfigureAwait(false);
@@ -57,39 +65,23 @@ internal static class CloseGates
         return grown.Length == 0 ? null : new GateFailure(KeyMoveGateIds.CloseInventory, string.Join(',', grown));
     }
 
-    // Consent covers the stored counts. A cache with residue and no origin needs explicit refill support.
-    private static IEnumerable<GateFailure> Acknowledged(StepInput i, StateRecord state)
-    {
-        if (Approval.ValidFor(state, ApprovalKinds.Close) is null && Approval.ValidFor(state, ApprovalKinds.CloseForce) is null)
-        {
-            yield return new GateFailure(KeyMoveGateIds.CloseConsent, "no_consent");
-            yield break;
-        }
+    private static bool HasManagedReaders(NodeAdvert advert, string group, IReadOnlyList<string> managed) =>
+        advert.HasInPlaceReaders(group) && advert.CachesOf(group) is { } registered && !managed.Except(registered, StringComparer.Ordinal).Any();
 
+    private static IEnumerable<GateFailure> ResidueFailures(StepInput i, StateRecord state)
+    {
         var unknown = state.CacheIds.Where(c => state.Residue is null || !state.Residue.ContainsKey(c)).ToArray();
         if (unknown.Length > 0)
         {
-            yield return new GateFailure(KeyMoveGateIds.CloseConsent, $"residue_unknown:{string.Join(',', unknown)}");
+            yield return new GateFailure(KeyMoveGateIds.CloseInventory, $"residue_unknown:{string.Join(',', unknown)}");
         }
 
         foreach (var cache in state.CacheIds)
         {
             if (state.Residue is { } residue && residue.GetValueOrDefault(cache) > 0 && i.Facts.HasNoOrigin(i.Group, [cache]) && !i.Facts.AllAcceptRefill(i.Group, [cache]))
             {
-                yield return new GateFailure(KeyMoveGateIds.CloseConsent, $"noorigin_residue:{cache}");
+                yield return new GateFailure(KeyMoveGateIds.CloseInventory, $"noorigin_residue:{cache}");
             }
-        }
-    }
-
-    private static void Overridable(string gate, string reason, bool forced, List<GateFailure> failures, List<string> overrides)
-    {
-        if (forced)
-        {
-            overrides.Add(gate);
-        }
-        else
-        {
-            failures.Add(new GateFailure(gate, reason));
         }
     }
 

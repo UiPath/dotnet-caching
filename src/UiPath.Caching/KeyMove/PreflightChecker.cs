@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -7,44 +9,75 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
 {
     private const string ClockSkew = "clock_skew";
 
-    /// <param name="evictionApproved">A stored <c>Approve(control_records_evictable)</c> is present.</param>
-    public async Task<PreflightResult> CheckAsync(bool evictionApproved, CancellationToken cancellationToken)
+    public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
+        CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
+
+    /// <param name="replicasOnly">The step only uses the replication verdict.</param>
+    /// <param name="readMemoryLimit">Whether to query Redis for the limit when the step uses the memory verdict.</param>
+    /// <param name="cancellationToken">Cancels the primary checks.</param>
+    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken)
     {
         var failures = new List<PreflightFailure>();
+        var memory = new List<PrimaryMemory>();
         var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
         foreach (var master in layout.Masters)
         {
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-            if (master.ConfiguredReplicas == MasterLayout.UnknownReplicas)
+            CheckReplicas(failures, master, probe);
+            CheckEviction(failures, master.Endpoint, probe, replicasOnly);
+            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, cancellationToken).ConfigureAwait(false);
+            if (!replicasOnly)
             {
-                failures.Add(new PreflightFailure("replicas_unknown", $"{master.Endpoint}: the number of replicas is not configured"));
-            }
-            else if (probe.ConnectedReplicas < master.ConfiguredReplicas)
-            {
-                failures.Add(new PreflightFailure("replica_unhealthy", $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
+                memory.Add(PrimaryMemory.FromInfo(master.Endpoint, info, limit));
             }
 
-            CheckEviction(failures, master.Endpoint, probe, evictionApproved);
-            await CheckProtocolAsync(failures, master.Endpoint, cancellationToken).ConfigureAwait(false);
             await CheckClockAsync(failures, master.Endpoint, cancellationToken).ConfigureAwait(false);
         }
 
-        return new PreflightResult(failures);
+        return new PreflightResult(failures, memory);
+    }
+
+    private static void CheckReplicas(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe)
+    {
+        if (master.ConfiguredReplicas == MasterLayout.UnknownReplicas)
+        {
+            failures.Add(new PreflightFailure("replicas_unknown", $"{master.Endpoint}: the number of replicas is not configured"));
+        }
+        else if (probe.ConnectedReplicas < master.ConfiguredReplicas)
+        {
+            failures.Add(new PreflightFailure("replica_unhealthy", $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
+        }
     }
 
     private static bool IsSafePolicy(string policy) =>
         policy.Equals("noeviction", StringComparison.OrdinalIgnoreCase) || policy.StartsWith("volatile-", StringComparison.OrdinalIgnoreCase);
 
-    private void CheckEviction(List<PreflightFailure> failures, EndPoint master, MasterProbe probe, bool evictionApproved)
+    private static async Task<long?> ReadMemoryLimitAsync(IServer server, CancellationToken cancellationToken)
     {
-        if (evictionApproved || options.EvictionPolicyAttested)
+        try
+        {
+            var setting = await server.ConfigGetAsync("maxmemory").WaitAsync(cancellationToken).ConfigureAwait(false);
+            return long.TryParse(setting.FirstOrDefault().Value, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) ? limit : null;
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return null;
+        }
+    }
+
+    private void CheckEviction(List<PreflightFailure> failures, EndPoint master, MasterProbe probe, bool replicasOnly)
+    {
+        if (replicasOnly)
         {
             return;
         }
 
         if (probe.MaxmemoryPolicy is null)
         {
-            failures.Add(new PreflightFailure("eviction_policy_unknown", $"{master}: the connection cannot read maxmemory-policy and nothing attests it"));
+            if (!options.EvictionPolicyAttested)
+            {
+                failures.Add(new PreflightFailure("eviction_policy_unknown", $"{master}: the connection cannot read maxmemory-policy and nothing attests it"));
+            }
         }
         else if (!IsSafePolicy(probe.MaxmemoryPolicy))
         {
@@ -77,14 +110,14 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock was not read within {options.ClockSkewReadTimeout.TotalSeconds:0.###}s"));
         }
-        catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock could not be read: {ex.Message}"));
         }
     }
 
     // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote.
-    private async Task CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, CancellationToken cancellationToken)
+    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, CancellationToken cancellationToken)
     {
         try
         {
@@ -97,11 +130,14 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             var server = channel.StateDatabase.Multiplexer.GetServer(master);
             await server.ExecuteAsync("WAIT", 0, 1L).WaitAsync(cancellationToken).ConfigureAwait(false);
             await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
-            await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
+            var limit = readMemoryLimit ? await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false) : null;
+            var info = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
+            return (info, limit);
         }
-        catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             failures.Add(new PreflightFailure("wait_unavailable", $"{master}: {ex.Message}"));
+            return (null, null);
         }
     }
 }

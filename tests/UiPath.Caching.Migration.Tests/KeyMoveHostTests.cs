@@ -65,7 +65,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         await using var redis = _redis;
         var names = new MoveKeyNames(string.Empty, Library, cluster: false);
-        await Db.KeyDeleteAsync([names.State(Group), names.Lead(Group), .. names.ControlRecords(Group).Select(record => record.Key)]);
+        await Db.KeyDeleteAsync([names.State(Group), names.Lead(Group), names.DryRun(Group), .. names.ControlRecords(Group).Select(record => record.Key)]);
         if (_nodeKey is { } key && _field is not null)
         {
             await Db.HashDeleteAsync(key, _field);
@@ -135,7 +135,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         await AdvancePollsAsync(clock);
         await AdvanceLoopAsync(clock, AdvertiseInterval);
         var tokens = (await ReadEntryAsync(router, provider)).Tokens;
-        tokens.Should().Contain("km").And.Contain($"kmg={Group}").And.Contain($"ca={Group}:advc");
+        tokens.Should().Contain("km").And.Contain($"kmg={Group}").And.Contain($"ca={Group}:advc").And.Contain(NodeAdvert.FormatSettled(Group));
         tokens.Should().Contain(t => t.StartsWith("snap=", StringComparison.Ordinal), "a listed group has a snapshot");
         var init = await move.Runtime.Commands.InitAsync(Group, ["advc"], Ct);
         init.Code.Should().Be(MoveScripts.StateCreated);
@@ -184,10 +184,13 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         var adverts = AdvertisementStore(leader);
         _startedGroupPins = new RedisPinStore(adverts, string.Empty, ScopeTokens.For(RouterAppShortName));
         await runtime.Commands.InitAsync(Group, ["advc"], Ct);
-        (await runtime.Commands.ApproveAsync(Group, ApprovalKinds.StartNoDryRun, "test", "test", Ct)).Should().Be(ApproveResult.Stored);
-        (await runtime.Commands.ApproveAsync(Group, ApprovalKinds.StartMemory, "test", "test", Ct)).Should().Be(ApproveResult.Stored);
 
         (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+        var dryRun = await StepAsync(runtime, clock);
+        dryRun.State.Should().Be("S0");
+        DryRunStamp.TryParse(dryRun.Field(StateFields.DryRun)).Should().NotBeNull("the leader stored the report without an operator call");
+        dryRun.Field(StateFields.Blocked).Should().Contain("start.dry_run");
+
         var started = await StepAsync(runtime, clock);
         started.Should().Match<StateRecord>(state => state.State != "S0" && state.Durable,
             "every start gate passes for one node with key move; the driver said: " + string.Join("; ", _alerts.Select(a => $"{a.Code} {a.Detail}").Distinct()));
@@ -410,7 +413,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
                 if (keyMove)
                 {
-                    router.UseKeyMoveSetup(new KeyMoveSetup(groups ?? [new GroupRegistration(Group, false, true, ["advc"])], new FixedStage(startable ? 3 : 2), new Facts(startable), new Space(), new NoClaim(), Library)
+                    router.UseKeyMoveSetup(new KeyMoveSetup(groups ?? [new GroupRegistration(Group, false, true, ["advc"])], new FixedStage(startable ? 3 : 2), new Facts(), new Space(), new NoClaim(), Library)
                     {
                         State = new KeyMoveStateOptions
                         {
@@ -430,10 +433,10 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                         {
                             AckInterval = AckInterval,
                             StepInterval = DriverInterval,
-                            UpgradeHold = startable ? TimeSpan.Zero : new StageDriverOptions().UpgradeHold,
+                            NodeListStableWindow = startable ? TimeSpan.Zero : null,
                         }
                             : startable
-                                ? new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50), UpgradeHold = TimeSpan.Zero }
+                                ? new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50), NodeListStableWindow = TimeSpan.Zero }
                                 : new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50) },
                     });
                 }
@@ -494,9 +497,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(stage);
     }
 
-    private sealed class Facts(bool releaseFloor = false) : IGroupFacts
+    private sealed class Facts : IGroupFacts
     {
-        public bool ReleaseFloorAttested => releaseFloor;
 
         public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => false;
 
@@ -508,17 +510,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) => false;
 
-        public IReadOnlyList<string> StartTaken(string group) => [];
-
         public bool ClaimWired(string group) => true;
 
-        public bool FormatSettled(string group, StateRecord state) => true;
-
-        public bool NodeListComplete(string group, StateRecord state) => true;
-
-        public bool MemoryFits(string group, string reportId, long estimatedBytes, double headroom) => true;
-
-        public bool InPlaceReadersDeployed(string group) => true;
     }
 
     private sealed class Space : IGroupKeySpace

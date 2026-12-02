@@ -36,6 +36,24 @@ public sealed class KeyMoveAdvertTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public void The_advert_names_the_running_release_floor_and_only_registered_readers()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var node = new KeyMoveAdvertTokens(
+            [new GroupRegistration(Group, true, true), new GroupRegistration("empty", true, true)],
+            group => group == Group ? ["a"] : [],
+            new StageFlagPoller(new Source(5), _ => true, new KeyMoveStateOptions(), clock),
+            new Acks(new AckedIdentity(1, "a", "S1", "fwd")),
+            new EpochGate(),
+            new GroupStateMonitor(new NoReader(), new KeyMoveStateOptions(), clock));
+        var tokens = new List<string>();
+        node.AddTo(tokens);
+
+        RouterAdvertisement.TryParse(new RouterAdvertisement("urn:a", "b1", tokens).Encode(), out var parsed).Should().BeTrue();
+        parsed!.Tokens.Should().Contain("km_floor").And.Contain("km_readers=" + Group).And.NotContain("km_readers=empty");
+    }
+
+    [Fact]
     public void A_node_advertises_the_version_of_each_versioned_cache_even_in_a_quiet_group_and_the_leader_reads_it()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
@@ -71,7 +89,7 @@ public sealed class KeyMoveAdvertTests(RedisFixture fixture) : IAsyncLifetime
             new EpochGate(),
             new GroupStateMonitor(new NoReader(), new KeyMoveStateOptions(), clock));
         var tokens = new List<string>();
-        new KeyMoveTokens(node).AddTo(tokens);
+        new KeyMoveTokens(node, group => group == Group).AddTo(tokens);
 
         var text = new RouterAdvertisement("urn:a", "b1", tokens).Encode();
 
@@ -80,6 +98,8 @@ public sealed class KeyMoveAdvertTests(RedisFixture fixture) : IAsyncLifetime
         var advert = new NodeAdvert("urn:a#router", TimeSpan.Zero, parsed.Tokens);
         advert.Should().Match<NodeAdvert>(a => a.HasKm && a.Lists(Group));
         advert.CachesOf(Group).Should().Equal("a", "b");
+        advert.HasSettledFormat(Group).Should().BeTrue();
+        advert.HasSettledFormat("another").Should().BeFalse();
         advert.IdentityOf(Group).Should().Be(new AdvertIdentity(7, "ab12", "S3", "fwd"));
     }
 

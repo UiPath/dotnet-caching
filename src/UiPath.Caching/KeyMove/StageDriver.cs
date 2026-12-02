@@ -53,6 +53,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     {
         if (!services.HoldsLease(group))
         {
+            stability.Reset(group);
             return null;
         }
 
@@ -60,6 +61,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var state = await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is null)
         {
+            stability.Reset(group);
             return null;
         }
 
@@ -68,7 +70,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             Notify(group, "move_contract_hold_unconfirmed", "The data-side contract journal is unavailable.");
         }
 
-        // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed, and the consent and the wait still work.
+        // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed.
         if (!state.HasContractHold && !state.ContractJournalUnavailable && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
         {
             try
@@ -84,17 +86,53 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var plan = await StepPlanner.DecideAsync(input, options).ConfigureAwait(false);
         RaiseAlerts(group, memory, plan.AlertList);
-        await RecordBlockedAsync(group, state, plan).ConfigureAwait(false);
+        var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
+        if (!attemptingTransition)
+        {
+            await RecordBlockedAsync(group, state, plan).ConfigureAwait(false);
+        }
+
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
+        await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
         return new StepOutcome(plan, result);
     }
 
-    private static void CountOverrides(string group, IReadOnlyList<string> gates)
+    private async Task RecordTransitionWaitAsync(string group, TransitionResult? result, bool hadBlock, CancellationToken cancellationToken)
     {
-        foreach (var gate in gates)
+        if (result is null)
         {
-            KeyMoveTelemetry.CountGateOverride(group, gate);
+            return;
         }
+
+        var waiting = result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain;
+        if (!waiting && !(hadBlock && result.Outcome == TransitionOutcome.Completed))
+        {
+            return;
+        }
+
+        var detail = KeyMoveGateIds.TransitionBarrier + ":" + (result.Detail ?? "replication_pending");
+        if (waiting)
+        {
+            Notify(group, "stage_pending", detail);
+        }
+
+        try
+        {
+            if (await services.Store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is { } current)
+            {
+                await RecordBlockedAsync(group, current, waiting ? StepPlan.Wait("stage_pending", detail) : StepPlan.Nothing).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            _ = ex;
+        }
+    }
+
+    private Task RecordGateAsync(string group, StateRecord state, string code, string detail)
+    {
+        Notify(group, code, detail);
+        return RecordBlockedAsync(group, state, StepPlan.Wait(code, detail));
     }
 
     private async Task<StateRecord?> ReadStepStateAsync(string group, CancellationToken cancellationToken)
@@ -143,10 +181,11 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
     private async Task<StepInput> InputAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
-        var fresh = await FreshAsync(cancellationToken).ConfigureAwait(false);
+        var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
+        var fresh = Fresh(advertised);
         var stage = StepPlanner.StageFlagOf(state);
         var verdict = flags.Sample(group, fresh, stage, state is { State: KeyMoveStates.Copied, Direction: "fwd" } ? 5 : null);
-        var stable = stability.Observe(group, fresh);
+        var stable = stability.Observe(group, advertised, options.AdvertFresh);
         var conflict = services.Monitor?.RulesFor(group).Alerts.FirstOrDefault(a => a is "identity_conflict" or "commit_mismatch");
         var zero = memory.DurZeroFor(state, time);
         var mover = services.Mover;
@@ -156,6 +195,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             group,
             state,
             fresh,
+            advertised,
             verdict,
             stable,
             time.GetUtcNow(),
@@ -164,15 +204,27 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.OwnScope,
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
-            approved => services.Preflight.CheckAsync(approved, cancellationToken),
+            replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken),
             () => services.Data.InspectStandardAsync(group, cancellationToken),
             drain,
             inventory,
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)));
     }
 
-    private async Task<IReadOnlyList<NodeAdvert>> FreshAsync(CancellationToken cancellationToken) =>
-        [.. (await services.Adverts.ReadAsync(cancellationToken).ConfigureAwait(false)).Where(a => a.Age <= options.AdvertFresh)];
+    private async Task<IReadOnlyList<NodeAdvert>> ReadAdvertsAsync(string group, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await services.Adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            stability.Reset(group);
+            throw;
+        }
+    }
+
+    private IReadOnlyList<NodeAdvert> Fresh(IReadOnlyList<NodeAdvert> advertised) => [.. advertised.Where(a => a.Age <= options.AdvertFresh)];
 
     private LeaseFence? Fence(string group) => services.Fence?.Invoke(group);
 
@@ -205,7 +257,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     // The reasons a step that takes no step waits for, stored for any node to read, and cleared by the step that is taken. Written only when they change.
     private async Task RecordBlockedAsync(string group, StateRecord state, StepPlan plan)
     {
-        var reasons = plan.Kind == StepKind.None ? string.Join('\n', plan.AlertList.Select(a => $"{a.Code}:{a.Detail}").Distinct(StringComparer.Ordinal)) : string.Empty;
+        var reasons = plan.Kind is StepKind.None or StepKind.RunDryRun ? string.Join('\n', plan.AlertList.Select(a => $"{a.Code}:{a.Detail}").Distinct(StringComparer.Ordinal)) : string.Empty;
         if (reasons == state.Field(StateFields.Blocked))
         {
             return;
@@ -250,6 +302,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         private long _zeroSince;
 
         public Dictionary<string, long> Alerted { get; set; } = [];
+
+        public (string Id, long Timestamp)? LastDryRun { get; set; }
 
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());

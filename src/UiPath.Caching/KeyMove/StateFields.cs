@@ -32,6 +32,7 @@ internal static class StateFields
     public const string ContractRevision = "contract:revision";
     public const string ResiduePrefix = "res:";
     public const string ApprovalPrefix = "appr:";
+    public const string ForceReverseGates = "forcedReverseGates";
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";
@@ -45,7 +46,6 @@ internal static class StateFields
 
     /// <summary>When the leader first saw the reasons in <see cref="Blocked"/>, in Unix milliseconds.</summary>
     public const string BlockedAt = "blockedAt";
-    public const string Attested = "att";
     public const string Fg = "fg";
     public const string Rg = "rg";
     public const string PrevFg = "pfg";

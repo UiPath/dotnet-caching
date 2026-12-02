@@ -36,9 +36,13 @@ public class NodeAdvertTests
     [Fact]
     public void The_other_tokens_are_read_per_group_and_a_group_whose_name_prefixes_another_is_not_confused()
     {
-        var advert = new NodeAdvert("n", TimeSpan.Zero, ["km", "kmg=g1", "pin=g1", "ca=g1:b,a", "fl=g1:4", "pi=g1:2", "rc=g1:9", "ctlq", "byp", "snap=3", "ap=app", "fl=g10:1"]);
+        var advert = new NodeAdvert("n", TimeSpan.Zero, ["km", "km_floor", "km_readers=g1", "km_readers=g10", "kmg=g1", "pin=g1", "ca=g1:b,a", "fl=g1:4", "pi=g1:2", "rc=g1:9", "ctlq", "byp", "snap=3", "ap=app", "fl=g10:1"]);
 
         advert.Should().Match<NodeAdvert>(a => a.HasKm && a.Lists("g1") && a.Pinned("g1") && a.FlagOf("g1") == 4 && a.PromotionUnits("g1") == 2 && a.Recycled("g1") == 9 && a.Suspects && a.Bypasses && a.SnapshotSeconds == 3 && a.Scope == "app");
+        advert.MeetsReleaseFloor.Should().BeTrue();
+        advert.HasInPlaceReaders("g1").Should().BeTrue();
+        advert.HasInPlaceReaders("g10").Should().BeTrue();
+        advert.HasInPlaceReaders("g").Should().BeFalse();
         advert.CachesOf("g1").Should().Equal("a", "b");
         advert.FlagOf("g10").Should().Be(1);
         advert.FlagOf("g").Should().BeNull();
@@ -57,7 +61,7 @@ public class NodeAdvertTests
     }
 
     [Fact]
-    public async Task The_node_always_writes_the_key_move_token_and_per_relevant_group_the_listing_the_caches_the_view_the_ack_and_the_promotion_count()
+    public async Task The_node_advertises_the_floor_and_each_relevant_groups_readers_alongside_its_stage_facts()
     {
         var gate = new EpochGate();
         var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
@@ -74,7 +78,7 @@ public class NodeAdvertTests
         var list = new List<string>();
         tokens.AddTo(list);
 
-        list.Should().Equal("km", "kmb", "kmg=g1", "ca=g1:a,b", "fl=g1:4", "g1@6:ab:S3f", "pi=g1:1", "rc=g1:6", "snap=0");
+        list.Should().Equal("km", "kmb", "km_floor", "kmg=g1", "km_readers=g1", "ca=g1:a,b", "fl=g1:4", "g1@6:ab:S3f", "pi=g1:1", "rc=g1:6", "snap=0");
     }
 
     [Fact]
@@ -89,7 +93,7 @@ public class NodeAdvertTests
         var list = new List<string>();
         tokens.AddTo(list);
 
-        list.Should().Equal("km", "kmb", "kmg=g1", "ca=g1:a", "g1@0", "pi=g1:0");
+        list.Should().Equal("km", "kmb", "km_floor", "kmg=g1", "km_readers=g1", "ca=g1:a", "g1@0", "pi=g1:0");
     }
 
     [Fact]

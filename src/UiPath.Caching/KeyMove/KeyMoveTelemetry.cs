@@ -10,6 +10,7 @@ internal static class KeyMoveTelemetry
 
     private static readonly Meter KeyMoveMeter = new(MeterName);
     private static readonly Counter<long> MarkerOrphans = KeyMoveMeter.CreateCounter<long>("cache.keymove.marker_orphans");
+    private static readonly Counter<long> ExceptionOperations = KeyMoveMeter.CreateCounter<long>("cache.keymove.exception_operations");
     private static readonly Counter<long> GateOverrides = KeyMoveMeter.CreateCounter<long>("cache.keymove.gate_overrides");
     private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
@@ -18,6 +19,15 @@ internal static class KeyMoveTelemetry
     // The gauges hold the last inventory of each group; the instruments are kept alive by the meter.
     private static readonly ObservableGauge<long> WrittenAfterCopyingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.inventory_written_after_copying", () => Measurements(static snapshot => snapshot.Canary));
     private static readonly ObservableGauge<long> ExpectedUnmappedGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.inventory_expected_unmapped", () => Measurements(static snapshot => snapshot.ExpectedUnmapped));
+
+    /// <summary>An exception operation applied to the group.</summary>
+    public static void CountExceptionOperation(string group, string operation)
+    {
+        if (ExceptionOperations.Enabled)
+        {
+            ExceptionOperations.Add(1, new TagList { { "group", group }, { "operation", operation } });
+        }
+    }
 
     /// <summary>A step taken with a gate that a stored forcing approval overrode.</summary>
     public static void CountGateOverride(string group, string gate)

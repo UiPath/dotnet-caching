@@ -76,7 +76,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         var (lease, key) = await LeaseAsync(kit);
         kit.Fence = lease.Fence;
         await ToCopiedBackAsync(kit);
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "N residue acknowledged", "op", CancellationToken.None);
         kit.Fence = new LeaseFence(key, "stale");
 
         for (var n = 0; n < 3; n++)
@@ -101,7 +100,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         kit.Mover.Inventory = new Dictionary<string, long> { ["a"] = 0 };
         await kit.StepUntilAsync("S4");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
         await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
         await kit.StepUntilAsync("S0", "none");
@@ -130,7 +128,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         kit.Mover.Inventory = new Dictionary<string, long> { ["a"] = 0 };
         await kit.StepUntilAsync("S4");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         await kit.StepUntilAsync("S5", advance: TimeSpan.FromSeconds(30));
         await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
         await kit.StepUntilAsync("S0", "none");
@@ -157,7 +154,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         await ToCopyingBackAsync(kit);
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         var reverse = await kit.StepUntilAsync("S4", "rev");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "no N residue", "op", CancellationToken.None);
         await kit.Kit.Db.HashDeleteAsync(kit.Kit.StateKey, StateFields.ResidueId);
         kit.Mover.Report = null;
 
@@ -187,7 +183,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
         kit.Mover.Inventory = new Dictionary<string, long> { ["a"] = 0 };
         var copied = await kit.StepUntilAsync("S4");
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Close, "residue acknowledged", "op", CancellationToken.None);
         kit.Kit.Topology.Wait = (_, _) => 0;
         for (var n = 0; n < 8 && (await kit.StateAsync()).Durable; n++)
         {
@@ -236,7 +231,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task The_reverse_inventory_replaces_the_forward_residue_and_a_release_consent_dies_when_the_inventory_changes()
+    public async Task The_reverse_inventory_replaces_the_forward_residue_and_release_waits_for_the_new_counts()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await ToCopyingBackAsync(kit);
@@ -245,16 +240,12 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         var reverse = await kit.StepUntilAsync("S4", "rev");
 
         reverse.Residue!["a"].Should().Be(3, "the forward count was 0");
-        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "three N keys acknowledged", "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
         kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 5));
 
         await kit.StepAsync();
 
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S4" && s.Residue!["a"] == 5);
-        await kit.StepAsync();
-        (await kit.StateAsync()).State.Should().Be("S4", "the consent covered the count of 3");
-        kit.Alerts.Should().Contain(("stage_pending", "release_consent"));
-        await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.Release, "five N keys acknowledged", "op", CancellationToken.None);
+        kit.Alerts.Should().Contain(("stage_pending", "release_inventory_changed"));
         await kit.StepUntilAsync("S0", "none");
     }
 

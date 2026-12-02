@@ -91,8 +91,12 @@ public class SnapshotAgeTests
     public async Task Snapshot_freshness_adds_the_age_of_the_advert_to_the_snapshot_age_it_carries()
     {
         var state = ReadyOff();
-        (await Decide(state, [Advert("n1"), Advert("n2", snap: 40) with { Age = TimeSpan.FromSeconds(20) }])).AlertList.Select(a => a.Code).Should().NotContain("start_blocked");
-        Blocked(await Decide(state, [Advert("n1"), Advert("n2", snap: 60) with { Age = TimeSpan.FromSeconds(5) }]), KeyMoveGateIds.StartSnapshotFreshness, "n2");
+        // The adverts themselves are fresh, so only the combined snapshot age gates the start.
+        var advertAge = TimeSpan.FromSeconds(5);
+        var atLimit = await Decide(state, [Advert("n1"), Advert("n2", snap: 55) with { Age = advertAge }]);
+        (atLimit.Spec?.Code).Should().Be("X1");
+
+        Blocked(await Decide(state, [Advert("n1"), Advert("n2", snap: 60) with { Age = advertAge }]), KeyMoveGateIds.StartSnapshotFreshness, "n2");
     }
 
     [Fact]

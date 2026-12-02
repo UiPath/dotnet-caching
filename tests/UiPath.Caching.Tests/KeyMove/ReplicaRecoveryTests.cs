@@ -17,7 +17,7 @@ public class ReplicaRecoveryTests(RedisContainerFixture fixture)
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Options);
         _ = ReplicaString();
 
-        var result = await kit.Preflight.CheckAsync(evictionApproved: false, CancellationToken.None);
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
 
         result.Ok.Should().BeTrue(string.Join(", ", result.Failures.Select(f => f.Detail)));
     }

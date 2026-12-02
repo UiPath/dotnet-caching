@@ -108,27 +108,37 @@ A call is decided by the first of these that applies, and the router logs this o
 
 Meter `UiPath.Caching.Migration`, counters `local_hit`, `redis_hit`, `miss`, `factory_runs`, `unavailable`, `unreadable`, `publish_failed` and `pending`, each tagged `cache`, `group`, `path` and `path_reason` (`flag`, `predicate_error`, `bypass`, `bypass_flag_error`, `library_unavailable`, `other_client_read`, `other_client_unreadable`, `pin`, `pin_state_unknown`). `mode_change` (tags `mode`, `reason`) counts completed transitions and `library_start_failed` counts failed starts. `format_switch_held` (tags `group`, `pending`) counts a write that kept its format because the group's keys move.
 
-Meter `UiPath.Caching.KeyMove` includes `cache.keymove.gate_overrides` (tags `group`, `gate`), which counts each gate bypassed by an approval when the transition completes, and `cache.keymove.canary_keys` (tag `group`), which counts keys each inventory pass finds were written after all nodes stopped writing to the source side.
+Meter `UiPath.Caching.KeyMove` includes these counters.
+
+- `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a completed forced reverse bypassed.
+- `cache.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and completed forced reverse operations.
+- `cache.keymove.canary_keys`, tagged `group`, counts keys each inventory pass finds were written after all nodes stopped writing to the source side.
 
 ## Key move stage checks
 
-Use these check IDs to identify the missing evidence when a stage is blocked or an instance move holds admission.
+The stage flag expresses intent. The leader waits for the next step’s gates, reports failures in `BlockingGates`, and raises an alert. The table also includes the instance-admission checks.
 
 | IDs | What they check |
 | --- | --- |
-| `start.km_support`, `start.pins`, `start.node_list`, `start.foreign_node` | Fresh nodes support key move, pin the group without bypassing, form a complete list, and belong to the same scope. |
-| `start.release_floor`, `start.view_stable`, `start.snapshot_freshness` | The minimum release is attested, the node views have held steady, and advertised snapshots are fresh. |
-| `start.dry_run`, `start.memory_headroom`, `start.format_settled` | The dry run is recent, the memory estimate leaves enough headroom, and the format is settled. |
-| `start.group_listed`, `start.server_preflight`, `start.cache_set`, `start.standard_empty` | All nodes list the group, Redis passes preflight, the registered cache sets agree, and the masters find no owned standard keys. |
+| `start.km_support`, `start.pins`, `start.foreign_node` | Fresh nodes support key move, pin the group without bypassing, and belong to the same scope. |
+| `start.node_list` | Every advertised node is fresh, and membership has been stable for `KeyMove:NodeListStableWindow` under the router section. The default is twice `Redis:FormatNegotiation:LivenessWindow`. |
+| `start.release_floor`, `start.snapshot_freshness` | Every fresh node advertises the release floor (`km_floor`) and has a fresh state snapshot. |
+| `start.dry_run`, `start.unsettled_keys` | The leader’s dry run is recent, belongs to the current Off identity, and accounts for the keys. |
+| `start.memory_headroom` | Each Redis primary can absorb the full dry-run estimate while keeping 20% of its finite capacity free. `KeyMove:MemoryCapacityBytes` under the router section takes precedence and is the setting for managed Redis. Otherwise the gate uses `CONFIG GET maxmemory`, with a positive `INFO` limit as a fallback. Only a zero from `CONFIG` means unlimited. Missing required readings block start and raise an alert. |
+| `start.format_settled` | Every advertised node reports the group’s format settled (`km_format_settled=<group>`). A requested MessagePack switch must be durably recorded. |
+| `start.group_listed`, `start.server_preflight`, `start.cache_set`, `start.standard_empty` | All nodes list the group, Redis passes preflight including the control-record eviction check, the registered cache sets agree, and the masters find no owned standard keys. |
 | `start.claim_available`, `start.binding` | Groups that require a move claim have a claim provider configured, and fresh nodes advertise support for marker binding. |
-| `close.acks`, `close.soak`, `close.canary`, `close.consent` | Every fresh node acknowledges the identity, the soak has elapsed, no canary activity occurred during it, and consent covers the stored residue. |
-| `close.node_readiness`, `close.inventory`, `close.views` | Fresh nodes can use key move without bypassing, current residue fits within the approved counts, and all views confirm the close stage. |
-| `close.in_place_readers` | Close requires `AttestInPlaceReadersDeployed(group, evidenceId)` in the builder configuration. Until then, it emits `close_pending` with detail `close.in_place_readers:in_place_readers_not_attested`. No approval overrides this gate. |
+| `close.acks`, `close.soak`, `close.canary` | Every fresh node acknowledges the identity, the soak has elapsed, and no canary activity occurred during it. |
+| `close.node_readiness`, `close.views` | The node list is complete, every fresh node supports the move, meets the release floor and pins the group without bypassing, and all views confirm the close stage. |
+| `close.inventory` | Residue is known for every managed cache and current counts fit within the stored counts. Residue in a cache without an origin requires refill support. |
+| `close.in_place_readers` | Every fresh node advertises readers for the group (`km_readers=<group>`) and includes every managed cache in its `ca=` list. |
 | `drain.confirming_pass`, `drain.skipped_accounted`, `drain.promotions_idle`, `drain.canary_zero` | The confirming pass finds nothing movable, all skips are accounted for, no promotions remain in flight, and the forward canary is zero. The first two IDs are reported together because the mover supplies one verdict for both. |
+| `transition.barrier` | A transition waits for replication confirmation or for the leader to resolve an uncertain commit. |
+| `reverse.retire` | A complete retirement pass must find no markers of the retiring generation before the reverse copy can proceed. |
 | `dst_preflight`, `dst_state_missing`, `dst_unreachable`, `dst_preflight_timeout`, `dst_not_master`, `dst_replica_unhealthy` | Before updating the source control record, the destination state and masters must answer within the timeout, and known replica counts must meet the configured expectation. |
 | `baseline_unavailable`, `pend_wait_unavailable`, `mirror_open_unavailable` | The controller could not establish or confirm the generation baselines, the destination mirror pend, or the destination mirror open. |
 | `src_admission_pending`, `mirror_repair_pending` | Source admission needs fresh mirror evidence that the move ended. Destination admission or commit needs a mirror confirmed in the current destination generation. |
 
-Approval commands take approval kinds. `start` supplies the release attestation. `start_unsettled` requires the exact `UpgradeHoldOverrideText` confirmation. `start_no_dry_run`, `start_memory`, and `control_records_evictable` authorize their respective exceptions. Either `close` or `close_force` attests that the source application code remains deployed and approves the stored residue. `close_force` also permits proceeding before the soak or with canary activity. `force_reverse` can override the key move support, pin, node list, and snapshot checks for reversal. An active hold blocks a forward drain.
+Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, pin, node list, or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill. An active hold blocks a forward drain.
 
-To run a move step by step, with the approvals, confirm texts and rollback paths, see [Operating a key move](key-move.md).
+See [Operating a key move](key-move.md) for the stage sequence, exception confirmation texts, and rollback paths.

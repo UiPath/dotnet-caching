@@ -48,7 +48,9 @@ internal sealed class SimulatedFleet(StateStore store, string group) : IAdvertSo
                 pi: n.Pi,
                 rc: n.Recycles && state is not null ? state.Ep : null,
                 byp: n.Byp,
-                group: group) with { Age = n.Age }),
+                group: group,
+                readers: n.Readers,
+                formatSettled: n.FormatSettled) with { Age = n.Age }),
         ];
     }
 }

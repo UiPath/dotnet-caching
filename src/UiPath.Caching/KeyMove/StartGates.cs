@@ -5,38 +5,60 @@ internal static class StartGates
 {
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartPins, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
-    public static (List<GateFailure> Failures, List<(string Gate, string Approval)> Overrides) Cheap(StepInput i, StageDriverOptions options)
+    public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options)
     {
         var failures = new List<GateFailure>();
-        var overrides = new List<(string Gate, string Approval)>();
-        var group = i.Group;
-        AddNodeListFailures(i, failures);
-
-        Overridable(i, ApprovalKinds.Start, KeyMoveGateIds.StartReleaseFloor, "release_floor_not_attested", i.Facts.ReleaseFloorAttested, failures, overrides, counted: false);
-        Overridable(i, ApprovalKinds.StartUnsettled, KeyMoveGateIds.StartViewStable, "view_changed", i.ViewStable >= options.UpgradeHold, failures, overrides);
-        if (Nodes(i, a => a.SnapshotSeconds is not { } age || TimeSpan.FromSeconds(age) + a.Age > i.StaleAfter) is { Length: > 0 } stale)
+        AddNodeListFailures(i, options, failures);
+        AddSnapshotFailures(i, failures);
+        if (Nodes(i, a => !a.MeetsReleaseFloor) is { Length: > 0 } belowFloor)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartSnapshotFreshness, stale));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartReleaseFloor, belowFloor));
         }
 
-        var dry = DryRunStamp.TryParse(i.State.Field(StateFields.DryRun));
-        Overridable(i, ApprovalKinds.StartNoDryRun, KeyMoveGateIds.StartDryRun, "no_recent_dry_run", dry is not null && i.Now - dry.At <= options.DryRunMaxAge, failures, overrides);
-        Overridable(i, ApprovalKinds.StartMemory, KeyMoveGateIds.StartMemoryHeadroom, "memory_plan", dry is not null && i.Facts.MemoryFits(group, dry.ReportId, dry.EstimatedBytes, options.MemoryHeadroom), failures, overrides);
-        if (!i.Facts.FormatSettled(group, i.State))
+        var unsettledFormats = string.Join(',', i.Advertised.Where(a => !a.HasSettledFormat(i.Group)).Select(a => a.Node));
+        if (unsettledFormats.Length > 0)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartFormatSettled, "format_not_settled"));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartFormatSettled, unsettledFormats));
         }
 
         AddCacheRegistrationFailures(i, failures);
-
-        return (failures, overrides);
+        return failures;
     }
 
-    /// <summary>Checks protocol support and configured replicas with the stored eviction consent, if any.</summary>
-    public static async Task<GateFailure?> ServerAsync(StepInput i)
+    public static List<GateFailure> DryRun(StepInput i, string unsettled)
     {
-        var preflight = await i.Preflight(Approval.ValidFor(i.State, ApprovalKinds.ControlRecordsEvictable) is not null).ConfigureAwait(false);
-        return preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
+        var failures = new List<GateFailure>();
+        if (unsettled.Length > 0)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartUnsettledKeys, unsettled));
+        }
+
+        if (i.Facts.TakesClaim(i.Group) && !i.Facts.ClaimWired(i.Group))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartClaimAvailable, "claim_unavailable"));
+        }
+
+        return failures;
+    }
+
+    public static GateFailure? Server(PreflightResult preflight) =>
+        preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
+
+    public static IEnumerable<GateFailure> Memory(PreflightResult preflight, DryRunStamp dry, StageDriverOptions options)
+    {
+        if (preflight.Memory is not { Count: > 0 } primaries)
+        {
+            yield return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "no_primary_memory_readings");
+            yield break;
+        }
+
+        foreach (var primary in primaries)
+        {
+            if (MemoryReason(primary, dry.EstimatedBytes, options) is { } reason)
+            {
+                yield return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, $"{reason}:{primary.Endpoint}");
+            }
+        }
     }
 
     /// <summary>A start requires an empty standard keyspace for the managed caches.</summary>
@@ -60,22 +82,57 @@ internal static class StartGates
 
     public static (List<GateFailure> Failures, IReadOnlyList<string> Overrides) Reverse(StepInput i, StageDriverOptions options)
     {
-        var failures = Cheap(i, options).Failures.Where(f => ReverseGates.Contains(f.Gate)).ToList();
+        var readiness = new List<GateFailure>();
+        AddNodeListFailures(i, options, readiness);
+        AddSnapshotFailures(i, readiness);
+        var failures = readiness.Where(f => ReverseGates.Contains(f.Gate)).ToList();
         var forced = failures.Count > 0 && Approval.ValidFor(i.State, ApprovalKinds.ForceReverse) is not null;
         return forced ? ([], [.. failures.Select(f => f.Gate).Distinct(StringComparer.Ordinal)]) : (failures, []);
     }
 
-    private static void AddNodeListFailures(StepInput i, List<GateFailure> failures)
+    public static string? NodeListReason(IReadOnlyList<NodeAdvert> advertised, TimeSpan stable, StageDriverOptions options)
     {
-        var group = i.Group;
-        if (i.Fresh.Count == 0)
+        if (advertised.Count == 0)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, "no_fresh_advert"));
+            return "no_fresh_advert";
         }
 
-        if (i.Facts.TakesClaim(group) && !i.Facts.ClaimWired(group))
+        var stale = string.Join(',', advertised.Where(a => a.Age > options.AdvertFresh).Select(a => a.Node));
+        if (stale.Length > 0)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartClaimAvailable, "claim_unavailable"));
+            return $"stale:{stale}";
+        }
+
+        return stable < options.RequiredNodeListStability ? "view_changed" : null;
+    }
+
+    private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, StageDriverOptions options)
+    {
+        var limit = options.MemoryCapacityBytes ?? primary.MaxBytes;
+        if (limit is null)
+        {
+            return "maxmemory_unknown";
+        }
+
+        if (limit == 0)
+        {
+            return null;
+        }
+
+        if (primary.UsedBytes is not { } used)
+        {
+            return "used_memory_unknown";
+        }
+
+        return used + (decimal)estimatedBytes <= limit.Value * (1 - options.MemoryHeadroom) ? null : "insufficient_headroom";
+    }
+
+    private static void AddNodeListFailures(StepInput i, StageDriverOptions options, List<GateFailure> failures)
+    {
+        var group = i.Group;
+        if (NodeListReason(i.Advertised, i.ViewStable, options) is { } nodeList)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, nodeList));
         }
 
         if (Nodes(i, a => !a.HasKm) is { Length: > 0 } noKm)
@@ -91,11 +148,6 @@ internal static class StartGates
         if (Nodes(i, a => !a.Pinned(group) || a.Bypasses) is { Length: > 0 } unpinned)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.StartPins, unpinned));
-        }
-
-        if (!i.Facts.NodeListComplete(group, i.State))
-        {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, "node_list_incomplete"));
         }
 
         if (Nodes(i, a => a.Scope != i.OwnScope) is { Length: > 0 } foreign)
@@ -120,24 +172,11 @@ internal static class StartGates
 
     private static string Nodes(StepInput i, Func<NodeAdvert, bool> predicate) => string.Join(',', i.Fresh.Where(predicate).Select(a => a.Node));
 
-    private static void Overridable(StepInput i, string kind, string gate, string reason, bool holds, List<GateFailure> failures, List<(string Gate, string Approval)> overrides, bool counted = true)
+    private static void AddSnapshotFailures(StepInput i, List<GateFailure> failures)
     {
-        if (holds)
+        if (Nodes(i, a => a.SnapshotSeconds is not { } age || TimeSpan.FromSeconds(age) + a.Age > i.StaleAfter) is { Length: > 0 } stale)
         {
-            return;
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSnapshotFreshness, stale));
         }
-
-        // Start consent supplies the release attestation, so it does not count as an override.
-        if (Approval.ValidFor(i.State, kind) is not null)
-        {
-            if (counted)
-            {
-                overrides.Add((gate, kind));
-            }
-
-            return;
-        }
-
-        failures.Add(new GateFailure(gate, reason));
     }
 }

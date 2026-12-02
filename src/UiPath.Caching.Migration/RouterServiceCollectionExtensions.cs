@@ -179,6 +179,29 @@ public static class RouterServiceCollectionExtensions
         }
     }
 
+    internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime)
+    {
+        var section = router.GetSection("KeyMove");
+        var capacity = section.GetValue<long?>(nameof(StageDriverOptions.MemoryCapacityBytes));
+        var stable = section.GetValue<TimeSpan?>(nameof(StageDriverOptions.NodeListStableWindow));
+        if (capacity is <= 0)
+        {
+            throw new InvalidOperationException($"{section.Path}:MemoryCapacityBytes must be positive.");
+        }
+
+        if (stable is { } window && window <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"{section.Path}:NodeListStableWindow must be positive.");
+        }
+
+        return driver with
+        {
+            AdvertFresh = advertLifetime ?? driver.AdvertFresh,
+            NodeListStableWindow = stable ?? driver.NodeListStableWindow,
+            MemoryCapacityBytes = capacity ?? driver.MemoryCapacityBytes,
+        };
+    }
+
     private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, PinFormatGate? gate)
     {
         var registered = services.Count;
@@ -255,12 +278,13 @@ public static class RouterServiceCollectionExtensions
             SourceTimeout = builder.SourceTimeout ?? TimeSpan.FromSeconds(30),
             CleanupBound = builder.CleanupBound,
         };
-        AdvertisementSetup? setup = null;
-
-        var keyMove = builder.KeyMove is { } phaseSetup ? new KeyMoveNode(phaseSetup, root.GetRequiredService<TimeProvider>()) : null;
         try
         {
             ValidateLibraryOptions(root, builder, section, logger);
+            var setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
+            var keyMove = builder.KeyMove is { } phaseSetup
+                ? new KeyMoveNode(phaseSetup with { Driver = ReadKeyMoveDriver(phaseSetup.Driver, section, setup?.LivenessWindow) }, core.Clock)
+                : null;
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             core.UseLibrary(token => StartLibraryAsync(root, builder, keyMove, setup, core, token));
@@ -269,7 +293,6 @@ public static class RouterServiceCollectionExtensions
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
             }
 
-            setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
             ConfigurePin(builder, core, gate, setup, section, keyMove, logger);
 
             var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, logger);
@@ -376,7 +399,8 @@ public static class RouterServiceCollectionExtensions
 
         if (keyMove is { HasGroups: true })
         {
-            sources.Add(new KeyMoveTokens(keyMove.Tokens));
+            sources.Add(new KeyMoveTokens(keyMove.Tokens, group =>
+                core.WriteFormats is not { } formats || formats.FormatSettled(group)));
         }
 
         return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger);
@@ -486,15 +510,6 @@ public static class RouterServiceCollectionExtensions
             }
 
             var connector = root.GetRequiredService<IRedisConnector>();
-            if (keyMove is { HasGroups: true })
-            {
-                // The leader needs the node entries of the router; without the advertisement it still acknowledges and polls, and leads nothing.
-                var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
-                var hosted = new KeyMoveHostedService(keyMove, connector, prefix, setup is null ? null : new RouterAdvertSource(setup.Store), setup?.Scope);
-                await hosted.StartAsync(cancellationToken).ConfigureAwait(false);
-                started.Add(hosted);
-            }
-
             IKeyMovePlane? plane = null;
             MoveTargets? movers = null;
             DryRunService? dryRuns = null;
@@ -503,6 +518,13 @@ public static class RouterServiceCollectionExtensions
                 plane = new NodePlane(keyMove, root.GetRequiredService<TimeProvider>(), moveSetup.Alert);
                 movers = new MoveTargets { Schedule = builder.MoverSchedule };
                 dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, builder.MoverOptions);
+                keyMove.StartDryRun = dryRuns.RunBeforeStartAsync;
+
+                // Without adverts the node still acknowledges and polls, and leads nothing.
+                var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
+                var hosted = new KeyMoveHostedService(keyMove, connector, prefix, setup is null ? null : new RouterAdvertSource(setup.Store), setup?.Scope);
+                await hosted.StartAsync(cancellationToken).ConfigureAwait(false);
+                started.Add(hosted);
 
                 // After the node, so the router stops the movers first.
                 var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, plane, movers, builder));

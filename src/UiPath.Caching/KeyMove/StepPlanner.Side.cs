@@ -122,7 +122,7 @@ internal static partial class StepPlanner
         }
     }
 
-    // Copied-back residue is N's inventory under this identity. Write a complete report with the identity marker; changed counts void consent. Missing or incomplete reports prove nothing and write nothing.
+    // Copied-back residue is N's inventory under this identity. Write a complete report with the identity marker; changed counts are stored before release. Missing or incomplete reports prove nothing and write nothing.
     private static async Task RepairReverseAsync(StepInput i, List<(string, string)> fields)
     {
         var state = i.State;
