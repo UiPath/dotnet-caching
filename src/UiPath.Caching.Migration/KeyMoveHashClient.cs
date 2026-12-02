@@ -26,7 +26,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count("retry_superseded"));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
-        _helper = new SupersessionHelper(() => _p.Plane.Data, parts.InPlaceKey, parts.StandardKey, parts.Group, parts.CacheId);
+        _helper = new SupersessionHelper(() => _p.Destination, parts.InPlaceKey, parts.StandardKey, parts.Group, parts.CacheId, parts.SourceData);
         _reads = new HashReads<T>(parts);
         _promotion = new HashPromotion<T>(parts, _reads, _hints, _helper);
         _reversePromotion = new HashPromotion<T>(parts, _reads, _hints, _helper, reverse: true);
@@ -58,8 +58,6 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     internal NegativeHints Hints => _hints;
 
-    private KeyMoveData? Data => _p.Plane.Data;
-
     private long FenceTtlMs => (long)_options.FenceTtl.TotalMilliseconds;
 
     public Task SettledAsync(string key) => _retries.SettledAsync(key) ?? PathClientTasks.NoPendingRetry;
@@ -78,6 +76,9 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
     internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
 
     private static RedisKey Key(string text) => text;
+
+    private static bool LandsInPlace(KeyMoveMode mode) =>
+        mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
 
     private string InPlace(string key) => _p.InPlaceKey(key);
 
