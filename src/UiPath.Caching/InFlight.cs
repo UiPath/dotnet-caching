@@ -233,18 +233,7 @@ internal sealed class InFlight<TKey, TResult>
         public bool IsCompleted => Current != Outcome.Running;
 
         /// <summary>True once every caller has left: the work no longer has anyone to commit for.</summary>
-        public bool IsAbandoned
-        {
-            get
-            {
-#pragma warning disable S2551 // the run locks on itself by design: internal, sealed and never shared, and a lock object would cost an allocation per run
-                lock (this)
-#pragma warning restore S2551
-                {
-                    return !reserved && _waiting == 0;
-                }
-            }
-        }
+        public bool IsAbandoned => !reserved && Volatile.Read(ref _waiting) == 0;
 
         public CancellationToken Token => _cancellation?.Token ?? default;
 
@@ -394,6 +383,12 @@ internal sealed class InFlight<TKey, TResult>
 
         private void Finish(TResult result, Exception? failure)
         {
+            // Work that ended the run itself has already taken it out of the table and settled it.
+            if (Current != Outcome.Running)
+            {
+                return;
+            }
+
             // Out of the table before anyone sees the outcome, so a caller that arrives next starts a fresh run. Idempotent: Settle keeps the first outcome.
             owner._flights.TryRemove(new KeyValuePair<TKey, Flight>(key, this));
             if (failure is OperationCanceledException && _cancellation is { IsCancellationRequested: true })

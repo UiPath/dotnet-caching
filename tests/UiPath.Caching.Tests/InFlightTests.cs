@@ -34,6 +34,48 @@ public class InFlightTests
     }
 
     [Fact]
+    public async Task A_run_is_abandoned_only_once_every_caller_has_left()
+    {
+        var flights = new InFlight<string, int>();
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var firstLeaves = new CancellationTokenSource();
+        using var secondLeaves = new CancellationTokenSource();
+        var observed = new List<bool>();
+        IInFlightRun? seen = null;
+        ValueTask<int> Work(TaskCompletionSource<int> gate, IInFlightRun run)
+        {
+            seen = run;
+            return new ValueTask<int>(gate.Task);
+        }
+
+        var first = flights.RunAsync("k", release, Work, firstLeaves.Token).AsTask();
+        var second = flights.RunAsync("k", release, Work, secondLeaves.Token).AsTask();
+        observed.Add(seen!.IsAbandoned);
+        await firstLeaves.CancelAsync();
+        await first.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+        observed.Add(seen.IsAbandoned);
+        await secondLeaves.CancelAsync();
+        await second.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+        observed.Add(seen.IsAbandoned);
+        release.SetResult(1);
+
+        observed.Should().Equal(false, false, true);
+    }
+
+    [Fact]
+    public async Task A_run_whose_caller_stays_is_not_abandoned_when_it_ends()
+    {
+        var flights = new InFlight<string, int>();
+        IInFlightRun? seen = null;
+
+        var result = await flights.RunAsync("k", 7, (s, run) => { seen = run; return new ValueTask<int>(s); }, Ct);
+
+        result.Should().Be(7);
+        seen!.IsAbandoned.Should().BeFalse();
+        seen.IsCompleted.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Different_keys_run_separately()
     {
         var flights = new InFlight<string, string>();

@@ -411,7 +411,8 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        var telemetryKey = CompositeCacheKey.For(mappedKeys);
+        // Names the batch in the timeout event only, so it is hashed only when a timeout is set.
+        var telemetryKey = policy.FactoryTimeout is { } timeout && timeout > TimeSpan.Zero ? CompositeCacheKey.For(mappedKeys) : default;
         if (missedOptions is not null)
         {
             LogBatchCacheMissed(Logged(missedOptions, typeof(T)), stillMissing.Count);

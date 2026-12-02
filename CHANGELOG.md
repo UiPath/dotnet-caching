@@ -83,6 +83,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **Cheaper memory-only writes and removals.** A cache with no distributed tier now stores and removes locally in the calling frame, with no inner write, ordering turn or extra state machine, and a batch miss no longer hashes a key for the factory timeout event unless a timeout is set. Behaviour is unchanged.
 - **Tagged Redis hashes miss on full, entry, and named-field reads.** Named reads include `_tags_` in the same Redis command. `GetOrAddAsync` replaces a tagged hash on fill, and a `HashReplace` write clears the marker while merging fields, so subsequent reads can see the hash. `GetItemAsync`, `GetMetadataAsync`, and `ContainsAsync` can still see data or presence because their Redis commands do not inspect the marker.
 
 - **Breaking: in-memory `TrackStatistics` now defaults to `false`** on `InMemoryCacheOptions`, `InMemoryRedisCacheOptions`, `InMemoryQueueCacheOptions` and `InMemoryRedisQueueCacheOptions`. The local tier's hit and miss statistics and the memory cache metrics are no longer published unless the app sets `TrackStatistics=true`; counting them cost a counter update on every operation.
