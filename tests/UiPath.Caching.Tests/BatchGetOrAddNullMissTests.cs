@@ -5,6 +5,7 @@ namespace UiPath.Caching.Tests;
 public class BatchGetOrAddNullMissTests(ITestContextAccessor testContextAccessor)
 {
     private static readonly CacheKey[] Key2Only = ["user:2"];
+    private static readonly string?[] TwoNulls = [null, null];
     private static readonly string?[] NullAndValue = [null, "gen:2"];
 
     [Fact]
@@ -14,7 +15,7 @@ public class BatchGetOrAddNullMissTests(ITestContextAccessor testContextAccessor
 
         var result = await RunAsync(fake, storeNulls: false, id => null, 1, 2);
 
-        result.Select(r => r.Value).Should().Equal(null, null);
+        result.Select(r => r.Value).Should().Equal(TwoNulls);
         fake.SetCalls.Should().Be(0);
     }
 
@@ -36,7 +37,7 @@ public class BatchGetOrAddNullMissTests(ITestContextAccessor testContextAccessor
 
         var result = await RunAsync(fake, storeNulls: true, id => null, 1, 2);
 
-        result.Select(r => r.Value).Should().Equal(null, null);
+        result.Select(r => r.Value).Should().Equal(TwoNulls);
         fake.SetKeySets.Single().Should().BeEquivalentTo(new[] { (CacheKey)"user:1", (CacheKey)"user:2" });
     }
 
