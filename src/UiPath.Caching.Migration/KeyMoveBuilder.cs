@@ -114,7 +114,14 @@ public sealed class KeyMoveBuilder
         RefuseExcludedOverlap(caches);
         RefuseSharedPatterns(caches);
         var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)])).ToArray();
-        return new KeyMoveSetup(registrations, stages, new RegisteredGroupFacts(caches), new RegisteredKeySpace(caches, prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl)), new UnavailableMoveClaim(), prefix) { Alert = _alert, Caches = caches, Values = new KeyMoveValueClasses() };
+        var facts = new RegisteredGroupFacts(caches, claimWired: true);
+        var keySpace = new RegisteredKeySpace(caches, prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl));
+        return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
+        {
+            Alert = _alert,
+            Caches = caches,
+            Values = new KeyMoveValueClasses(),
+        };
     }
 
     // The prefix heads every scan pattern, so a character that a pattern reads as a wildcard would make the scan miss the keys it names.
@@ -405,6 +412,12 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The standard pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
         }
 
+        var claimSpace = $"{prefix}{MoveKeyNames.ClaimKeyspace}:*";
+        if (GlobPatterns.MayOverlap(cache.InPlacePattern, claimSpace) || GlobPatterns.MayOverlap(pattern, claimSpace))
+        {
+            throw new InvalidOperationException($"A scan pattern of the key move cache '{cache.Name}' can overlap the Redis move claim keyspace '{claimSpace}'.");
+        }
+
         if (cache.MaxSourceTtl is { } ttl && ttl <= TimeSpan.Zero)
         {
             throw new InvalidOperationException($"The key move cache '{cache.Name}' has a MaxSourceTtl that is not positive.");
@@ -479,6 +492,14 @@ public sealed class KeyMoveBuilder
             && !(first.StandardBinding is { } a && second.StandardBinding is { } b && Equals(a.Identity, b.Identity) && a.Version == b.Version && !Equals(a.Parts, b.Parts));
     }
 
+    private static void ValidateClaimGroupName(string name)
+    {
+        if (!ClaimGrammar.ValidGroup(name))
+        {
+            throw new ArgumentException($"The key move group '{name}' is outside the claim name grammar.", nameof(name));
+        }
+    }
+
     // A moving cache must keep clear of the keyspaces of the caches the app uses directly, by its scan patterns.
     private void RefuseExcludedOverlap(List<KeyMoveCache> caches)
     {
@@ -500,6 +521,7 @@ public sealed class KeyMoveBuilder
         foreach (var (name, _) in _groups)
         {
             MoveKeyNames.ValidateName(name, "group");
+            ValidateClaimGroupName(name);
             if (!groups.Add(name))
             {
                 throw new InvalidOperationException($"The key move group '{name}' is added twice.");

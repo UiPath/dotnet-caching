@@ -15,6 +15,8 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
+    private static readonly ObservableGauge<double> SweepPendingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.sweep_pending", SweepMeasurements, unit: "s");
 
     // The gauges hold the last inventory of each group; the instruments are kept alive by the meter.
     private static readonly ObservableGauge<long> WrittenAfterCopyingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.inventory_written_after_copying", () => Measurements(static snapshot => snapshot.Canary));
@@ -71,6 +73,22 @@ internal static class KeyMoveTelemetry
         _ = ExpectedUnmappedGauge;
         LastInventory[group] = new InventorySnapshot(writtenAfterCopying, expectedUnmapped);
     }
+
+    public static void RecordSweepPending(string group, TimeSpan? age)
+    {
+        _ = SweepPendingGauge;
+        if (age is { } pending)
+        {
+            SweepAges[group] = pending.TotalSeconds;
+        }
+        else
+        {
+            SweepAges.TryRemove(group, out _);
+        }
+    }
+
+    private static IEnumerable<Measurement<double>> SweepMeasurements() =>
+        SweepAges.Select(entry => new Measurement<double>(entry.Value, new KeyValuePair<string, object?>("group", entry.Key)));
 
     private static IEnumerable<Measurement<long>> Measurements(Func<InventorySnapshot, long?> valueOf)
     {

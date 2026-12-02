@@ -26,4 +26,5 @@ internal sealed record StageDriverServices(
     ControlUpkeep? Upkeep = null,
     RetireGate? Retire = null,
     MarkerSweeper? Sweeper = null,
-    Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? DryRun = null);
+    Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? DryRun = null,
+    Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? CompleteSweep = null);

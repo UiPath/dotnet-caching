@@ -35,7 +35,7 @@ public sealed class MoverSupersessionTests(RedisFixture fixture)
         await kit.SeedAsync("k");
         fake!.Supersede(1);
         var pause = TimeSpan.FromMilliseconds(300);
-        var host = kit.Host(new MoverOptions { PollInterval = TimeSpan.FromMilliseconds(40), PassPause = pause, MinScanInterval = TimeSpan.Zero });
+        var host = kit.Host(new MoverOptions { MoverPollInterval = TimeSpan.FromMilliseconds(40), MoverPassInterval = pause, MinScanInterval = TimeSpan.Zero });
 
         host.Start();
         try

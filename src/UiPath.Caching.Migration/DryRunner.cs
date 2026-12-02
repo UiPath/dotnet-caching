@@ -144,7 +144,7 @@ internal sealed class DryRunner
                 return data;
             }
 
-            await Task.Delay(_moverOptions.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -319,7 +319,7 @@ internal sealed class DryRunner
                 return;
             }
 
-            await Task.Delay(_moverOptions.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
         }
     }
 

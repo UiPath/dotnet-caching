@@ -56,6 +56,9 @@ internal sealed class ClaimStore
         return ClaimRecord.From(ToPairs(entries));
     }
 
+    public async Task<string?> ReadFieldAsync(string field, CancellationToken cancellationToken) =>
+        (string?)await _db.HashGetAsync(Key, field, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+
     /// <param name="expectedPointer">For <c>fm</c>, the exact <c>cur:fm</c> value the gate read, or <c>-</c> when it was absent; empty for every other kind.</param>
     public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer) =>
         RunAsync(ClaimScripts.Pend, [field, token, descriptor, expectedPointer], record => ClaimLogic.Pend(record, field, token, descriptor, expectedPointer));

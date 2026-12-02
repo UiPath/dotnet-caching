@@ -63,11 +63,11 @@ internal sealed class DriverKit : IAsyncDisposable
     public static async Task<DriverKit> CreateAsync(RedisContainerFixture fixture, bool useScripts = true, StageDriverOptions? options = null, KeyMoveStateOptions? state = null, bool withMonitor = false, Func<ITransitionSequence, ITransitionSequence>? wrapSequence = null, bool retireSweeper = true, Func<StateKit, MarkerSweeper>? sweeperFactory = null)
     {
         var kit = await StateKit.StandaloneAsync(fixture, useScripts, state ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true });
-        return new DriverKit(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStable = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, withMonitor, wrapSequence, retireSweeper, sweeperFactory);
+        return new DriverKit(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, withMonitor, wrapSequence, retireSweeper, sweeperFactory);
     }
 
-    public StageDriver CreateDriver() =>
-        new(_services, Options, Kit.Options, new FlagViews(Options, Kit.Time), new ViewStability(Kit.Time), Kit.Time);
+    public StageDriver CreateDriver(IMoveClaim? claim = null, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? completeSweep = null) =>
+        new(_services with { Claim = claim ?? Claim, CompleteSweep = completeSweep }, Options, Kit.Options, new FlagViews(Options, Kit.Time), new ViewStability(Kit.Time), Kit.Time);
 
     public async Task SetLeaseFenceAsync()
     {

@@ -16,7 +16,7 @@ public sealed class MoverIdleTests(RedisFixture fixture)
         var units = new CountingUnits(kit.Units);
         var idle = new StubPlane(kit.Kit.Group, new EpochGate());
         var host = kit.Host(
-            MoverKit.Quick with { PollInterval = TimeSpan.FromMilliseconds(10) },
+            MoverKit.Quick with { MoverPollInterval = TimeSpan.FromMilliseconds(10) },
             plane: idle,
             units: units,
             readState: _ =>

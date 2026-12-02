@@ -144,7 +144,7 @@ public sealed class MoverWrittenAfterS3Tests(RedisFixture fixture)
         {
             var first = await time.NextTimerAsync(Ct);
             var second = await time.NextTimerAsync(Ct);
-            new[] { first, second }.Should().BeEquivalentTo(new[] { MoverKit.Quick.PollInterval, MoverKit.Quick.PassPause });
+            new[] { first, second }.Should().BeEquivalentTo(new[] { MoverKit.Quick.MoverPollInterval, MoverKit.Quick.MoverPassInterval });
         }
         finally
         {

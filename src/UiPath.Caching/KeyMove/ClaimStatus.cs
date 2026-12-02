@@ -8,4 +8,7 @@ internal enum ClaimStatus
     Pending,
 
     Open,
+
+    /// <summary>The claim could not be read or was outside the claim grammar.</summary>
+    Unknown,
 }

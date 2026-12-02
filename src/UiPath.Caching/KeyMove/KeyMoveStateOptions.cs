@@ -49,6 +49,8 @@ internal sealed class KeyMoveStateOptions
     /// <summary>How long a replica may lag behind its primary; the drain check takes its confirming primary inventory only this long after the mover's passes were seen to be clean.</summary>
     public TimeSpan ReplicaLagMax { get; init; } = TimeSpan.FromSeconds(30);
 
+    public TimeSpan SweepPendingAlert { get; init; } = TimeSpan.FromHours(6);
+
     /// <summary>How far a server's clock may be from this node's, uncertainty of the reading included, before the check alerts and a start is refused; it never blocks writes, and skew past the bound can only add extra markers. <see cref="Timeout.InfiniteTimeSpan"/> turns the check off.</summary>
     public TimeSpan ClockSkewBound { get; init; } = DefaultClockSkewBound;
 

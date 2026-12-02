@@ -405,6 +405,12 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
             return inner.Inspect(group, side, key, kind, includeUnversionedStandard);
         }
 
+        public KeyInspection InspectForSweep(string group, string key)
+        {
+            onOwnersAsked();
+            return inner.InspectForSweep(group, key);
+        }
+
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
         {
             onOwnersAsked();

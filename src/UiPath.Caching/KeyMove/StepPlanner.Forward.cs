@@ -118,7 +118,7 @@ internal static partial class StepPlanner
         }
 
         var noOrigin = i.Facts.HasNoOrigin(i.Group, i.State.CacheIds);
-        if (!noOrigin && i.ViewStable < options.AckStable)
+        if (!noOrigin && i.ViewStable < options.AckStableWindow)
         {
             return StepPlan.Wait(StagePending, "ack_stable");
         }

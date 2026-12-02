@@ -65,6 +65,25 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | `start.cutovers` | Every fresh node has cut over for the group and is out of bypass. |
 | `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
 | `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
+| `start.claim_available` | After the other start gates pass, the leader acquires the group's Redis move claim. A competing format or instance move blocks acquisition. Key move groups for the same application can hold their own claims concurrently. |
+
+### Claim and timing options
+
+`UseKeyMove` wires the claim automatically. With a library key prefix of `orders:` and an application `AppShortName` of `Orders`, the claim lives at `orders:mx:{orders}` under the connector's key prefix. The claim stays held while the move is active, including across leader changes. The leader uses its 30-second lease, renewed every 10 seconds, and waits 60 seconds before releasing a pending claim with no matching state token.
+
+If a Redis failover loses the claim and another move acquires it first, the leader sets an operator hold with reason `claim_conflict`.
+
+In Done, the mover deletes leftover in-place keys that belong to the group's managed caches and map back to their original key. After an empty pass, it waits out the replica lag window and checks the masters for any keys that resurfaced. The leader confirms the deletes and the sweep marker in Redis before closing the claim. `RemoveGroup` can then remove the completed group. A paused or unconfirmed sweep keeps the claim open.
+
+Set timing overrides under `KeyMove` in the section passed to `AddCachingRouter`. For example, with `sectionName: "RouterCaching"`, set `RouterCaching:KeyMove:MoverPollInterval` to `00:00:03`. The router validates positive durations at startup and applies changes on restart. See [the key move settings reference](../reference/settings.md#router-key-move).
+
+| Key | Default | What it controls |
+|---|---|---|
+| `KeyMove:AckStableWindow` | 2 minutes | Every node must acknowledge Preparing and the node view must stay unchanged for this window before the leader steps directly into Copying. |
+| `KeyMove:CloseDelay` | Longest source TTL, capped at 7 days | How long the group stays Copied before Close, giving old in-place values time to expire. |
+| `KeyMove:MoverPassInterval` | 30 seconds | Minimum time between the starts of two mover passes of a unit. |
+| `KeyMove:MoverPollInterval` | 2 seconds | How often the mover host checks state and units. |
+| `KeyMove:PromotionTimeout` | 20 seconds | How long a read can spend promoting one key before giving up. |
 
 ## Exception approvals
 

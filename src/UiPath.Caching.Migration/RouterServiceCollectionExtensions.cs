@@ -202,6 +202,43 @@ public static class RouterServiceCollectionExtensions
         };
     }
 
+    internal static KeyMoveOptions ReadKeyMoveOptions(IConfigurationSection router)
+    {
+        var section = router.GetSection("KeyMove");
+        var tick = TimeSpan.FromTicks(1);
+
+        return new KeyMoveOptions
+        {
+            AckStableWindow = ReadDuration(section, nameof(KeyMoveOptions.AckStableWindow), tick),
+            CloseDelay = ReadDuration(section, nameof(KeyMoveOptions.CloseDelay), tick),
+            MoverPassInterval = ReadMoverDuration(section, nameof(KeyMoveOptions.MoverPassInterval)),
+            MoverPollInterval = ReadMoverDuration(section, nameof(KeyMoveOptions.MoverPollInterval)),
+            PromotionTimeout = ReadDuration(section, nameof(KeyMoveOptions.PromotionTimeout), tick) ?? KeyMoveOptions.DefaultPromotionTimeout,
+        };
+    }
+
+    private static TimeSpan? ReadMoverDuration(IConfigurationSection section, string name)
+    {
+        var duration = ReadDuration(section, name, TimeSpan.FromMilliseconds(1));
+        if (duration > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+        {
+            throw new InvalidOperationException($"{section.Path}:{name} must be at most 4294967294 milliseconds.");
+        }
+
+        return duration;
+    }
+
+    private static TimeSpan? ReadDuration(IConfigurationSection section, string name, TimeSpan minimum)
+    {
+        var value = section.GetValue<TimeSpan?>(name);
+        if (value < minimum)
+        {
+            throw new InvalidOperationException($"{section.Path}:{name} must be at least {minimum:c}.");
+        }
+
+        return value;
+    }
+
     private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, CutoverFormatGate? gate)
     {
         var registered = services.Count;
@@ -290,13 +327,14 @@ public static class RouterServiceCollectionExtensions
         {
             ValidateLibraryOptions(root, builder, section, logger);
             var setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
+            var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var keyMove = builder.KeyMove is { } phaseSetup
-                ? new KeyMoveNode(phaseSetup with { Driver = ReadKeyMoveDriver(phaseSetup.Driver, section, setup?.LivenessWindow) }, core.Clock)
+                ? CreateKeyMoveNode(root, phaseSetup, section, setup?.LivenessWindow, timings, core.Clock)
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
-            core.UseLibrary(token => StartLibraryAsync(root, builder, keyMove, setup, core, token));
+            core.UseLibrary(token => StartLibraryAsync(root, builder, keyMove, setup, core, timings, token));
             if (builder.Bridge is { } bridge)
             {
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
@@ -341,6 +379,24 @@ public static class RouterServiceCollectionExtensions
         ConfigureStackRedis(stackRedis);
         RegistrationValidator.ThrowIfInvalid(stackCache, stackRedis);
         logger.LogInformation("Caching router library options: {Options}", RegistrationValidator.Describe(stackCache, stackRedis));
+    }
+
+    private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, KeyMoveSetup setup, IConfigurationSection section, TimeSpan? advertLifetime, KeyMoveOptions? timings, TimeProvider time)
+    {
+        var claimKey = setup.RouterClaimKey;
+        if (setup.Claim is null && claimKey is null)
+        {
+            var app = root.GetService<IOptions<CacheOptions>>()?.Value.AppShortName;
+            if (string.IsNullOrWhiteSpace(app))
+            {
+                throw new InvalidOperationException("UseKeyMove needs the application's AppShortName for its Redis claim.");
+            }
+
+            claimKey = new MoveKeyNames(string.Empty, setup.LibraryPrefix, false).Claim(app);
+        }
+
+        var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey }, time);
     }
 
     private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, ILogger logger)
@@ -415,13 +471,20 @@ public static class RouterServiceCollectionExtensions
         return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger);
     }
 
-    private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, RouterBuilder builder)
+    private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions)
     {
         var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
         var units = root.GetRequiredService<IScanUnits>();
         var rate = root.GetRequiredService<IMoveRate>();
         var time = root.GetRequiredService<TimeProvider>();
-        return [.. setup.Groups.Select(g => new MoverHost(g.Name, plane, setup.KeySpace, movers.Of(g.Name), units, ct => node.ReadStateAsync(g.Name, ct), prefix, builder.MoverClock ?? time, rate, builder.MoverOptions) { PollClock = time })];
+        return
+        [
+            .. setup.Groups.Select(g => new MoverHost(g.Name, plane, setup.KeySpace, movers.Of(g.Name), units, ct => node.ReadStateAsync(g.Name, ct), prefix, moverClock ?? time, rate, moverOptions)
+            {
+                PollClock = time,
+                SweepWork = (state, ct) => node.SweepWorkAsync(g.Name, state, ct),
+            }),
+        ];
     }
 
     private static DryRunService DryRunServiceOf(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, MoverOptions? moverOptions)
@@ -439,7 +502,7 @@ public static class RouterServiceCollectionExtensions
             time);
     }
 
-    private static LibraryParts CollectLibraryParts(IServiceProvider root, RouterBuilder builder, IRedisConnector connector, List<IHostedService> started, IKeyMovePlane? plane, MoveTargets? movers, DryRunService? dryRuns, RouterCore core, VersionKeySweep? sweep)
+    private static LibraryParts CollectLibraryParts(IServiceProvider root, RouterBuilder builder, IRedisConnector connector, List<IHostedService> started, IKeyMovePlane? plane, MoveTargets? movers, DryRunService? dryRuns, RouterCore core, VersionKeySweep? sweep, KeyMoveOptions? timings)
     {
         var options = root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value;
         var source = options.SourceUri ?? CacheOptions.MachineUri;
@@ -448,7 +511,7 @@ public static class RouterServiceCollectionExtensions
         var group = source.ToString().ToLowerInvariant();
         var libraryCache = root.GetRequiredKeyedService<ICacheFactory>(StackName).CreateCache(KnownCacheProviderNames.Redis);
         var hash = builder.HashNames.Count > 0 ? LibraryHashCacheOf(root, builder.HashNames) : default;
-        var binder = builder.KeyMove is { Caches.Count: > 0 } registered && plane is not null ? KeyMoveBinderFor(root, libraryCache, registered, builder.InPlaceKeepsSystemFields, InPlacePolicy(core)) : null;
+        var binder = builder.KeyMove is { Caches.Count: > 0 } registered && plane is not null ? KeyMoveBinderFor(root, libraryCache, registered, timings, builder.InPlaceKeepsSystemFields, InPlacePolicy(core)) : null;
         return new LibraryParts(
             libraryCache.AsMigrationCache(),
             connector,
@@ -472,7 +535,7 @@ public static class RouterServiceCollectionExtensions
 
     // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the standard side is the application's Redis cache, with its serializers and effective format.
     // The hash codec caches are made the same way and are optional: a host that registers no hash cache in a key move group never asks for them, and binding a hash cache without them fails at startup.
-    private static KeyMoveBinder KeyMoveBinderFor(IServiceProvider root, ICache routerCache, KeyMoveSetup setup, bool inPlaceKeepsSystemFields, Func<string, WriteLease> inPlacePolicy)
+    private static KeyMoveBinder KeyMoveBinderFor(IServiceProvider root, ICache routerCache, KeyMoveSetup setup, KeyMoveOptions? options, bool inPlaceKeepsSystemFields, Func<string, WriteLease> inPlacePolicy)
     {
         if (routerCache is not IByteCodecCache inPlace)
         {
@@ -485,6 +548,7 @@ public static class RouterServiceCollectionExtensions
             inPlace,
             StandardCodecCache(root) ?? throw MissingStandardCodecCache(),
             setup.Caches,
+            options,
             classes: setup.Values as KeyMoveValueClasses,
             inPlaceHash: hashes ? HashCodecCacheOf(root.GetRequiredKeyedService<ICacheFactory>(StackName)) : null,
             standardHash: hashes ? HashCodecCacheOf(root.GetRequiredService<ICacheFactory>()) : null,
@@ -507,7 +571,7 @@ public static class RouterServiceCollectionExtensions
     private static InvalidOperationException MissingRouterCodecCache() =>
         new("UseKeyMove needs the router's own Redis cache for the in-place format: enable the Redis cache provider in the router's caching section.");
 
-    private static async Task<LibraryParts> StartLibraryAsync(IServiceProvider root, RouterBuilder builder, KeyMoveNode? keyMove, AdvertisementSetup? setup, RouterCore core, CancellationToken cancellationToken)
+    private static async Task<LibraryParts> StartLibraryAsync(IServiceProvider root, RouterBuilder builder, KeyMoveNode? keyMove, AdvertisementSetup? setup, RouterCore core, KeyMoveOptions? timings, CancellationToken cancellationToken)
     {
         var started = new List<IHostedService>();
         try
@@ -522,11 +586,13 @@ public static class RouterServiceCollectionExtensions
             IKeyMovePlane? plane = null;
             MoveTargets? movers = null;
             DryRunService? dryRuns = null;
-            if (keyMove is { HasGroups: true } && builder.KeyMove is { } moveSetup)
+            if (keyMove is { HasGroups: true })
             {
+                var moveSetup = keyMove.Setup;
                 plane = new NodePlane(keyMove, root.GetRequiredService<TimeProvider>(), moveSetup.Alert);
                 movers = new MoveTargets { Schedule = builder.MoverSchedule };
-                dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, builder.MoverOptions);
+                var moverOptions = timings?.ApplyTo(builder.MoverOptions) ?? builder.MoverOptions;
+                dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, moverOptions);
                 keyMove.StartDryRun = dryRuns.RunBeforeStartAsync;
 
                 // Without adverts the node still acknowledges and polls, and leads nothing.
@@ -536,7 +602,7 @@ public static class RouterServiceCollectionExtensions
                 started.Add(hosted);
 
                 // After the node, so the router stops the movers first.
-                var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, plane, movers, builder));
+                var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, plane, movers, builder.MoverClock, moverOptions));
                 await mover.StartAsync(cancellationToken).ConfigureAwait(false);
                 started.Add(mover);
             }
@@ -545,7 +611,7 @@ public static class RouterServiceCollectionExtensions
             var sweep = builder.Routed.Values.Any(r => r.Version is not null && r.Format is not null)
                 ? await VersionKeySweep.CreateAsync(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock, cancellationToken).ConfigureAwait(false)
                 : null;
-            return CollectLibraryParts(root, builder, connector, started, plane, movers, dryRuns, core, sweep);
+            return CollectLibraryParts(root, builder, connector, started, plane, movers, dryRuns, core, sweep, timings);
         }
         catch
         {

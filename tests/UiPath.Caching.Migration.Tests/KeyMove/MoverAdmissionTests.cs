@@ -12,9 +12,9 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
     private static readonly MoverOptions Small = new()
     {
         ScanCount = 5,
-        PollInterval = TimeSpan.FromMilliseconds(40),
+        MoverPollInterval = TimeSpan.FromMilliseconds(40),
         MinScanInterval = TimeSpan.FromMilliseconds(1),
-        PassPause = TimeSpan.FromHours(1),
+        MoverPassInterval = TimeSpan.FromHours(1),
         LeaseTtl = TimeSpan.FromSeconds(5),
     };
 
@@ -172,7 +172,7 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
                 return null;
             },
         };
-        var host = kit.Host(new MoverOptions { PollInterval = TimeSpan.FromMilliseconds(40), MinScanInterval = TimeSpan.FromMilliseconds(1), PassPause = TimeSpan.FromMilliseconds(400) }, _ => flaky);
+        var host = kit.Host(new MoverOptions { MoverPollInterval = TimeSpan.FromMilliseconds(40), MinScanInterval = TimeSpan.FromMilliseconds(1), MoverPassInterval = TimeSpan.FromMilliseconds(400) }, _ => flaky);
 
         host.Start();
         try
@@ -282,7 +282,7 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
             await second.StopAsync();
         }
 
-        scans!.Cursors.Should().BeEmpty("a pass started less than PassPause ago");
+        scans!.Cursors.Should().BeEmpty("a pass started less than MoverPassInterval ago");
     }
 
     [Fact]

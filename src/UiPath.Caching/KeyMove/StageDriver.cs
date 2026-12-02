@@ -59,10 +59,24 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
         var state = await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
+        var claimState = state;
+        if (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && services.CompleteSweep is not null && memory.ConfirmedSweep != state.Id)
+        {
+            // A marker can appear on the state master before its WAIT succeeds.
+            claimState = state with { Swept = string.Empty };
+        }
+
+        var claimRecovery = await services.Claim.RefreshAsync(group, claimState, Fence(group), cancellationToken).ConfigureAwait(false);
         if (state is null)
         {
             stability.Reset(group);
+            KeyMoveTelemetry.RecordSweepPending(group, null);
             return null;
+        }
+
+        if (claimRecovery != ClaimOutcome.Done)
+        {
+            return await WaitForClaimRecoveryAsync(group, state, claimRecovery).ConfigureAwait(false);
         }
 
         if (state.ContractJournalUnavailable)
@@ -85,6 +99,11 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var plan = await StepPlanner.DecideAsync(input, options).ConfigureAwait(false);
+        if (plan.Kind != StepKind.ColdStart)
+        {
+            await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        }
+
         RaiseAlerts(group, memory, plan.AlertList);
         var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
         if (!attemptingTransition)
@@ -95,6 +114,69 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
         await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
         return new StepOutcome(plan, result);
+    }
+
+    private async Task CompleteSweepAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (services.CompleteSweep is not { } sweep || state.State != KeyMoveStates.Done)
+        {
+            KeyMoveTelemetry.RecordSweepPending(group, null);
+            return;
+        }
+
+        if (state.Swept == state.Id && memory.ConfirmedSweep == state.Id)
+        {
+            KeyMoveTelemetry.RecordSweepPending(group, null);
+            return;
+        }
+
+        memory.ConfirmedSweep = null;
+        var now = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var closedAt = state.Field(StateFields.DoneAt);
+        if (closedAt.Length == 0)
+        {
+            closedAt = state.Field(StateFields.Updated);
+        }
+
+        var closed = long.TryParse(closedAt, NumberStyles.None, CultureInfo.InvariantCulture, out var stamp) ? stamp : now;
+        var age = TimeSpan.FromMilliseconds(Math.Max(0, now - closed));
+        KeyMoveTelemetry.RecordSweepPending(group, age);
+        if (age >= stateOptions.SweepPendingAlert)
+        {
+            Notify(group, "sweep_pending", "the in-place sweep is still awaiting confirmation");
+        }
+
+        if (!DoneSweep.Applies(state) || Fence(group) is not { } fence)
+        {
+            return;
+        }
+
+        try
+        {
+            if (await sweep(group, state, fence, cancellationToken).ConfigureAwait(false))
+            {
+                memory.ConfirmedSweep = state.Id;
+                KeyMoveTelemetry.RecordSweepPending(group, null);
+            }
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            Notify(group, "sweep_failed", ex.GetType().Name);
+        }
+    }
+
+    private async Task<StepOutcome> WaitForClaimRecoveryAsync(string group, StateRecord state, ClaimOutcome outcome)
+    {
+        var conflict = outcome == ClaimOutcome.Refused;
+        var reason = conflict ? RouterMoveClaim.ConflictReason : "claim_restore_pending";
+        if (conflict && state.HoldOp.Length == 0)
+        {
+            await services.Scripts.FieldsAsync(services.Names.State(group), state.Id, [(StateFields.HoldOp, reason)], [], Fence(group)).ConfigureAwait(false);
+        }
+
+        const string detail = "the move claim could not be restored";
+        await RecordGateAsync(group, state, reason, detail).ConfigureAwait(false);
+        return new StepOutcome(StepPlan.Wait(reason, detail), null);
     }
 
     private async Task RecordTransitionWaitAsync(string group, TransitionResult? result, bool hadBlock, CancellationToken cancellationToken)
@@ -304,6 +386,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         public Dictionary<string, long> Alerted { get; set; } = [];
 
         public (string Id, long Timestamp)? LastDryRun { get; set; }
+
+        public string? ConfirmedSweep { get; set; }
 
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());

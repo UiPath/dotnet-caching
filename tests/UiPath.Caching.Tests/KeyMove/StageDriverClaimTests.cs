@@ -75,8 +75,8 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         kit.Claim.Pend = ClaimOutcome.Refused;
         await kit.StepAsync();
         (await kit.StateAsync()).State.Should().Be("S0");
-        kit.Alerts.Should().Contain(("start_blocked", "claim_held"));
-        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Be("start_blocked:claim_held");
+        kit.Alerts.Should().Contain(("start_blocked", "start.claim_available:claim_held"));
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Be("start_blocked:start.claim_available:claim_held");
         kit.Claim.Calls.Should().Equal("pend:rt");
 
         kit.Claim.Pend = ClaimOutcome.Done;
@@ -90,6 +90,25 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         kit.Claim.Calls.Should().Equal("pend:rt", "open", "idle");
         after.Claim.Should().BeEmpty("a claim that never opened has no certificate and its token is dropped");
         after.Release.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task X1_does_not_attempt_a_claim_until_the_standard_keyspace_gate_passes()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        await kit.PrepareAsync();
+        kit.Data.Standard = 1;
+
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Contain("start.standard_empty");
+        kit.Claim.Calls.Should().BeEmpty();
+
+        kit.Data.Standard = 0;
+        await kit.StepUntilAsync("S1");
+
+        kit.Claim.Calls.Should().Equal("pend:rt", "open");
     }
 
     [Fact]

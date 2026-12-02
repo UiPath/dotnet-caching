@@ -12,8 +12,8 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
     private static readonly MoverOptions Small = new()
     {
         ScanCount = 5,
-        PollInterval = TimeSpan.FromMilliseconds(40),
-        PassPause = TimeSpan.FromHours(1),
+        MoverPollInterval = TimeSpan.FromMilliseconds(40),
+        MoverPassInterval = TimeSpan.FromHours(1),
         MinScanInterval = TimeSpan.Zero,
         LeaseTtl = TimeSpan.FromSeconds(2),
     };
@@ -211,7 +211,7 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
             await other.StopAsync();
 
             release.SetResult();
-            (await clock.NextTimerAsync(Ct)).Should().Be(whole.PollInterval);
+            (await clock.NextTimerAsync(Ct)).Should().Be(whole.MoverPollInterval);
         }
         finally
         {
@@ -255,9 +255,9 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
         other.Start();
         try
         {
-            (await kit.Kit.Time.NextTimerAsync(Ct)).Should().Be(whole.PollInterval);
+            (await kit.Kit.Time.NextTimerAsync(Ct)).Should().Be(whole.MoverPollInterval);
             resume.SetResult();
-            await kit.Kit.Time.NextTimerAsync(delay => delay == whole.PassPause, Ct);
+            await kit.Kit.Time.NextTimerAsync(delay => delay == whole.MoverPassInterval, Ct);
             (await kit.PassedAsync()).Should().BeTrue();
         }
         finally
@@ -303,7 +303,7 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
         {
             await kit.PollClock(one).NextTimerAsync(Ct);
             await kit.PollClock(two).NextTimerAsync(Ct);
-            await kit.Kit.Time.NextTimerAsync(delay => delay == Small.PassPause, Ct);
+            await kit.Kit.Time.NextTimerAsync(delay => delay == Small.MoverPassInterval, Ct);
             (await kit.PassedAsync()).Should().BeTrue();
             (one.RunningUnits.Count + two.RunningUnits.Count).Should().Be(2, "each host has a runner for the unit, one of which waits for the lease");
         }

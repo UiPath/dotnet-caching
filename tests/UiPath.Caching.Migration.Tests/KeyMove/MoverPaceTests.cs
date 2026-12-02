@@ -501,7 +501,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         var rate = new RecordingRate { FirstDelay = TimeSpan.FromMilliseconds(20), OnFirst = () => atReserve = Volatile.Read(ref reads) };
         var host = kit.Host(
             rate: rate,
-            options: MoverKit.Quick with { PollInterval = TimeSpan.FromSeconds(5) },
+            options: MoverKit.Quick with { MoverPollInterval = TimeSpan.FromSeconds(5) },
             readState: _ =>
             {
                 Interlocked.Increment(ref reads);
@@ -561,7 +561,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         await kit.SeedAsync(Enumerable.Range(0, 5).Select(i => $"k{i}").ToArray());
         var unit = (await kit.UnitIdsAsync()).Single();
         var lease = kit.Kit.Names.UnitLease(kit.Kit.Group, unit).ToString();
-        var options = MoverKit.Quick with { PollInterval = TimeSpan.FromMilliseconds(200), LeaseTtl = TimeSpan.FromMilliseconds(600) };
+        var options = MoverKit.Quick with { MoverPollInterval = TimeSpan.FromMilliseconds(200), LeaseTtl = TimeSpan.FromMilliseconds(600) };
         var rate = new RecordingRate { FirstDelay = TimeSpan.FromMilliseconds(1800) };
         var host = kit.Host(rate: rate, options: options);
         host.Start();
@@ -665,7 +665,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
     private static async Task WaitForSharedPassesAsync(MoverKit first, MoverKit second)
     {
-        var completed = MoverKit.Quick.PassPause;
+        var completed = MoverKit.Quick.MoverPassInterval;
         var clock = first.Kit.Time;
         var firstAlarm = await clock.NextAlarmAsync(Ct);
         var secondAlarm = await second.Kit.Time.NextAlarmAsync(Ct);

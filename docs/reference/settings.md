@@ -1,6 +1,6 @@
 # Settings reference
 
-Every binding-visible property on every shipped options class, with shipped defaults, scope, and a one-line note. This page mirrors [`samples/UiPath.Caching.Sample/appsettings.all.json`](../../samples/UiPath.Caching.Sample/appsettings.all.json); keep the two in step.
+Every binding-visible property on every shipped options class, with shipped defaults, scope, and a one-line note. Keep the `AddCaching` settings in step with [`samples/UiPath.Caching.Sample/appsettings.all.json`](../../samples/UiPath.Caching.Sample/appsettings.all.json).
 
 **Reading the Scope column:**
 
@@ -273,6 +273,18 @@ Per-topic overrides: add entries to `Topics[]` under `Broadcast:RedisPubSub`. Ea
 *Code-only seams:* `EntryFactory`, `CacheKeyStrategy`, `TopicKeyStrategy`, `SizeProvider`, `LockKeyStrategy`.
 
 ---
+
+## Router key move
+
+These settings belong under `KeyMove` in the section passed to `AddCachingRouter`. Use `TimeSpan` strings such as `00:00:30`. The router validates the settings at startup and reads changes on restart.
+
+| Key | Default | Valid values and effect |
+|---|---|---|
+| `KeyMove:AckStableWindow` | `00:02:00` | Positive duration. Every node must acknowledge Preparing and the node view must stay unchanged for this window before the leader steps directly into Copying. |
+| `KeyMove:CloseDelay` | Longest registered `MaxSourceTtl` in the group, capped at 7 days. Uses 7 days if a source TTL is unknown. | Positive duration. How long the group stays Copied before Close, giving old in-place values time to expire. |
+| `KeyMove:MoverPassInterval` | `00:00:30` | 1 ms through 4,294,967,294 ms. Minimum time between the starts of two mover passes of a unit. |
+| `KeyMove:MoverPollInterval` | `00:00:02` | 1 ms through 4,294,967,294 ms. How often the mover host checks state and units. |
+| `KeyMove:PromotionTimeout` | `00:00:20` | Positive duration. How long a read can spend promoting one key before giving up. |
 
 ## Queue caches (`UiPath.Caching.Queue`)
 

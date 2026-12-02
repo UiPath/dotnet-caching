@@ -77,7 +77,11 @@ internal sealed class KeyMoveNode
     /// <summary>True when the setup names a group, so the node has anything to run.</summary>
     public bool HasGroups => _setup.Groups.Count > 0;
 
+    internal IConnectionMultiplexer? ClaimConnection => _wiring?.ClaimConnection;
+
     internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? StartDryRun { get; set; }
+
+    internal KeyMoveSetup Setup => _setup;
 
     internal StageFlagPoller Stages => _poller;
 
@@ -128,11 +132,7 @@ internal sealed class KeyMoveNode
         _ownScope = ownScope;
         _recycle = _setup.RecycleConnections ?? connector.ForceReconnect;
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
-        var wiring = Wire();
-        _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
-        _wiring = wiring;
-        _reader.Attach(wiring.Store);
-        await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
+        var wiring = await StartWiringAsync(cancellationToken).ConfigureAwait(false);
         if (_versions.Any && adverts is null)
         {
             _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "version_adverts_unavailable", "Version evidence uses the durable sets and anchors because no advert source is configured."));
@@ -207,10 +207,16 @@ internal sealed class KeyMoveNode
                     _driver = null;
                     _loops = [];
                     Runtime = null;
+                    var wiring = _wiring;
+                    _wiring = null;
+                    await CloseClaimConnectionAsync(wiring?.ClaimConnection).ConfigureAwait(false);
                 }
             }
         }
     }
+
+    internal Task<DoneSweep.Work?> SweepWorkAsync(string group, StateRecord state, CancellationToken cancellationToken) =>
+        _wiring is { } wiring ? wiring.DoneSweep.WorkAsync(group, state, cancellationToken) : Task.FromResult<DoneSweep.Work?>(null);
 
     // Everything that holds a connection, built over the connector's current one; rebuilt when the connector replaces it.
     /// <summary>The stored state of <paramref name="group"/>, for the mover; null before the node is started or when none is stored.</summary>
@@ -264,6 +270,9 @@ internal sealed class KeyMoveNode
         }
     }
 
+    private static ValueTask CloseClaimConnectionAsync(IConnectionMultiplexer? connection) =>
+        connection?.DisposeAsync() ?? ValueTask.CompletedTask;
+
     private async Task<VersionEvidence?> ReadVersionEvidenceAsync(string group, CancellationToken cancellationToken)
     {
         if (_wiring is not { } wiring)
@@ -275,29 +284,75 @@ internal sealed class KeyMoveNode
         return await _versions.ReadEvidenceAsync(wiring.Database, wiring.Names, group, readAdverts, _ownScope, _setup.Driver.AdvertFresh, cancellationToken).ConfigureAwait(false);
     }
 
-    private Wiring Wire()
+    private async Task<Wiring> StartWiringAsync(CancellationToken cancellationToken)
+    {
+        var wiring = await WireAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
+            _wiring = wiring;
+            _reader.Attach(wiring.Store);
+            await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
+            return wiring;
+        }
+        catch
+        {
+            _wiring = null;
+            await CloseClaimConnectionAsync(wiring.ClaimConnection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<Wiring> WireAsync(CancellationToken cancellationToken)
+    {
+        var connector = _connector!;
+        var database = connector.Database;
+        var connection = _setup.RouterClaimKey is null ? null : await SideConnections.ConnectAsync(connector, _setup.State, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return Wire(database, connector.Version, connection);
+        }
+        catch
+        {
+            await CloseClaimConnectionAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private Wiring Wire(IDatabase database, Version? version, IConnectionMultiplexer? claimConnection)
     {
         var connector = _connector!;
         var prefix = _connectorPrefix;
-        var database = connector.Database;
         var control = prefix.Length == 0 ? database : database.WithKeyPrefix(prefix);
         var cluster = database.Multiplexer.GetServers().Any(s => s.ServerType == ServerType.Cluster);
-        var version = connector.Version;
         var state = _setup.State;
         var names = new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);
         var stateScripts = new MoveScripts(database, true, version);
         var controlScripts = new MoveScripts(control, true, version);
-        var topology = new MultiplexerTopology(database.Multiplexer, prefix, true, version, state.ExpectedReplicasPerMaster, barrierWait: state.BarrierWait, time: _time);
+        MultiplexerTopology TopologyFor(IConnectionMultiplexer mux) => new(
+            mux,
+            prefix,
+            true,
+            version,
+            state.ExpectedReplicasPerMaster,
+            barrierWait: state.BarrierWait,
+            time: _time,
+            configurationFactory: connector is RedisConnector redis ? redis.CreateConfigurationAsync : null);
+        var topology = TopologyFor(database.Multiplexer);
         var sampler = new ControlSampler(control, names, topology);
         var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
         void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
         var sequence = new TransitionSequence(topology, names, state, _time, Report);
         var records = new ControlRecordReader(control, names);
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
+        // The claim connection permits INFO and CLIENT ID for generation checks even when the application connection does not.
+        var sweepUnits = claimConnection is null ? units : new MultiplexerScanUnits(() => claimConnection);
+        var sweepTopology = claimConnection is null ? topology : TopologyFor(claimConnection);
         var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay);
         var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
             ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay)
             : scanner;
+        var claim = WireClaim(database, names, stateScripts, version, claimConnection);
         return new Wiring(
             database.Multiplexer,
             store,
@@ -316,12 +371,32 @@ internal sealed class KeyMoveNode
             new StateRecovery(store, store, records, sequence, _time),
             new ClearCoordinator(store, stateScripts, controlScripts, records, names, state, _time),
             new KeyMoveSweep(scanner, _setup.KeySpace, control, names),
-            new GroupRemoval(store, stateScripts, controlScripts, names, _setup.DropClaim),
+            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync),
             control,
             units,
             new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
             database,
-            scanner);
+            scanner,
+            claim ?? _setup.Claim,
+            claimConnection,
+            new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time));
+    }
+
+    private RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection)
+    {
+        if (_setup.RouterClaimKey is not { } key || connection is null)
+        {
+            return null;
+        }
+
+        var state = _setup.State;
+        var store = new ClaimStore(connection.GetDatabase(database.Database), _connectorPrefix + key, true, version)
+        {
+            BarrierRetries = state.BarrierRetries,
+            BarrierTimeout = state.BarrierWait,
+        };
+        var tokens = new StateAcquisitionTokens(scripts, database, names.State);
+        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise);
     }
 
     private void StartDriver(Wiring wiring, string[] names, CancellationToken token)
@@ -336,7 +411,7 @@ internal sealed class KeyMoveNode
                 _ledger,
                 _adverts!,
                 _setup.Facts,
-                _setup.Claim,
+                wiring.Claim ?? throw new InvalidOperationException("The key move claim has no connection."),
                 wiring.Data,
                 new InventoryMoverStatus(wiring.Inventory, _time, _setup.MoverFinishedPass ?? wiring.Passes.FinishedAfterAckAsync, _setup.State.ReplicaLagMax, _setup.MoverFinishedPass is null ? wiring.Passes.EvidenceAsync : null),
                 g => _leases[g].HoldsLease,
@@ -347,7 +422,8 @@ internal sealed class KeyMoveNode
                 wiring.Upkeep,
                 wiring.Retire,
                 wiring.Sweeper,
-                StartDryRun),
+                StartDryRun,
+                wiring.DoneSweep.CompleteAsync),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),
@@ -375,7 +451,7 @@ internal sealed class KeyMoveNode
                     await _connector!.ConnectAsync(cancellationToken).ConfigureAwait(false);
                     if (!ReferenceEquals(_connector.Database.Multiplexer, _wiring!.Mux))
                     {
-                        await RewireAsync(names).ConfigureAwait(false);
+                        await RewireAsync(names, cancellationToken).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -391,24 +467,38 @@ internal sealed class KeyMoveNode
         }
     }
 
-    private async Task RewireAsync(string[] names)
+    private async Task RewireAsync(string[] names, CancellationToken cancellationToken)
     {
-        var wiring = Wire();
-        _reader.Attach(wiring.Store);
-        foreach (var lease in _leases.Values)
+        var wiring = await WireAsync(cancellationToken).ConfigureAwait(false);
+        var previous = _wiring;
+        try
         {
-            lease.Rebind(wiring.StateScripts);
+            if (_driver is not null)
+            {
+                await _driver.StopAsync().ConfigureAwait(false);
+            }
+
+            _reader.Attach(wiring.Store);
+            foreach (var lease in _leases.Values)
+            {
+                lease.Rebind(wiring.StateScripts);
+            }
+
+            if (_driver is not null)
+            {
+                StartDriver(wiring, names, cancellationToken);
+            }
+
+            Runtime = RuntimeOf(wiring);
+            _wiring = wiring;
+        }
+        catch
+        {
+            await CloseClaimConnectionAsync(wiring.ClaimConnection).ConfigureAwait(false);
+            throw;
         }
 
-        if (_driver is not null)
-        {
-            await _driver.StopAsync().ConfigureAwait(false);
-            StartDriver(wiring, names, _stop!.Token);
-        }
-
-        // Set last, so a restart that failed is tried again: the connection still differs from the one wired.
-        _wiring = wiring;
-        Runtime = RuntimeOf(wiring);
+        await CloseClaimConnectionAsync(previous?.ClaimConnection).ConfigureAwait(false);
     }
 
     // Its own loop, so a slow server delays this check and nothing else.
@@ -629,5 +719,8 @@ internal sealed class KeyMoveNode
         MultiplexerScanUnits Units,
         MoverPasses Passes,
         IDatabase Database,
-        MasterScanner Scanner);
+        MasterScanner Scanner,
+        IMoveClaim? Claim,
+        IConnectionMultiplexer? ClaimConnection,
+        DoneSweep DoneSweep);
 }

@@ -11,7 +11,7 @@ internal sealed record KeyMoveSetup(
     IMigrationStageSource Stages,
     IGroupFacts Facts,
     IGroupKeySpace KeySpace,
-    IMoveClaim Claim,
+    IMoveClaim? Claim,
     string LibraryPrefix)
 {
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
@@ -35,6 +35,9 @@ internal sealed record KeyMoveSetup(
 
     /// <summary>CLAIMDROP, for <c>RemoveGroup</c>; null when no group takes a claim.</summary>
     public Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? DropClaim { get; init; }
+
+    /// <summary>The logical claim key to bind to Redis when the node starts.</summary>
+    internal string? RouterClaimKey { get; init; }
 
     /// <summary>The instance move's journal over both data views.</summary>
     internal ContractJournal? ContractJournal { get; init; }

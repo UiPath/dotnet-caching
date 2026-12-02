@@ -434,7 +434,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         var clock = new ManualTimeProvider(Start, due =>
         {
             // The runner starts its pass pause after it saves progress and releases the lease.
-            if (due == options.PassPause)
+            if (due == options.MoverPassInterval)
             {
                 pass.TrySetResult();
             }

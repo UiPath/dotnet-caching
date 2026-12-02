@@ -30,6 +30,9 @@ internal interface IGroupKeySpace
     /// <summary>Inspects ownership and retains the parsed caller key for mapping to the other side.</summary>
     KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false);
 
+    /// <summary>Inspects in-place ownership and round-tripping for S5 without reading the stored value.</summary>
+    KeyInspection InspectForSweep(string group, string key);
+
     /// <summary>Returns the patterns needed to check for blockers beyond the ordinary source scan.</summary>
     IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide);
 

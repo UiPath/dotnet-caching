@@ -527,6 +527,59 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UseKeyMove_binds_the_application_claim_to_the_running_leader()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var (provider, _, _) = await HostAsync(InPlace.Envelope, configureServices: services =>
+            services.PostConfigure<CacheOptions>(options => options.AppShortName = "KMK-CLAIM-TEST"));
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var node = router.KeyMove!;
+        var driver = node.Runtime!.Driver!;
+        await driver.StopAsync();
+        (await node.HoldLeaseAsync(Group)).Should().BeTrue();
+
+        const string key = "kmk:mx:{kmk-claim-test}";
+        var field = $"rt:{Group}";
+        var token = MoveScripts.NewNonce();
+        await Db.HashSetAsync(key, field, $"pend|{token}|rt|");
+        try
+        {
+            await driver.StepAsync(Group, Ct);
+            (await Db.HashGetAsync(key, field)).ToString().Should().Be($"pend|{token}|rt|");
+
+            _clock.Advance(TimeSpan.FromSeconds(60));
+            (await node.HoldLeaseAsync(Group)).Should().BeTrue();
+            await driver.StepAsync(Group, Ct);
+
+            (await Db.HashGetAsync(key, field)).ToString().Should().Be($"idle|{token}|rt|");
+        }
+        finally
+        {
+            await Db.HashDeleteAsync(key, field);
+        }
+    }
+
+    [Fact]
+    public async Task UseKeyMove_applies_the_router_configuration_to_the_node_and_the_promotion_binding()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var (provider, _, _) = await HostAsync(InPlace.Envelope, configureSettings: settings =>
+        {
+            settings["RouterCaching:KeyMove:AckStableWindow"] = "00:00:07";
+            settings["RouterCaching:KeyMove:CloseDelay"] = "00:00:11";
+            settings["RouterCaching:KeyMove:MoverPollInterval"] = "00:00:03";
+            settings["RouterCaching:KeyMove:PromotionTimeout"] = "00:00:08";
+            settings["Caching:KeyMove:PromotionTimeout"] = "00:00:01";
+        });
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.KeyMove!.Setup.Driver.AckStableWindow.Should().Be(TimeSpan.FromSeconds(7));
+        router.KeyMove.Setup.Driver.CloseDelay.Should().Be(TimeSpan.FromSeconds(11));
+        router.KeyMove.Setup.State.PollInterval.Should().Be(TimeSpan.FromSeconds(2));
+        router.Library!.Binder!.Bind<Item>("items")!.Options.PromotionTimeout.Should().Be(TimeSpan.FromSeconds(8));
+    }
+
+    [Fact]
     public async Task The_operations_of_UseKeyMove_initialize_hold_approve_and_dry_run_a_group_and_read_its_status()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
@@ -609,7 +662,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 
     private string AppKey(string key) => $"{_unique}:N:{key}";
 
-    private async Task<(ServiceProvider Provider, RoutedCache<Item> Cache, KeyMoveClient<Item> Client)> HostAsync(InPlace inPlace, bool messagePackDefault = false, bool supplied = false, bool cacheNulls = false, IMoveRate? rate = null, Action<IServiceCollection>? configureServices = null)
+    private async Task<(ServiceProvider Provider, RoutedCache<Item> Cache, KeyMoveClient<Item> Client)> HostAsync(InPlace inPlace, bool messagePackDefault = false, bool supplied = false, bool cacheNulls = false, IMoveRate? rate = null, Action<IServiceCollection>? configureServices = null, Action<Dictionary<string, string?>>? configureSettings = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -635,6 +688,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
             settings["Caching:Redis:FormatNegotiation:Mode"] = "Force";
         }
 
+        configureSettings?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(_clock);
         services.AddCaching(configuration, builder =>

@@ -415,7 +415,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
         }
 
-        if (parts.Clock.GetElapsedTime(pass.Started) > Options.PromotionBudget || pass.ConnectionChanged())
+        if (parts.Clock.GetElapsedTime(pass.Started) > Options.PromotionTimeout || pass.ConnectionChanged())
         {
             Count("promotion_abandoned");
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);

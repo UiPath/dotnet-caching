@@ -98,10 +98,11 @@ internal sealed class SideConnections : IAsyncDisposable
     }
 
     // A connect can finish after cancellation, so dispose it when that happens.
-    private static async Task<IConnectionMultiplexer> ConnectAsync(RedisConnector connector, KeyMoveStateOptions options, CancellationToken cancellationToken)
+    internal static async Task<IConnectionMultiplexer> ConnectAsync(IRedisConnector connector, KeyMoveStateOptions options, CancellationToken cancellationToken)
     {
-        var configured = await connector.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false);
-        var configuration = configured.Clone();
+        var configuration = connector is RedisConnector redis
+            ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
+            : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
         configuration.AllowAdmin = true;
 
         // WAIT blocks its connection for the barrier time; a command timeout below that would fail every barrier on a slow replica.
