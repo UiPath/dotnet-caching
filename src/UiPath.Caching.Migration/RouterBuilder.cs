@@ -183,7 +183,7 @@ public sealed class RouterBuilder
     {
         ArgumentNullException.ThrowIfNull(flag);
         BypassFlag = flag;
-        BypassPollInterval = Positive(pollInterval, DefaultBypassPollInterval);
+        BypassPollInterval = Positive(pollInterval, DefaultBypassPollInterval, nameof(pollInterval));
         return this;
     }
 
@@ -212,7 +212,7 @@ public sealed class RouterBuilder
     public RouterBuilder UseLibraryWhen(Func<string, CancellationToken, ValueTask<bool>> predicate, TimeSpan? pollInterval = null)
     {
         LibraryPredicate = predicate ?? throw new ArgumentNullException(nameof(predicate));
-        LibraryPollInterval = Positive(pollInterval, DefaultGroupPollInterval);
+        LibraryPollInterval = Positive(pollInterval, DefaultGroupPollInterval, nameof(pollInterval));
         return this;
     }
 
@@ -221,7 +221,7 @@ public sealed class RouterBuilder
     public RouterBuilder UseCutoverWhen(Func<string, CancellationToken, ValueTask<bool>> cutOver, TimeSpan? pollInterval = null)
     {
         CutoverPredicate = cutOver ?? throw new ArgumentNullException(nameof(cutOver));
-        CutoverPollInterval = Positive(pollInterval, DefaultCutoverPollInterval);
+        CutoverPollInterval = Positive(pollInterval, DefaultCutoverPollInterval, nameof(pollInterval));
         return this;
     }
 
@@ -249,7 +249,7 @@ public sealed class RouterBuilder
     public RouterBuilder UseWriteFormatWhen(Func<string, CancellationToken, ValueTask<string?>> format, TimeSpan? pollInterval = null)
     {
         WriteFormatPredicate = format ?? throw new ArgumentNullException(nameof(format));
-        WriteFormatPollInterval = Positive(pollInterval, DefaultGroupPollInterval);
+        WriteFormatPollInterval = Positive(pollInterval, DefaultGroupPollInterval, nameof(pollInterval));
         return this;
     }
 
@@ -366,15 +366,14 @@ public sealed class RouterBuilder
             : null;
     }
 
-    private static TimeSpan Positive(TimeSpan? interval, TimeSpan fallback)
+    private static TimeSpan Positive(TimeSpan? interval, TimeSpan fallback, string paramName)
     {
-        if (interval is { } given)
+        if (interval is not { } given)
         {
-            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(given, TimeSpan.Zero, nameof(interval));
-            return given;
+            return fallback;
         }
 
-        return fallback;
+        return given > TimeSpan.Zero ? given : throw new ArgumentOutOfRangeException(paramName, given, "The poll interval must be positive.");
     }
 
     private static bool IsVersionText(string version) => !string.IsNullOrWhiteSpace(version) && version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) < 0;

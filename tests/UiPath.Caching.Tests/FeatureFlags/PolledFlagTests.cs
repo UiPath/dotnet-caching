@@ -193,6 +193,8 @@ public sealed class PolledFlagTests
         _clock.Advance(Interval);
 
         await signal.UntilAsync(() => !sut.Value, Ct);
+
+        sut.Value.Should().BeFalse();
     }
 
     [Fact]
