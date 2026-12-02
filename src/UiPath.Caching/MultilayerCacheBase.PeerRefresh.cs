@@ -191,7 +191,7 @@ public abstract partial class MultilayerCacheBase
                 return;
             }
 
-            // Runs under the token's notify lock, which a keep committing an entry can wait for while it holds the item and stripe locks: takes neither.
+            // Runs under the token's notify lock, as every change callback does, on the thread that delivers events: takes neither the item nor the stripe lock, which a keep holds.
             // Pairs with the keep: either this sees the copy installed, or the keep sees the token changed.
             Interlocked.MemoryBarrier();
             try
