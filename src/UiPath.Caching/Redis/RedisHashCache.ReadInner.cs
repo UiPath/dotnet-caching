@@ -81,9 +81,9 @@ internal sealed partial class RedisHashCache
                 return s.Self.HashGetFieldsAsync(s.Key, s.Fields);
             },
             (Self: this, Key: redisKey, Fields: fields),
-            default,
+            [],
             token).ConfigureAwait(false);
-            if (values.Length == fields.Length)
+            if (HasNamedFields(values, fields.Length, NamedFieldsPerCommand))
             {
                 var unreadable = 0;
                 var dict = new Dictionary<string, T?>(fields.Length);
@@ -91,7 +91,7 @@ internal sealed partial class RedisHashCache
                 FieldRewrites? rewrites = null;
                 for (var i = 0; i < fields.Length; i++)
                 {
-                    var v = values.Span[i];
+                    var v = values[i];
                     dict.Add(fields[i], DeserializeField<T?>(fields[i], v, format.Readable, ref unreadable, ref rewrites));
                     anyPresent |= IsCacheHit(v);
                 }
