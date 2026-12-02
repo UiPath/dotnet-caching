@@ -48,9 +48,42 @@ internal sealed record KeyMoveCache(
     /// <summary>The caller key and a version to the standard key of that version, or null when the standard keys carry no version.</summary>
     public Func<string, string, string>? FormatStandardOf { get; init; }
 
+    /// <summary>Installs the standard-key anchors learned by the version poll.</summary>
+    public Action<IReadOnlyDictionary<string, string>>? UpdateStandardAnchors { get; init; }
+
+    /// <summary>The other members of the compatible set, with the anchor candidate first.</summary>
+    public IReadOnlyList<string>? CompatibleWith { get; init; }
+
+    /// <summary>Installs the own cache's confirmed standard-key layout.</summary>
+    public Action<string>? SetOwnStandardAnchor { get; init; }
+
+    /// <summary>The standard key pattern for a literal anchor, independent of the version map.</summary>
+    public Func<string, string>? StandardPatternAtAnchor { get; init; }
+
+    /// <summary>The registered standard-key name of a legacy version seeded by this release.</summary>
+    public Func<string, string>? RegisteredStandardAnchorOf { get; init; }
+
+    /// <summary>The caller key and a version to the key the router writes in place for that version, or null when the router keys carry no version.</summary>
+    public Func<string, string, string>? InPlaceKeyOf { get; init; }
+
+    /// <summary>The version of a key the router wrote in place, or null for a key that is not one of the cache's router keys.</summary>
+    public Func<string, string?>? InPlaceVersionOf { get; init; }
+
     public string PatternOf(MoveSide side) => side == MoveSide.Standard ? StandardPattern : InPlacePattern;
 
     public string? Parse(MoveSide side, string key) => side == MoveSide.Standard ? ParseStandard(key) : ParseInPlace(key);
 
     public string Format(MoveSide side, string caller) => side == MoveSide.Standard ? FormatStandard(caller) : FormatInPlace(caller);
+
+    /// <summary>The key of <paramref name="caller"/> on <paramref name="side"/> in <paramref name="version"/>; null stands for the own version.</summary>
+    public string Format(MoveSide side, string caller, string? version)
+    {
+        if (version is null)
+        {
+            return Format(side, caller);
+        }
+
+        var of = side == MoveSide.Standard ? FormatStandardOf : InPlaceKeyOf;
+        return of is null ? throw new InvalidOperationException($"The keys of '{Name}' carry no version.") : of(caller, version);
+    }
 }

@@ -15,6 +15,15 @@ internal interface IGroupKeySpace
     /// <summary>The names of the caches registered in the group.</summary>
     IReadOnlyList<string> CacheIds(string group);
 
+    /// <summary>Whether this group needs a primary read and fresh adverts to settle another version's keys.</summary>
+    bool ChecksVersions(string group);
+
+    Task<VersionEvidence?> ReadVersionEvidenceAsync(string group, CancellationToken cancellationToken);
+
+    IGroupKeySpace WithVersionEvidence(VersionEvidence evidence, bool confirmDead = false);
+
+    bool HasMissingAnchor(string cacheId);
+
     /// <summary>The registered caches that own the key, restricted to the given Redis type when supplied.</summary>
     IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null);
 

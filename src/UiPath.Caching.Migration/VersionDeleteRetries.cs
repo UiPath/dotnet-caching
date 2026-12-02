@@ -39,6 +39,10 @@ internal sealed class VersionDeleteRetries(RouterCore core, TimeSpan life, Func<
         return (await remove(clients.For(version), key, stopToken).ConfigureAwait(false)).Outcome == WriteOutcome.Committed;
     }
 
+    public static async ValueTask<bool> RetrySourceAsync(RouterCore core, GroupCutover? cutover, VersionUnion versions, VersionedRedisKeys? keys, string version, string key) =>
+        Array.IndexOf(versions.Others, version) < 0
+        || (await core.DeleteSourceVersionAsync(cutover, keys, version, key, null, core.StopToken).ConfigureAwait(false)).Outcome == WriteOutcome.Committed;
+
     /// <summary>Deletes every key of a version once more than <see cref="InvalidationRetrier.MaxKeys"/> of its deletes wait; a cache with no versioned keys has nothing to sweep.</summary>
     public static async ValueTask<bool> SweepAsync(VersionedRedisKeys? keys, IVersionSweep? sweep, string version, string cache, CancellationToken stopToken)
     {

@@ -18,4 +18,7 @@ internal static class DryRunClasses
     public const string Ambiguous = "ambiguous";
     public const string NoTarget = "no_target";
     public const string Blocked = "blocked";
+    public const string DeadVersion = "dead_version";
+
+    public const string ObsoleteStandardKey = "obsolete_standard_key";
 }

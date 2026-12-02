@@ -8,6 +8,7 @@ using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -148,7 +149,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -184,7 +185,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned);
         try
         {
-            await host.StartRouterAsync(redisOptions.ToString(), wrapInventoryTopology);
+            await host.StartRouterAsync(redisOptions.ToString(), wrapInventoryTopology, failInitialVersionStamp);
             return host;
         }
         catch
@@ -632,7 +633,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await _services!.DisposeAsync();
     }
 
-    private async Task StartRouterAsync(string connection, Func<IStateTopology, IStateTopology>? wrapInventoryTopology)
+    private async Task StartRouterAsync(string connection, Func<IStateTopology, IStateTopology>? wrapInventoryTopology, bool failInitialVersionStamp)
     {
         var state = new KeyMoveSetup(
             [new GroupRegistration(Group, true, true, [CacheId])],
@@ -665,6 +666,24 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(Clock).AddSingleton<IMoveRate>(_rate);
         var adverts = Db.WithKeyPrefix(Prefix);
+        Task<RedisKey>? heldAdvert = null;
+        if (failInitialVersionStamp)
+        {
+            await Db.StringSetAsync(Names.VersionAnchors(Group, CacheId), "wrong type");
+            // Hold the first router advert off Redis while the test exercises the startup window.
+            var attempted = new TaskCompletionSource<RedisKey>(TaskCreationOptions.RunContinuationsAsynchronously);
+            heldAdvert = attempted.Task;
+            adverts = InterceptingProxy.Wrap(adverts, (method, args) =>
+            {
+                if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || !Equals(args[0], NodeListStore.WriteScript))
+                {
+                    return InterceptingProxy.Proceed;
+                }
+
+                attempted.TrySetResult(((RedisKey[])args[1]!)[0]);
+                return Task.FromResult(RedisResult.Create(RedisValue.EmptyString));
+            });
+        }
         services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
             options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance));
         services.AddCachingRouter(
@@ -674,9 +693,13 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder.MoverOptions = MoverKit.Quick with { PassPause = MoverPassPause };
                 builder.MoverSchedule = _moverSchedule;
                 builder.MoverClock = MoverClock;
+                if (!failInitialVersionStamp)
+                {
+                    builder.UseCutoverWhen(_ => true);
+                }
+
                 builder
-                .UseLibraryWhen(_ => true)
-                .UseCutoverWhen(_ => true)
+                .UseLibraryWhen(_ => !failInitialVersionStamp)
                 .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseSourceConnection(() => adverts)
                 .UseKeyMoveSetup(state)
@@ -705,7 +728,16 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await StopMoverAsync();
         await Node.Monitor.StepAsync(Group, Ct);
         (await Runtime.Commands.InitAsync(Group, [CacheId], Ct)).Code.Should().Be(MoveScripts.StateCreated);
-        await AdvanceAsync("S0", "none");
+        if (heldAdvert is not null)
+        {
+            var key = await heldAdvert.WaitAsync(Ct);
+            (await adverts.HashExistsAsync(key, _router.Advertiser!.Field)).Should().BeFalse();
+            await Node.Monitor.StepAsync(Group, Ct);
+        }
+        else
+        {
+            await AdvanceAsync("S0", "none");
+        }
     }
 
     private async Task<string[]> KeysAsync(string pattern)

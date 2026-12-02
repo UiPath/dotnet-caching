@@ -175,6 +175,14 @@ internal sealed class MoveKeyNames
         return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers:{cacheId}";
     }
 
+    /// <summary>The durable standard-key anchor of each version of a cache, in the slot of its version set.</summary>
+    public RedisKey VersionAnchors(string group, string cacheId)
+    {
+        ValidateName(group, nameof(group));
+        ValidateName(cacheId, nameof(cacheId));
+        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers-anchor:{cacheId}";
+    }
+
     /// <summary>The previous version last seeded into <see cref="Versions"/>, so a pruned previous version is not seeded again; under its own prefix, so no cache name ends on it.</summary>
     public RedisKey VersionSeed(string group, string cacheId)
     {

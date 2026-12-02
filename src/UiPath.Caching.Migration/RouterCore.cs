@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -18,6 +20,11 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
 
     public TimeProvider Clock { get; } = clock;
 
+    /// <summary>Set before caches are created so they share the key move node's version stamps.</summary>
+    public VersionRegistry? KeyMoveVersions { get; set; }
+
+    public Func<CancellationToken, ValueTask<IDatabase>>? SourceDatabase { get; init; }
+
     public LocalTier Tier { get; } = new(clock);
 
     /// <summary>The older client's channel, when the application has one; set before the router starts.</summary>
@@ -33,6 +40,43 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
     public Task OperationsDrained => _operationsDrained.Task;
 
     public void ThrowIfStopped() => ObjectDisposedException.ThrowIf(IsStopped, typeof(IRouter));
+
+    public void RequireSourceForUnstampedClear(GroupCutover? cutover, Route route, string cacheId)
+    {
+        var current = Revalidate(cutover, route);
+        if (current.Path == RoutePath.Library && (current.NoFallback || !MaySourceFallback(cutover)))
+        {
+            throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{cacheId}'.");
+        }
+    }
+
+    public async ValueTask<WriteResult> DeleteSourceVersionAsync(GroupCutover? cutover, VersionedRedisKeys? keys, string version, string key, string[]? fields, CancellationToken cancellationToken)
+    {
+        if (SourceDatabase is not { } connect || keys is null || cutover?.TryBeginSource() == false)
+        {
+            return WriteOutcome.NotSent;
+        }
+
+        try
+        {
+            if (!MaySourceFallback(cutover))
+            {
+                return WriteOutcome.NotSent;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var database = await connect(cancellationToken).ConfigureAwait(false);
+            var redisKey = keys.KeyOf(key, version);
+            cancellationToken.ThrowIfCancellationRequested();
+            return MaySourceFallback(cutover)
+                ? await DeleteSourceKeyAsync(database, redisKey, fields, cancellationToken).ConfigureAwait(false)
+                : WriteOutcome.NotSent;
+        }
+        finally
+        {
+            cutover?.EndSource();
+        }
+    }
 
     public void Run(Func<CancellationToken, Task> work)
     {
@@ -130,6 +174,20 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
         }
 
         Tier.Dispose();
+    }
+
+    private static async ValueTask<WriteResult> DeleteSourceKeyAsync(IDatabase database, RedisKey key, string[]? fields, CancellationToken cancellationToken)
+    {
+        if (fields is null)
+        {
+            await database.KeyDeleteAsync(key, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await database.HashDeleteAsync(key, Array.ConvertAll(fields, static field => (RedisValue)field), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return WriteOutcome.Committed;
     }
 
     private static async Task Ended(Task task)

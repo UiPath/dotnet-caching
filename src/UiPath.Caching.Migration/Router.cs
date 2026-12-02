@@ -155,6 +155,10 @@ internal sealed class Router : IRouter, IAsyncDisposable
         where T : class =>
         _caches.TryGetValue(cacheName, out var entry) ? entry.Cache as RoutedCache<T> : null;
 
+    internal RoutedHashCache<T>? FindHash<T>(string cacheName)
+        where T : class =>
+        _caches.TryGetValue(cacheName, out var entry) ? entry.Cache as RoutedHashCache<T> : null;
+
     internal void Start()
     {
         // The switch state is read before the first call is admitted.

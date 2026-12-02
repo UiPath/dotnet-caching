@@ -37,7 +37,7 @@ internal sealed partial class RoutedHashCache<T>
             return Unanswered(first, fields, route);
         }
 
-        if (route.NoFallback || Client(route).NoFallback || !MayFallBack(route))
+        if (route.NoFallback || !MayFallBack(route))
         {
             return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : Unanswered(first, fields, route);
         }
@@ -129,7 +129,7 @@ internal sealed partial class RoutedHashCache<T>
         var result = await CommandAsync(client, key, route, command, state, cancellationToken).ConfigureAwait(false);
 
         // A fill that lost to a stored hash was sent and answered: the other client must not write over the winner.
-        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && !client.NoFallback && lostFill?.Invoke() != true && MayFallBack(route))
+        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && lostFill?.Invoke() != true && MayFallBack(route))
         {
             // A token cancelled before the library sent anything must not reach the other client: that command would be sent already cancelled.
             cancellationToken.ThrowIfCancellationRequested();

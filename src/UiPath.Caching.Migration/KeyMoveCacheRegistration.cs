@@ -38,6 +38,9 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The value of the version part, read once during registration, required for a format that declares parts.</summary>
     public Func<string>? Version { get; init; }
 
+    /// <summary>Other versions whose values this version reads and writes alike, so all of them share the standard key named by the first listed version’s durable root anchor. Opt in only after <see cref="RouterConformance.CheckCompatibleAsync{TOwn, TMember}"/> passes for each listed version. The in-place keys stay per version.</summary>
+    public IReadOnlyList<string>? CompatibleWith { get; init; }
+
     /// <summary>The ownership predicate for in-place keys; by default a key that <see cref="ParseInPlaceKey"/> reads is owned.</summary>
     public Func<string, bool>? OwnsInPlaceKey { get; init; }
 

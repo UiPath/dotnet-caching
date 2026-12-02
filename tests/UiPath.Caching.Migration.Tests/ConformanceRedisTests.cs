@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -55,6 +56,87 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
         report.Passed.Should().BeTrue(report.ToString());
         report.Samples.Should().Be(4);
         (await _redis!.GetDatabase().KeyExistsAsync($"n:{_cacheName},c:one")).Should().BeFalse("the check deletes its sample keys");
+    }
+
+    [Fact]
+    public async Task Versions_whose_values_decode_each_other_are_compatible()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(new InPlaceEnvelopeProxy(), appRedis: true);
+        KeyValuePair<string, long[]>[] members = [new("one", [1, 2, 3]), new("empty", [])];
+
+        var report = await RouterConformance.CheckCompatibleAsync(provider, _cacheName, Samples, members, (own, member) => own.SequenceEqual(member), Ct);
+
+        report.Passed.Should().BeTrue(report.ToString());
+        report.Samples.Should().Be(6);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Compatibility_requires_samples_from_both_versions(bool own, bool member)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(new InPlaceEnvelopeProxy(), appRedis: true);
+
+        var report = await RouterConformance.CheckCompatibleAsync(provider, _cacheName, own ? Samples : [], member ? Samples : [], (o, m) => o.SequenceEqual(m), Ct);
+
+        report.Passed.Should().BeFalse();
+        report.Failures.Should().HaveCount(own || member ? 1 : 2);
+    }
+
+    [Fact]
+    public async Task The_compat_check_round_trips_the_codec_without_accessing_the_Redis_connection()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var checking = new AsyncLocal<bool>();
+        var connectionCalls = 0;
+        var connector = InterceptingProxy.Wrap<IRedisConnector>(new PrefixingConnector(_redis!, string.Empty), (method, _) =>
+        {
+            if (checking.Value && method.Name is "get_Database" or "get_Subscriber" or nameof(IRedisConnector.ConnectAsync) or nameof(IRedisConnector.GetPrimaries))
+            {
+                Interlocked.Increment(ref connectionCalls);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+        await using var provider = Provider(new InPlaceEnvelopeProxy(), after: services => services.AddSingleton(connector), appRedis: true);
+
+        checking.Value = true;
+        var report = await RouterConformance.CheckCompatibleAsync(provider, _cacheName, Samples, Samples, (own, member) => own.SequenceEqual(member), Ct);
+        checking.Value = false;
+
+        report.Passed.Should().BeTrue(report.ToString());
+        connectionCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_value_one_version_cannot_read_or_reads_otherwise_is_reported_by_position_without_keys_or_values()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(new InPlaceEnvelopeProxy(), appRedis: true);
+        KeyValuePair<string, List<int>>[] members = [new("two", [4, 5])];
+
+        var report = await RouterConformance.CheckCompatibleAsync(provider, _cacheName, Samples, members, (own, member) => own.Count == member.Count && own.Zip(member).All(p => p.First == p.Second + 1), Ct);
+
+        report.Passed.Should().BeFalse();
+        report.Samples.Should().Be(5);
+        report.Failures.Should().Contain(f => f.StartsWith("own sample 3:", StringComparison.Ordinal) && f.Contains("Unreadable", StringComparison.Ordinal));
+        report.Failures.Should().Contain(f => f.StartsWith("own sample 0:", StringComparison.Ordinal) && f.Contains("differs", StringComparison.Ordinal));
+        report.Failures.Should().Contain(f => f.StartsWith("member sample 0:", StringComparison.Ordinal) && f.Contains("differs", StringComparison.Ordinal));
+        report.ToString().Should().NotContain("Padded").And.NotContain("9223372036854775807");
+    }
+
+    [Fact]
+    public async Task A_compat_check_of_a_cache_the_router_does_not_hold_with_the_own_type_is_refused()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(new InPlaceEnvelopeProxy());
+
+        var act = () => RouterConformance.CheckCompatibleAsync<List<string>, List<long>>(provider, _cacheName, [], [], (_, _) => true, Ct);
+
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("cacheName");
     }
 
     [Fact]
@@ -175,7 +257,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
         }
     }
 
-    private ServiceProvider Provider(ISerializerProxy<byte[]>? envelope, bool cacheNulls = false, Action<IServiceCollection>? after = null, ISourceCache<List<long>>? source = null)
+    private ServiceProvider Provider(ISerializerProxy<byte[]>? envelope, bool cacheNulls = false, Action<IServiceCollection>? after = null, ISourceCache<List<long>>? source = null, bool appRedis = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -188,7 +270,14 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
         var inPlace = new InPlaceSource(_redis!, _cacheName);
         source ??= inPlace;
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(_clock);
-        services.AddCaching(configuration, builder => builder.AddRedisConnection());
+        services.AddCaching(configuration, builder =>
+        {
+            builder.AddRedisConnection();
+            if (appRedis)
+            {
+                builder.AddRedis();
+            }
+        });
         services.AddCachingRouter(configuration, router =>
         {
             router.UseLibraryWhen(_ => true);

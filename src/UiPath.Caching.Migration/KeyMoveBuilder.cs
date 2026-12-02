@@ -128,6 +128,39 @@ public sealed class KeyMoveBuilder
 
     private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames)
     {
+        var router = RequireRoutedCache(cache, groups, routed);
+        RefuseOtherParts(cache, router);
+        var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
+        var format = cache.StandardKeyFormat;
+        var pattern = format.Pattern(StandardKeyParts.None);
+        ValidateKeyspace(cache, prefix, pattern);
+        var nameOf = CompatibleVersions.NameOf(cache, parts.TryGet(VersionPart, out var own) ? own : null);
+        var keys = new StandardKeys(format, parts, own, nameOf);
+        ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern);
+        var inPlace = InPlaceKeysOf(cache, router);
+
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, cache.OwnsInPlaceKey, cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
+        {
+            StandardBinding = BindFormat(format, keys),
+            HasStandardParts = format.Parts.Count != 0,
+            // Only a versioned router cache has a version set: a version in the standard parts alone names its keys and nothing more.
+            Version = router.Version,
+            PreviousVersion = router.PreviousVersion,
+            StandardPatternOf = own is null ? null : keys.PatternOf,
+            StandardPatternAtAnchor = own is null ? null : keys.PatternAtAnchor,
+            InPlacePatternOf = inPlace is null ? null : inPlace.PatternOf,
+            InPlaceKeyOf = inPlace is null ? null : inPlace.KeyOf,
+            InPlaceVersionOf = inPlace is null ? null : inPlace.VersionOf,
+            FormatStandardOf = own is null ? null : keys.FormatOf,
+            UpdateStandardAnchors = own is null ? null : keys.Update,
+            CompatibleWith = cache.CompatibleWith?.ToArray(),
+            SetOwnStandardAnchor = own is null ? null : keys.SetOwnAnchor,
+            RegisteredStandardAnchorOf = nameOf,
+        };
+    }
+
+    private static RoutedEntry RequireRoutedCache(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed)
+    {
         MoveKeyNames.ValidateName(cache.Name, nameof(cache));
         if (cache.ParseInPlaceKey is null || cache.StandardKeyFormat is null)
         {
@@ -149,77 +182,45 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The key move cache '{cache.Name}' is not registered with the router in the group '{cache.Group}'.");
         }
 
-        RefuseOtherParts(cache, router);
-        var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
-        var format = cache.StandardKeyFormat;
-        var pattern = format.Pattern(StandardKeyParts.None);
-        ValidateKeyspace(cache, prefix, pattern);
-        ValidateStandardFormat(cache, parts, prefix, pattern);
-        string Format(string key) => format.Format(key, parts);
-        string? Parse(string key) => format.TryParse(key, out var caller, out var found) && found == parts ? caller : null;
-        var versioned = VersionedParts(format, parts);
-
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, Format, Parse, cache.OwnsInPlaceKey, cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
-        {
-            StandardBinding = BindFormat(format, parts),
-            HasStandardParts = format.Parts.Count != 0,
-            // Only a versioned router cache has a version set: a version in the standard parts alone names its keys and nothing more.
-            Version = router.Version,
-            PreviousVersion = router.PreviousVersion,
-            StandardPatternOf = versioned is null ? null : version => format.Pattern(versioned(version)),
-            InPlacePatternOf = InPlacePatternOf(cache, router),
-            FormatStandardOf = versioned is null ? null : (key, version) => format.Format(key, versioned(version)),
-        };
+        return router;
     }
 
-    // The router's keys of one version, so a version that still holds keys in place is not pruned.
-    private static Func<string, string>? InPlacePatternOf(KeyMoveCacheRegistration cache, RoutedEntry router) =>
-        router is { Version: { } version, Format: { } format } ? VersionedRedisKeys.Create(format, router.Parts, version, router.InPlaceKey, cache.Name, nameof(cache)).PatternOf : null;
+    // The router's keys of each version: the mover moves another live version's keys through them, and a version that still holds keys in place is not pruned.
+    private static VersionedRedisKeys? InPlaceKeysOf(KeyMoveCacheRegistration cache, RoutedEntry router) =>
+        router is { Version: { } version, Format: { } format } ? VersionedRedisKeys.Create(format, router.Parts, version, router.InPlaceKey, cache.Name, nameof(cache)) : null;
 
-    // The parts of another version: the own parts with the version replaced, made once per version.
-    private static Func<string, StandardKeyParts>? VersionedParts(IStandardKeyFormat format, StandardKeyParts parts)
+    private static StandardKeyBinding BindFormat(IStandardKeyFormat format, StandardKeys keys)
     {
-        var names = format.Parts.ToArray();
-        var index = Array.IndexOf(names, VersionPart);
-        if (index < 0)
-        {
-            return null;
-        }
-
-        var made = new System.Collections.Concurrent.ConcurrentDictionary<string, StandardKeyParts>(StringComparer.Ordinal);
-        return version => made.GetOrAdd(version, v =>
-        {
-            var values = names.Select((_, i) => i == index ? v : parts[i]).ToArray();
-            return new StandardKeyParts(names, values);
-        });
-    }
-
-    private static StandardKeyBinding BindFormat(IStandardKeyFormat format, StandardKeyParts parts)
-    {
+        var parts = keys.OwnParts;
         var version = VersionOf(parts);
         var redis = format as RedisStandardKeyFormat;
         object identity = redis is null ? format : redis.Identity;
-        return new StandardKeyBinding(identity, parts, version, Parse, found => IsOtherVersion((StandardKeyParts)found), format.IsInKeyspace, version is null ? null : redis?.UnversionedPrefix);
+        return new StandardKeyBinding(identity, parts, version, Parse, found => OtherVersion((StandardKeyParts)found), format.IsInKeyspace, version is null ? null : redis?.UnversionedPrefix)
+        {
+            CurrentParts = version is null ? null : () => keys.BoundParts,
+        };
 
         (string? Caller, object? Parts) Parse(string key) =>
             format.TryParse(key, out var caller, out var found) && found.IsFor(format.Parts) ? (caller, found) : default;
 
-        bool IsOtherVersion(StandardKeyParts found)
+        // The version of a key of this very layout with another version, or null.
+        string? OtherVersion(StandardKeyParts found)
         {
-            if (version is null || VersionOf(found) == version)
+            var other = VersionOf(found);
+            if (version is null || other is null)
             {
-                return false;
+                return null;
             }
 
             for (var i = 0; i < format.Parts.Count; i++)
             {
                 if (format.Parts[i] != VersionPart && found[i] != parts[i])
                 {
-                    return false;
+                    return null;
                 }
             }
 
-            return true;
+            return other;
         }
 
         static string? VersionOf(StandardKeyParts values) => values.TryGet(VersionPart, out var found) ? found : null;
@@ -527,5 +528,70 @@ public sealed class KeyMoveBuilder
         {
             throw new InvalidOperationException($"The key move group '{name}' has no cache.");
         }
+    }
+
+    // Build the learned parts off the serving path. The own key formats with one volatile read.
+    private sealed class StandardKeys
+    {
+        private readonly IStandardKeyFormat _format;
+        private readonly StandardKeyParts _parts;
+        private readonly string? _own;
+        private readonly string[] _names;
+        private readonly int _index;
+        private readonly Func<string, StandardKeyParts> _makeDefault;
+        private System.Collections.Concurrent.ConcurrentDictionary<string, StandardKeyParts> _learned = new(StringComparer.Ordinal);
+        private volatile object _ownParts;
+
+        public StandardKeys(IStandardKeyFormat format, StandardKeyParts parts, string? own, Func<string, string> nameOf)
+        {
+            _format = format;
+            _parts = parts;
+            _own = own;
+            _names = format.Parts.ToArray();
+            _index = Array.IndexOf(_names, VersionPart);
+            _makeDefault = version => Make(nameOf(version));
+            _ownParts = own is null ? parts : _makeDefault(own);
+        }
+
+        public StandardKeyParts OwnParts => (StandardKeyParts)_ownParts;
+
+        public object BoundParts => _ownParts;
+
+        public string Format(string key) => _format.Format(key, OwnParts);
+
+        public string? Parse(string key) => _format.TryParse(key, out var caller, out var found) && found == OwnParts ? caller : null;
+
+        public string FormatOf(string key, string version) => _format.Format(key, PartsOf(version));
+
+        public string PatternOf(string version) => _format.Pattern(PartsOf(version));
+
+        public string PatternAtAnchor(string anchor) => _format.Pattern(Make(anchor));
+
+        public void SetOwnAnchor(string anchor)
+        {
+            if (OwnParts[_index] != anchor)
+            {
+                _ownParts = Make(anchor);
+            }
+        }
+
+        public void Update(IReadOnlyDictionary<string, string> anchors)
+        {
+            var next = new System.Collections.Concurrent.ConcurrentDictionary<string, StandardKeyParts>(StringComparer.Ordinal);
+            foreach (var (version, anchor) in anchors)
+            {
+                if (version != _own)
+                {
+                    next[version] = Make(anchor);
+                }
+            }
+
+            Volatile.Write(ref _learned, next);
+        }
+
+        private StandardKeyParts PartsOf(string version) => version == _own ? OwnParts : Volatile.Read(ref _learned).GetOrAdd(version, _makeDefault);
+
+        private StandardKeyParts Make(string anchor) =>
+            new(_names, _names.Select((_, i) => i == _index ? anchor : _parts[i]).ToArray());
     }
 }

@@ -9,13 +9,15 @@ internal sealed partial class KeyMoveClient<T>
     public ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.SetAsync(key, value, deadline, cancellationToken) : WriteManagedAsync(key, value, deadline, plan, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.SetAsync(key, value, deadline, cancellationToken) : WriteManagedAsync(key, value, deadline, plan, null, cancellationToken);
     }
 
-    public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
+    public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => RemoveAsync(key, null, cancellationToken);
+
+    internal ValueTask<WriteResult> RemoveAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, null, null, plan, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, null, null, plan, standards, cancellationToken);
     }
 
     /// <summary>The ordered write steps for a state, or null when the cache is closed.</summary>
@@ -71,12 +73,12 @@ internal sealed partial class KeyMoveClient<T>
         return _p.NoOrigin ? [WriteStep.BumpSetMarked, WriteStep.SrcDel] : [WriteStep.SrcDel, WriteStep.BumpSet];
     }
 
-    private async ValueTask<WriteResult> WriteManagedAsync(string key, T? value, DateTimeOffset? deadline, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteManagedAsync(string key, T? value, DateTimeOffset? deadline, KeyMovePlan plan, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var lease = new WritePermitLease(_node.Permits, _options.SkewBound, _options.FallbackPermitHold);
         try
         {
-            return await WriteRunsAsync(key, value, deadline, plan, lease, cancellationToken).ConfigureAwait(false);
+            return await WriteRunsAsync(key, value, deadline, plan, lease, standards, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -84,14 +86,14 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    private async ValueTask<WriteResult> WriteRunsAsync(string key, T? value, DateTimeOffset? deadline, KeyMovePlan plan, WritePermitLease lease, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteRunsAsync(string key, T? value, DateTimeOffset? deadline, KeyMovePlan plan, WritePermitLease lease, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         _retries.Supersede(key);
         var (delete, px) = WriteLifetime(value, deadline);
         var absolute = delete ? null : deadline;
         var writeValue = delete ? null : value;
 
-        var history = new WriteHistory();
+        var history = new WriteHistory(standards);
         var run = 0;
         while (true)
         {
@@ -149,6 +151,16 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         using var unit = admitted;
+        if (history.Standards is { } standards)
+        {
+            steps = DistinctDeleteSteps(key, unit.Id, steps, standards, ref history.Standard);
+        }
+
+        if (steps.Length == 0)
+        {
+            return WriteOutcome.Committed;
+        }
+
         var form = new Form(key, steps, sourceBytes, targetBytes, px, unit.Id, MoveScripts.NewNonce(), absolute) { Reverse = reverse, First = !history.Attempted, Prior = history.Applied, Lease = lease, FormatLease = formatLease };
         var ran = await RunStepsAsync(form, 0, unit, cancellationToken).ConfigureAwait(false);
         if (ran.Rerun)
@@ -158,6 +170,10 @@ internal sealed partial class KeyMoveClient<T>
 
         return WriteFinished(ran, run, history.Applied);
     }
+
+    // Every moving version needs its own fence bump after deleting its source.
+    private WriteStep[] DistinctDeleteSteps(string key, string identity, WriteStep[] steps, StandardDeleteSet standards, ref StandardDeleteSet.Reservation reservation) =>
+        steps[^1] == WriteStep.StandardDel && !standards.Include(Standard(key), identity, ref reservation) ? steps[..^1] : steps;
 
     private ValueTask<WriteResult> WritePlain(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
         value is null ? _p.Plain.RemoveAsync(key, cancellationToken) : _p.Plain.SetAsync(key, value, deadline, cancellationToken);
@@ -549,8 +565,12 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // The history of the logical write across its reruns: once an attempt has been sent, a rerun is never refused for the marker limit.
-    private sealed class WriteHistory
+    private sealed class WriteHistory(StandardDeleteSet? standards)
     {
+        public StandardDeleteSet.Reservation Standard;
+
+        public StandardDeleteSet? Standards { get; } = standards;
+
         public bool Attempted { get; private set; }
 
         public bool Applied { get; private set; }

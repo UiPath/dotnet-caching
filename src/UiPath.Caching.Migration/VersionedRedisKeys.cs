@@ -73,12 +73,12 @@ internal sealed class VersionedRedisKeys
     }
 
     /// <summary>Deletes the keys of <paramref name="others"/>, the cache's other live versions, through the library's sweep; a key of the own version, of a dead version or of another cache stays.</summary>
-    /// <exception cref="CacheUnavailableException">No library is up, so the other versions cannot be reached.</exception>
+    /// <exception cref="CacheUnavailableException">The library sweep is unavailable.</exception>
     public Task<long> SweepAsync(IVersionSweep? sweep, string[] others, string cacheName, CancellationToken cancellationToken)
     {
         if (sweep is null)
         {
-            throw new CacheUnavailableException($"Cache '{cacheName}' cleared its own version, but the keys of its other versions cannot be cleared while the library is down.");
+            throw new CacheUnavailableException($"Cache '{cacheName}' cleared its own version. Its other versions were not cleared because the library sweep is unavailable.");
         }
 
         var live = new HashSet<string>(others, StringComparer.Ordinal);

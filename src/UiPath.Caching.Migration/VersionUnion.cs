@@ -7,6 +7,7 @@ internal sealed class VersionUnion
     private readonly string _own;
     private readonly string? _previous;
     private volatile Func<IReadOnlyList<string>?>? _durable;
+    private volatile Func<bool>? _sharesStandardKeys;
     private volatile Memo _memo;
 
     public VersionUnion(string own, string? previous)
@@ -57,8 +58,14 @@ internal sealed class VersionUnion
     /// <summary>Told of the new union each time a read of the durable set changes it.</summary>
     public Action<string[]>? Changed { get; set; }
 
+    public bool SharesStandardKeys => _sharesStandardKeys?.Invoke() == true;
+
     /// <summary>Takes the durable set of the cache's group into the union from now on; null from it means the set was not read yet.</summary>
-    public void Attach(Func<IReadOnlyList<string>?> durable) => _durable = durable;
+    public void Attach(Func<IReadOnlyList<string>?> durable, Func<bool>? sharesStandardKeys = null)
+    {
+        _sharesStandardKeys = sharesStandardKeys;
+        _durable = durable;
+    }
 
     private static bool Holds(IReadOnlyList<string> versions, string version)
     {

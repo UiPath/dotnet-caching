@@ -242,7 +242,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The source client's database, returned at once and with no key prefix of its own, which carries the router's node advertisement while the library is down.</summary>
+    /// <summary>The source client's database, returned at once and with no key prefix of its own. It carries the router's node advertisement while the library is down and deletes other live versions' in-place keys when the source handles a delete while the stamp is pending.</summary>
     public RouterBuilder UseSourceConnection(Func<IDatabase> database)
     {
         SourceDatabase = database ?? throw new ArgumentNullException(nameof(database));

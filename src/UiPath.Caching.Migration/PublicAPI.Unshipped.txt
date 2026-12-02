@@ -117,6 +117,7 @@ UiPath.Caching.Migration.ConformanceReport.Samples.get -> int
 override UiPath.Caching.Migration.ConformanceReport.ToString() -> string!
 UiPath.Caching.Migration.RouterConformance
 static UiPath.Caching.Migration.RouterConformance.CheckAsync<T>(System.IServiceProvider! services, string! cacheName, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, T!>>! samples, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.ConformanceReport!>!
+static UiPath.Caching.Migration.RouterConformance.CheckCompatibleAsync<TOwn, TMember>(System.IServiceProvider! services, string! cacheName, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, TOwn!>>! ownSamples, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, TMember!>>! memberSamples, System.Func<TOwn!, TMember!, bool>! same, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.ConformanceReport!>!
 UiPath.Caching.Migration.ISourceCache<T>.TryAddAsync(string! key, T! value, UiPath.Caching.Migration.CacheExpiry expiry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.AddResult>
 UiPath.Caching.Migration.AddResult
 UiPath.Caching.Migration.AddResult.Deconstruct(out UiPath.Caching.AddOutcome Outcome, out System.TimeSpan? SettleWithin) -> void
@@ -195,6 +196,8 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.Name.get -> string!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.Name.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.NoOrigin.get -> bool
 UiPath.Caching.Migration.KeyMoveCacheRegistration.NoOrigin.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.CompatibleWith.get -> System.Collections.Generic.IReadOnlyList<string!>?
+UiPath.Caching.Migration.KeyMoveCacheRegistration.CompatibleWith.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsInPlaceKey.get -> System.Func<string!, bool>?
 UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsInPlaceKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsStandardKey.get -> System.Func<string!, bool>?

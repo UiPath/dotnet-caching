@@ -28,20 +28,22 @@ internal sealed partial class KeyMoveHashClient<T>
         ThrowIfNoOriginReverseWrite(plan.Mode);
         ThrowIfMetadataRefused(options.Metadata, plan);
 
-        return WriteManagedAsync(key, options.Mode == HashCacheSetOption.KeyReplace ? HashWriteKind.Replace : HashWriteKind.Merge, fields, options, null, plan, cancellationToken);
+        return WriteManagedAsync(key, options.Mode == HashCacheSetOption.KeyReplace ? HashWriteKind.Replace : HashWriteKind.Merge, fields, options, null, plan, null, cancellationToken);
     }
 
-    public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
-    {
-        var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, HashWriteKind.Delete, null, default, null, plan, cancellationToken);
-    }
+    public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => RemoveSharedAsync(key, null, cancellationToken);
 
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fields);
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveFieldsAsync(key, fields, cancellationToken) : WriteManagedAsync(key, HashWriteKind.DeleteFields, null, default, fields, plan, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveFieldsAsync(key, fields, cancellationToken) : WriteManagedAsync(key, HashWriteKind.DeleteFields, null, default, fields, plan, null, cancellationToken);
+    }
+
+    internal ValueTask<WriteResult> RemoveSharedAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
+    {
+        var plan = PlanFor(write: true);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, HashWriteKind.Delete, null, default, null, plan, standards, cancellationToken);
     }
 
     // Where L is written, a format that has no field for metadata could not keep it: the write is refused before anything is stored.
@@ -171,12 +173,12 @@ internal sealed partial class KeyMoveHashClient<T>
         _ => plan.Mode == KeyMoveMode.Copied && !residue ? [HashWriteStep.DstFieldsDel] : [HashWriteStep.SrcFieldsDel, HashWriteStep.DstFieldsDel],
     };
 
-    private async ValueTask<WriteResult> WriteManagedAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteManagedAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var lease = new WritePermitLease(_node.Permits, _options.SkewBound, _options.FallbackPermitHold);
         try
         {
-            return await WriteRunsAsync(key, kind, fields, options, names, plan, lease, cancellationToken).ConfigureAwait(false);
+            return await WriteRunsAsync(key, kind, fields, options, names, plan, lease, standards, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -184,10 +186,10 @@ internal sealed partial class KeyMoveHashClient<T>
         }
     }
 
-    private async ValueTask<WriteResult> WriteRunsAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, WritePermitLease lease, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteRunsAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, WritePermitLease lease, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         _retries.Supersede(key);
-        var run = StartRun(new WriteRun(key, fields, options, names, lease) { Kind = kind, Plan = plan });
+        var run = StartRun(new WriteRun(key, fields, options, names, lease) { Kind = kind, Plan = plan, Standards = standards });
         while (true)
         {
             run.Number++;
@@ -383,7 +385,14 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         using var unit = admitted ?? throw Unavailable();
-        var form = new Form(run.KeyName, run.Steps, run.InPlaceEntries, run.StandardEntries, run.Kind, run.ExpireAt, run.Names, unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = KeyMovePlanning.IsReverseWrite(run.Plan.Mode), First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
+        var reverse = KeyMovePlanning.IsReverseWrite(run.Plan.Mode);
+        var steps = run.Standards is { } standards ? DistinctDeleteSteps(run, unit.Id, standards) : run.Steps;
+        if (steps.Length == 0)
+        {
+            return Turn.Done(WriteOutcome.Committed);
+        }
+
+        var form = new Form(run.KeyName, steps, run.InPlaceEntries, run.StandardEntries, run.Kind, run.ExpireAt, run.Names, unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = reverse, First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
         var (ranResult, rerun) = await RunStepsAsync(form, unit, cancellationToken).ConfigureAwait(false);
         if (!rerun)
         {
@@ -401,6 +410,10 @@ internal sealed partial class KeyMoveHashClient<T>
         run.Plan = PlanFor(write: true);
         return Turn.Again;
     }
+
+    // Keep source deletes and their fence bumps together while a mover can still promote that source.
+    private HashWriteStep[] DistinctDeleteSteps(WriteRun run, string identity, StandardDeleteSet standards) =>
+        run.Steps[^1] == HashWriteStep.StandardDel && !standards.Include(Standard(run.KeyName), identity, ref run.Standard) ? run.Steps[..^1] : run.Steps;
 
     // The steps above were built under an older state: the whole operation is built again under the one in force.
     private async ValueTask<Turn> ReplanWriteAsync(WriteRun run, CancellationToken cancellationToken)
@@ -796,6 +809,10 @@ internal sealed partial class KeyMoveHashClient<T>
     private sealed class WriteRun(string key, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, WritePermitLease lease)
     {
         public WriteLease FormatLease;
+
+        public StandardDeleteSet.Reservation Standard;
+
+        public StandardDeleteSet? Standards { get; init; }
 
         public string KeyName => key;
 

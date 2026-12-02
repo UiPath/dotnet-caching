@@ -100,11 +100,11 @@ internal static class RouterTelemetry
     public static void CountMoverMoved(string cache, string group) => CountMove("moved", cache, group);
 
     /// <summary>The mover left a key in an accepted class or for its next pass: <c>move_skipped</c> with a <c>reason</c> tag, which is a bounded set and never a key.</summary>
-    public static void CountMoverSkipped(string cache, string group, string reason)
+    public static void CountMoverSkipped(string cache, string group, string reason, long count = 1)
     {
         if (MoverSkipped.Enabled)
         {
-            MoverSkipped.Add(1, new TagList { { "cache", cache }, { "group", group }, { "reason", reason } });
+            MoverSkipped.Add(count, new TagList { { "cache", cache }, { "group", group }, { "reason", reason } });
         }
     }
 

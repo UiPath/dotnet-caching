@@ -87,7 +87,8 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
     {
         // An inventory that began before the confirming time is no confirmation, however recent it is.
         var key = (state.Direction, state.Id, state.S3AckedAt);
-        if (_recent.TryGetValue(group, out var held) && held.Key == key && time.GetElapsedTime(held.At) < ReuseFor && (startedAfter is null || held.At >= startedAfter))
+        if (_recent.TryGetValue(group, out var held) && held.Key == key && time.GetElapsedTime(held.At) < ReuseFor && (startedAfter is null || held.At >= startedAfter)
+            && await inventory.CanReuseAsync(group, held.Result, cancellationToken).ConfigureAwait(false))
         {
             return held;
         }

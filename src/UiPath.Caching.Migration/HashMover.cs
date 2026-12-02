@@ -22,6 +22,13 @@ internal sealed class HashMover<T> : IMoveTarget
 
     public bool NoOrigin => _p.NoOrigin;
 
+    /// <summary>The target of each other live version; null when the cache's keys carry no version.</summary>
+    public Func<string, IMoveTarget>? Versions { get; init; }
+
+    internal KeyMoveHashClientParts<T> Parts => _p;
+
+    public IMoveTarget? ForVersion(string version) => Versions?.Invoke(version);
+
     public async ValueTask<MoveResult> MoveAsync(string key, TimeSpan minTtl, string identity, IMoveOwnership ownership, Action<long, long>? observeSourceTtl, CancellationToken cancellationToken)
     {
         var move = new HashPromotion<T>.MoveRequest(identity, NoOrigin ? TimeSpan.Zero : minTtl, ownership, observeSourceTtl);
