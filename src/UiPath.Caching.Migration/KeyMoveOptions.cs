@@ -1,7 +1,11 @@
+using UiPath.Caching.KeyMove;
+
 namespace UiPath.Caching.Migration;
 
 internal sealed record KeyMoveOptions
 {
+    public static readonly TimeSpan DefaultPromotionTimeout = TimeSpan.FromSeconds(20);
+
     /// <summary>The largest stored value that is promoted; a larger one is served from where it is, and dropped for a cache that has an origin.</summary>
     public int MaxValueBytes { get; init; } = 4 * 1024 * 1024;
 
@@ -9,7 +13,15 @@ internal sealed record KeyMoveOptions
     public int MaxHashFields { get; init; } = 4096;
 
     /// <summary>How long a promotion holds work.</summary>
-    public TimeSpan PromotionBudget { get; init; } = TimeSpan.FromSeconds(20);
+    public TimeSpan PromotionTimeout { get; init; } = DefaultPromotionTimeout;
+
+    public TimeSpan? AckStableWindow { get; init; }
+
+    public TimeSpan? CloseDelay { get; init; }
+
+    public TimeSpan? MoverPassInterval { get; init; }
+
+    public TimeSpan? MoverPollInterval { get; init; }
 
     public TimeSpan CaptureToSnapshotMax { get; init; } = TimeSpan.FromMilliseconds(500);
 
@@ -63,4 +75,20 @@ internal sealed record KeyMoveOptions
 
     /// <summary>How often a read or create that meets a live marker helps and runs again before it gives up as unavailable.</summary>
     public int MaxMarkerHelps { get; init; } = 3;
+
+    public StageDriverOptions ApplyTo(StageDriverOptions driver) => driver with
+    {
+        AckStableWindow = AckStableWindow ?? driver.AckStableWindow,
+        CloseDelay = CloseDelay ?? driver.CloseDelay,
+    };
+
+    public MoverOptions ApplyTo(MoverOptions? mover)
+    {
+        mover ??= new MoverOptions();
+        return mover with
+        {
+            MoverPassInterval = MoverPassInterval ?? mover.MoverPassInterval,
+            MoverPollInterval = MoverPollInterval ?? mover.MoverPollInterval,
+        };
+    }
 }

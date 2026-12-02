@@ -10,8 +10,8 @@ public sealed class MoverStateWindowTests(RedisFixture fixture)
     private static readonly MoverOptions Small = new()
     {
         ScanCount = 5,
-        PollInterval = TimeSpan.FromMilliseconds(40),
-        PassPause = TimeSpan.FromHours(1),
+        MoverPollInterval = TimeSpan.FromMilliseconds(40),
+        MoverPassInterval = TimeSpan.FromHours(1),
         MinScanInterval = TimeSpan.Zero,
     };
 

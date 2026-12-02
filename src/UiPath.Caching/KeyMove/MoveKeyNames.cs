@@ -10,6 +10,8 @@ internal sealed class MoveKeyNames
 {
     public const string Keyspace = "mg";
 
+    public const string ClaimKeyspace = "mx";
+
     private static readonly char[] ForbiddenNameCharacters = ['+', '@', '=', '{', '}'];
 
     private readonly int? _prefixSlot;
@@ -247,7 +249,7 @@ internal sealed class MoveKeyNames
             throw new ArgumentException($"The app name '{app}' cannot hold a claim: it must be 1 to 200 of letters, digits and . _ : > @ + -.", nameof(app));
         }
 
-        return $"{LibraryPrefix}mx:{{{name}}}";
+        return $"{LibraryPrefix}{ClaimKeyspace}:{{{name}}}";
     }
 
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.

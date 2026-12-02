@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
@@ -31,6 +32,8 @@ internal sealed class MoverUnitRunner
     private readonly TimeProvider _time;
     private readonly ThrottledAlerts _alerts;
     private readonly string _direction;
+    private readonly string? _sweepPlan;
+    private readonly IReadOnlySet<string>? _sweepCaches;
     private readonly MoveSide _side;
     private readonly string _token = MoveScripts.NewNonce();
     private readonly long? _s3At;
@@ -38,11 +41,13 @@ internal sealed class MoverUnitRunner
     private bool _alertedAmbiguity;
 
     /// <param name="direction">Forward the pass scans L and moves to N; reverse it scans N and moves to L.</param>
-    public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null)
+    public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null, string? sweepPlan = null, IReadOnlySet<string>? sweepCaches = null)
     {
         _s3At = s3At;
         (_group, _unit, _moveId, _identity, _stillAllowed, _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts) = (group, unit, moveId, identity, stillAllowed, plane, space, targets, connectorPrefix, options, rate, time, alerts);
         _direction = direction;
+        _sweepPlan = sweepPlan;
+        _sweepCaches = sweepCaches;
         _side = direction == MoverPasses.Reverse ? MoveSide.Standard : MoveSide.InPlace;
     }
 
@@ -58,7 +63,7 @@ internal sealed class MoverUnitRunner
                 {
                     if (_plane.Data is not { } data || !data.IsConnected())
                     {
-                        await Task.Delay(_options.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(_options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
                         continue;
                     }
 
@@ -66,12 +71,12 @@ internal sealed class MoverUnitRunner
 
                     // Null when the pass ended without finishing, whether the lease is another runner's or the state moved on: look again soon.
                     var wait = await RunPassAsync(data, cancellationToken).ConfigureAwait(false);
-                    await Task.Delay(wait ?? _options.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(wait ?? _options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
                 {
                     _alerts.Raise(new KeyMoveAlert(_group, "mover_unit_failed", $"{_unit.Id}: {ex.GetType().Name}"));
-                    await Task.Delay(_options.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(_options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -112,6 +117,14 @@ internal sealed class MoverUnitRunner
     private static bool SameEndpoint(string source, IServer server) =>
         source.StartsWith(server.EndPoint.ToString() + "#", StringComparison.Ordinal);
 
+    private static async Task<string?> ConfirmSourceAsync(IServer server, CancellationToken cancellationToken)
+    {
+        var id = (long)await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await DoneSweep.GenerationAsync(server, cancellationToken).ConfigureAwait(false) is { } generation
+            ? $"{server.EndPoint}#{generation.RunId}#{generation.ReplicationId}#{id}"
+            : null;
+    }
+
     // The endpoint and the run id of the server: a restart or a failover that keeps the endpoint changes the run id, and a cursor of the old run is of no use.
     // Null when the run id is not known, since a cursor can never be bound to a server that cannot be told from its restart.
     private static async Task<string?> SourceOfAsync(IServer server)
@@ -139,7 +152,8 @@ internal sealed class MoverUnitRunner
         }
 
         var names = data.Names;
-        var pass = new PassKeys(data, names.UnitLease(_group, _unit.Id), names.UnitCursor(_group, _unit.Id, _direction, _moveId), names.UnitPass(_group, _unit.Id, _direction, _moveId), (long)_options.LeaseTtl.TotalMilliseconds);
+        var cursorDirection = _sweepPlan is null ? _direction : DoneSweep.Replica;
+        var pass = new PassKeys(data, names.UnitLease(_group, _unit.Id), names.UnitCursor(_group, _unit.Id, cursorDirection, _moveId), names.UnitPass(_group, _unit.Id, _direction, _moveId), (long)_options.LeaseTtl.TotalMilliseconds);
         var sent = _time.GetTimestamp();
         var code = await data.Scripts.LeaseAsync(pass.Lease, _token, pass.LeaseMs).ConfigureAwait(false);
         if (code == MoveScripts.LeaseHeldByAnother)
@@ -148,24 +162,38 @@ internal sealed class MoverUnitRunner
         }
 
         _renewedAt = sent;
-        var patterns = MoveScan.For(_space, _group, _side);
-        var (cursor, wait) = await OpenCursorAsync(pass, code, MoveScan.HashOf(patterns)).ConfigureAwait(false);
+        if (_sweepPlan is not null && PassRecord.IsCleanFor((string?)await data.Db.StringGetAsync(pass.Pass, Master).ConfigureAwait(false), _identity, _moveId, _sweepPlan))
+        {
+            await data.Scripts.LeaseReleaseAsync(pass.Lease, _token).ConfigureAwait(false);
+            return _options.MoverPollInterval;
+        }
+
+        var patterns = _sweepPlan is null ? MoveScan.For(_space, _group, _side) : MoveScan.SweepFor(_space, _group);
+        var (cursor, wait) = await OpenCursorAsync(pass, code, _sweepPlan ?? MoveScan.HashOf(patterns)).ConfigureAwait(false);
         if (cursor is null)
         {
             return wait;
         }
 
         _alertedAmbiguity = false;
-        var versions = new VersionScan(_space, _group);
-        await versions.ReadAsync(confirmDead: false, cancellationToken).ConfigureAwait(false);
+        VersionScan? versions = null;
+        if (_sweepPlan is null)
+        {
+            versions = new VersionScan(_space, _group);
+            await versions.ReadAsync(confirmDead: false, cancellationToken).ConfigureAwait(false);
+        }
+
         var ownership = new PassOwnership(this, data, pass.Lease, pass.LeaseMs);
         return await ScanPassAsync(pass, cursor, patterns, versions, ownership, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<TimeSpan?> ScanPassAsync(PassKeys pass, ScanCursor cursor, IReadOnlyList<MoveScan> patterns, VersionScan versions, PassOwnership ownership, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<TimeSpan?> ScanPassAsync(PassKeys pass, ScanCursor cursor, IReadOnlyList<MoveScan> patterns, VersionScan? versions, PassOwnership ownership, CancellationToken cancellationToken)
     {
         var data = pass.Data;
-        var versionSkips = new Dictionary<(string Cache, string Reason), long>();
+        var versionSkips = versions is null ? null : new Dictionary<(string Cache, string Reason), long>();
+        var confirmationEvents = _direction == DoneSweep.Confirm ? data.ConnectionEvents() : (long?)null;
+
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -186,20 +214,13 @@ internal sealed class MoverUnitRunner
 
             var (next, keys, kind) = scan.Value;
             var tally = new Tally(_group, versionSkips);
-            if (!await MoveBatchAsync(pass, versions.Space, keys, kind, tally, ownership, cancellationToken).ConfigureAwait(false))
+            if (!await MoveBatchAsync(pass, versions?.Space ?? _space, keys, kind, tally, ownership, cancellationToken).ConfigureAwait(false))
             {
                 await FlushAsync(data, tally).ConfigureAwait(false);
                 return null;
             }
 
-            next = await ConfirmVersionCandidatesAsync(next, versions, tally, cancellationToken).ConfigureAwait(false);
-            var clean = await CanFinishAsync(next, patterns.Count, versions, cancellationToken).ConfigureAwait(false);
-            if (next.Pattern >= patterns.Count && clean)
-            {
-                tally.ConfirmVersionSkips();
-            }
-
-            var (continued, wait) = await EndBatchAsync(pass, next, patterns.Count, tally, versions.Confirming, clean).ConfigureAwait(false);
+            var (continued, wait) = await EndBatchAsync(pass, next, patterns.Count, tally, versions, confirmationEvents, cancellationToken).ConfigureAwait(false);
             if (continued is null)
             {
                 return wait;
@@ -210,7 +231,8 @@ internal sealed class MoverUnitRunner
         }
     }
 
-    private async Task<bool> CanScanAsync(PassKeys pass, CancellationToken cancellationToken) =>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> CanScanAsync(PassKeys pass, CancellationToken cancellationToken) =>
         await _stillAllowed(cancellationToken).ConfigureAwait(false)
         && await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false)
         && await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false);
@@ -270,13 +292,13 @@ internal sealed class MoverUnitRunner
 
     private async Task<(ScanCursor? Cursor, TimeSpan? Wait)> StartPassAsync(PassKeys pass, ScanCursor cursor)
     {
-        // Passes of a unit start at least PassPause apart, whichever runner holds it: the life of a key counts it, so no clock of another node does.
-        var pace = pass.Data.Names.UnitPace(_group, _unit.Id, _direction, _moveId);
-        if (!await pass.Data.Db.StringSetAsync(pace, "1", _options.PassPause, When.NotExists, Master).ConfigureAwait(false))
+        // Passes of a unit start at least MoverPassInterval apart, whichever runner holds it: the life of a key counts it, so no clock of another node does.
+        var pace = pass.Data.Names.UnitPace(_group, _unit.Id, _sweepPlan is null ? _direction : DoneSweep.Replica, _moveId);
+        if (!await pass.Data.Db.StringSetAsync(pace, "1", _options.MoverPassInterval, When.NotExists, Master).ConfigureAwait(false))
         {
             var left = await pass.Data.Db.KeyTimeToLiveAsync(pace, Master).ConfigureAwait(false);
             await pass.Data.Scripts.LeaseReleaseAsync(pass.Lease, _token).ConfigureAwait(false);
-            return (null, left ?? _options.PollInterval);
+            return (null, left ?? _options.MoverPollInterval);
         }
 
         // The pass is stored as it starts, so a runner that dies before its first batch leaves a pass another can take, not a pace key that blocks the next.
@@ -287,7 +309,7 @@ internal sealed class MoverUnitRunner
     // Moves the keys of one batch. False when the pass must stop: the lease or the state was lost, or a key ended the batch.
     // The rate is charged before a key is captured: its key, and the bytes of the value published before it, which the promotion recorded after its publish.
     // Nothing waits while a fence or a marker is held, and the wait stays out of the mover's own timing.
-    private async Task<bool> MoveBatchAsync(PassKeys pass, IGroupKeySpace scanSpace, List<string> keys, KeyMoveKind kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
+    private async Task<bool> MoveBatchAsync(PassKeys pass, IGroupKeySpace scanSpace, List<string> keys, KeyMoveKind? kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
     {
         var renewal = new RenewalCount();
         foreach (var key in keys)
@@ -298,8 +320,19 @@ internal sealed class MoverUnitRunner
                 return false;
             }
 
-            ownership.NewKey();
-            if (await MoveWithRetryAsync(pass, scanSpace, key, kind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) == EndBatch)
+            bool completed;
+            if (kind is { } valueKind)
+            {
+                ownership.NewKey();
+                completed = await MoveWithRetryAsync(pass, scanSpace, key, valueKind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) != EndBatch;
+            }
+            else
+            {
+                completed = await MayMoveAsync(pass, renewal, cancellationToken).ConfigureAwait(false)
+                    && await SweepKeyAsync(pass.Data, key, tally).ConfigureAwait(false);
+            }
+
+            if (!completed)
             {
                 return false;
             }
@@ -357,7 +390,7 @@ internal sealed class MoverUnitRunner
     // The pause comes first, and ownership is judged after it, so a key is never scheduled on an ownership or identity that was lost while paused.
     private async Task<bool> MayMoveAsync(PassKeys pass, RenewalCount renewal, CancellationToken cancellationToken)
     {
-        if (!await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false) || !HoldsLease() || !CopyingStage())
+        if (!await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false) || !HoldsLease() || !ActsUnderPass())
         {
             return false;
         }
@@ -390,7 +423,7 @@ internal sealed class MoverUnitRunner
         var slices = 0;
         while (delay > TimeSpan.Zero)
         {
-            var slice = delay < _options.PollInterval ? delay : _options.PollInterval;
+            var slice = delay < _options.MoverPollInterval ? delay : _options.MoverPollInterval;
             await Task.Delay(slice, _time, cancellationToken).ConfigureAwait(false);
             delay = _rate.Remaining(_unit.Id) ?? delay - slice;
             if (++slices == PacingReportedAfterSlices + 1)
@@ -415,7 +448,7 @@ internal sealed class MoverUnitRunner
     {
         while (await _rate.PauseReasonAsync(_unit.Id, cancellationToken).ConfigureAwait(false) is not null)
         {
-            await Task.Delay(_options.PollInterval, _time, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
             if (!await _stillAllowed(cancellationToken).ConfigureAwait(false) || !await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false))
             {
                 return false;
@@ -429,11 +462,30 @@ internal sealed class MoverUnitRunner
 
     // Stores the cursor after the batch, so a crash resumes from it; the batch's keys are idempotent, so the rescan of a half-moved one costs time only.
     // Returns the cursor of the next batch, or null with how long to wait when the pass finished or the lease was lost.
-    private async Task<(ScanCursor? Cursor, TimeSpan? Wait)> EndBatchAsync(PassKeys pass, ScanCursor next, int patternCount, Tally tally, bool confirmingVersions, bool clean)
+    private async Task<(ScanCursor? Cursor, TimeSpan? Wait)> EndBatchAsync(PassKeys pass, ScanCursor next, int patternCount, Tally tally, VersionScan? versions, long? confirmationEvents, CancellationToken cancellationToken)
     {
+        if (confirmationEvents is { } events && (pass.Data.ConnectionEvents() != events
+            || await ConfirmSourceAsync(_unit.Primary, cancellationToken).ConfigureAwait(false) != next.Source))
+        {
+            // Discard the cursor too, since an event may leave the same CLIENT ID visible.
+            await RestartSweepCursorAsync(pass, next.Patterns).ConfigureAwait(false);
+            return (null, null);
+        }
+
+        var clean = true;
+        if (versions is not null)
+        {
+            next = await ConfirmVersionCandidatesAsync(next, versions, tally, cancellationToken).ConfigureAwait(false);
+            clean = await CanFinishAsync(next, patternCount, versions, cancellationToken).ConfigureAwait(false);
+            if (next.Pattern >= patternCount && clean)
+            {
+                tally.ConfirmVersionSkips();
+            }
+        }
+
         next = next with { Failed = next.Failed + tally.Failed };
         var finished = next.Pattern >= patternCount;
-        var checkpoint = confirmingVersions ? ScanCursor.Start(_identity, next.Source, next.Patterns) : next;
+        var checkpoint = versions?.Confirming == true ? ScanCursor.Start(_identity, next.Source, next.Patterns) : next;
 
         // The counters are written before the pass is recorded, so a finished pass is never seen with its counts missing.
         await FlushAsync(pass.Data, tally).ConfigureAwait(false);
@@ -458,16 +510,23 @@ internal sealed class MoverUnitRunner
         {
             // The unit is free for another runner while this one waits for the next pass.
             await pass.Data.Scripts.LeaseReleaseAsync(pass.Lease, _token).ConfigureAwait(false);
-            return (null, _options.PassPause);
+            return (null, _options.MoverPassInterval);
         }
 
         return (next, null);
     }
 
+    private Task<long> RestartSweepCursorAsync(PassKeys pass, string patterns)
+    {
+        var restart = ScanCursor.Start(_identity, string.Empty, patterns).Text;
+        return pass.Data.Scripts.UnitStepAsync(pass.Lease, pass.Cursor, pass.Pass, _token, pass.LeaseMs, restart, string.Empty, (long)_options.CursorLife.TotalMilliseconds, (long)_options.PassRecordLife.TotalMilliseconds);
+    }
+
     private bool HoldsLease() => _time.GetElapsedTime(_renewedAt) < _options.LeaseTtl;
 
-    // copying in the runner's direction, under its identity.
-    private bool CopyingStage() => _plane.RulesFor(_group).Acting is { State: KeyMoveStates.Copying } acting && acting.Direction == _direction && acting.Id == _identity;
+    private bool ActsUnderPass() =>
+        _plane.RulesFor(_group).Acting is { } acting && acting.Id == _identity
+        && (_sweepPlan is null ? acting.State == KeyMoveStates.Copying && acting.Direction == _direction : acting.State == KeyMoveStates.Done && !acting.Swept);
 
     // A lease that has to be taken again, not extended, lapsed under this runner, so another may have run the unit since.
     private async Task<bool> RenewAsync(KeyMoveData data, RedisKey lease, long leaseMs)
@@ -483,10 +542,11 @@ internal sealed class MoverUnitRunner
     }
 
     // One SCAN call, bound to the server that issues the cursor: a cursor of another server, a restarted one or another pattern list starts the pass from zero.
-    private async Task<(ScanCursor Next, List<string> Keys, KeyMoveKind Kind)?> ScanAsync(KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)
+    private async Task<(ScanCursor Next, List<string> Keys, KeyMoveKind? Kind)?> ScanAsync(KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)
     {
-        var server = at.Source.Length > 0 && SameEndpoint(at.Source, _unit.Primary) ? _unit.Primary : _unit.ScanServer;
-        if (await SourceOfAsync(server).ConfigureAwait(false) is not { } source)
+        var confirming = _direction == DoneSweep.Confirm;
+        var server = confirming || (at.Source.Length > 0 && SameEndpoint(at.Source, _unit.Primary)) ? _unit.Primary : _unit.ScanServer;
+        if (await (confirming ? ConfirmSourceAsync(server, cancellationToken) : SourceOfAsync(server)).ConfigureAwait(false) is not { } source)
         {
             return null;
         }
@@ -545,7 +605,39 @@ internal sealed class MoverUnitRunner
     private Task<RedisResult> ExecuteScanAsync(IServer server, KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)
     {
         var scan = patterns[at.Pattern];
-        return server.ExecuteAsync(data.Db.Database, "SCAN", [at.Cursor, "MATCH", MasterScanner.EscapeGlob(_connectorPrefix) + scan.Pattern, "COUNT", _options.ScanCount, "TYPE", scan.RedisType]).WaitAsync(cancellationToken);
+        var pattern = MasterScanner.EscapeGlob(_connectorPrefix) + scan.Pattern;
+        object[] arguments = scan.Kind is null
+            ? [at.Cursor, "MATCH", pattern, "COUNT", _options.ScanCount]
+            : [at.Cursor, "MATCH", pattern, "COUNT", _options.ScanCount, "TYPE", scan.RedisType];
+        return server.ExecuteAsync(data.Db.Database, "SCAN", arguments).WaitAsync(cancellationToken);
+    }
+
+    private async Task<bool> SweepKeyAsync(KeyMoveData data, string key, Tally tally)
+    {
+        var inspection = _space.InspectForSweep(_group, key);
+        if (inspection.Owners is not [var cacheId] || _sweepCaches?.Contains(cacheId) != true)
+        {
+            return true;
+        }
+
+        if (!inspection.Map().Movable)
+        {
+            tally.Skip(cacheId, Unmappable);
+            return true;
+        }
+
+        if (await data.Scripts.SourceDeleteAsync(key, data.Names.ControlFor(_group, key), _identity).ConfigureAwait(false) is not (0 or 1))
+        {
+            return false;
+        }
+
+        if (_direction == DoneSweep.Replica)
+        {
+            // Even a key that no longer exists on the primary makes this replica pass nonempty.
+            tally.Fail();
+        }
+
+        return true;
     }
 
     // Check ownership and key mapping before promotion. EndBatch ends the batch, RetryOom asks for one more try of the key, and anything else is the bytes published.
@@ -689,11 +781,11 @@ internal sealed class MoverUnitRunner
     {
         private bool _recorded;
 
-        public bool StillHeld => runner.HoldsLease() && runner.CopyingStage();
+        public bool StillHeld => runner.HoldsLease() && runner.ActsUnderPass();
 
         public async ValueTask<bool> HoldsAsync(CancellationToken cancellationToken)
         {
-            if (!runner.HoldsLease() || !runner.CopyingStage())
+            if (!runner.HoldsLease() || !runner.ActsUnderPass())
             {
                 return false;
             }
@@ -704,12 +796,12 @@ internal sealed class MoverUnitRunner
             }
 
             // Each await can outlast the lease, so what it answered is judged again before it is believed.
-            if (!await runner.RenewAsync(data, lease, leaseMs).ConfigureAwait(false) || !runner.HoldsLease() || !runner.CopyingStage())
+            if (!await runner.RenewAsync(data, lease, leaseMs).ConfigureAwait(false) || !runner.HoldsLease() || !runner.ActsUnderPass())
             {
                 return false;
             }
 
-            return await runner._stillAllowed(cancellationToken).ConfigureAwait(false) && runner.HoldsLease() && runner.CopyingStage();
+            return await runner._stillAllowed(cancellationToken).ConfigureAwait(false) && runner.HoldsLease() && runner.ActsUnderPass();
         }
 
         /// <summary>A new key begins: its publish may be recorded again.</summary>
@@ -725,7 +817,7 @@ internal sealed class MoverUnitRunner
         }
     }
 
-    private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long> versionSkips)
+    private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long>? versionSkips)
     {
         public Dictionary<string, long> Counts { get; } = [];
 
@@ -739,12 +831,13 @@ internal sealed class MoverUnitRunner
         public void DeferVersionSkip(string cache, string reason)
         {
             var skip = (cache, reason);
-            versionSkips[skip] = versionSkips.GetValueOrDefault(skip) + 1;
+            var skips = versionSkips!;
+            skips[skip] = skips.GetValueOrDefault(skip) + 1;
         }
 
         public void ConfirmVersionSkips()
         {
-            foreach (var ((cache, reason), count) in versionSkips)
+            foreach (var ((cache, reason), count) in versionSkips!)
             {
                 RouterTelemetry.CountMoverSkipped(cache, group, reason, count);
                 Add("skipped:" + reason, count);

@@ -11,7 +11,8 @@ internal sealed class MultiplexerTopology(
     int? expectedReplicasPerMaster = null,
     Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connect = null,
     TimeSpan? barrierWait = null,
-    TimeProvider? time = null) : IStateTopology
+    TimeProvider? time = null,
+    Func<CancellationToken, ValueTask<ConfigurationOptions>>? configurationFactory = null) : IStateTopology
 {
     private readonly PendingReads _clockReads = new();
 
@@ -58,7 +59,9 @@ internal sealed class MultiplexerTopology(
         _clockReads.StartOrJoin(master, () => MeasureClockAsync(master)).WaitAsync(cancellationToken);
     public async Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken)
     {
-        var options = ConfigurationOptions.Parse(application.Configuration);
+        var options = configurationFactory is null
+            ? ConfigurationOptions.Parse(application.Configuration)
+            : (await configurationFactory(cancellationToken).ConfigureAwait(false)).Clone();
         options.EndPoints.Clear();
         options.EndPoints.Add(master);
 
@@ -74,8 +77,8 @@ internal sealed class MultiplexerTopology(
         }
 
         var mux = connect is null
-            ? await ConnectionMultiplexer.ConnectAsync(options).WaitAsync(cancellationToken).ConfigureAwait(false)
-            : await connect(options).WaitAsync(cancellationToken).ConfigureAwait(false);
+            ? await SideConnections.AwaitAsync(ConnectionMultiplexer.ConnectAsync(options), cancellationToken).ConfigureAwait(false)
+            : await SideConnections.AwaitAsync(connect(options), cancellationToken).ConfigureAwait(false);
         return new MasterChannel(mux, master, connectorPrefix, useScripts, serverVersion);
     }
 

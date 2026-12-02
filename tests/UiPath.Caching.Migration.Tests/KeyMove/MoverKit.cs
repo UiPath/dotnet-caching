@@ -44,7 +44,7 @@ internal sealed class MoverKit : IAsyncDisposable
         Units = new MultiplexerScanUnits(() => kit.Mux);
     }
 
-    public static MoverOptions Quick { get; } = new() { PollInterval = TimeSpan.FromMilliseconds(40), PassPause = TimeSpan.FromHours(1), MinScanInterval = TimeSpan.Zero };
+    public static MoverOptions Quick { get; } = new() { MoverPollInterval = TimeSpan.FromMilliseconds(40), MoverPassInterval = TimeSpan.FromHours(1), MinScanInterval = TimeSpan.Zero };
 
     public KeyMoveKit Kit { get; }
 
@@ -160,7 +160,7 @@ internal sealed class MoverKit : IAsyncDisposable
         while (units > 0)
         {
             var wait = await Kit.Time.NextTimerAsync(cancellationToken);
-            if (wait == options.PassPause)
+            if (wait == options.MoverPassInterval)
             {
                 units--;
             }

@@ -13,13 +13,13 @@ internal sealed record MoverOptions
     public int RenewEveryKeys { get; init; } = 50;
 
     /// <summary>How often the host looks at the state and the units, and how long a unit waits for a lease another runner holds.</summary>
-    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan MoverPollInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>The least time between two SCAN calls of a unit, so a sparse match cannot loop without a pause.</summary>
     public TimeSpan MinScanInterval { get; init; } = TimeSpan.FromMilliseconds(50);
 
     /// <summary>The least time between the starts of two passes of a unit, whichever runner holds it.</summary>
-    public TimeSpan PassPause { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan MoverPassInterval { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>A cursor that is not renewed is dropped after this; a finished pass leaves none.</summary>
     public TimeSpan CursorLife { get; init; } = TimeSpan.FromDays(7);

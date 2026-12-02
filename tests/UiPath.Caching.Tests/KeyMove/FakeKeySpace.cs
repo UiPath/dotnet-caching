@@ -36,6 +36,8 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
     public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false) =>
         new(OwnersOf(group, side, key, kind), [], _ => new KeyMapping(null, InvalidDestination?.Invoke(key) != true, Movable(key)));
 
+    public KeyInspection InspectForSweep(string group, string key) => Inspect(group, MoveSide.InPlace, key);
+
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
     {
         OnOwnerOf?.Invoke(key);

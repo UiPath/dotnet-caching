@@ -11,8 +11,8 @@ public sealed class MoverOwnershipTests(RedisFixture fixture)
 {
     private static readonly MoverOptions Options = new()
     {
-        PollInterval = TimeSpan.FromMilliseconds(40),
-        PassPause = TimeSpan.FromHours(1),
+        MoverPollInterval = TimeSpan.FromMilliseconds(40),
+        MoverPassInterval = TimeSpan.FromHours(1),
         MinScanInterval = TimeSpan.Zero,
         LeaseTtl = TimeSpan.FromSeconds(30),
     };

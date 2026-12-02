@@ -12,7 +12,7 @@ internal static class CloseGates
             failures.Add(new GateFailure(KeyMoveGateIds.CloseAcks, string.Join(',', i.Fresh.Where(a => !a.Acknowledges(i.Group, state)).Select(a => a.Node))));
         }
 
-        var soak = i.Facts.LongestSourceTtl(i.Group) is { } ttl && ttl < options.CopiedSoak ? ttl : options.CopiedSoak;
+        var soak = options.CloseDelay ?? (i.Facts.LongestSourceTtl(i.Group) is { } ttl && ttl < options.CopiedSoak ? ttl : options.CopiedSoak);
         var drainedAt = Moment(state.Field(StateFields.CopiedAt));
         if (drainedAt is null || i.Now - drainedAt < soak)
         {

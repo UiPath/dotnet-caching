@@ -35,6 +35,27 @@ public sealed class KeyMoveStartupTests
     }
 
     [Theory]
+    [InlineData("AckStableWindow", "-00:00:01")]
+    [InlineData("AckStableWindow", "00:00:00")]
+    [InlineData("CloseDelay", "-00:00:01")]
+    [InlineData("CloseDelay", "00:00:00")]
+    [InlineData("MoverPassInterval", "00:00:00")]
+    [InlineData("MoverPassInterval", "00:00:00.0005000")]
+    [InlineData("MoverPassInterval", "50.00:00:00")]
+    [InlineData("MoverPollInterval", "00:00:00")]
+    [InlineData("MoverPollInterval", "50.00:00:00")]
+    [InlineData("PromotionTimeout", "00:00:00")]
+    [InlineData("PromotionTimeout", "not a duration")]
+    public async Task Invalid_router_key_move_timings_fail_at_startup(string name, string value)
+    {
+        await using var provider = Provider(App.InMemoryDefaultWithRedis, timing: (name, value));
+
+        var resolve = () => provider.GetRequiredService<IRouter>();
+
+        resolve.Should().Throw<InvalidOperationException>().WithMessage($"*RouterCaching:KeyMove:{name}*");
+    }
+
+    [Theory]
     [InlineData(App.InMemoryDefaultWithRedis)]
     [InlineData(App.NoKeyMove)]
     public async Task A_configuration_that_needs_no_other_cache_starts(App app)
@@ -97,7 +118,7 @@ public sealed class KeyMoveStartupTests
         both.Should().NotThrow();
     }
 
-    private static ServiceProvider Provider(App app, Action<RouterBuilder>? configure = null)
+    private static ServiceProvider Provider(App app, Action<RouterBuilder>? configure = null, (string Name, string Value)? timing = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -110,6 +131,11 @@ public sealed class KeyMoveStartupTests
             ["RouterCaching:Separator"] = "$",
             ["RouterCaching:SourceUri"] = "urn:km-start",
         };
+        if (timing is { } entry)
+        {
+            settings[$"RouterCaching:KeyMove:{entry.Name}"] = entry.Value;
+        }
+
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var services = new ServiceCollection().AddLogging();
         services.AddCaching(configuration, builder => AddApplicationCaching(builder, app));

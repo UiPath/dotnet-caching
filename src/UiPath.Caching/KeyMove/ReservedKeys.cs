@@ -9,6 +9,7 @@ internal static partial class ReservedKeys
     public static bool IsReserved(string libraryPrefix, string key) =>
         key.StartsWith(MoveKeyNames.Keyspace + ":", StringComparison.Ordinal)
         || key.StartsWith(libraryPrefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal)
+        || (key.StartsWith(libraryPrefix, StringComparison.Ordinal) && key.AsSpan(libraryPrefix.Length).StartsWith(MoveKeyNames.ClaimKeyspace + ":", StringComparison.Ordinal))
         || Staging().IsMatch(key);
 
     /// <summary>The data key a staging key was made for, when <paramref name="key"/> is one.</summary>

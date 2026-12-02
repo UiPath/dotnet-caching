@@ -38,7 +38,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly StageDriverOptions _driverOptions = new()
     {
         AckInterval = Poll,
-        AckStable = Poll,
+        AckStableWindow = Poll,
         FlagLowerHold = Poll,
         NodeListStableWindow = TimeSpan.Zero,
         CloseConfirm = TimeSpan.Zero,
@@ -197,7 +197,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public static async Task AdvanceMoverPollAsync(ObservedClock clock)
     {
-        var poll = MoverKit.Quick.PollInterval;
+        var poll = MoverKit.Quick.MoverPollInterval;
         while (true)
         {
             var (delay, due) = await clock.NextAlarmAsync(Ct);
@@ -403,7 +403,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             [advert],
             [advert],
             new FlagViews(_driverOptions, Clock).Sample(Group, [advert], StepPlanner.StageFlagOf(state)),
-            _driverOptions.AckStable,
+            _driverOptions.AckStableWindow,
             Clock.GetUtcNow(),
             null,
             null,
@@ -690,7 +690,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             configuration,
             builder =>
             {
-                builder.MoverOptions = MoverKit.Quick with { PassPause = MoverPassPause };
+                builder.MoverOptions = MoverKit.Quick with { MoverPassInterval = MoverPassPause };
                 builder.MoverSchedule = _moverSchedule;
                 builder.MoverClock = MoverClock;
                 if (!failInitialVersionStamp)

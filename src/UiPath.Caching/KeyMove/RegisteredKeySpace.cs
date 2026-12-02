@@ -80,6 +80,33 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             : new KeyInspection(Names(matches.Owners), matches.Blockers, DeadVersionOf: matches.DeadOf, ObsoleteStandardOf: matches.ObsoleteOf);
     }
 
+    public KeyInspection InspectForSweep(string group, string key)
+    {
+        if (!IsInKeySpace(MoveSide.InPlace, key))
+        {
+            return new KeyInspection([], []);
+        }
+
+        var underLibrary = key.StartsWith(libraryPrefix, StringComparison.Ordinal);
+        var owners = caches.Select(cache => SweepOwner(cache, key, underLibrary)).OfType<Claim>().ToArray();
+        if (owners is not [var owner] || owner.Cache.Group != group)
+        {
+            return new KeyInspection(owners.Length > 1 ? [.. owners.Select(o => o.Cache.Name)] : [], []);
+        }
+
+        // A source predicate can overlap a standard key, including a different cache's standard key.
+        if (RoundTrips(owner.Cache, MoveSide.Standard, key, owner.Caller, owner.Version) || IsStandardKey(key))
+        {
+            return new KeyInspection([], []);
+        }
+
+        return new KeyInspection([owner.Cache.Name], [], _ =>
+        {
+            var maps = RoundTrips(owner.Cache, MoveSide.InPlace, key, owner.Caller, owner.Version);
+            return new KeyMapping(owner.Caller, maps, maps);
+        });
+    }
+
     public bool IsMovable(string group, MoveSide side, string cacheId, string key, TimeSpan? timeToLive)
     {
         var inspection = Inspect(group, side, key, KindOf(group, cacheId));
@@ -146,6 +173,36 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return false;
+        }
+    }
+
+    private static Claim? SweepOwner(KeyMoveCache cache, string key, bool underLibrary)
+    {
+        try
+        {
+            if (cache.OwnsInPlace is { } owns)
+            {
+                return owns(key) ? new Claim(cache, ReadInPlace(cache, key), Parsed: true) : null;
+            }
+
+            var caller = underLibrary ? null : ReadInPlace(cache, key);
+            return caller is null ? null : new Claim(cache, caller, Parsed: true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadInPlace(KeyMoveCache cache, string key)
+    {
+        try
+        {
+            return cache.ParseInPlace(key);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 
@@ -329,6 +386,21 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
         matches.Resolve(group);
         return matches;
+    }
+
+    private bool IsStandardKey(string key)
+    {
+        foreach (var format in _formats)
+        {
+            var parsed = Read(format.First().StandardBinding, key);
+            if (format.Any(cache => TryMatch(cache, MoveSide.Standard, key, parsed, underLibrary: false, includeUnversionedStandard: false)
+                is { Owner: not null } or { ForeignVersion: true }))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private KeyMapping Map(string group, MoveSide side, string key, Claim owner, TimeSpan? timeToLive)

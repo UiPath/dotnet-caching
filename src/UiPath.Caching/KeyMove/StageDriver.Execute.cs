@@ -160,7 +160,7 @@ internal sealed partial class StageDriver
         // Persist the token before PEND so a retry recognizes a write whose reply was lost.
         if (await services.Claim.AcquireTokenAsync(group, Fence(group), cancellationToken).ConfigureAwait(false) is not { } token)
         {
-            await RecordGateAsync(group, state, "claim_failed", "claim_token").ConfigureAwait(false);
+            await RecordGateAsync(group, state, "start_blocked", $"{KeyMoveGateIds.StartClaimAvailable}:claim_token").ConfigureAwait(false);
             return null;
         }
 
@@ -170,7 +170,8 @@ internal sealed partial class StageDriver
             return token;
         }
 
-        await RecordGateAsync(group, state, pended == ClaimOutcome.Refused ? "start_blocked" : "claim_failed", "claim_held").ConfigureAwait(false);
+        var reason = pended == ClaimOutcome.Refused ? "claim_held" : "claim_unavailable";
+        await RecordGateAsync(group, state, "start_blocked", $"{KeyMoveGateIds.StartClaimAvailable}:{reason}").ConfigureAwait(false);
         return null;
     }
 
@@ -349,6 +350,12 @@ internal sealed partial class StageDriver
 
         // Only an open claim has a certificate to give; one that never opened is released idle and its token dropped from the state.
         var status = abandoning ? await services.Claim.StatusAsync(group, token, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
+        if (status == ClaimStatus.Unknown)
+        {
+            await RecordGateAsync(group, state, "claim_status_pending", "the move claim status is unavailable").ConfigureAwait(false);
+            return null;
+        }
+
         var spec = new TransitionSpec("X12", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: status == ClaimStatus.Open);
         var result = await services.Sequence.AbandonAsync(group, acknowledged, time.GetUtcNow().ToUnixTimeMilliseconds(), SequenceFor(group, spec, token, ep, state), cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.AbandonRefused)
@@ -373,7 +380,16 @@ internal sealed partial class StageDriver
     {
         var kind = StepPlanner.Classify(state);
         var wayBack = kind is "X6" or "X7" || (state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" }) || state.State == KeyMoveStates.Off;
-        var into0 = state.State == KeyMoveStates.Off && state.Claim.Length > 0 && await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false) == ClaimStatus.Open;
+        var status = state.State == KeyMoveStates.Off && state.Claim.Length > 0
+            ? await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false)
+            : ClaimStatus.Absent;
+        if (status == ClaimStatus.Unknown)
+        {
+            await RecordGateAsync(group, state, "claim_status_pending", "the move claim status is unavailable").ConfigureAwait(false);
+            return null;
+        }
+
+        var into0 = status == ClaimStatus.Open;
         var spec = new TransitionSpec(kind ?? "X12", state.State, state.Direction, state.NPop, WayBack: wayBack, TakeClaim: kind == "X1" && state.Claim.Length > 0, ReleaseClaim: into0, RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
         var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state);
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);

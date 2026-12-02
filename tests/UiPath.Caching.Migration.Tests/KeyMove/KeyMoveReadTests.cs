@@ -227,7 +227,7 @@ public sealed class KeyMoveReadTests(RedisFixture fixture)
     public async Task A_promotion_held_past_the_budget_is_abandoned_without_publishing()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch.AddYears(56));
-        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock, options: new KeyMoveOptions { PromotionBudget = TimeSpan.Zero });
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock, options: new KeyMoveOptions { PromotionTimeout = TimeSpan.Zero });
         await kit.PrepareAsync("b");
         await kit.SetStateAsync("S3");
         await kit.Db.StringSetAsync(kit.L("b"), "v1");

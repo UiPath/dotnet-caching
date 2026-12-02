@@ -5,7 +5,7 @@ using System.Text;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>One glob and the Redis value kind to scan for.</summary>
-internal readonly record struct MoveScan(string Pattern, KeyMoveKind Kind)
+internal readonly record struct MoveScan(string Pattern, KeyMoveKind? Kind)
 {
     public string RedisType => Kind == KeyMoveKind.Hash ? "hash" : "string";
 
@@ -27,6 +27,9 @@ internal readonly record struct MoveScan(string Pattern, KeyMoveKind Kind)
 
         return scans;
     }
+
+    public static IReadOnlyList<MoveScan> SweepFor(IGroupKeySpace space, string group) =>
+        [.. space.Patterns(group, MoveSide.InPlace).Select(pattern => new MoveScan(pattern, null))];
 
     public static string HashOf(IReadOnlyList<MoveScan> scans)
     {

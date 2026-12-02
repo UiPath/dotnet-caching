@@ -483,7 +483,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
         var store = new StateStore(db, names, scripts, null!, clock);
         var ct = TestContext.Current.CancellationToken;
         var alerts = new List<KeyMoveAlert>();
-        var services = new StageDriverServices(store, scripts, names, null!, null!, null!, null!, null!, null!, null!, null!, _ => true, Alert: alerts.Add);
+        var services = new StageDriverServices(store, scripts, names, null!, null!, null!, null!, null!, new FakeMoveClaim(), null!, null!, _ => true, Alert: alerts.Add);
         var driver = new StageDriver(services, new StageDriverOptions(), new KeyMoveStateOptions(), null!, new ViewStability(clock), clock);
         await FluentActions.Awaiting(() => store.HoldBrokenContractAsync("g", StateFields.ContractHoldPrefix + "test", "token", null))
             .Should().ThrowAsync<ObjectDisposedException>();

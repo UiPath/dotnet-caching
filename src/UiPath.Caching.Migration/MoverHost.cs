@@ -25,7 +25,7 @@ internal sealed class MoverHost
     private CancellationTokenSource? _stop;
     private Task? _loop;
     private bool _stopping;
-    private (long MoveId, string Identity, string Direction)? _runningKey;
+    private RunningKey? _runningKey;
 
     /// <param name="readState">The stored state of the group, as the node's state store reads it.</param>
     /// <param name="rate">The one rate of the process (a singleton), which every host takes, so that the node's cap holds across groups.</param>
@@ -65,6 +65,8 @@ internal sealed class MoverHost
     /// <summary>Test seam: overrides the clock for reconciliation polls.</summary>
     internal TimeProvider? PollClock { get; init; }
 
+    internal Func<StateRecord, CancellationToken, Task<DoneSweep.Work?>>? SweepWork { get; init; }
+
     public void Start()
     {
         lock (_lifetimeGate)
@@ -91,13 +93,18 @@ internal sealed class MoverHost
     }
 
     // copying in either direction with dur=1 and every fresh node's acknowledgement (allAck equals id), while this node acts under it.
-    private static (long MoveId, string Identity, string Direction)? Allowed(StateRecord? state, GroupRules rules) =>
+    private static RunningKey? AllowedCopy(StateRecord? state, GroupRules rules) =>
         state is { State: KeyMoveStates.Copying, Direction: MoverPasses.Forward or MoverPasses.Reverse, Durable: true, MoveId: { } id } && state.AllAck == state.Id
         && rules is { Relevant: true, Acting: { } acting } && acting.Id == state.Id && acting.Direction == state.Direction
-            ? (id, state.Id, state.Direction)
+            ? new RunningKey(id, state.Id, state.Direction)
             : null;
 
     private static bool ActsCopying(GroupRules rules) => rules is { Relevant: true, Acting.Direction: MoverPasses.Forward or MoverPasses.Reverse };
+
+    private static bool ActsSweeping(GroupRules rules) => rules is { Relevant: true, Acting: { State: KeyMoveStates.Done, Swept: false } };
+
+    private static bool AllowsSweep(StateRecord? state, GroupRules rules) =>
+        state is not null && DoneSweep.Applies(state) && state.Swept != state.Id && ActsSweeping(rules) && rules.Acting!.Id == state.Id;
 
     private static async Task RunUnitAsync(MoverUnitRunner runner, CancellationToken cancellationToken)
     {
@@ -171,7 +178,7 @@ internal sealed class MoverHost
                     _alerts.Raise(new KeyMoveAlert(_group, "mover_reconcile_failed", ex.GetType().Name));
                 }
 
-                await Task.Delay(_options.PollInterval, clock, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_options.MoverPollInterval, clock, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -189,8 +196,9 @@ internal sealed class MoverHost
         var rules = _plane.RulesFor(_group);
 
         // The stored state is read only while the node's rules say a move acts, so a group with no move costs the server nothing.
-        var state = ActsCopying(rules) ? await _readState(cancellationToken).ConfigureAwait(false) : null;
-        var key = Allowed(state, rules);
+        var state = ActsCopying(rules) || (SweepWork is not null && ActsSweeping(rules)) ? await _readState(cancellationToken).ConfigureAwait(false) : null;
+        var work = SweepWork is { } sweep && AllowsSweep(state, rules) ? await sweep(state!, cancellationToken).ConfigureAwait(false) : null;
+        var key = work is null ? AllowedCopy(state, rules) : new RunningKey(state!.Ep, state.Id, work.Phase, work.Plan);
         if (key != _runningKey)
         {
             await StopUnitsAsync(_running.Keys.ToArray()).ConfigureAwait(false);
@@ -202,12 +210,13 @@ internal sealed class MoverHost
             return;
         }
 
-        var units = await _units.ListAsync(cancellationToken).ConfigureAwait(false);
+        var units = work?.Units ?? await _units.ListAsync(cancellationToken).ConfigureAwait(false);
         var current = units.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
         await StopUnitsAsync([.. _running.Where(r => !current.Contains(r.Key) || r.Value.Task.IsCompleted).Select(r => r.Key)]).ConfigureAwait(false);
+        var sweepCaches = work is null ? null : state!.CacheIds.ToHashSet(StringComparer.Ordinal);
         foreach (var unit in units.Where(u => !_running.ContainsKey(u.Id)))
         {
-            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt);
+            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt, running.SweepPlan, sweepCaches);
             var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var task = Task.Run(() => RunUnitAsync(runner, stop.Token), CancellationToken.None);
             lock (_running)
@@ -217,8 +226,12 @@ internal sealed class MoverHost
         }
     }
 
-    private async Task<bool> StillAsync((long MoveId, string Identity, string Direction) key, CancellationToken cancellationToken) =>
-        Allowed(await _readState(cancellationToken).ConfigureAwait(false), _plane.RulesFor(_group)) == key;
+    private async Task<bool> StillAsync(RunningKey key, CancellationToken cancellationToken)
+    {
+        var state = await _readState(cancellationToken).ConfigureAwait(false);
+        var rules = _plane.RulesFor(_group);
+        return key.SweepPlan is null ? AllowedCopy(state, rules) == key : AllowsSweep(state, rules) && state!.Id == key.Identity;
+    }
 
     private async Task StopUnitsAsync(string[] ids)
     {
@@ -238,4 +251,6 @@ internal sealed class MoverHost
             running.Stop.Dispose();
         }
     }
+
+    private readonly record struct RunningKey(long MoveId, string Identity, string Direction, string? SweepPlan = null);
 }

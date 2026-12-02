@@ -9,7 +9,7 @@ internal sealed record StageDriverOptions
 
     public TimeSpan CloseConfirm { get; init; } = TimeSpan.FromMinutes(2);
 
-    public TimeSpan AckStable { get; init; } = TimeSpan.FromMinutes(2);
+    public TimeSpan AckStableWindow { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>The required stable view duration, or two advertisement lifetimes when unspecified.</summary>
     public TimeSpan? NodeListStableWindow { get; init; }
@@ -20,6 +20,8 @@ internal sealed record StageDriverOptions
     public long? MemoryCapacityBytes { get; init; }
 
     public TimeSpan CopiedSoak { get; init; } = TimeSpan.FromDays(7);
+
+    public TimeSpan? CloseDelay { get; init; }
 
     /// <summary>How long complete discovery passes may keep finding markers of the retiring generation before <c>reverse_blocked</c> is raised.</summary>
     public TimeSpan RetireWait { get; init; } = TimeSpan.FromSeconds(60);

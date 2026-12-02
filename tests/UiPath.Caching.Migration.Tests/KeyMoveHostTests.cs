@@ -224,7 +224,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     public async Task After_a_reconnect_the_node_reads_state_renews_its_lease_and_runs_commands_over_the_new_connection()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        await using var provider = Provider(keyMove: true);
+        await using var provider = Provider(keyMove: true, routerClaim: true);
         var router = (Router)provider.GetRequiredService<IRouter>();
         var connector = provider.GetRequiredService<IRedisConnector>();
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
@@ -232,6 +232,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         await router.KeyMove!.Runtime!.Commands.InitAsync(Group, ["advc"], Ct);
         var before = router.KeyMove.Runtime;
         var oldMux = connector.Database.Multiplexer;
+        var oldClaimMux = router.KeyMove.ClaimConnection;
+        oldClaimMux.Should().NotBeNull().And.NotBeSameAs(oldMux);
         var lead = $"{Library}mg:{{{Group}}}:lead";
         var clock = (SignalingTimeProvider)router.Clock;
         await clock.WaitForTimerAsync(LeaseInterval, Ct);
@@ -255,6 +257,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         clock.Advance(RewireInterval);
         await clock.WaitForTimerAsync(RewireInterval, Ct);
         router.KeyMove.Runtime.Should().NotBeSameAs(before, "the node rebuilt its services over the new connection");
+        router.KeyMove.ClaimConnection.Should().NotBeNull().And.NotBeSameAs(oldClaimMux);
+        oldClaimMux!.IsConnected.Should().BeFalse();
         await Db.KeyDeleteAsync(lead);
         await clock.WaitForTimerAsync(LeaseInterval, Ct);
         clock.Advance(LeaseInterval);
@@ -373,7 +377,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     // A startable node passes every start gate: the flag asks for 3, the facts hold, and the view needs no time to settle.
-    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator)
+    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -415,6 +419,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                 {
                     router.UseKeyMoveSetup(new KeyMoveSetup(groups ?? [new GroupRegistration(Group, false, true, ["advc"])], new FixedStage(startable ? 3 : 2), new Facts(), new Space(), new NoClaim(), Library)
                     {
+                        RouterClaimKey = routerClaim ? new MoveKeyNames(string.Empty, Library, cluster: false).Claim(Group) : null,
                         State = new KeyMoveStateOptions
                         {
                             ExpectedReplicasPerMaster = 0,
@@ -530,6 +535,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false) =>
             new(OwnersOf(group, side, key, kind), []);
+
+        public KeyInspection InspectForSweep(string group, string key) => Inspect(group, MoveSide.InPlace, key);
 
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];
 

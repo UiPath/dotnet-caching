@@ -313,7 +313,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         for (var i = 0; i < pauses + 3; i++)
         {
             var delay = await clock.NextTimerWhileRunningAsync(run, Ct);
-            delay.Should().Be(i < pauses ? MoverKit.Quick.PollInterval : TimeSpan.FromMilliseconds(50));
+            delay.Should().Be(i < pauses ? MoverKit.Quick.MoverPollInterval : TimeSpan.FromMilliseconds(50));
             if (run.IsCompleted)
             {
                 await run;
@@ -324,7 +324,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         }
         var report = await run;
 
-        clock.GetTimestamp().Should().Be((MoverKit.Quick.PollInterval * pauses + TimeSpan.FromMilliseconds(150)).Ticks);
+        clock.GetTimestamp().Should().Be((MoverKit.Quick.MoverPollInterval * pauses + TimeSpan.FromMilliseconds(150)).Ticks);
         report.Caches[kit.Kit.Cid].Movable.Should().Be(3);
         rate.PauseCalls.Should().Be(pauses + recorder.Cursors.Count + 3);
         rate.Reserved.Should().Equal(4L, 4L, 4L);
@@ -354,9 +354,9 @@ public sealed class DryRunTests(RedisFixture fixture)
 
         try
         {
-            (await NextTimerAsync()).Should().Be(options.PollInterval);
+            (await NextTimerAsync()).Should().Be(options.MoverPollInterval);
             recorder.Cursors.Should().BeEmpty();
-            clock.Advance(options.PollInterval);
+            clock.Advance(options.MoverPollInterval);
 
             (await NextTimerAsync()).Should().Be(interval);
             recorder.Cursors.Should().Equal("0");

@@ -59,6 +59,43 @@ public class KeyMoveRegistrationTests
         setup.Facts.AllAcceptRefill("g1", ["b"]).Should().BeTrue();
         setup.Facts.AllAcceptRefill("g1", ["a", "b"]).Should().BeFalse();
         setup.Facts.LongestSourceTtl("g1").Should().Be(TimeSpan.FromHours(3));
+        setup.Facts.ClaimWired("g1").Should().BeTrue();
+    }
+
+    [Fact]
+    public static void Router_key_move_timings_preserve_defaults_and_apply_configured_overrides()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Caching:KeyMove:AckStableWindow"] = "00:00:01",
+            ["Router:KeyMove:AckStableWindow"] = "00:00:07",
+            ["Router:KeyMove:CloseDelay"] = "05:00:00",
+            ["Router:KeyMove:MoverPassInterval"] = "00:00:11",
+            ["Router:KeyMove:MoverPollInterval"] = "00:00:03",
+            ["Router:KeyMove:PromotionTimeout"] = "00:00:08",
+        }).Build();
+        var registered = Valid().BuildKeyMove()!;
+        var defaults = RouterServiceCollectionExtensions.ReadKeyMoveOptions(config.GetSection("Other"));
+        var defaultDriver = defaults.ApplyTo(registered.Driver);
+        var defaultMover = defaults.ApplyTo(new MoverOptions());
+        defaultDriver.AckStableWindow.Should().Be(TimeSpan.FromMinutes(2));
+        defaultDriver.CloseDelay.Should().BeNull("the close gate uses the group's source TTL, capped at seven days");
+        defaultDriver.CopiedSoak.Should().Be(TimeSpan.FromDays(7));
+        defaultMover.MoverPassInterval.Should().Be(TimeSpan.FromSeconds(30));
+        defaultMover.MoverPollInterval.Should().Be(TimeSpan.FromSeconds(2));
+        defaults.PromotionTimeout.Should().Be(TimeSpan.FromSeconds(20));
+
+        var timings = RouterServiceCollectionExtensions.ReadKeyMoveOptions(config.GetSection("Router"));
+        var driver = timings.ApplyTo(registered.Driver);
+        var mover = timings.ApplyTo(new MoverOptions { ScanCount = 42 });
+
+        driver.AckStableWindow.Should().Be(TimeSpan.FromSeconds(7));
+        driver.CloseDelay.Should().Be(TimeSpan.FromHours(5));
+        driver.StepInterval.Should().Be(TimeSpan.FromSeconds(2));
+        mover.MoverPassInterval.Should().Be(TimeSpan.FromSeconds(11));
+        mover.MoverPollInterval.Should().Be(TimeSpan.FromSeconds(3));
+        mover.ScanCount.Should().Be(42);
+        timings.PromotionTimeout.Should().Be(TimeSpan.FromSeconds(8));
     }
 
     [Fact]
@@ -251,6 +288,7 @@ public class KeyMoveRegistrationTests
         ("formatted standard key outside the namespace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", formatStandard: key => "n:" + key))), "outside the application's namespace"),
         ("standard pattern that can overlap an excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:n:*")), "can overlap the excluded keyspace"),
         ("standard pattern under a wider excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("lib:*")), "can overlap the excluded keyspace"),
+        ("in-place pattern in the move claim keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", inPlacePattern: "lib:mx:*"))), "claim keyspace"),
         ("in-place pattern that can overlap an excluded keyspace", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")).ExcludeKeyspace("l:a:k*")), "in-place pattern"),
         ("in-place pattern that is a bare wildcard", () => Using(p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", inPlacePattern: "*"))), "starts with a wildcard"),
         ("router cache of the group left out of AddCache", () => Builder(Routed("a", "g1"), Routed("forgotten", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))), "not registered with AddCache"),

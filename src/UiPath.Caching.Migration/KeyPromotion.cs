@@ -442,7 +442,7 @@ internal sealed class KeyPromotion<T>
             return "capture_slow";
         }
 
-        if (_p.Clock.GetElapsedTime(started) > _options.PromotionBudget || data.ConnectionEvents() != events)
+        if (_p.Clock.GetElapsedTime(started) > _options.PromotionTimeout || data.ConnectionEvents() != events)
         {
             Count("promotion_abandoned");
             return "abandoned";
