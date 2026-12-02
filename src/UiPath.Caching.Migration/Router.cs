@@ -158,13 +158,13 @@ internal sealed class Router : IRouter, IAsyncDisposable
     internal void Start()
     {
         // The switch state is read before the first call is admitted.
-        _core.Pins?.Initialize(_core.StartBound, _core.Clock);
+        _core.Cutovers?.Initialize(_core.StartBound, _core.Clock);
         _core.Start();
         AttachBridge();
         if (Advertiser is { } advertiser)
         {
             _core.ModeChanged += (_, _) => advertiser.Nudge();
-            if (_core.Pins is { } changing)
+            if (_core.Cutovers is { } changing)
             {
                 changing.Changed += advertiser.Nudge;
             }
@@ -172,10 +172,10 @@ internal sealed class Router : IRouter, IAsyncDisposable
             advertiser.Start();
         }
 
-        if (_core.Pins is { } pins)
+        if (_core.Cutovers is { } cutovers)
         {
-            _core.ModeChanged += (_, _) => pins.RequestRefresh();
-            pins.Start();
+            _core.ModeChanged += (_, _) => cutovers.RequestRefresh();
+            cutovers.Start();
         }
     }
 

@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>One group's pin on this node: applied means the library path and never the source, acknowledged once earlier calls have ended.</summary>
-internal sealed class GroupPin(string group)
+/// <summary>One group's cutover on this node: applied means the library path and never the source, acknowledged once earlier calls have ended.</summary>
+internal sealed class GroupCutover(string group)
 {
 #if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
@@ -15,7 +15,7 @@ internal sealed class GroupPin(string group)
     private int _durable;
     private int _wanted;
     private int _writing;
-    private bool _pinned;
+    private bool _cutOver;
     private long _knownAt;
     private int _known;
     private int _unconfirmed;
@@ -41,7 +41,7 @@ internal sealed class GroupPin(string group)
     /// <remarks>Between its gate check and its end; the gate covers the group meanwhile, whatever the setting says.</remarks>
     public bool Writing => Volatile.Read(ref _writing) > 0;
 
-    /// <summary>Counts the withdrawals of an acknowledged pin; a state read confirms only the withdrawal that began before it.</summary>
+    /// <summary>Counts the withdrawals of an acknowledged cutover; a state read confirms only the withdrawal that began before it.</summary>
     public long Withdrawals => Volatile.Read(ref _withdrawals);
 
     /// <summary>Counts every change of the acknowledgement: odd while acknowledged, even otherwise. Redis holds the last one this node published.</summary>
@@ -56,7 +56,7 @@ internal sealed class GroupPin(string group)
 
     internal int SourceCalls => Volatile.Read(ref _sourceCalls);
 
-    /// <summary>True when the call was counted: the pin was not applied before it, so it may still reach the source.</summary>
+    /// <summary>True when the call was counted: the cutover was not applied before it, so it may still reach the source.</summary>
     public bool TryBeginSource()
     {
         if (Applied)
@@ -66,7 +66,7 @@ internal sealed class GroupPin(string group)
 
         Interlocked.Increment(ref _sourceCalls);
 
-        // Read again after counting, so a pin applied in between is never missed by the drain.
+        // Read again after counting, so a cutover applied in between is never missed by the drain.
         if (Applied)
         {
             Interlocked.Decrement(ref _sourceCalls);
@@ -101,11 +101,11 @@ internal sealed class GroupPin(string group)
     }
 
     /// <summary>The setting's answer; returns whether the acknowledgement changed.</summary>
-    public bool SetPinned(bool pinned)
+    public bool SetCutOver(bool cutOver)
     {
         lock (_gate)
         {
-            _pinned = pinned;
+            _cutOver = cutOver;
             return Recompute();
         }
     }
@@ -129,7 +129,7 @@ internal sealed class GroupPin(string group)
 
     public void SetDurable(bool durable) => Volatile.Write(ref _durable, durable ? 1 : 0);
 
-    /// <summary>Acknowledges once nothing admitted before the pin applied is still running; returns whether it changed.</summary>
+    /// <summary>Acknowledges once nothing admitted before the cutover applied is still running; returns whether it changed.</summary>
     public bool UpdateAck()
     {
         lock (_gate)
@@ -140,7 +140,7 @@ internal sealed class GroupPin(string group)
 
     private bool Recompute()
     {
-        var applied = _pinned || Switched;
+        var applied = _cutOver || Switched;
         var before = Acked;
         if (before && !applied)
         {

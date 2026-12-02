@@ -5,9 +5,9 @@ namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>
 /// The switch state, the acknowledgement records and the node hash in memory, shared by the nodes of a test, with Redis that can be taken down. A router entry in
-/// <see cref="Nodes"/> that carries <c>pin=g</c> and has no record of its own counts as acknowledged, as a peer that published one.
+/// <see cref="Nodes"/> that carries <c>cut=g</c> and has no record of its own counts as acknowledged, as a peer that published one.
 /// </summary>
-internal sealed class FakePinStore : IPinStore
+internal sealed class FakeCutoverStore : ICutoverStore
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, SwitchRead> _state = [];
@@ -185,7 +185,7 @@ internal sealed class FakePinStore : IPinStore
         var records = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var node in Nodes)
         {
-            if (RouterAdvertisement.TryParse(node.Text, out var advertisement) && advertisement.Has(RouterAdvertisement.Pin + group))
+            if (RouterAdvertisement.TryParse(node.Text, out var advertisement) && advertisement.Has(RouterAdvertisement.Cutover + group))
             {
                 records[node.Field] = "peer:1";
             }

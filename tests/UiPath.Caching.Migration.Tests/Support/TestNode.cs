@@ -68,8 +68,8 @@ internal sealed class TestNode : IAsyncDisposable
         bool cacheNulls = false,
         IChannelBridge? bridge = null,
         string? bridgeOrigin = null,
-        Func<string, bool>? pinWhen = null,
-        IPinStore? pinStore = null,
+        Func<string, bool>? cutoverWhen = null,
+        ICutoverStore? cutoverStore = null,
         string? scope = null,
         ILogger? logger = null,
         SignalingTimeProvider? time = null,
@@ -92,9 +92,9 @@ internal sealed class TestNode : IAsyncDisposable
             core.Bridge = new BridgeHost(bridge, bridgeOrigin ?? source.ToString(), core, NullLogger.Instance);
         }
 
-        if (pinWhen is not null && sharedCore is null)
+        if (cutoverWhen is not null && sharedCore is null)
         {
-            core.Pins = new PinCoordinator(core, pinWhen, pinStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+            core.Cutovers = new CutoverCoordinator(core, cutoverWhen, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
         }
 
         var registration = new RouterCacheRegistration<Item>

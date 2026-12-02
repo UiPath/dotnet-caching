@@ -269,7 +269,7 @@ public class EffectiveWriteTests(ITestContextAccessor testContextAccessor)
     public async Task A_policy_on_a_custom_proxy_behind_an_outside_gate_writes_what_the_proxy_writes_until_the_gate_opens()
     {
         var registry = new ValueSerializerRegistry([RegistryEntry.Of("fast", _fast)]);
-        var gate = new OutsideGate { Reason = "node_without_pin" };
+        var gate = new OutsideGate { Reason = "node_not_cut_over" };
         var negotiator = new FormatNegotiator([new DesiredWrite(_fast, Binary, ["default"], [])], new FormatNegotiationOptions { UpgradeHold = TimeSpan.Zero }, Clock, writeGate: gate);
         var view = new NodeListView([new("me", new("3.2.0", "i", ["json", "10"], new Dictionary<string, IReadOnlyList<string>>()), TimeSpan.Zero)], [], Complete: true);
         negotiator.Observe(view);

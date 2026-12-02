@@ -1,25 +1,25 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>One admitted operation, counted for the stop and for the drain of its mode, and for the drain of its group's pin when it may reach the source.</summary>
+/// <summary>One admitted operation, counted for the stop and for the drain of its mode, and for the drain of its group's cutover when it may reach the source.</summary>
 internal readonly struct Admission : IDisposable
 {
     private readonly RouterCore _core;
-    private readonly GroupPin? _pin;
+    private readonly GroupCutover? _cutover;
 
-    public Admission(RouterCore core, int mode, GroupPin? pin = null)
+    public Admission(RouterCore core, int mode, GroupCutover? cutover = null)
     {
         _core = core;
         Mode = mode;
-        _pin = pin;
+        _cutover = cutover;
     }
 
     public int Mode { get; }
 
-    public Admission WithPin(GroupPin pin) => new(_core, Mode, pin);
+    public Admission WithCutover(GroupCutover cutover) => new(_core, Mode, cutover);
 
     public void Dispose()
     {
         _core.Exit(Mode);
-        _pin?.EndSource();
+        _cutover?.EndSource();
     }
 }

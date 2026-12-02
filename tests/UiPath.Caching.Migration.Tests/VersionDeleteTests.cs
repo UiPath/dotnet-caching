@@ -479,26 +479,26 @@ public sealed class VersionDeleteTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_bypassed_delete_that_a_pin_sends_to_the_library_reaches_every_version()
+    public async Task A_bypassed_delete_that_a_cutover_sends_to_the_library_reaches_every_version()
     {
-        var pinned = false;
-        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, bypass: () => true, pinWhen: _ => pinned, pinStore: new FakePinStore(), sweep: _sweep));
-        node.Core.Pins!.EvaluatePins();
-        (await node.Core.Pins.RefreshAsync(Ct)).Should().BeTrue();
+        var cutOver = false;
+        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, bypass: () => true, cutoverWhen: _ => cutOver, cutoverStore: new FakeCutoverStore(), sweep: _sweep));
+        node.Core.Cutovers!.EvaluateCutovers();
+        (await node.Core.Cutovers.RefreshAsync(Ct)).Should().BeTrue();
         _stores["v1"]["k"] = new Item("old");
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         node.SourceBackend.InFlight = _ => hold.Task;
         var first = node.Cache.SetAsync("k", new Item("first"), CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct).AsTask();
         var remove = node.Cache.RemoveAsync("k", Ct).AsTask();
 
-        pinned = true;
-        node.Core.Pins.EvaluatePins();
+        cutOver = true;
+        node.Core.Cutovers.EvaluateCutovers();
         node.SourceBackend.InFlight = null;
         hold.SetResult();
         await first;
         await remove;
 
-        node.LibraryBackend.Removes.Should().Be(1, "the pin sent the delete to the library");
+        node.LibraryBackend.Removes.Should().Be(1, "the cutover sent the delete to the library");
         _stores["v1"].Should().NotContainKey("k");
     }
 

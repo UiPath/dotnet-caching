@@ -9,7 +9,7 @@ internal sealed record RouterAdvertisement(string Instance, string Build, IReadO
     /// <summary>The router reports <see cref="RouterMode.BypassLibrary"/>.</summary>
     public const string Bypass = "byp";
 
-    public const string Pin = "pin=";
+    public const string Cutover = "cut=";
 
     public const string SwitchedPrefix = "sw=";
 

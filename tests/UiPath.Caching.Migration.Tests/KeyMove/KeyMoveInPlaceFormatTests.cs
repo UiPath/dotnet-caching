@@ -109,22 +109,22 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     public async Task An_unswitched_managed_group_is_never_counted_by_a_gate_pass()
     {
         var clock = NewClock();
-        var (selector, pin, pins, store) = CoordinatedSelector(clock, switched: false);
+        var (selector, cutover, cutovers, store) = CoordinatedSelector(clock, switched: false);
         var cancellationToken = TestContext.Current.CancellationToken;
         var pass = Task.CompletedTask;
 
         clock.Advance(TimeSpan.FromSeconds(1));
-        using var lease = selector.CurrentPolicy(pin, () =>
+        using var lease = selector.CurrentPolicy(cutover, () =>
         {
-            pass = pins.RefreshAsync(cancellationToken);
+            pass = cutovers.RefreshAsync(cancellationToken);
             pass.IsCompletedSuccessfully.Should().BeTrue();
         });
         await pass;
-        await pins.RefreshAsync(cancellationToken);
+        await cutovers.RefreshAsync(cancellationToken);
 
         lease.Policy.Should().Be(WriteFormats.Envelope);
-        pin.Writing.Should().BeFalse();
-        pin.Wanted.Should().BeFalse();
+        cutover.Writing.Should().BeFalse();
+        cutover.Wanted.Should().BeFalse();
         store.Log.Should().NotContain("commit:g");
     }
 
@@ -132,18 +132,18 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     public async Task A_switched_managed_group_registers_demand_and_writes_messagepack_after_a_gate_pass()
     {
         var clock = NewClock();
-        var (selector, pin, pins, _) = CoordinatedSelector(clock, switched: true);
+        var (selector, cutover, cutovers, _) = CoordinatedSelector(clock, switched: true);
         var cancellationToken = TestContext.Current.CancellationToken;
-        await pins.RefreshAsync(cancellationToken);
+        await cutovers.RefreshAsync(cancellationToken);
 
-        using var envelope = selector.CurrentPolicy(pin);
+        using var envelope = selector.CurrentPolicy(cutover);
         envelope.Policy.Should().Be(WriteFormats.Envelope);
         clock.Advance(TimeSpan.FromSeconds(1));
-        await pins.RefreshAsync(cancellationToken);
+        await cutovers.RefreshAsync(cancellationToken);
 
-        using var messagePack = selector.CurrentPolicy(pin);
+        using var messagePack = selector.CurrentPolicy(cutover);
         messagePack.Policy.Should().Be(WriteFormats.MessagePackPolicy);
-        pin.Wanted.Should().BeTrue();
+        cutover.Wanted.Should().BeTrue();
     }
 
     [Theory]
@@ -152,11 +152,11 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     public async Task An_in_place_write_keeps_gate_coverage_until_it_completes_or_throws(bool fail)
     {
         var clock = NewClock();
-        var (selector, pin, pins, _) = CoordinatedSelector(clock, switched: true);
+        var (selector, cutover, cutovers, _) = CoordinatedSelector(clock, switched: true);
         var cancellationToken = TestContext.Current.CancellationToken;
-        pins.Want(pin, true);
-        await pins.RefreshAsync(cancellationToken);
-        var codec = new LibraryKeyMoveCodec<Item>(new RecordingCodecCache(), 1024, () => selector.CurrentPolicy(pin));
+        cutovers.Want(cutover, true);
+        await cutovers.RefreshAsync(cancellationToken);
+        var codec = new LibraryKeyMoveCodec<Item>(new RecordingCodecCache(), 1024, () => selector.CurrentPolicy(cutover));
         await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock, inPlace: codec);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S1");
@@ -168,10 +168,10 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
             if (step == SchedulePointStep.SourceSet)
             {
                 clock.Advance(TimeSpan.FromSeconds(1));
-                pins.Want(pin, false);
-                await pins.RefreshAsync(cancellationToken);
-                writing = pin.Writing;
-                hold = pins.HoldFor(pin);
+                cutovers.Want(cutover, false);
+                await cutovers.RefreshAsync(cancellationToken);
+                writing = cutover.Writing;
+                hold = cutovers.HoldFor(cutover);
                 if (fail)
                 {
                     throw new InvalidOperationException("write interrupted");
@@ -191,9 +191,9 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
 
         writing.Should().BeTrue();
         hold.Should().BeNull();
-        pin.Writing.Should().BeFalse();
-        await pins.RefreshAsync(cancellationToken);
-        pins.HoldFor(pin).Should().NotBeNull();
+        cutover.Writing.Should().BeFalse();
+        await cutovers.RefreshAsync(cancellationToken);
+        cutovers.HoldFor(cutover).Should().NotBeNull();
     }
 
     [Theory]
@@ -202,45 +202,45 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     [InlineData("bogus")]
     public void The_current_format_is_the_envelope_for_a_group_that_does_not_ask_for_messagepack(string? answer)
     {
-        var (selector, pin) = Selector(_ => answer);
+        var (selector, cutover) = Selector(_ => answer);
 
-        using var envelope = selector.CurrentPolicy(pin);
+        using var envelope = selector.CurrentPolicy(cutover);
         envelope.Policy.Should().Be(WriteFormats.Envelope);
-        pin.Wanted.Should().BeFalse("asking for the current format changes nothing");
+        cutover.Wanted.Should().BeFalse("asking for the current format changes nothing");
     }
 
     [Fact]
     public void The_current_format_is_the_envelope_for_a_setting_that_throws()
     {
-        var (selector, pin) = Selector(_ => throw new InvalidOperationException("the setting cannot be read"));
+        var (selector, cutover) = Selector(_ => throw new InvalidOperationException("the setting cannot be read"));
 
-        using var envelope = selector.CurrentPolicy(pin);
+        using var envelope = selector.CurrentPolicy(cutover);
         envelope.Policy.Should().Be(WriteFormats.Envelope);
     }
 
     [Fact]
     public void The_current_format_is_the_envelope_for_a_group_that_asks_for_messagepack_but_has_not_switched()
     {
-        var (selector, pin) = Selector(_ => "messagepack");
+        var (selector, cutover) = Selector(_ => "messagepack");
 
-        using var envelope = selector.CurrentPolicy(pin);
+        using var envelope = selector.CurrentPolicy(cutover);
         envelope.Policy.Should().Be(WriteFormats.Envelope);
-        pin.Wanted.Should().BeFalse("asking for the current format does not ask for the switch");
-        pin.Writing.Should().BeFalse();
+        cutover.Wanted.Should().BeFalse("asking for the current format does not ask for the switch");
+        cutover.Writing.Should().BeFalse();
     }
 
-    private static (WriteFormatSelector Selector, GroupPin Pin) Selector(Func<string, string?> format)
+    private static (WriteFormatSelector Selector, GroupCutover Cutover) Selector(Func<string, string?> format)
     {
-        var pins = new PinCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakePinStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
-        return (new WriteFormatSelector(format, pins, NullLogger.Instance), pins.GroupFor("g"));
+        var cutovers = new CutoverCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        return (new WriteFormatSelector(format, cutovers, NullLogger.Instance), cutovers.GroupFor("g"));
     }
 
     private static ManualTimeProvider NewClock() => new(Clock.GetUtcNow());
 
-    private static (WriteFormatSelector Selector, GroupPin Pin, PinCoordinator Pins, FakePinStore Store) CoordinatedSelector(ManualTimeProvider clock, bool switched)
+    private static (WriteFormatSelector Selector, GroupCutover Cutover, CutoverCoordinator Cutovers, FakeCutoverStore Store) CoordinatedSelector(ManualTimeProvider clock, bool switched)
     {
-        var store = new FakePinStore();
-        var advertisement = new RouterAdvertisement("test", "build", ["ap=app", "pin=g"], false);
+        var store = new FakeCutoverStore();
+        var advertisement = new RouterAdvertisement("test", "build", ["ap=app", "cut=g"], false);
         var field = "test" + RouterAdvertisement.FieldSuffix;
         store.Nodes.Add(new NodeEntry(field, advertisement.Encode(), TimeSpan.Zero));
         if (switched)
@@ -248,14 +248,14 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
             store.Set("g", SwitchRead.Switched);
         }
 
-        var pins = new PinCoordinator(new RouterCore(clock, _ => true, NullLogger.Instance), _ => true, store, "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance)
+        var cutovers = new CutoverCoordinator(new RouterCore(clock, _ => true, NullLogger.Instance), _ => true, store, "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance)
         {
             OwnField = field,
             WriteFormat = _ => "messagepack",
         };
-        var pin = pins.GroupFor("g");
-        pins.EvaluatePins();
-        return (new WriteFormatSelector(_ => "messagepack", pins, NullLogger.Instance), pin, pins, store);
+        var cutover = cutovers.GroupFor("g");
+        cutovers.EvaluateCutovers();
+        return (new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance), cutover, cutovers, store);
     }
 
     private static KeyMoveCache Cache(string name, string group) =>

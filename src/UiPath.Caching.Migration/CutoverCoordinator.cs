@@ -3,12 +3,13 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>Runs the pin of a node and answers the format gate; nothing here throws to a caller.</summary>
-internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool> pinWhen, IPinStore? store, string? scope, TimeSpan refreshInterval, TimeSpan maxViewAge, ILogger logger) : IFormatWriteGate, IAdvertisementTokens
+/// <summary>Runs the cutover of a node and answers the format gate; nothing here throws to a caller.</summary>
+internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, bool> cutoverWhen, ICutoverStore? store, string? scope, TimeSpan refreshInterval, TimeSpan maxViewAge, ILogger logger) : IFormatWriteGate, IAdvertisementTokens
 {
     private const string NotWanted = "format_not_wanted";
-    private const string NoPin = "no_pin";
-    private const string UnpinnedGroup = "unpinned_group";
+    private const string NoCutover = "no_cutover";
+    private const string CutoverLost = "cutover_lost";
+    private const string GroupNotCutOver = "group_not_cut_over";
     private const string NodeListUnreadable = "node_list_unreadable";
     private const string StateNotWritten = "state_not_written";
     private const string AckNotRecorded = "ack_not_recorded";
@@ -16,11 +17,11 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
 
     private static readonly char[] ForbiddenInGroup = ['+', '@', '=', '{', '}'];
 
-    private readonly Dictionary<string, GroupPin> _byName = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GroupCutover> _byName = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedPredicate = [];
     private readonly SemaphoreSlim _refreshing = new(1, 1);
     private readonly string _incarnation = Guid.NewGuid().ToString("N");
-    private volatile GroupPin[] _groups = [];
+    private volatile GroupCutover[] _groups = [];
     private volatile GateSnapshot? _snapshot;
     private int _wanted;
     private int _refreshRequested;
@@ -44,38 +45,38 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     /// <summary>How long a node's entry counts as live.</summary>
     public TimeSpan Fresh { get; set; } = TimeSpan.FromSeconds(150);
 
-    /// <summary>How long a successful read of the switch state lets a group that is not pinned take the source path.</summary>
+    /// <summary>How long a successful read of the switch state lets a group that has not cut over take the source path.</summary>
     public TimeSpan StateValidity => TimeSpan.FromTicks(refreshInterval.Ticks * 3);
 
-    public IReadOnlyList<GroupPin> Groups => _groups;
+    public IReadOnlyList<GroupCutover> Groups => _groups;
 
-    public GroupPin GroupFor(string group)
+    public GroupCutover GroupFor(string group)
     {
         if (group.IndexOfAny(ForbiddenInGroup) >= 0)
         {
-            throw new InvalidOperationException($"Group '{group}' cannot be pinned: a pinned group name holds none of + @ = {{ }}.");
+            throw new InvalidOperationException($"Group '{group}' cannot cut over because its name contains one of + @ = {{ }}.");
         }
 
         lock (_byName)
         {
-            if (!_byName.TryGetValue(group, out var pin))
+            if (!_byName.TryGetValue(group, out var cutover))
             {
-                _byName[group] = pin = new GroupPin(group);
+                _byName[group] = cutover = new GroupCutover(group);
                 _groups = [.. _byName.Values];
             }
 
-            return pin;
+            return cutover;
         }
     }
 
-    /// <summary>The tokens this node advertises: <c>pin=g</c> for an acknowledged group and <c>sw=g</c> for one it knows is switched.</summary>
+    /// <summary>The tokens this node advertises: <c>cut=g</c> for an acknowledged group and <c>sw=g</c> for one it knows is switched.</summary>
     public void AddTo(List<string> tokens)
     {
         foreach (var group in _groups)
         {
             if (group.Acked)
             {
-                tokens.Add(RouterAdvertisement.Pin + group.Group);
+                tokens.Add(RouterAdvertisement.Cutover + group.Group);
             }
 
             if (group.Switched)
@@ -85,13 +86,13 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         }
     }
 
-    /// <summary>Null when MessagePack writes may go ahead. Asking is what makes the pin a switch: the state is written only once a format write is wanted.</summary>
+    /// <summary>Null when MessagePack writes may go ahead. Asking is what makes the cutover a switch: the state is written only once a format write is wanted.</summary>
     /// <remarks>With a write format setting, the groups that asked for MessagePack, or are writing it, are the ones that count; otherwise every group does, from the first ask.</remarks>
     public string? Hold() => HoldFor(null);
 
     /// <summary><see cref="Hold"/>, and the writing group must itself be covered.</summary>
     /// <remarks>The group about to write must be covered by the snapshot, acknowledged and durable. Checked for the writing group directly, so a concurrent answer that clears its wanted bit cannot drop it from the check.</remarks>
-    public string? HoldFor(GroupPin? writing)
+    public string? HoldFor(GroupCutover? writing)
     {
         if (WriteFormat is null && Volatile.Read(ref _wanted) == 0 && Interlocked.Exchange(ref _wanted, 1) == 0)
         {
@@ -104,7 +105,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
             return viewHold;
         }
 
-        // Every group that wants it, not the ones that were pinned when the gate opened: one that lost its pin since closes it.
+        // Every group that wants it, not the ones that had cut over when the gate opened: one that lost its cutover since closes it.
         var wanted = Wanted(_groups);
         if (wanted.Length == 0)
         {
@@ -123,7 +124,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     /// <summary>Records what the group's write format setting asked for on this call; a group that newly asks starts a pass at once.</summary>
-    public void Want(GroupPin group, bool wanted)
+    public void Want(GroupCutover group, bool wanted)
     {
         if (group.SetWanted(wanted) && wanted)
         {
@@ -136,7 +137,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     /// <summary>Reads the setting and the state once before the first call is admitted, for at most <paramref name="bound"/> on <paramref name="clock"/>; a group that is not known by then fails closed.</summary>
     public void Initialize(TimeSpan bound, TimeProvider clock)
     {
-        EvaluatePins();
+        EvaluateCutovers();
         // Not disposed until the read ends, so a read that outlives the wait is still cut off at the bound.
         var system = ReferenceEquals(clock, TimeProvider.System);
 #pragma warning disable RS0030 // The system clock keeps its own timer and a blocking wait: no promise or second timer per start.
@@ -170,15 +171,15 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     public void Start() => core.Run(RunAsync);
 
     /// <summary>Applies the setting to every group; false when it changed anything. A setting that throws leaves the group as it was.</summary>
-    public bool EvaluatePins()
+    public bool EvaluateCutovers()
     {
         var changed = false;
         foreach (var group in _groups)
         {
-            bool pinned;
+            bool cutOver;
             try
             {
-                pinned = pinWhen(group.Group);
+                cutOver = cutoverWhen(group.Group);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -192,7 +193,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
             }
 
             _failedPredicate.Remove(group.Group);
-            changed |= group.SetPinned(pinned);
+            changed |= group.SetCutOver(cutOver);
             ClearWanted(group);
         }
 
@@ -228,14 +229,14 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         }
     }
 
-    private static string? GroupHold(GateSnapshot snapshot, GroupPin group)
+    private static string? GroupHold(GateSnapshot snapshot, GroupCutover group)
     {
         if (!snapshot.Covers(group.Group))
         {
             return "group_not_evaluated";
         }
 
-        return !group.Acked || !group.Durable ? "pin_lost" : null;
+        return !group.Acked || !group.Durable ? CutoverLost : null;
     }
 
     private static bool IsAcknowledgement(string record)
@@ -260,7 +261,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     // A group whose setting went back to JSON or null stops counting at once, without waiting for a write; asking again is what makes it count, so this never starts a switch.
-    private void ClearWanted(GroupPin group)
+    private void ClearWanted(GroupCutover group)
     {
         if (WriteFormat is not { } format || !group.Wanted)
         {
@@ -282,7 +283,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         }
     }
 
-    private GroupPin[] Wanted(GroupPin[] groups)
+    private GroupCutover[] Wanted(GroupCutover[] groups)
     {
         if (WriteFormat is not null)
         {
@@ -297,7 +298,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         return SwitchHold is null ? groups : [.. groups.Where(group => !SwitchHeld(group))];
     }
 
-    private bool SwitchHeld(GroupPin group)
+    private bool SwitchHeld(GroupCutover group)
     {
         if (group.Switched || SwitchHold?.Invoke(group.Group) != true)
         {
@@ -308,7 +309,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         return true;
     }
 
-    private async Task<bool> RefreshGroupAsync(GroupPin group, NodeCache nodes, CancellationToken cancellationToken)
+    private async Task<bool> RefreshGroupAsync(GroupCutover group, NodeCache nodes, CancellationToken cancellationToken)
     {
         // The withdrawal this read can confirm: one that happened after it began would not be covered by what it finds.
         var withdrawals = group.Withdrawals;
@@ -355,12 +356,12 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     // Every change of the acknowledgement goes to the store before the state is read with it, so a withdrawal and the read that confirms it are one step there.
-    private async Task<AckPublish> ReadOrPublishAsync(GroupPin group, long generation, CancellationToken cancellationToken)
+    private async Task<AckPublish> ReadOrPublishAsync(GroupCutover group, long generation, CancellationToken cancellationToken)
     {
-        var pinStore = store ?? throw new InvalidOperationException("The router has no connection to keep the pin state on.");
+        var cutoverStore = store ?? throw new InvalidOperationException("The router has no connection to keep the cutover state on.");
         if (generation == 0 || (generation % 2 == 0 && group.PublishedGeneration == generation))
         {
-            return new AckPublish(true, await pinStore.ReadStateAsync(group.Group, cancellationToken).ConfigureAwait(false));
+            return new AckPublish(true, await cutoverStore.ReadStateAsync(group.Group, cancellationToken).ConfigureAwait(false));
         }
 
         if (OwnField.Length == 0)
@@ -368,7 +369,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
             throw new InvalidOperationException("The router has no node field to record its acknowledgement under.");
         }
 
-        var published = await pinStore.PublishAckAsync(group.Group, OwnField, _incarnation, generation, cancellationToken).ConfigureAwait(false);
+        var published = await cutoverStore.PublishAckAsync(group.Group, OwnField, _incarnation, generation, cancellationToken).ConfigureAwait(false);
         if (published.Applied)
         {
             group.PublishedGeneration = generation;
@@ -378,7 +379,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     // No key: never switched, or lost. A node that saw the switch, or a peer that reports it, restores the key; with neither, the group is not switched.
-    private async Task<bool> ResolveMissingAsync(GroupPin group, NodeCache nodes, CancellationToken cancellationToken)
+    private async Task<bool> ResolveMissingAsync(GroupCutover group, NodeCache nodes, CancellationToken cancellationToken)
     {
         if (!group.Switched)
         {
@@ -388,7 +389,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
                 return false;
             }
 
-            if (!PinGateEvaluator.SwitchedBy(list, Scope, group.Group, Fresh))
+            if (!CutoverGateEvaluator.SwitchedBy(list, Scope, group.Group, Fresh))
             {
                 return true;
             }
@@ -405,7 +406,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         return await WriteStateAsync(group, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> WriteStateAsync(GroupPin group, CancellationToken cancellationToken)
+    private async Task<bool> WriteStateAsync(GroupCutover group, CancellationToken cancellationToken)
     {
         try
         {
@@ -420,7 +421,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         }
     }
 
-    private async Task<bool> EvaluateGateAsync(GroupPin[] groups, NodeCache nodes, CancellationToken cancellationToken)
+    private async Task<bool> EvaluateGateAsync(GroupCutover[] groups, NodeCache nodes, CancellationToken cancellationToken)
     {
         var wanted = Wanted(groups);
         var reason = await GateReasonAsync(wanted, nodes, cancellationToken).ConfigureAwait(false);
@@ -441,20 +442,20 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         return reason is not (NodeListUnreadable or StateNotWritten or AckNotRecorded or AckChanged);
     }
 
-    // The gate is one for the whole stack while the choice is per group: it opens only when every group that wants MessagePack is pinned, acknowledged and switched, so one closed group holds them all and a group that does not want it never does.
-    private async Task<string?> GateReasonAsync(GroupPin[] pinned, NodeCache nodes, CancellationToken cancellationToken)
+    // The gate is one for the whole stack while the choice is per group: it opens only when every group that wants MessagePack is cut over, acknowledged and switched, so one closed group holds them all and a group that does not want it never does.
+    private async Task<string?> GateReasonAsync(GroupCutover[] cutOver, NodeCache nodes, CancellationToken cancellationToken)
     {
-        if (pinned.Length == 0)
+        if (cutOver.Length == 0)
         {
-            return WriteFormat is null && Volatile.Read(ref _wanted) == 1 ? NoPin : NotWanted;
+            return WriteFormat is null && Volatile.Read(ref _wanted) == 1 ? NoCutover : NotWanted;
         }
 
-        if (pinned.Any(group => !group.Applied))
+        if (cutOver.Any(group => !group.Applied))
         {
-            return UnpinnedGroup;
+            return GroupNotCutOver;
         }
 
-        if (pinned.Any(group => !group.Acked))
+        if (cutOver.Any(group => !group.Acked))
         {
             return "unacknowledged";
         }
@@ -465,19 +466,19 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
             return NodeListUnreadable;
         }
 
-        var verdict = PinGateEvaluator.Evaluate(list, Scope, OwnField, [.. pinned.Select(group => group.Group)], Fresh);
+        var verdict = CutoverGateEvaluator.Evaluate(list, Scope, OwnField, [.. cutOver.Select(group => group.Group)], Fresh);
         if (verdict.Blocker is not null)
         {
             return verdict.Blocker;
         }
 
-        if (pinned.Any(group => !verdict.Satisfied.Contains(group.Group)))
+        if (cutOver.Any(group => !verdict.Satisfied.Contains(group.Group)))
         {
-            return "node_without_pin";
+            return "node_not_cut_over";
         }
 
         // The point of no return is recorded before any write can use it, and only against the acknowledgements as they are in the store at that moment.
-        foreach (var group in pinned.Where(group => !group.Durable))
+        foreach (var group in cutOver.Where(group => !group.Durable))
         {
             if (SwitchHeld(group))
             {
@@ -495,7 +496,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     // Not latched until the store has taken it: a commit that is refused, or whose answer never came, is validated again when it runs, so a node that withdrew meanwhile is not bound by it, and a later read finds it if it did run.
-    private async Task<string?> CommitAsync(GroupPin group, IReadOnlyList<string> required, CancellationToken cancellationToken)
+    private async Task<string?> CommitAsync(GroupCutover group, IReadOnlyList<string> required, CancellationToken cancellationToken)
     {
         try
         {
@@ -549,7 +550,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
             try
             {
                 await Task.Delay(PollInterval, core.Clock, cancellationToken).ConfigureAwait(false);
-                if (EvaluatePins())
+                if (EvaluateCutovers())
                 {
                     RequestRefresh();
                 }
@@ -573,7 +574,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The pin setting for group {Group} threw; the group keeps its previous pin.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The cutover setting for group {Group} threw. The group keeps its previous cutover decision.")]
     private partial void LogPredicateFailed(Exception exception, string group);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The switch state of group {Group} could not be read; the group fails closed once its last good read is too old.")]
@@ -597,13 +598,13 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     [LoggerMessage(Level = LogLevel.Information, Message = "The format gate is {State}.")]
     private partial void LogGate(string state);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The first read of the pin state failed or was late; groups that are not known fail closed until a read succeeds.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The first read of the cutover state failed or was late. Groups with unknown state fail closed until a read succeeds.")]
     private partial void LogInitializeFailed(Exception exception);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "A pin step failed; it runs again.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A cutover step failed and will be retried.")]
     private partial void LogLoopFailed(Exception exception);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The node list could not be read for the pin; the gate stays closed and the state of an absent key cannot be told from a lost one.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The node list could not be read for the cutover. The gate stays closed and the state of an absent key cannot be told from a lost one.")]
     private partial void LogNodesFailed(Exception exception);
 
     private sealed record GateSnapshot(string? Reason, long Stamp, string[] Groups)
@@ -612,7 +613,7 @@ internal sealed partial class PinCoordinator(RouterCore core, Func<string, bool>
     }
 
     /// <summary>One read of the node hash per pass, shared by the groups; null when it failed.</summary>
-    private sealed class NodeCache(IPinStore? store, Action<Exception> onFailure, CancellationToken cancellationToken)
+    private sealed class NodeCache(ICutoverStore? store, Action<Exception> onFailure, CancellationToken cancellationToken)
     {
         private IReadOnlyList<NodeEntry>? _nodes;
         private bool _failed;

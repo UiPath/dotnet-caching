@@ -36,9 +36,9 @@ public class NodeAdvertTests
     [Fact]
     public void The_other_tokens_are_read_per_group_and_a_group_whose_name_prefixes_another_is_not_confused()
     {
-        var advert = new NodeAdvert("n", TimeSpan.Zero, ["km", "km_floor", "km_readers=g1", "km_readers=g10", "kmg=g1", "pin=g1", "ca=g1:b,a", "fl=g1:4", "pi=g1:2", "rc=g1:9", "ctlq", "byp", "snap=3", "ap=app", "fl=g10:1"]);
+        var advert = new NodeAdvert("n", TimeSpan.Zero, ["km", "km_floor", "km_readers=g1", "km_readers=g10", "kmg=g1", "cut=g1", "ca=g1:b,a", "fl=g1:4", "pi=g1:2", "rc=g1:9", "ctlq", "byp", "snap=3", "ap=app", "fl=g10:1"]);
 
-        advert.Should().Match<NodeAdvert>(a => a.HasKm && a.Lists("g1") && a.Pinned("g1") && a.FlagOf("g1") == 4 && a.PromotionUnits("g1") == 2 && a.Recycled("g1") == 9 && a.Suspects && a.Bypasses && a.SnapshotSeconds == 3 && a.Scope == "app");
+        advert.Should().Match<NodeAdvert>(a => a.HasKm && a.Lists("g1") && a.CutOver("g1") && a.FlagOf("g1") == 4 && a.PromotionUnits("g1") == 2 && a.Recycled("g1") == 9 && a.Suspects && a.Bypasses && a.SnapshotSeconds == 3 && a.Scope == "app");
         advert.MeetsReleaseFloor.Should().BeTrue();
         advert.HasInPlaceReaders("g1").Should().BeTrue();
         advert.HasInPlaceReaders("g10").Should().BeTrue();

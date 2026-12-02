@@ -3,7 +3,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The switch state and acknowledgement records in Redis, one cluster slot per application and group, changed by atomic scripts.</summary>
-internal sealed class RedisPinStore(RouterAdvertisementStore nodes, string keyPrefix, string? scope) : IPinStore
+internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string keyPrefix, string? scope) : ICutoverStore
 {
     private const string Switched = "1";
     private const long AckExpiryMilliseconds = 24L * 60 * 60 * 1000;

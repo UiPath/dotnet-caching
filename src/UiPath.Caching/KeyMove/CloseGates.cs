@@ -44,7 +44,7 @@ internal static class CloseGates
 
     public static IEnumerable<GateFailure> AdvertFailures(IReadOnlyList<NodeAdvert> fresh, string group, IReadOnlyList<string> managed)
     {
-        var unready = string.Join(',', fresh.Where(a => a.Bypasses || !a.HasKm || !a.MeetsReleaseFloor || !a.Pinned(group)).Select(a => a.Node));
+        var unready = string.Join(',', fresh.Where(a => a.Bypasses || !a.HasKm || !a.MeetsReleaseFloor || !a.CutOver(group)).Select(a => a.Node));
         if (unready.Length > 0)
         {
             yield return new GateFailure(KeyMoveGateIds.CloseNodeReadiness, unready);

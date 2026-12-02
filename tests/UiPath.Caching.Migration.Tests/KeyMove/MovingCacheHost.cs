@@ -676,7 +676,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder.MoverClock = MoverClock;
                 builder
                 .UseLibraryWhen(_ => true)
-                .UsePinWhen(_ => true)
+                .UseCutoverWhen(_ => true)
                 .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseSourceConnection(() => adverts)
                 .UseKeyMoveSetup(state)

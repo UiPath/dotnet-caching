@@ -58,7 +58,7 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     public bool Has(string token) => Tokens.Contains(token, StringComparer.Ordinal);
 
-    public bool Pinned(string group) => Has($"pin={group}");
+    public bool CutOver(string group) => Has($"cut={group}");
 
     public bool Lists(string group) => Has($"kmg={group}");
 

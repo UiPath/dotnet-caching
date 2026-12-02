@@ -14,7 +14,7 @@ public sealed class AdvertisementTests
     [Fact]
     public void An_entry_round_trips_with_its_tokens_and_escaped_text()
     {
-        var written = new RouterAdvertisement("urn:host-p1;x=y", "3.2.0+abc", ["byp", "pin=g1", "rc=g1:7", "g1@4:ab12:S3f"], Left: true);
+        var written = new RouterAdvertisement("urn:host-p1;x=y", "3.2.0+abc", ["byp", "cut=g1", "rc=g1:7", "g1@4:ab12:S3f"], Left: true);
 
         RouterAdvertisement.TryParse(written.Encode(), out var read).Should().BeTrue();
 

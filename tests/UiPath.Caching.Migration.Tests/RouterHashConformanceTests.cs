@@ -284,12 +284,12 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     public async Task A_selected_read_keeps_a_stored_null_when_the_undecodable_field_is_not_selected()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var node = NewNode(pinned: true, useEnvelope: false);
+        var node = NewNode(cutOver: true, useEnvelope: false);
         var router = (Router)node.GetRequiredService<IRouter>();
         var routed = (RoutedHashCache<List<long>>)Cache(node);
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
-        await router.Core.Pins!.RefreshAsync(Ct);
-        router.Core.PinFor("g")!.Applied.Should().BeTrue();
+        await router.Core.Cutovers!.RefreshAsync(Ct);
+        router.Core.CutoverFor("g")!.Applied.Should().BeTrue();
         var redisKey = RedisKeyOf("key");
         RedisValue undecodable = new byte[] { 0x1E, 1, 2, 3 };
         await Db.HashSetAsync(redisKey, [new HashEntry("a", RedisValue.EmptyString), new HashEntry("b", undecodable)]);
@@ -311,12 +311,12 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     public async Task A_library_fill_replaces_a_tagged_hash_and_keeps_the_next_read_live(bool direct)
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var node = NewNode(pinned: true, useEnvelope: false);
+        var node = NewNode(cutOver: true, useEnvelope: false);
         var router = (Router)node.GetRequiredService<IRouter>();
         var routed = (RoutedHashCache<List<long>>)Cache(node);
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
-        await router.Core.Pins!.RefreshAsync(Ct);
-        router.Core.PinFor("g")!.Applied.Should().BeTrue();
+        await router.Core.Cutovers!.RefreshAsync(Ct);
+        router.Core.CutoverFor("g")!.Applied.Should().BeTrue();
         var redisKey = RedisKeyOf("tagged");
         await Db.HashSetAsync(redisKey, [new("old", "[1]"), new("_tags_", RedisValue.EmptyString)]);
         var fresh = Fields(("fresh", "2,3"));
@@ -374,7 +374,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(actual), deadline);
     }
 
-    private ServiceProvider NewNode(bool hasDefault = true, bool pinned = false, bool useEnvelope = true, Func<bool>? useLibrary = null)
+    private ServiceProvider NewNode(bool hasDefault = true, bool cutOver = false, bool useEnvelope = true, Func<bool>? useLibrary = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -402,9 +402,9 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
                     router.UseEnvelope(new InPlaceEnvelopeProxy());
                 }
 
-                if (pinned)
+                if (cutOver)
                 {
-                    router.UsePinWhen(_ => true)
+                    router.UseCutoverWhen(_ => true)
                         .UseValueSerializers(builder => builder.AddValueSerializer("test-format", [TestFormatSerializer.Id], _ => new TestFormatSerializer()));
                 }
             });

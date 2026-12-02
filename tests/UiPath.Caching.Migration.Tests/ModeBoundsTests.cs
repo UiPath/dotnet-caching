@@ -348,12 +348,12 @@ public sealed class ModeBoundsTests : RouterTestBase
     }
 
     [Fact]
-    public async Task The_start_waits_for_the_pin_state_on_the_node_clock_and_gives_up_at_the_bound()
+    public async Task The_start_waits_for_the_cutover_state_on_the_node_clock_and_gives_up_at_the_bound()
     {
         var startup = new SignalingTimeProvider(Clock);
         var bound = TimeSpan.FromMilliseconds(300);
         var wait = bound + TimeSpan.FromSeconds(1);
-        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: () => true, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, pinWhen: _ => true, pinStore: new HangingPinStore(), time: startup), Ct);
+        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: () => true, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: new HangingCutoverStore(), time: startup), Ct);
 
         await startup.WaitForTimerWhileRunningAsync(wait, creating, Ct);
         creating.IsCompleted.Should().BeFalse();

@@ -462,7 +462,7 @@ internal sealed partial class RoutedCache<T>
         }
 
         using var admission = Admit(out var admitted);
-        var route = _core.Revalidate(_pin, admitted);
+        var route = _core.Revalidate(_cutover, admitted);
         if (sent.Length == 0 || route.Bypass)
         {
             return committed.Value;
@@ -528,7 +528,7 @@ internal sealed partial class RoutedCache<T>
         where TState : notnull
     {
         var keyed = KeysAndStates(entries);
-        if ((_pin is null || _core.WriteFormats is null) && await TryPlainBatchAsync(keyed, (batch, pairs, ct) => batch.GetOrAddAsync(pairs, generator, Resolve(expiry), ct), token).ConfigureAwait(false) is { } plain)
+        if ((_cutover is null || _core.WriteFormats is null) && await TryPlainBatchAsync(keyed, (batch, pairs, ct) => batch.GetOrAddAsync(pairs, generator, Resolve(expiry), ct), token).ConfigureAwait(false) is { } plain)
         {
             return plain;
         }

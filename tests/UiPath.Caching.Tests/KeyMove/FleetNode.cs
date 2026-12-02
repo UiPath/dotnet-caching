@@ -14,7 +14,7 @@ internal sealed class FleetNode(string name)
 
     public bool Binding { get; set; } = true;
 
-    public bool Pin { get; set; } = true;
+    public bool Cutover { get; set; } = true;
 
     public bool Kmg { get; set; } = true;
 

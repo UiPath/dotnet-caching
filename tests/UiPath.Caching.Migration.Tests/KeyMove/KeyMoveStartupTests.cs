@@ -52,7 +52,7 @@ public sealed class KeyMoveStartupTests
     public async Task The_format_switch_hold_and_alert_are_wired_to_the_nodes_key_move_groups(App app)
     {
         await using var provider = Provider(app, router => router
-            .UsePinWhen(_ => true)
+            .UseCutoverWhen(_ => true)
             .UseValueSerializers(stack => stack.AddValueSerializer("messagepack", [TestFormatSerializer.Id], _ => new TestFormatSerializer()))
             .UseWriteFormatWhen(_ => "messagepack"));
         var core = ((Router)provider.GetRequiredService<IRouter>()).Core;
@@ -62,14 +62,14 @@ public sealed class KeyMoveStartupTests
         {
             formats.MoveHold.Should().BeNull();
             formats.Alert.Should().BeNull();
-            core.Pins!.SwitchHold.Should().BeNull();
+            core.Cutovers!.SwitchHold.Should().BeNull();
             return;
         }
 
         formats.Alert.Should().NotBeNull();
         formats.MoveHold!("g").Should().BeTrue();
         formats.MoveHold("other").Should().BeFalse();
-        core.Pins!.SwitchHold.Should().BeSameAs(formats.MoveHold);
+        core.Cutovers!.SwitchHold.Should().BeSameAs(formats.MoveHold);
     }
 
     // A key move with no cache has nothing to move, and the registration refuses it before any host starts.

@@ -3,7 +3,7 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Runs the Redis checks only after the checks against local evidence pass.</summary>
 internal static class StartGates
 {
-    public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartPins, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
+    public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
     public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options)
     {
@@ -145,9 +145,9 @@ internal static class StartGates
             failures.Add(new GateFailure(KeyMoveGateIds.StartBinding, unbound));
         }
 
-        if (Nodes(i, a => !a.Pinned(group) || a.Bypasses) is { Length: > 0 } unpinned)
+        if (Nodes(i, a => !a.CutOver(group) || a.Bypasses) is { Length: > 0 } notCutOver)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartPins, unpinned));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartCutovers, notCutOver));
         }
 
         if (Nodes(i, a => a.Scope != i.OwnScope) is { Length: > 0 } foreign)

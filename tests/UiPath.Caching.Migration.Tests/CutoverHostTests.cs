@@ -6,15 +6,15 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
-public sealed class PinHostTests
+public sealed class CutoverHostTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task With_a_pin_setting_and_no_reachable_redis_a_group_that_is_not_pinned_fails_closed_and_the_host_still_starts()
+    public async Task With_a_cutover_setting_and_no_reachable_redis_a_group_that_has_not_cut_over_fails_closed_and_the_host_still_starts()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => false));
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false));
 
         var router = provider.GetRequiredService<IRouter>();
 
@@ -25,10 +25,10 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task With_a_pinned_group_and_no_library_the_call_fails_unavailable_and_never_reaches_the_source()
+    public async Task With_a_group_that_has_cut_over_and_no_library_the_call_fails_unavailable_and_never_reaches_the_source()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => true));
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => true));
 
         var router = provider.GetRequiredService<IRouter>();
 
@@ -40,7 +40,7 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task Without_a_pin_setting_the_router_is_unchanged_and_serves_from_the_source_when_the_library_is_down()
+    public async Task Without_a_cutover_setting_the_router_is_unchanged_and_serves_from_the_source_when_the_library_is_down()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         await using var provider = Build(source, "g", _ => { });
@@ -53,10 +53,10 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task A_group_name_that_cannot_be_a_token_fails_router_creation_when_a_pin_setting_is_registered()
+    public async Task A_group_name_that_cannot_be_a_token_fails_router_creation_when_a_cutover_setting_is_registered()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        await using var provider = Build(source, "a+b", router => router.UsePinWhen(_ => false));
+        await using var provider = Build(source, "a+b", router => router.UseCutoverWhen(_ => false));
 
         var create = () => provider.GetRequiredService<IRouter>();
 
@@ -64,11 +64,11 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task A_pin_setting_with_an_upgrade_hold_shorter_than_the_advertisement_lifetime_fails_router_creation()
+    public async Task A_cutover_setting_with_an_upgrade_hold_shorter_than_the_advertisement_lifetime_fails_router_creation()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var hold = new Dictionary<string, string?> { ["Caching:Redis:FormatNegotiation:UpgradeHold"] = "00:02:29" };
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => false), hold);
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), hold);
 
         var create = () => provider.GetRequiredService<IRouter>();
 
@@ -76,22 +76,22 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task A_pin_setting_with_an_upgrade_hold_of_exactly_the_advertisement_lifetime_is_accepted()
+    public async Task A_cutover_setting_with_an_upgrade_hold_of_exactly_the_advertisement_lifetime_is_accepted()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var hold = new Dictionary<string, string?> { ["Caching:Redis:FormatNegotiation:UpgradeHold"] = "00:02:30" };
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => false), hold);
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), hold);
 
         provider.GetRequiredService<IRouter>().Should().NotBeNull();
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 
     [Fact]
-    public async Task A_pin_setting_in_force_mode_fails_router_creation()
+    public async Task A_cutover_setting_in_force_mode_fails_router_creation()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var force = new Dictionary<string, string?> { ["Caching:Redis:FormatNegotiation:Mode"] = "Force" };
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => false), force);
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), force);
 
         var create = () => provider.GetRequiredService<IRouter>();
 
@@ -99,25 +99,25 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public async Task A_pin_setting_without_a_pin_store_fails_router_creation_naming_the_advertisement()
+    public async Task A_cutover_setting_without_a_cutover_store_fails_router_creation_naming_the_advertisement()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var broken = new Dictionary<string, string?> { ["Caching:Redis:FormatNegotiation:AdvertiseInterval"] = "00:00:00" };
-        await using var provider = Build(source, "g", router => router.UsePinWhen(_ => false), broken);
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), broken);
 
         var create = () => provider.GetRequiredService<IRouter>();
 
-        create.Should().Throw<InvalidOperationException>().WithMessage("*pin store*advertisement*");
+        create.Should().Throw<InvalidOperationException>().WithMessage("*cutover store*advertisement*");
     }
 
     [Fact]
-    public void A_write_format_setting_without_a_pin_setting_fails_router_registration()
+    public void A_write_format_setting_without_a_cutover_setting_fails_router_registration()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
 
         var build = () => Build(source, "g", router => router.UseValueSerializers(_ => { }).UseWriteFormatWhen(_ => "messagepack"));
 
-        build.Should().Throw<InvalidOperationException>().WithMessage("*UseWriteFormatWhen*UsePinWhen*");
+        build.Should().Throw<InvalidOperationException>().WithMessage("*UseWriteFormatWhen*UseCutoverWhen*");
     }
 
     [Fact]
@@ -125,16 +125,16 @@ public sealed class PinHostTests
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
 
-        var build = () => Build(source, "g", router => router.UsePinWhen(_ => true).UseWriteFormatWhen(_ => "messagepack"));
+        var build = () => Build(source, "g", router => router.UseCutoverWhen(_ => true).UseWriteFormatWhen(_ => "messagepack"));
 
         build.Should().Throw<InvalidOperationException>().WithMessage("*UseWriteFormatWhen*UseValueSerializers*");
     }
 
     [Fact]
-    public async Task With_a_write_format_setting_and_no_reachable_redis_a_pinned_group_still_fails_closed_and_never_reaches_the_source()
+    public async Task With_a_write_format_setting_and_no_reachable_redis_a_group_that_has_cut_over_still_fails_closed_and_never_reaches_the_source()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        var provider = Build(source, "g", router => router.UsePinWhen(_ => true).UseValueSerializers(stack => stack.AddValueSerializer("messagepack", [TestFormatSerializer.Id], _ => new TestFormatSerializer())).UseWriteFormatWhen(_ => throw new InvalidOperationException("no setting")));
+        var provider = Build(source, "g", router => router.UseCutoverWhen(_ => true).UseValueSerializers(stack => stack.AddValueSerializer("messagepack", [TestFormatSerializer.Id], _ => new TestFormatSerializer())).UseWriteFormatWhen(_ => throw new InvalidOperationException("no setting")));
         try
         {
             var router = provider.GetRequiredService<IRouter>();
@@ -215,19 +215,19 @@ public sealed class PinHostTests
     }
 
     [Fact]
-    public void The_pin_setting_must_not_be_null()
+    public void The_cutover_setting_must_not_be_null()
     {
-        var set = () => new RouterBuilder().UsePinWhen(null!);
+        var set = () => new RouterBuilder().UseCutoverWhen(null!);
 
         set.Should().Throw<ArgumentNullException>();
     }
 
     [Fact]
-    public void The_banner_says_a_pin_setting_is_registered_and_that_the_pin_comes_first()
+    public void The_banner_says_a_cutover_setting_is_registered_and_that_the_cutover_comes_first()
     {
-        var banner = RouterBanner.Describe(new RouterBuilder().UsePinWhen(_ => true), "p1");
+        var banner = RouterBanner.Describe(new RouterBuilder().UseCutoverWhen(_ => true), "p1");
 
-        banner.Should().Contain("pin=UsePinWhen").And.Contain("precedence, first wins: pin");
+        banner.Should().Contain("cutover=UseCutoverWhen").And.Contain("precedence, first wins: cutover");
     }
 
     private static async Task WaitForDisconnectAsync(IRedisConnector connector, CancellationToken token)
@@ -255,8 +255,8 @@ public sealed class PinHostTests
     {
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = $"pin{Guid.NewGuid():N}"[..10],
-            ["Caching:SourceUri"] = "urn:pin-test-host",
+            ["Caching:AppShortName"] = $"cutover{Guid.NewGuid():N}"[..10],
+            ["Caching:SourceUri"] = "urn:cutover-test-host",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

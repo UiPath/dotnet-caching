@@ -263,8 +263,8 @@ internal sealed partial class RoutedHashCache<T>
     // A hash cache has no local tier (its LocalCap must be zero) and no topic, so no other version has anything to evict.
     private Command UnionOf(Route route, string key, Command own)
     {
-        // A bypass that a pin can still send to the library chooses its versions when the command runs.
-        if (_versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _pin is null))
+        // Cutover can still send a bypassed call to the library, so choose its versions when the command runs.
+        if (_versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _cutover is null))
         {
             return own;
         }
@@ -273,7 +273,7 @@ internal sealed partial class RoutedHashCache<T>
         {
             var result = await own(client, token).ConfigureAwait(false);
 
-            // The route was asked again right before the command: a bypass sends it to the older client, and a pin that applied meanwhile sends it to the library.
+            // The route was asked again right before the command: a bypass sends it to the older client, and a cutover that applied meanwhile sends it to the library.
             string[] others = route.Bypass && ReferenceEquals(client, _source) ? [] : versions.Others;
 
             // A failed delete of another version is sent again as a delete of the whole hash, which drops no less than the fields asked for.

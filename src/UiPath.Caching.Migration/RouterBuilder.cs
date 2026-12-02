@@ -22,7 +22,7 @@ public sealed class RouterBuilder
 
     internal Func<string, bool>? LibraryPredicate { get; private set; }
 
-    internal Func<string, bool>? PinPredicate { get; private set; }
+    internal Func<string, bool>? CutoverPredicate { get; private set; }
 
     internal ISerializerProxy<byte[]>? Envelope { get; private set; }
 
@@ -199,10 +199,10 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>A live setting that pins groups to the library path, never the source; a group is switched once a format write needs it and every node has the pin. Group names hold none of <c>+ @ = { }</c>.</summary>
-    public RouterBuilder UsePinWhen(Func<string, bool> pinned)
+    /// <summary>Sets the live predicate that moves groups off the source path. A format write can record the switch once every node has cut over. Group names exclude <c>+ @ = { }</c>.</summary>
+    public RouterBuilder UseCutoverWhen(Func<string, bool> cutOver)
     {
-        PinPredicate = pinned ?? throw new ArgumentNullException(nameof(pinned));
+        CutoverPredicate = cutOver ?? throw new ArgumentNullException(nameof(cutOver));
         return this;
     }
 
@@ -223,9 +223,9 @@ public sealed class RouterBuilder
 
     /// <summary>A live setting read on every library write: the group's value format, <c>"messagepack"</c>, <c>"json"</c> or null for <c>"json"</c>.</summary>
     /// <remarks>
-    /// <c>"json"</c> writes the older client's envelope, or the library's own JSON without one. <c>"messagepack"</c> writes MessagePack only while the group is pinned, acknowledged and switched, every node reads it, and the gate
+    /// <c>"json"</c> writes the older client's envelope, or the library's own JSON without one. <c>"messagepack"</c> writes MessagePack only while the group is cut over, acknowledged and switched, every node reads it, and the gate
     /// over the groups that ask for it is open; until then the group writes the envelope. Setting it back to <c>"json"</c> downgrades at once, and the group never returns to the older client.
-    /// An answer that throws or is not one of these names writes the envelope. Needs <see cref="UsePinWhen"/> and <see cref="UseValueSerializers"/>.
+    /// An answer that throws or is not one of these names writes the envelope. Needs <see cref="UseCutoverWhen"/> and <see cref="UseValueSerializers"/>.
     /// </remarks>
     public RouterBuilder UseWriteFormatWhen(Func<string, string?> format)
     {
