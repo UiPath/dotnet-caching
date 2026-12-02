@@ -25,7 +25,19 @@ UiPath.Caching.Migration.RouterBuilder
 UiPath.Caching.Migration.RouterBuilder.Add<T>(UiPath.Caching.Migration.RouterCacheRegistration<T!>! registration) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.RouterBuilder() -> void
 UiPath.Caching.Migration.RouterBuilder.UseEnvelope(UiPath.Caching.ISerializerProxy<byte[]!>! envelope) -> UiPath.Caching.Migration.RouterBuilder!
-UiPath.Caching.Migration.RouterBuilder.UseLibraryWhen(System.Func<string!, bool>! predicate) -> UiPath.Caching.Migration.RouterBuilder!
+const UiPath.Caching.Migration.RouterFlagKeys.GroupPlaceholder = "{group}" -> string!
+UiPath.Caching.Migration.RouterFlagKeys
+UiPath.Caching.Migration.RouterFlagKeys.Bypass.get -> string?
+UiPath.Caching.Migration.RouterFlagKeys.Bypass.set -> void
+UiPath.Caching.Migration.RouterFlagKeys.Library.get -> string?
+UiPath.Caching.Migration.RouterFlagKeys.Library.set -> void
+UiPath.Caching.Migration.RouterFlagKeys.Cutover.get -> string?
+UiPath.Caching.Migration.RouterFlagKeys.Cutover.set -> void
+UiPath.Caching.Migration.RouterFlagKeys.RouterFlagKeys() -> void
+UiPath.Caching.Migration.RouterFlagKeys.WriteFormat.get -> string?
+UiPath.Caching.Migration.RouterFlagKeys.WriteFormat.set -> void
+UiPath.Caching.Migration.RouterBuilder.UseFlags(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString, System.Action<UiPath.Caching.Migration.RouterFlagKeys!>? keys = null) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseLibraryWhen(System.Func<string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! predicate, System.TimeSpan? pollInterval = null) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterCacheRegistration<T>
 UiPath.Caching.Migration.RouterCacheRegistration<T>.DefaultExpiry.get -> System.TimeSpan?
 UiPath.Caching.Migration.RouterCacheRegistration<T>.DefaultExpiry.init -> void
@@ -97,7 +109,7 @@ UiPath.Caching.Migration.IRouter.LeaveBypassAsync(System.Threading.CancellationT
 UiPath.Caching.Migration.IRouter.Mode.get -> UiPath.Caching.Migration.RouterMode
 UiPath.Caching.Migration.IRouter.ModeChanged -> System.Action<UiPath.Caching.Migration.RouterMode, UiPath.Caching.Migration.RouterModeReason>?
 UiPath.Caching.Migration.IRouter.ModeReason.get -> UiPath.Caching.Migration.RouterModeReason
-UiPath.Caching.Migration.RouterBuilder.UseBypassWhen(System.Func<bool>! flag) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseBypassWhen(System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! flag, System.TimeSpan? pollInterval = null) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseNodeIdentity(string! processId) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseSourceTimeout(System.TimeSpan timeout) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseSourceConnection(System.Func<StackExchange.Redis.IDatabase!>! database) -> UiPath.Caching.Migration.RouterBuilder!
@@ -174,9 +186,9 @@ static UiPath.Caching.Migration.BridgeMessage.operator ==(UiPath.Caching.Migrati
 ~override UiPath.Caching.Migration.BridgeMessage.Equals(object obj) -> bool
 ~override UiPath.Caching.Migration.BridgeMessage.ToString() -> string
 UiPath.Caching.Migration.RouterBuilder.UseChannelBridge(UiPath.Caching.Migration.IChannelBridge! bridge, int maxPendingPublishes = 16) -> UiPath.Caching.Migration.RouterBuilder!
-UiPath.Caching.Migration.RouterBuilder.UseCutoverWhen(System.Func<string!, bool>! cutOver) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseCutoverWhen(System.Func<string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! cutOver, System.TimeSpan? pollInterval = null) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseValueSerializers(System.Action<UiPath.Caching.Config.ICachingBuilder!>! register) -> UiPath.Caching.Migration.RouterBuilder!
-UiPath.Caching.Migration.RouterBuilder.UseWriteFormatWhen(System.Func<string!, string?>! format) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseWriteFormatWhen(System.Func<string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! format, System.TimeSpan? pollInterval = null) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder
 UiPath.Caching.Migration.KeyMoveBuilder.AddCache(UiPath.Caching.Migration.KeyMoveCacheRegistration! cache) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.AddGroup(string! name, bool listed = false) -> UiPath.Caching.Migration.KeyMoveBuilder!

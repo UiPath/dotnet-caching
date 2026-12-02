@@ -102,6 +102,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         ((byte[]?)await Db.HashGetAsync(written, KnownFieldNames.MetadataKey))![0].Should().Be(TestFormatSerializer.Id);
 
         format = "json";
+        await PollFormatAsync(router);
         (await hash.SetAsync("written", fields, Lifetime, Ct)).Should().BeTrue();
         ((byte[]?)await Db.HashGetAsync(written, "field")).Should().Equal(InPlaceEnvelope.Write(value));
     }
@@ -129,6 +130,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value), "a value written before the switch is not touched");
 
         format = "json";
+        await PollFormatAsync((Router)node.GetRequiredService<IRouter>());
         await cache.SetAsync("down", value, Lifetime, Ct);
 
         (await Bytes("down")).Should().Equal(InPlaceEnvelope.Write(value), "a writer set back to json writes the envelope on the next write");
@@ -313,6 +315,8 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     private static ICache<List<long>> Cache(ServiceProvider node) => node.GetRequiredService<IRouter>().Get<List<long>>("lists");
+
+    private static Task PollFormatAsync(Router router) => router.Core.Cutovers!.WriteFormat!.RefreshAsync(Ct).AsTask();
 
     private async Task RefreshFormatsAsync(ServiceProvider node, TimeSpan by)
     {

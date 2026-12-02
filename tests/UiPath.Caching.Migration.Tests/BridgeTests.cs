@@ -249,7 +249,7 @@ public sealed class BridgeTests : RouterTestBase
     public async Task Publishes_past_the_pending_limit_are_dropped_not_queued()
     {
         var bridge = new FakeChannelBridge { PublishGate = new TaskCompletionSource(), Changes = Changes };
-        var core = new RouterCore(Clock, _ => true, NullLogger.Instance) { SourceTimeout = TimeSpan.FromHours(1) };
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance) { SourceTimeout = TimeSpan.FromHours(1) };
         var host = new BridgeHost(bridge, Me, core, NullLogger.Instance) { MaxPending = 2 };
 
         var publishes = Enumerable.Range(0, 5).Select(i => host.PublishAsync(BridgeMessageKind.Key, "c", $"k{i}").AsTask()).ToArray();

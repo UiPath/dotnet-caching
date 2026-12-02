@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using UiPath.Caching.Broadcast;
+using UiPath.Caching.FeatureFlags;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
@@ -29,6 +30,9 @@ internal sealed class TestNode : IAsyncDisposable
     /// <summary>The key format of a versioned node: <c>v:{version}:{key}</c>.</summary>
     public static SegmentVersionFormat Versions { get; } = new("v:", ":");
 
+    /// <summary>How often a node's bypass flag is polled unless the test sets it.</summary>
+    public static TimeSpan FlagInterval { get; } = TimeSpan.FromSeconds(2);
+
     public string CacheName { get; }
 
     public Router Router { get; }
@@ -45,6 +49,11 @@ internal sealed class TestNode : IAsyncDisposable
 
     public FakeBackend LibraryBackend { get; }
 
+    /// <summary>The group predicate and cutover of this node, as a test sets them; null for a node on a shared core.</summary>
+    public PolledGroups<bool>? LibrarySetting { get; private init; }
+
+    public PolledGroups<bool>? CutoverSetting { get; private init; }
+
     public static TestNode Create(
         FakeBus bus,
         ManualTimeProvider clock,
@@ -58,7 +67,8 @@ internal sealed class TestNode : IAsyncDisposable
         TimeSpan? defaultExpiry = null,
         RouterCore? sharedCore = null,
         IPathClient<Item>? library = null,
-        Func<bool>? bypass = null,
+        Func<CancellationToken, ValueTask<bool>>? bypass = null,
+        TimeSpan? bypassInterval = null,
         TimeSpan? sourceTimeout = null,
         Func<LibraryParts>? lazyLibrary = null,
         Func<CancellationToken, Task<LibraryParts>>? lazyLibraryAsync = null,
@@ -80,9 +90,12 @@ internal sealed class TestNode : IAsyncDisposable
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
         var libraryBackend = new FakeBackend(store, clock);
-        var core = sharedCore ?? new RouterCore(time ?? new SignalingTimeProvider(clock), useLibrary ?? (_ => true), logger ?? NullLogger.Instance)
+        var coreClock = time ?? new SignalingTimeProvider(clock);
+        var librarySetting = sharedCore is null ? TestSettings.Of(useLibrary ?? (_ => true), coreClock, groups: group) : null;
+        var cutoverSetting = cutoverWhen is not null && sharedCore is null ? TestSettings.Of(cutoverWhen, coreClock, groups: group) : null;
+        var core = sharedCore ?? new RouterCore(coreClock, librarySetting!, logger ?? NullLogger.Instance)
         {
-            BypassFlag = bypass,
+            BypassFlag = bypass is null ? null : new PolledFlag(bypass, bypassInterval ?? FlagInterval, coreClock),
             SourceTimeout = sourceTimeout ?? TimeSpan.FromSeconds(30),
             StartBound = startBound ?? TimeSpan.FromSeconds(5),
             CleanupBound = cleanupBound ?? TimeSpan.FromSeconds(10),
@@ -92,9 +105,10 @@ internal sealed class TestNode : IAsyncDisposable
             core.Bridge = new BridgeHost(bridge, bridgeOrigin ?? source.ToString(), core, NullLogger.Instance);
         }
 
-        if (cutoverWhen is not null && sharedCore is null)
+        if (cutoverSetting is not null)
         {
-            core.Cutovers = new CutoverCoordinator(core, cutoverWhen, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+            core.AddPolled(cutoverSetting);
+            core.Cutovers = new CutoverCoordinator(core, cutoverSetting, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
         }
 
         var registration = new RouterCacheRegistration<Item>
@@ -116,16 +130,42 @@ internal sealed class TestNode : IAsyncDisposable
         if (lazyLibrary is null && lazyLibraryAsync is null)
         {
             cache = new RoutedCache<Item>(core, registration, library ?? libraryBackend, bus.For(source), events, source, version?.Invoke(), versionClient, sweep);
-            var started = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock);
+            var started = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock) { LibrarySetting = librarySetting, CutoverSetting = cutoverSetting };
             started.Router.AttachBridge();
+            if (bypass is not null && sharedCore is null)
+            {
+                core.Start();
+            }
+
             return started;
         }
 
         core.UseLibrary(lazyLibraryAsync ?? (_ => Task.FromResult(lazyLibrary!())));
         cache = new RoutedCache<Item>(core, registration, version?.Invoke());
-        var lazy = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock);
+        var lazy = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock) { LibrarySetting = librarySetting, CutoverSetting = cutoverSetting };
         lazy.Router.Start();
         return lazy;
+    }
+
+    /// <summary>Reads the settings again, as a poll would.</summary>
+    public void PollSettings()
+    {
+        if (LibrarySetting is not null)
+        {
+            TestSettings.Refresh(LibrarySetting);
+        }
+
+        if (CutoverSetting is not null)
+        {
+            TestSettings.Refresh(CutoverSetting);
+        }
+    }
+
+    /// <summary>Reads the settings again and applies the cutover setting.</summary>
+    public bool EvaluateCutovers()
+    {
+        PollSettings();
+        return Core.Cutovers!.EvaluateCutovers();
     }
 
     public bool IsLocal(string key) => Core.Tier.TryGet(new LocalKey(CacheName, key), EpochOf(Cache), out _);

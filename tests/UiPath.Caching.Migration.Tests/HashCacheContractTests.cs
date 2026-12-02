@@ -877,7 +877,7 @@ public sealed class HashCacheContractTests : RouterTestBase
 
     private (HashTestNode Node, FakeHashBackend Target, FakeHashBackend Other) Node(string mode, TimeProvider? time = null)
     {
-        var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => mode == "library", bypass: mode == "bypass" ? () => true : null, store: Hashes, time: time));
+        var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => mode == "library", bypass: mode == "bypass" ? TestFlag.On : null, store: Hashes, time: time));
 
         // The flag is read at start: without it the first call sees the flag and begins the switch in the background.
         node.Router.Start();

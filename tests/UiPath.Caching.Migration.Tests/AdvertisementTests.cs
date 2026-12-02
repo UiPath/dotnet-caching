@@ -64,7 +64,7 @@ public sealed class AdvertisementTests
     {
         var attempts = 0;
         var clock = new SignalingTimeProvider(DateTimeOffset.UnixEpoch);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var advertiser = Advertiser(
             () =>
             {
@@ -94,7 +94,7 @@ public sealed class AdvertisementTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var advertiser = Advertiser(
             () =>
             {
@@ -225,7 +225,7 @@ public sealed class AdvertisementTests
     {
         var attempts = 0;
         var clock = new SignalingTimeProvider(DateTimeOffset.UnixEpoch);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var advertiser = Advertiser(
             () =>
             {
@@ -257,7 +257,7 @@ public sealed class AdvertisementTests
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var logger = new ErrorSignal();
-        var core = new RouterCore(clock, _ => true, logger);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
         var store = new RouterAdvertisementStore(_ => throw new RedisException("down"), "caching:nodes");
         var advertiser = new RouterAdvertiser(store, "urn:test", "b", [new BypassTokens(core)], TimeSpan.FromMilliseconds(-5), TimeSpan.FromSeconds(120), clock, logger);
         advertiser.Start();
@@ -282,7 +282,7 @@ public sealed class AdvertisementTests
     [Fact]
     public void Entries_count_for_the_liveness_window_plus_two_intervals_and_are_pruned_later()
     {
-        var advertiser = Advertiser(() => null!, new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => true, NullLogger.Instance), interval: TimeSpan.FromSeconds(15));
+        var advertiser = Advertiser(() => null!, new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), TestSettings.Of(_ => true), NullLogger.Instance), interval: TimeSpan.FromSeconds(15));
         advertiser.Fresh.Should().Be(TimeSpan.FromSeconds(150));
         advertiser.Gone.Should().Be(TimeSpan.FromSeconds(300));
         advertiser.Field.Should().Be("urn:test" + RouterAdvertisement.FieldSuffix);

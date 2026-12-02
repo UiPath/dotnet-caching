@@ -21,12 +21,14 @@ public sealed class ModeBoundsTests : RouterTestBase
     [Fact]
     public async Task The_start_bound_can_expire_before_the_factory_is_entered()
     {
-        var bypass = true;
+        var bypass = new TestFlag(true);
         var startup = new SignalingTimeProvider(Clock);
         var bound = TimeSpan.FromMilliseconds(375);
+        var poll = TimeSpan.FromMilliseconds(10);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var node = NewNode(
-            bypass: () => bypass,
+            bypass: bypass.ReadAsync,
+            bypassInterval: poll,
             lazyLibraryAsync: _ =>
             {
                 entered.TrySetResult();
@@ -36,7 +38,8 @@ public sealed class ModeBoundsTests : RouterTestBase
             time: startup);
 
         await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(1), Ct);
-        bypass = false;
+        bypass.Value = false;
+        await PollFlagAsync(node, poll);
         var starting = Task.Run(node.Core.Start, Ct);
         await startup.WaitForTimerWhileRunningAsync(bound, starting, Ct);
         starting.IsCompleted.Should().BeFalse();
@@ -193,7 +196,7 @@ public sealed class ModeBoundsTests : RouterTestBase
     [Fact]
     public async Task A_source_write_in_bypass_returns_while_the_library_publish_hangs_and_the_peer_is_told_once_it_does_not()
     {
-        var bypassed = NewNode(bypass: () => true);
+        var bypassed = NewNode(bypass: TestFlag.On);
         var peer = NewNode();
         Store["k"] = new Item("old");
         await peer.Cache.TryGetAsync("k", Ct);
@@ -214,7 +217,7 @@ public sealed class ModeBoundsTests : RouterTestBase
     [Fact]
     public async Task Waiting_for_the_library_fails_at_once_with_the_error_of_a_start_that_failed()
     {
-        var core = new RouterCore(new SignalingTimeProvider(Clock), _ => true, NullLogger.Instance);
+        var core = new RouterCore(new SignalingTimeProvider(Clock), TestSettings.Of(_ => true), NullLogger.Instance);
         var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
         core.UseLibrary(_ => throw new InvalidOperationException("no library"));
         router.Start();
@@ -230,7 +233,7 @@ public sealed class ModeBoundsTests : RouterTestBase
     {
         var hosted = new FakeHostedService();
         var clock = new SignalingTimeProvider(Clock);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         RoutedCache<Item> Make(string name) => new(core, new RouterCacheRegistration<Item> { Name = name, Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key });
         var router = new Router(core, [("first", typeof(Item), Make("first")), ("second", typeof(Item), Make("second"))]);
         core.UseLibrary(_ => Task.FromResult(Parts(new FakeMigrationCache(), [hosted])));
@@ -285,17 +288,17 @@ public sealed class ModeBoundsTests : RouterTestBase
     [Fact]
     public async Task A_handler_that_blocks_on_disposing_the_router_completes()
     {
-        var flag = false;
-        var node = NewNode(bypass: () => flag);
+        var flag = new TestFlag();
+        var node = NewNode(bypass: flag.ReadAsync);
         var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         node.Router.ModeChanged += (_, _) =>
         {
             node.StartDispose().GetAwaiter().GetResult();
             disposed.TrySetResult();
         };
-        flag = true;
+        flag.Value = true;
 
-        await node.Cache.TryGetAsync("k", Ct);
+        await PollFlagAsync(node);
 
         await disposed.Task.WaitAsync(Ct);
 
@@ -322,7 +325,7 @@ public sealed class ModeBoundsTests : RouterTestBase
     [Fact]
     public async Task A_bypass_write_whose_publish_hangs_does_not_hold_up_teardown()
     {
-        var node = NewNode(bypass: () => true);
+        var node = NewNode(bypass: TestFlag.On);
         Bus.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
@@ -353,13 +356,49 @@ public sealed class ModeBoundsTests : RouterTestBase
         var startup = new SignalingTimeProvider(Clock);
         var bound = TimeSpan.FromMilliseconds(300);
         var wait = bound + TimeSpan.FromSeconds(1);
-        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: () => true, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: new HangingCutoverStore(), time: startup), Ct);
+        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: TestFlag.On, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: new HangingCutoverStore(), time: startup), Ct);
 
         await startup.WaitForTimerWhileRunningAsync(wait, creating, Ct);
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(wait);
 
         await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
+    [Fact]
+    public async Task The_settings_and_the_library_share_one_start_bound()
+    {
+        var startup = new SignalingTimeProvider(Clock);
+        var bound = TimeSpan.FromMilliseconds(300);
+        using var release = new ManualResetEventSlim();
+        var reads = 0;
+        var creating = Task.Run(
+            () => NewNode(
+                useLibrary: _ =>
+                {
+                    if (Interlocked.Increment(ref reads) > TestSettings.GroupCount)
+                    {
+                        release.Wait(Ct);
+                    }
+
+                    return true;
+                },
+                lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task,
+                startBound: bound,
+                time: startup),
+            Ct);
+        try
+        {
+            await startup.WaitForTimerWhileRunningAsync(bound, creating, Ct);
+            startup.Advance(bound);
+
+            var node = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     private static async Task<Exception?> Outcome(Task task)

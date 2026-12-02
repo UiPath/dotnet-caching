@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -15,7 +16,7 @@ public sealed class WriteFormatMoveHoldTests
     {
         string? answer = "messagepack";
         var fails = false;
-        var (selector, cutover, _) = Build(_ => GroupRules.Unaffected, format: () => fails ? throw new InvalidOperationException("setting unavailable") : answer);
+        var (selector, cutover, _, setting) = Build(_ => GroupRules.Unaffected, format: () => fails ? throw new InvalidOperationException("setting unavailable") : answer);
 
         selector.FormatSettled(cutover.Group).Should().BeFalse("the configured switch has never run");
         cutover.LatchSwitched(durable: false);
@@ -25,17 +26,24 @@ public sealed class WriteFormatMoveHoldTests
         selector.FormatSettled("other").Should().BeFalse("another group's durable state does not settle this one");
 
         answer = "json";
+        TestSettings.Refresh(setting);
         cutover.EnterWriting();
         selector.FormatSettled(cutover.Group).Should().BeFalse("a MessagePack write still has to finish");
         cutover.ExitWriting();
         selector.FormatSettled(cutover.Group).Should().BeTrue();
 
         answer = null;
+        TestSettings.Refresh(setting);
         selector.FormatSettled("other").Should().BeTrue("the group has no switch configured");
         answer = "unknown";
+        TestSettings.Refresh(setting);
         selector.FormatSettled(cutover.Group).Should().BeFalse();
+        answer = "json";
+        TestSettings.Refresh(setting);
         fails = true;
-        selector.FormatSettled(cutover.Group).Should().BeFalse();
+        TestSettings.Refresh(setting);
+        selector.FormatSettled(cutover.Group).Should().BeTrue("a read that fails keeps the last answer");
+        selector.FormatSettled("never read").Should().BeFalse("a group the setting has not answered for is not settled");
     }
 
     [Theory]
@@ -48,7 +56,7 @@ public sealed class WriteFormatMoveHoldTests
     [InlineData("S4", "rev")]
     public void A_group_that_asks_for_messagepack_while_its_keys_move_keeps_the_envelope_and_does_not_ask_for_the_switch(string state, string direction)
     {
-        var (selector, cutover, alerts) = Build(_ => Acting(state, direction));
+        var (selector, cutover, alerts, _) = Build(_ => Acting(state, direction));
 
         using var lease = selector.Select(cutover);
 
@@ -63,7 +71,7 @@ public sealed class WriteFormatMoveHoldTests
     [InlineData("S5")]
     public void A_group_whose_move_has_not_started_or_is_over_asks_for_the_switch(string state)
     {
-        var (selector, cutover, alerts) = Build(_ => Acting(state, "fwd"));
+        var (selector, cutover, alerts, _) = Build(_ => Acting(state, "fwd"));
 
         using var lease = selector.Select(cutover);
 
@@ -74,7 +82,7 @@ public sealed class WriteFormatMoveHoldTests
     [Fact]
     public void A_group_that_takes_no_part_in_a_move_asks_for_the_switch()
     {
-        var (selector, cutover, alerts) = Build(_ => GroupRules.Unaffected);
+        var (selector, cutover, alerts, _) = Build(_ => GroupRules.Unaffected);
 
         using var lease = selector.Select(cutover);
 
@@ -87,8 +95,8 @@ public sealed class WriteFormatMoveHoldTests
     {
         var rules = Acting("S3", "fwd");
         var group = $"hold-{Guid.NewGuid():N}";
-        var (selector, cutover, alerts) = Build(_ => rules, group);
-        var (other, otherCutover, _) = Build(_ => rules);
+        var (selector, cutover, alerts, _) = Build(_ => rules, group);
+        var (other, otherCutover, _, _) = Build(_ => rules);
         var held = new List<(string Group, string Pending)>();
         using var listener = Listen(held, group);
 
@@ -122,7 +130,7 @@ public sealed class WriteFormatMoveHoldTests
         var rules = Acting("S3", "fwd");
         string? format = "messagepack";
         var unavailable = false;
-        var (selector, cutover, alerts) = Build(_ => rules, format: () => unavailable ? throw new InvalidOperationException("setting unavailable") : format);
+        var (selector, cutover, alerts, setting) = Build(_ => rules, format: () => unavailable ? throw new InvalidOperationException("setting unavailable") : format);
 
         selector.Select(cutover).Dispose();
         alerts.Should().ContainSingle();
@@ -130,11 +138,13 @@ public sealed class WriteFormatMoveHoldTests
         rules = Acting("S0", "fwd");
         format = answer;
         unavailable = throws;
+        TestSettings.Refresh(setting);
         selector.Select(cutover).Dispose();
 
         rules = Acting("S3", "fwd");
         format = "messagepack";
         unavailable = false;
+        TestSettings.Refresh(setting);
         selector.Select(cutover).Dispose();
 
         alerts.Should().HaveCount(2);
@@ -143,8 +153,8 @@ public sealed class WriteFormatMoveHoldTests
     [Fact]
     public void A_node_without_key_move_never_holds_the_switch()
     {
-        var cutovers = new CutoverCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
-        var selector = new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), TestSettings.Of(_ => true), new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), cutovers, NullLogger.Instance);
         var cutover = cutovers.GroupFor("g");
 
         selector.Select(cutover).Dispose();
@@ -162,8 +172,8 @@ public sealed class WriteFormatMoveHoldTests
         var token = TestContext.Current.CancellationToken;
         var firstRead = monitor.StepAsync("g", token);
 
-        var cutovers = new CutoverCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
-        var selector = new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance) { MoveHold = WriteFormatSelector.HoldFrom(monitor, new HashSet<string>(StringComparer.Ordinal) { "g" }) };
+        var cutovers = new CutoverCoordinator(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), TestSettings.Of(_ => true), new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), cutovers, NullLogger.Instance) { MoveHold = WriteFormatSelector.HoldFrom(monitor, new HashSet<string>(StringComparer.Ordinal) { "g" }) };
         var cutover = cutovers.GroupFor("g");
 
         selector.Select(cutover).Dispose();
@@ -192,12 +202,13 @@ public sealed class WriteFormatMoveHoldTests
         monitor.HasRead("other").Should().BeFalse("the monitor does not track it");
     }
 
-    private static (WriteFormatSelector Selector, GroupCutover Cutover, List<KeyMoveAlert> Alerts) Build(Func<string, GroupRules> rules, string group = "g", Func<string?>? format = null)
+    private static (WriteFormatSelector Selector, GroupCutover Cutover, List<KeyMoveAlert> Alerts, PolledGroups<string?> Setting) Build(Func<string, GroupRules> rules, string group = "g", Func<string?>? format = null)
     {
         var alerts = new List<KeyMoveAlert>();
-        var cutovers = new CutoverCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
-        var selector = new WriteFormatSelector(_ => format is null ? "messagepack" : format(), cutovers, NullLogger.Instance) { MoveHold = g => WriteFormatSelector.Moving(rules(g)), Alert = alerts.Add };
-        return (selector, cutovers.GroupFor(group), alerts);
+        var cutovers = new CutoverCoordinator(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), TestSettings.Of(_ => true), new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        var setting = TestSettings.Of<string?>(_ => format is null ? "messagepack" : format(), groups: [group]);
+        var selector = new WriteFormatSelector(setting, cutovers, NullLogger.Instance) { MoveHold = g => WriteFormatSelector.Moving(rules(g)), Alert = alerts.Add };
+        return (selector, cutovers.GroupFor(group), alerts, setting);
     }
 
     private static GroupRules Acting(string state, string direction) =>

@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
 /// <summary>What the caches of one node share: the clock, the local tier, the path predicate and the background work.</summary>
-internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> useLibrary, ILogger logger)
+internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> useLibrary, ILogger logger)
 {
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(30);
 
@@ -28,6 +29,8 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
     public LocalTier Tier { get; } = new(clock);
 
     public PublishTimeouts Publications { get; } = new(clock);
+
+    public PolledGroups<bool> LibrarySetting { get; } = useLibrary;
 
     /// <summary>The older client's channel, when the application has one; set before the router starts.</summary>
     public BridgeHost? Bridge { get; set; }
@@ -125,6 +128,9 @@ internal sealed partial class RouterCore(TimeProvider clock, Func<string, bool> 
             Publications.Dispose();
         }
     }
+
+    /// <summary>Ends the pollers after <see cref="CancelBackground"/>; a read that ignores its token is left running past <see cref="CleanupBound"/>.</summary>
+    public Task StopPollersAsync() => BoundedStop.CompletesAsync(Task.WhenAll(AllPolled().Select(source => source.DisposeAsync().AsTask())), CleanupBound, Clock);
 
     /// <summary>Completes when the background work has ended; a task that fails or is stopped counts as ended.</summary>
     /// <remarks>Removes the completed tasks itself: their removal continuation may not have run yet, and waiting on them again would spin.</remarks>

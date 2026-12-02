@@ -231,8 +231,8 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
 
     private static (WriteFormatSelector Selector, GroupCutover Cutover) Selector(Func<string, string?> format)
     {
-        var cutovers = new CutoverCoordinator(new RouterCore(Clock, _ => true, NullLogger.Instance), _ => true, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
-        return (new WriteFormatSelector(format, cutovers, NullLogger.Instance), cutovers.GroupFor("g"));
+        var cutovers = new CutoverCoordinator(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), TestSettings.Of(_ => true), new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        return (new WriteFormatSelector(TestSettings.Of<string?>(format), cutovers, NullLogger.Instance), cutovers.GroupFor("g"));
     }
 
     private static ManualTimeProvider NewClock() => new(Clock.GetUtcNow());
@@ -248,14 +248,14 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
             store.Set("g", SwitchRead.Switched);
         }
 
-        var cutovers = new CutoverCoordinator(new RouterCore(clock, _ => true, NullLogger.Instance), _ => true, store, "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance)
+        var cutovers = new CutoverCoordinator(new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance), TestSettings.Of(_ => true), store, "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance)
         {
             OwnField = field,
-            WriteFormat = _ => "messagepack",
+            WriteFormat = TestSettings.Of<string?>(_ => "messagepack"),
         };
         var cutover = cutovers.GroupFor("g");
         cutovers.EvaluateCutovers();
-        return (new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance), cutover, cutovers, store);
+        return (new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), cutovers, NullLogger.Instance), cutover, cutovers, store);
     }
 
     private static KeyMoveCache Cache(string name, string group) =>

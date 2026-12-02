@@ -230,7 +230,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
     public void A_bound_versioned_cache_whose_versions_have_no_standard_key_of_their_own_is_refused_when_its_client_is_built(bool hash)
     {
         var plane = new KeyMove.StubPlane("g1", new EpochGate());
-        var core = new RouterCore(Clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
         Func<IRouterParticipant.IAttachment> prepare;
         if (hash)
         {
@@ -274,7 +274,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
     public void A_versioned_cache_in_no_key_move_group_warns_that_the_version_set_is_unavailable()
     {
         var logger = new RecordingLogger();
-        var core = new RouterCore(Clock, _ => true, logger);
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), logger);
         var routed = new RoutedCache<Item>(core, Registration(), "v2");
         var hash = new RoutedHashCache<Item>(core, HashRegistration(), "v2");
         var plain = new RoutedCache<Item>(core, Unversioned());
@@ -290,7 +290,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
     public void A_library_start_tried_again_warns_of_the_missing_version_set_once_per_cache()
     {
         var logger = new RecordingLogger();
-        var core = new RouterCore(Clock, _ => true, logger);
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), logger);
         var routed = new RoutedCache<Item>(core, Registration(), "v2");
         var hash = new RoutedHashCache<Item>(core, HashRegistration(), "v2");
 
@@ -398,7 +398,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         plane.Versions["items"] = ["v1", "v2", "v3"];
         var cache = KeyMoveCacheOf(withVersionPart: true);
         var binder = new KeyMoveBinder(new Strings(), new Strings(), [cache]);
-        var routed = new RoutedCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), Registration(), "v2");
+        var routed = new RoutedCache<Item>(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), Registration(), "v2");
 
         routed.Prepare(Parts(new FakeMigrationCache()) with { Binder = binder, KeyMove = plane }).Commit();
 
@@ -416,7 +416,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         plane.Versions["items"] = ["v1", "v2", "v3"];
         var cache = KeyMoveCacheOf(withVersionPart: true);
         var movers = new MoveTargets();
-        var routed = new RoutedCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), Registration(), "v2");
+        var routed = new RoutedCache<Item>(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), Registration(), "v2");
 
         routed.Prepare(Parts(new FakeMigrationCache()) with { Binder = new KeyMoveBinder(new Strings(), new Strings(), [cache]), KeyMove = plane, Movers = movers }).Commit();
 
@@ -434,7 +434,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         plane.Versions["items"] = ["v1", "v3"];
         var cache = KeyMoveCacheOf(withVersionPart: true) with { Kind = KeyMoveKind.Hash };
         var movers = new MoveTargets();
-        var routed = new RoutedHashCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), HashRegistration(), "v2");
+        var routed = new RoutedHashCache<Item>(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), HashRegistration(), "v2");
 
         routed.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache(), Binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], inPlaceHash: new Hashes(), standardHash: new Hashes()), KeyMove = plane, Movers = movers }).Commit();
 
@@ -446,7 +446,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
     [Fact]
     public void A_cache_without_key_move_reaches_its_previous_version_only_through_a_plain_client()
     {
-        var routed = new RoutedCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), Registration(), "v2");
+        var routed = new RoutedCache<Item>(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), Registration(), "v2");
 
         routed.Prepare(Parts(new FakeMigrationCache())).Commit();
 
@@ -461,7 +461,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         plane.Versions["items"] = ["v1", "v3"];
         var cache = KeyMoveCacheOf(withVersionPart: true) with { Kind = KeyMoveKind.Hash };
         var binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], inPlaceHash: new Hashes(), standardHash: new Hashes());
-        var routed = new RoutedHashCache<Item>(new RouterCore(Clock, _ => true, NullLogger.Instance), HashRegistration(), "v2");
+        var routed = new RoutedHashCache<Item>(new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance), HashRegistration(), "v2");
 
         routed.Prepare(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache(), Binder = binder, KeyMove = plane }).Commit();
 

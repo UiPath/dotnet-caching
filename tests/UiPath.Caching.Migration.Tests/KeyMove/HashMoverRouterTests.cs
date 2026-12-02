@@ -390,7 +390,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
 
     private static RoutedHashCache<Item> Bind(KeyMoveHashKit kit, MoveTargets targets)
     {
-        var core = new RouterCore(kit.Kit.Clock, _ => true, NullLogger.Instance)
+        var core = new RouterCore(kit.Kit.Clock, TestSettings.Of(_ => true, groups: [kit.Kit.Group]), NullLogger.Instance)
         {
             SourceTimeout = TimeSpan.FromSeconds(30),
             StartBound = TimeSpan.FromSeconds(5),

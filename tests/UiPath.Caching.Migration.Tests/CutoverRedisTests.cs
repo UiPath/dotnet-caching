@@ -99,8 +99,8 @@ public sealed class CutoverRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task Redis_down_fails_the_state_read_and_the_group_closed_without_throwing_to_a_caller()
     {
         var nodes = new RouterAdvertisementStore(_ => throw new RedisException("down"), NodeHash);
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, _ => false, new RedisCutoverStore(nodes, string.Empty, "app1"), "app1", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => false), new RedisCutoverStore(nodes, string.Empty, "app1"), "app1", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance);
         core.Cutovers = cutovers;
         cutovers.GroupFor("g");
         cutovers.EvaluateCutovers();
@@ -161,7 +161,7 @@ public sealed class CutoverRedisTests(RedisFixture fixture) : IAsyncLifetime
         var first = await NodeAsync("app1", "urn:one", cutover: true, format: _ => "messagepack");
         var second = await NodeAsync("app1", "urn:two", cutover: true);
         var cutover = first.Cutovers.GroupFor("g");
-        var selector = new WriteFormatSelector(_ => "messagepack", first.Cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), first.Cutovers, NullLogger.Instance);
         string[] fields = kind switch
         {
             "no_cutover" => ["urn:late#router", "urn:late"],
@@ -252,10 +252,10 @@ public sealed class CutoverRedisTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var cutOver = true;
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
         var nodes = new RouterAdvertisementStore(_ => ValueTask.FromResult(Db), NodeHash);
         var store = new RedisCutoverStore(nodes, _run + ":", "app1");
-        var cutovers = new CutoverCoordinator(core, _ => cutOver, store, "app1", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "urn:a#router" };
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => cutOver), store, "app1", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "urn:a#router" };
         core.Cutovers = cutovers;
         var cutover = cutovers.GroupFor("g");
         cutovers.EvaluateCutovers();
@@ -263,6 +263,7 @@ public sealed class CutoverRedisTests(RedisFixture fixture) : IAsyncLifetime
         var observed = (await store.ReadAcksAsync("g", Ct)).ToList();
 
         cutOver = false;
+        TestSettings.Refresh(cutovers.CutoverSetting);
         cutovers.EvaluateCutovers();
         await cutovers.RefreshAsync(Ct);
 
@@ -276,9 +277,9 @@ public sealed class CutoverRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private async Task<(CutoverCoordinator Cutovers, RouterAdvertiser Advertiser)> NodeAsync(string app, string node, bool cutover, Func<string, string?>? format = null)
     {
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
         var nodes = new RouterAdvertisementStore(_ => ValueTask.FromResult(Db), NodeHash);
-        var cutovers = new CutoverCoordinator(core, _ => cutover, new RedisCutoverStore(nodes, _run + ":", app), app, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = node + RouterAdvertisement.FieldSuffix, WriteFormat = format };
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => cutover), new RedisCutoverStore(nodes, _run + ":", app), app, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = node + RouterAdvertisement.FieldSuffix, WriteFormat = format is null ? null : TestSettings.Of(format) };
         core.Cutovers = cutovers;
         cutovers.GroupFor("g");
         cutovers.EvaluateCutovers();

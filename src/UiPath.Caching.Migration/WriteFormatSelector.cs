@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -6,11 +7,11 @@ namespace UiPath.Caching.Migration;
 /// <summary>Picks the write and read policy of one call by its group.</summary>
 /// <remarks>
 /// A write is MessagePack only while the group is switched and the gate is open, the envelope in every other case (the library's own JSON when the router has none).
-/// The setting is read on every write. An answer that throws, or that names no known format, writes the envelope and clears the group's wanted bit: the group is never moved toward MessagePack by a setting that cannot be read, and holds the gate no longer.
+/// The setting is read from its poller cache on every write. A read that fails keeps the last answer. A group never read, or one whose answer names no known format, writes the envelope and clears the group's wanted bit: the group is never moved toward MessagePack by a setting that cannot be read, and holds the gate no longer.
 /// The library still applies its own negotiation to a MessagePack write, so a node that joined without having cut over turns the write back to the envelope there.
 /// A group whose keys are moving keeps the format it has: a switch that has not happened waits until the move is over, so promoters, the mover and a reverse never meet L in two formats.
 /// </remarks>
-internal sealed partial class WriteFormatSelector(Func<string, string?> format, CutoverCoordinator cutovers, ILogger logger)
+internal sealed partial class WriteFormatSelector(PolledGroups<string?> format, CutoverCoordinator cutovers, ILogger logger)
 {
     private const string Held = "format_switch_held";
 
@@ -41,37 +42,33 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
     public bool FormatSettled(string group)
     {
         var cutover = cutovers.GroupFor(group);
-        try
-        {
-            var answer = format(cutover.Group);
-            if (!WriteFormats.IsKnown(answer) || (cutover.Switched && !cutover.Durable))
-            {
-                return false;
-            }
-
-            return WriteFormats.WantsMessagePack(answer) ? cutover.Switched : !cutover.Writing && (!cutover.Wanted || cutover.Switched);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        var reading = format.Get(cutover.Group);
+        var answer = reading.Value;
+        if (!reading.Read || !WriteFormats.IsKnown(answer) || (cutover.Switched && !cutover.Durable))
         {
             return false;
         }
+
+        return WriteFormats.WantsMessagePack(answer) ? cutover.Switched : !cutover.Writing && (!cutover.Wanted || cutover.Switched);
     }
 
     /// <summary>The policy of one write; a MessagePack lease keeps the group in the gate's coverage until it is disposed after the write.</summary>
     public WriteLease Select(GroupCutover cutover)
     {
-        string? answer;
-        try
+        var reading = format.Get(cutover.Group);
+        if (reading.Failure is { } failure)
         {
-            answer = format(cutover.Group);
+            Report(cutover.Group, failure);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+
+        if (!reading.Read)
         {
-            Report(cutover.Group, ex);
             Release(cutover.Group);
             cutovers.Want(cutover, false);
             return new(WriteFormats.Envelope, null);
         }
+
+        var answer = reading.Value;
 
         if (!WriteFormats.IsKnown(answer))
         {
@@ -81,8 +78,12 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
             return new(WriteFormats.Envelope, null);
         }
 
-        // Only an answer that reads and validates ends a reported failure, so a setting that stays wrong is logged once.
-        Recover(cutover.Group);
+        // Only a read that lands and validates ends a reported failure, so a setting that stays wrong is logged once.
+        if (reading.Failure is null)
+        {
+            Recover(cutover.Group);
+        }
+
         var wanted = WriteFormats.WantsMessagePack(answer);
         if (wanted && HoldsForMove(cutover, answer!))
         {
@@ -103,18 +104,8 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
     /// <summary>Chooses the format of a managed write. Only a group that has already switched can register demand.</summary>
     public WriteLease CurrentPolicy(GroupCutover cutover, Action? observeWriting = null)
     {
-        string? answer;
-        try
-        {
-            answer = format(cutover.Group);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            _ = ex;
-            return new(WriteFormats.Envelope, null);
-        }
-
-        if (!cutover.Switched || !WriteFormats.WantsMessagePack(answer))
+        var reading = format.Get(cutover.Group);
+        if (!reading.Read || !cutover.Switched || !WriteFormats.WantsMessagePack(reading.Value))
         {
             return new(WriteFormats.Envelope, null);
         }

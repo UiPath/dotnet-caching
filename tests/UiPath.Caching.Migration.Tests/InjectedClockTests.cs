@@ -80,8 +80,8 @@ public sealed class InjectedClockTests
     {
         var clock = new SignalingTimeProvider(_clock);
         var bound = TimeSpan.FromSeconds(5);
-        var core = new RouterCore(clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, _ => true, new HangingCutoverStore(), "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "a#router" };
+        var core = new RouterCore(clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => true), new HangingCutoverStore(), "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "a#router" };
         core.Cutovers = cutovers;
         cutovers.GroupFor("g");
 

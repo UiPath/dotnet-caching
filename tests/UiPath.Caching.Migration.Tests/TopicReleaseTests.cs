@@ -68,7 +68,7 @@ public sealed class TopicReleaseTests : RouterTestBase
 
     private (RouterCore Core, Router Router) Started(Func<TopicKey, CancellationToken, Task> releaseTopic, TimeSpan? cleanupBound = null, TimeProvider? clock = null)
     {
-        var core = new RouterCore(clock ?? Clock, _ => true, NullLogger.Instance) { CleanupBound = cleanupBound ?? Bound };
+        var core = new RouterCore(clock ?? Clock, TestSettings.Of(_ => true), NullLogger.Instance) { CleanupBound = cleanupBound ?? Bound };
         var cache = new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key });
         var router = new Router(core, [("first", typeof(Item), cache)]);
         var made = Parts(new FakeMigrationCache());

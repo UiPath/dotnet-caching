@@ -8,6 +8,9 @@ namespace UiPath.Caching.Migration;
 public sealed class RouterBuilder
 {
     private static readonly SearchValues<char> ForbiddenVersionCharacters = SearchValues.Create("@+={} ");
+    private static readonly TimeSpan DefaultBypassPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultCutoverPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultGroupPollInterval = TimeSpan.FromSeconds(30);
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
     private readonly Dictionary<string, RoutedEntry> _routed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
@@ -20,21 +23,32 @@ public sealed class RouterBuilder
 
     internal IReadOnlyDictionary<string, string> Excluded => _excluded;
 
-    internal Func<string, bool>? LibraryPredicate { get; private set; }
+    internal Func<string, CancellationToken, ValueTask<bool>>? LibraryPredicate { get; private set; }
 
-    internal Func<string, bool>? CutoverPredicate { get; private set; }
+    internal TimeSpan LibraryPollInterval { get; private set; } = DefaultGroupPollInterval;
+
+    internal Func<string, CancellationToken, ValueTask<bool>>? CutoverPredicate { get; private set; }
+
+    internal TimeSpan CutoverPollInterval { get; private set; } = DefaultCutoverPollInterval;
 
     internal ISerializerProxy<byte[]>? Envelope { get; private set; }
 
     internal bool InPlaceKeepsSystemFields => Envelope is null;
 
-    internal Func<string, string?>? WriteFormatPredicate { get; private set; }
+    internal Func<string, CancellationToken, ValueTask<string?>>? WriteFormatPredicate { get; private set; }
+
+    internal TimeSpan WriteFormatPollInterval { get; private set; } = DefaultGroupPollInterval;
+
+    /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
+    internal IReadOnlyList<string> Groups => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
 
     internal Action<ICachingBuilder>? ValueSerializers { get; private set; }
 
     internal TimeSpan? SettleBound { get; private set; }
 
-    internal Func<bool>? BypassFlag { get; private set; }
+    internal Func<CancellationToken, ValueTask<bool>>? BypassFlag { get; private set; }
+
+    internal TimeSpan BypassPollInterval { get; private set; } = DefaultBypassPollInterval;
 
     internal string? NodeIdentity { get; private set; }
 
@@ -164,10 +178,12 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>A live setting read on every call: true puts every call on the source path, and it wins over <see cref="UseLibraryWhen"/>.</summary>
-    public RouterBuilder UseBypassWhen(Func<bool> flag)
+    /// <summary>A live setting polled in the background, every 2 seconds unless set: true puts every call on the source path, and it wins over <see cref="UseLibraryWhen"/>; a read that fails keeps the last value, and a setting never read counts as bypass.</summary>
+    public RouterBuilder UseBypassWhen(Func<CancellationToken, ValueTask<bool>> flag, TimeSpan? pollInterval = null)
     {
-        BypassFlag = flag ?? throw new ArgumentNullException(nameof(flag));
+        ArgumentNullException.ThrowIfNull(flag);
+        BypassFlag = flag;
+        BypassPollInterval = Positive(pollInterval, DefaultBypassPollInterval);
         return this;
     }
 
@@ -192,17 +208,20 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The predicate takes a group name and answers true for the library path; it is read once per call, and an exception means the source path.</summary>
-    public RouterBuilder UseLibraryWhen(Func<string, bool> predicate)
+    /// <summary>The predicate takes a group name and answers true for the library path; it is polled for every group in the background, every 30 seconds unless set, and a call reads the last answer. A read that fails keeps the last answer; a group never read takes the source path.</summary>
+    public RouterBuilder UseLibraryWhen(Func<string, CancellationToken, ValueTask<bool>> predicate, TimeSpan? pollInterval = null)
     {
         LibraryPredicate = predicate ?? throw new ArgumentNullException(nameof(predicate));
+        LibraryPollInterval = Positive(pollInterval, DefaultGroupPollInterval);
         return this;
     }
 
-    /// <summary>Sets the live predicate that moves groups off the source path. A format write can record the switch once every node has cut over. Group names exclude <c>+ @ = { }</c>.</summary>
-    public RouterBuilder UseCutoverWhen(Func<string, bool> cutOver)
+    /// <summary>Sets the live predicate that moves groups off the source path, polled in the background every 2 seconds unless set. A format write can record the switch once every node has cut over. Group names exclude <c>+ @ = { }</c>.</summary>
+    /// <remarks>A cutover may be turned off only before its switch is recorded, so a long interval lets a node keep acknowledging a cutover that was turned off. A read that fails keeps the last answer; a group never read stays as it was.</remarks>
+    public RouterBuilder UseCutoverWhen(Func<string, CancellationToken, ValueTask<bool>> cutOver, TimeSpan? pollInterval = null)
     {
         CutoverPredicate = cutOver ?? throw new ArgumentNullException(nameof(cutOver));
+        CutoverPollInterval = Positive(pollInterval, DefaultCutoverPollInterval);
         return this;
     }
 
@@ -221,15 +240,58 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>A live setting read on every library write: the group's value format, <c>"messagepack"</c>, <c>"json"</c> or null for <c>"json"</c>.</summary>
+    /// <summary>A live setting polled in the background, every 30 seconds unless set, and read from its cache on every library write: the group's value format, <c>"messagepack"</c>, <c>"json"</c> or null for <c>"json"</c>.</summary>
     /// <remarks>
     /// <c>"json"</c> writes the older client's envelope, or the library's own JSON without one. <c>"messagepack"</c> writes MessagePack only while the group is cut over, acknowledged and switched, every node reads it, and the gate
     /// over the groups that ask for it is open; until then the group writes the envelope. Setting it back to <c>"json"</c> downgrades at once, and the group never returns to the older client.
-    /// An answer that throws or is not one of these names writes the envelope. Needs <see cref="UseCutoverWhen"/> and <see cref="UseValueSerializers"/>.
+    /// A read that fails keeps the last answer; a group never read, or an answer that is not one of these names, writes the envelope. Needs <see cref="UseCutoverWhen"/> and <see cref="UseValueSerializers"/>.
     /// </remarks>
-    public RouterBuilder UseWriteFormatWhen(Func<string, string?> format)
+    public RouterBuilder UseWriteFormatWhen(Func<string, CancellationToken, ValueTask<string?>> format, TimeSpan? pollInterval = null)
     {
         WriteFormatPredicate = format ?? throw new ArgumentNullException(nameof(format));
+        WriteFormatPollInterval = Positive(pollInterval, DefaultGroupPollInterval);
+        return this;
+    }
+
+    /// <summary>Wires the settings from one string flag getter, <c>(key, default, token)</c>, as <see cref="KeyMove.StringFlagStageSource"/> takes it; the default passed is empty. Each setting with a key is registered as its own method does, with its default interval.</summary>
+    /// <remarks>
+    /// <paramref name="keys"/> changes the keys, see <see cref="RouterFlagKeys"/>. The bool settings read <c>true</c> or <c>false</c>, ignoring case and surrounding whitespace; any other answer, null and empty included, is a failed read,
+    /// so the last good value stands. A key template of a per-group setting (<c>Library</c>, <c>Cutover</c>, <c>WriteFormat</c>) must hold <c>{group}</c>: one flag for every group is not what a per-group setting means, so a template without it is refused.
+    /// </remarks>
+    public RouterBuilder UseFlags(Func<string, string, CancellationToken, ValueTask<string?>> getString, Action<RouterFlagKeys>? keys = null)
+    {
+        ArgumentNullException.ThrowIfNull(getString);
+        var names = new RouterFlagKeys();
+        keys?.Invoke(names);
+        var problem = KeyProblem(names.Bypass, nameof(RouterFlagKeys.Bypass), perGroup: false)
+            ?? KeyProblem(names.Library, nameof(RouterFlagKeys.Library), perGroup: true)
+            ?? KeyProblem(names.Cutover, nameof(RouterFlagKeys.Cutover), perGroup: true)
+            ?? KeyProblem(names.WriteFormat, nameof(RouterFlagKeys.WriteFormat), perGroup: true);
+        if (problem is not null)
+        {
+            throw new ArgumentException(problem, nameof(keys));
+        }
+
+        if (names.Bypass is { } bypass)
+        {
+            UseBypassWhen(async token => ParseFlag(bypass, await getString(bypass, string.Empty, token).ConfigureAwait(false)));
+        }
+
+        if (names.Library is { } library)
+        {
+            UseLibraryWhen(async (group, token) => ParseFlag(library, await getString(KeyOf(library, group), string.Empty, token).ConfigureAwait(false)));
+        }
+
+        if (names.Cutover is { } cutover)
+        {
+            UseCutoverWhen(async (group, token) => ParseFlag(cutover, await getString(KeyOf(cutover, group), string.Empty, token).ConfigureAwait(false)));
+        }
+
+        if (names.WriteFormat is { } format)
+        {
+            UseWriteFormatWhen((group, token) => getString(KeyOf(format, group), string.Empty, token));
+        }
+
         return this;
     }
 
@@ -280,6 +342,39 @@ public sealed class RouterBuilder
         }
 
         return KeyMove;
+    }
+
+    private static string KeyOf(string template, string group) => template.Replace(RouterFlagKeys.GroupPlaceholder, group, StringComparison.Ordinal);
+
+    private static bool ParseFlag(string key, string? answer) =>
+        bool.TryParse(answer, out var value) ? value : throw new InvalidOperationException($"The flag '{key}' is not true or false.");
+
+    private static string? KeyProblem(string? key, string setting, bool perGroup)
+    {
+        if (key is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return $"The key of {setting} is empty; use null to leave it unset.";
+        }
+
+        return perGroup && !key.Contains(RouterFlagKeys.GroupPlaceholder, StringComparison.Ordinal)
+            ? $"The key of {setting} must hold {RouterFlagKeys.GroupPlaceholder}: it is a per-group setting, and one flag for every group is not what it means."
+            : null;
+    }
+
+    private static TimeSpan Positive(TimeSpan? interval, TimeSpan fallback)
+    {
+        if (interval is { } given)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(given, TimeSpan.Zero, nameof(interval));
+            return given;
+        }
+
+        return fallback;
     }
 
     private static bool IsVersionText(string version) => !string.IsNullOrWhiteSpace(version) && version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) < 0;

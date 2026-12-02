@@ -27,6 +27,7 @@ public class RedisConnectionOptions
     public TimeSpan? HeartbeatInterval { get; set; }
 
 
+    [Obsolete("Each app owns its profiler flag; the library does not read this key.")]
     public string ProfilerFeatureFlagKey { get; set; } = "RedisProfiler.Enabled";
 
     public bool PlannedMaintenanceEnabled { get; set; } = true;

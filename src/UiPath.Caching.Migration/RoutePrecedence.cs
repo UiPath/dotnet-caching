@@ -1,3 +1,5 @@
+using UiPath.Caching.FeatureFlags;
+
 namespace UiPath.Caching.Migration;
 
 /// <summary>The one place that says which setting decides a call's path; <see cref="Order"/> is what the startup banner and the documentation list.</summary>
@@ -11,7 +13,7 @@ internal static class RoutePrecedence
     /// <summary>The library, whatever the bypass and the group predicate say, and never the source.</summary>
     public static Route CutOver(bool tier) => new(RoutePath.Library, Route.CutOver, Tier: tier, NoFallback: true);
 
-    public static Route Resolve(bool inBypass, bool libraryDown, FlagState flag, bool tierOpen, Func<string, bool> predicate, string group)
+    public static Route Resolve(bool inBypass, bool libraryDown, FlagState flag, bool tierOpen, PolledGroups<bool> predicate, string group)
     {
         // Bypass wins over every other setting: the call is on the source, with no shared tier and no library.
         if (inBypass || flag != FlagState.Off)
@@ -29,13 +31,12 @@ internal static class RoutePrecedence
             return new Route(RoutePath.Source, reason, Bypass: true, Tier: false);
         }
 
-        try
-        {
-            return new Route(predicate(group) ? RoutePath.Library : RoutePath.Source, Route.Flag, Tier: tierOpen);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        var reading = predicate.Get(group);
+        if (!reading.Read)
         {
             return new Route(RoutePath.Source, Route.PredicateError, Tier: tierOpen);
         }
+
+        return new Route(reading.Value ? RoutePath.Library : RoutePath.Source, Route.Flag, Tier: tierOpen);
     }
 }

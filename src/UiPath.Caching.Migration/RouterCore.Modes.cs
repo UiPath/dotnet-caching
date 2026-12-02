@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using UiPath.Caching.Broadcast;
+using UiPath.Caching.FeatureFlags;
 
 namespace UiPath.Caching.Migration;
 
@@ -21,6 +22,7 @@ internal sealed partial class RouterCore
     private readonly List<IRouterParticipant> _participants = [];
     private readonly ConcurrentQueue<(RouterMode Mode, RouterModeReason Reason)> _notifications = new();
     private readonly TaskCompletionSource _transitionsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<IPolledSource> _polled = [];
     private readonly TaskCompletionSource _firstAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Func<CancellationToken, Task<LibraryParts>>? _libraryFactory;
     private Exception? _lastStartFailure;
@@ -28,6 +30,8 @@ internal sealed partial class RouterCore
     private int _mode;
     private int _tierClosed;
     private int _flagSeen = -1;
+    private int _flagStarted;
+    private int _pollersStarted;
     private int _requested;
     private int _libraryDown;
     private int _startLoop;
@@ -41,8 +45,8 @@ internal sealed partial class RouterCore
     /// <summary>Raised with the error of each library start that failed.</summary>
     internal event Action<Exception>? StartFailed;
 
-    /// <summary>A live setting, read on every call; true means every call takes the source path.</summary>
-    public Func<bool>? BypassFlag { get; init; }
+    /// <summary>A live setting polled in the background, read from its cache on every call; true means every call takes the source path.</summary>
+    public PolledFlag? BypassFlag { get; init; }
 
     /// <summary>The longest a source-path call runs; one deadline of this length bounds a transition's waits and drain.</summary>
     public TimeSpan SourceTimeout { get; init; } = TimeSpan.FromSeconds(30);
@@ -79,7 +83,7 @@ internal sealed partial class RouterCore
     public Admission Admit(string group, out Route route)
     {
         var admission = Admit();
-        route = RoutePrecedence.Resolve(admission.Mode == BypassIndex || !LibraryStarted, !LibraryStarted, ReadFlag(), Volatile.Read(ref _tierClosed) == 0, useLibrary, group);
+        route = RoutePrecedence.Resolve(admission.Mode == BypassIndex || !LibraryStarted, !LibraryStarted, ReadFlag(), Volatile.Read(ref _tierClosed) == 0, LibrarySetting, group);
         return admission;
     }
 
@@ -131,34 +135,42 @@ internal sealed partial class RouterCore
         Volatile.Write(ref _libraryDown, 1);
     }
 
-    /// <summary>Starts the library in the background and waits at most <see cref="StartBound"/> for it; without it, or with the bypass flag on, the router starts in bypass.</summary>
-    public void Start()
+    /// <summary>Adds a setting the router starts, waits for at its start and stops; add it before <see cref="StartPollers"/>.</summary>
+    public void AddPolled(IPolledSource source) => _polled.Add(source);
+
+    /// <summary>Starts every poller, waits at most <see cref="StartBound"/> for the first read of each and returns the time the wait took; a second call does nothing. A setting that has not landed by then reads as failed until it does.</summary>
+    public TimeSpan StartPollers()
     {
-        var flag = BypassFlag is null ? FlagState.Off : ReadFlag(notify: false);
-        if (_libraryFactory is null)
+        if (Interlocked.Exchange(ref _pollersStarted, 1) == 1)
         {
-            if (flag != FlagState.Off)
-            {
-                BeginBypass();
-            }
-
-            return;
+            return TimeSpan.Zero;
         }
 
-        if (flag != FlagState.Off)
+        var begun = Clock.GetTimestamp();
+
+        var sources = AllPolled().ToArray();
+        foreach (var source in sources)
         {
-            BeginBypass();
-            EnsureLibraryStarting(immediate: false);
-            return;
+            source.Start(_stopping.Token);
         }
 
-        EnsureLibraryStarting(immediate: true);
-        BoundedStop.CompletesAsync(_firstAttempt.Task, StartBound, Clock).GetAwaiter().GetResult();
+        BoundedStop.CompletesAsync(Task.WhenAll(sources.Select(source => source.FirstRefresh)), StartBound, Clock).GetAwaiter().GetResult();
+        return Clock.GetElapsedTime(begun);
+    }
 
-        if (!LibraryStarted)
+    /// <summary>Starts the pollers, the flag and the library in the background and waits at most <see cref="StartBound"/> for the first read of each setting and the library; without it, or with the bypass flag on or unread, the router starts in bypass.</summary>
+    public void Start() => Start(StartPollers());
+
+    /// <summary>Starts the flag and the library with what is left of <see cref="StartBound"/> after the settings took <paramref name="spent"/>.</summary>
+    public void Start(TimeSpan spent)
+    {
+        var first = Interlocked.Exchange(ref _flagStarted, 1) == 0;
+        var flag = StartFlag();
+        StartLibrary(flag, spent);
+        if (first && BypassFlag is { } polled)
         {
-            BeginBypass();
-            Run(ReconcileInBackground);
+            polled.Changed += OnFlagChanged;
+            ApplyFlag(notify: true);
         }
     }
 
@@ -237,6 +249,47 @@ internal sealed partial class RouterCore
         await settled.ConfigureAwait(false);
     }
 
+    private FlagState StartFlag()
+    {
+        if (BypassFlag is null)
+        {
+            return FlagState.Off;
+        }
+
+        ApplyFlag(notify: false);
+        return ReadFlag();
+    }
+
+    private void StartLibrary(FlagState flag, TimeSpan spent)
+    {
+        if (_libraryFactory is null)
+        {
+            if (flag != FlagState.Off)
+            {
+                BeginBypass();
+            }
+
+            return;
+        }
+
+        if (flag != FlagState.Off)
+        {
+            BeginBypass();
+            EnsureLibraryStarting(immediate: false);
+            return;
+        }
+
+        EnsureLibraryStarting(immediate: true);
+        var remaining = StartBound - spent;
+        BoundedStop.CompletesAsync(_firstAttempt.Task, remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining, Clock).GetAwaiter().GetResult();
+
+        if (!LibraryStarted)
+        {
+            BeginBypass();
+            Run(ReconcileInBackground);
+        }
+    }
+
     private void ExitActive()
     {
         if (Interlocked.Decrement(ref _active) == 0 && IsStopped)
@@ -253,30 +306,49 @@ internal sealed partial class RouterCore
         }
     }
 
-    private FlagState ReadFlag(bool notify = true)
+    private IEnumerable<IPolledSource> AllPolled()
     {
-        if (BypassFlag is null)
+        yield return LibrarySetting;
+        if (BypassFlag is { } flag)
+        {
+            yield return flag;
+        }
+
+        foreach (var source in _polled)
+        {
+            yield return source;
+        }
+    }
+
+    private FlagState ReadFlag()
+    {
+        if (BypassFlag is not { } polled)
         {
             return FlagState.Off;
         }
 
-        bool on;
-        try
-        {
-            on = BypassFlag();
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        if (!polled.Read)
         {
             return FlagState.Failed;
         }
 
-        var value = on ? 1 : 0;
-        if (Volatile.Read(ref _flagSeen) != value && Interlocked.Exchange(ref _flagSeen, value) != value && notify)
+        return polled.Value ? FlagState.On : FlagState.Off;
+    }
+
+    private void OnFlagChanged() => ApplyFlag(notify: true);
+
+    private void ApplyFlag(bool notify)
+    {
+        if (BypassFlag is not { Read: true } polled)
+        {
+            return;
+        }
+
+        var value = polled.Value ? 1 : 0;
+        if (Interlocked.Exchange(ref _flagSeen, value) != value && notify)
         {
             Run(ReconcileInBackground);
         }
-
-        return on ? FlagState.On : FlagState.Off;
     }
 
     private RouterModeReason CurrentReason()

@@ -55,7 +55,7 @@ internal sealed partial class RouterCore
             return admission;
         }
 
-        route = RoutePrecedence.Resolve(inBypass, !LibraryStarted, flag, tierOpen, useLibrary, group);
+        route = RoutePrecedence.Resolve(inBypass, !LibraryStarted, flag, tierOpen, LibrarySetting, group);
         return admission;
     }
 }

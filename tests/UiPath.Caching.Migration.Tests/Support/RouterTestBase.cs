@@ -93,6 +93,23 @@ public abstract class RouterTestBase : IAsyncDisposable
     internal static Task RunBackgroundAsync(TestNode node, TimeSpan step) =>
         node.Time.AdvanceUntilAsync(node.Core.DrainAsync(), step, Ct);
 
+    /// <summary>Moves the clock one poll interval on and waits until the node's flag read has changed what the router sees.</summary>
+    internal async Task PollFlagAsync(TestNode node, TimeSpan? interval = null)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Seen() => changed.TrySetResult();
+        node.Core.BypassFlag!.Changed += Seen;
+        try
+        {
+            Clock.Advance(interval ?? TestNode.FlagInterval);
+            await changed.Task.WaitAsync(Ct);
+        }
+        finally
+        {
+            node.Core.BypassFlag.Changed -= Seen;
+        }
+    }
+
     internal Task UntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string conditionExpression = "") =>
         Changes.UntilAsync(condition, conditionExpression, Ct);
 
@@ -112,7 +129,8 @@ public abstract class RouterTestBase : IAsyncDisposable
         TimeSpan? defaultExpiry = null,
         TestNode? sharing = null,
         IPathClient<Item>? library = null,
-        Func<bool>? bypass = null,
+        Func<CancellationToken, ValueTask<bool>>? bypass = null,
+        TimeSpan? bypassInterval = null,
         TimeSpan? sourceTimeout = null,
         Func<LibraryParts>? lazyLibrary = null,
         Func<CancellationToken, Task<LibraryParts>>? lazyLibraryAsync = null,
@@ -127,7 +145,7 @@ public abstract class RouterTestBase : IAsyncDisposable
         string? scope = null,
         SignalingTimeProvider? time = null)
     {
-        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time);
+        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, bypassInterval: bypassInterval, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time);
         node.SourceBackend.Changes = Changes;
         node.LibraryBackend.Changes = Changes;
         node.Router.ModeChanged += (_, _) => Changes.Pulse();

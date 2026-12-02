@@ -13,6 +13,7 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan FlagPoll = TimeSpan.FromMilliseconds(250);
 
     private readonly string _cacheName = $"Rm{Guid.NewGuid():N}"[..12];
     private readonly string _app = $"rm{Guid.NewGuid():N}"[..10];
@@ -114,9 +115,9 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_library_that_was_held_back_by_the_flag_starts_in_the_background_and_the_router_leaves_bypass()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var bypass = true;
+        var bypass = new TestFlag(true);
         var started = new LibraryStartedSignal();
-        var node = NewNode("flagged", bypassFlag: () => bypass, logs: started);
+        var node = NewNode("flagged", bypassFlag: bypass.ReadAsync, logs: started);
         var router = node.GetRequiredService<IRouter>();
         var cache = Cache(node);
         router.Mode.Should().Be(RouterMode.BypassLibrary);
@@ -124,9 +125,12 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
         await cache.SetAsync("k", [1], Lifetime, Ct);
         (await Db.StringGetAsync(RedisKeyOf("k"))).HasValue.Should().BeTrue("the source wrote it");
 
-        bypass = false;
-        await cache.GetAsync("k", Ct);
+        bypass.Value = false;
         var clock = (SignalingTimeProvider)node.GetRequiredService<TimeProvider>();
+        var flagOff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((Router)router).Core.BypassFlag!.Changed += () => flagOff.TrySetResult();
+        clock.Advance(FlagPoll);
+        await flagOff.Task.WaitAsync(Ct);
         var delay = TimeSpan.FromSeconds(1);
         await clock.WaitForTimerAsync(delay, Ct);
         clock.Advance(delay);
@@ -177,7 +181,7 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool>? bypassFlag = null, string transport = KnownTopicNames.RedisStreams, ILoggerProvider? logs = null)
+    private ServiceProvider NewNode(string name, Func<CancellationToken, ValueTask<bool>>? bypassFlag = null, string transport = KnownTopicNames.RedisStreams, ILoggerProvider? logs = null)
     {
         var pubSub = transport == KnownTopicNames.RedisPubSub;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -220,7 +224,7 @@ public sealed class RouterModeRedisTests(RedisFixture fixture) : IAsyncLifetime
                     .UseEnvelope(new InPlaceEnvelopeProxy());
                 if (bypassFlag is not null)
                 {
-                    router.UseBypassWhen(bypassFlag);
+                    router.UseBypassWhen(bypassFlag, FlagPoll);
                 }
             });
         var provider = services.BuildServiceProvider();
