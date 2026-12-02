@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
@@ -42,6 +43,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private ICacheEventFactory? _events;
     private int _attached;
     private int _noVersionSetLogged;
+    private Announcement? _spareAnnouncement;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
     /// <param name="version">The value <see cref="RouterCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
@@ -114,6 +116,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     public ValueTask<T?> GetOrAddAsync(string key, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry = default, CancellationToken cancellationToken = default) =>
         GetOrAddCoreAsync(key, factory, InvokeFactory, null, expiry, cancellationToken);
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<T?> TryGetAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -124,8 +127,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             return hit;
         }
 
-        var mark = _core.Tier.Capture(local, _epoch);
-        var read = await ReadAsync(key, local, route, mark, cancellationToken).ConfigureAwait(false);
+        var mark = route.Tier && _registration.LocalCap > TimeSpan.Zero ? _core.Tier.Capture(local, _epoch) : default;
+        var read = await ReadAsync(key, local, route, mark, pointRead: true, cancellationToken).ConfigureAwait(false);
         if (!read.Found)
         {
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
@@ -134,6 +137,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return read.Value;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteOutcome> SetAsync(string key, T value, CacheExpiry expiry = default, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -179,6 +183,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return outcome == WriteOutcome.NotSent ? AddOutcome.NotSent : reported;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteOutcome> RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -318,6 +323,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     /// <summary>The worker that sends the failed deletes of another version again; null until a delete of it failed.</summary>
     internal InvalidationRetrier? VersionDeleteRetrier(string version) => _versionDeletes?.For(version);
 
+    private static ValueTask<PathRead<T>> ReadPathAsync(IPathClient<T> client, string key, bool pointRead, CancellationToken cancellationToken) =>
+        pointRead && client is LibraryPathClient<T> library
+            ? library.ReadPointAsync(key, cancellationToken)
+            : client.ReadAsync(key, cancellationToken);
+
     private static void ThrowIfNeitherClientAnswered(bool firstUnavailable, PathRead<T> second, string name)
     {
         if (firstUnavailable && second.Kind is ReadOutcome.Unreadable or ReadOutcome.Unavailable)
@@ -386,14 +396,27 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     }
 
     private LibraryPathClient<T> PlainClient(LibraryParts library, Func<string, string> redisKey) =>
-        new(library.Store, library.Connection, redisKey, library.LibrarySettleWithin, WritePolicy(), ReadPolicy()) { CacheNulls = _registration.CacheNulls, Cache = library.Cache };
+        new(
+            library.Store,
+            library.Connection,
+            redisKey,
+            library.LibrarySettleWithin,
+            WritePolicy(),
+            ReadPolicy(),
+            tierless: _registration.LocalCap <= TimeSpan.Zero,
+            usesSourceEnvelope: library.UsesSourceEnvelope)
+        {
+            CacheNulls = _registration.CacheNulls,
+            Cache = library.Cache,
+        };
 
-    private async ValueTask<bool> TryPublishAsync(Func<ValueTask<bool>> publish)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> TryPublishAsync<TState>(TState state, Func<TState, ValueTask<bool>> publish)
     {
         try
         {
             // A publish that hangs counts as failed, so a stuck library cannot hold a write, a clear or a stop.
-            return await publish().AsTask().WaitAsync(_core.SourceTimeout, _core.Clock, _core.StopToken).ConfigureAwait(false);
+            return await _core.Publications.WaitAsync(publish(state), _core.SourceTimeout).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -466,14 +489,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return false;
     }
 
-    private async Task<T?> LoadAsync(string key, LocalKey local, Route route, Func<CancellationToken, Task<T?>> factory, CacheExpiry expiry, Func<CacheExpiry>? lateExpiry, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> LoadAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         var state = _keys.Acquire(key);
         try
         {
             var generation = state.Generation;
             var mark = _core.Tier.Capture(local, _epoch);
-            var existing = await ReadAsync(key, local, route, mark, cancellationToken).ConfigureAwait(false);
+            var existing = await ReadAsync(key, local, route, mark, pointRead: false, cancellationToken).ConfigureAwait(false);
             if (existing.Found)
             {
                 return existing.Value;
@@ -481,13 +505,23 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
-            var value = await factory(cancellationToken).ConfigureAwait(false);
+            T? value;
+            if (expiring is null)
+            {
+                value = await plain!(argument, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var generated = await expiring(argument, cancellationToken).ConfigureAwait(false);
+                value = generated.Value;
+                expiry = generated.Expiration is { } at ? CacheExpiry.At(at) : default;
+            }
 
             // Checked under the key's lock and the write fence, where this node's writes and clears of the key cannot slip in before the send.
             if (value is not null)
             {
                 var box = _library.KeepsStoredOnFill ? new FillBox<T>() : null;
-                await WriteAsync(key, value, lateExpiry?.Invoke() ?? expiry, existing.Write, current => current.Generation == generation && _epoch.Value == mark.Epoch, asFill: true, box, cancellationToken).ConfigureAwait(false);
+                await WriteAsync(key, value, expiry, existing.Write, new FillGuard(generation, mark.Epoch), asFill: true, box, cancellationToken).ConfigureAwait(false);
 
                 if (TryKeepFillWinner(local, mark, box, out var winner))
                 {
@@ -527,12 +561,13 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     }
 
     /// <summary>A hit, filled into the local tier; null for a miss. Throws when the call has no answer and must not run the factory.</summary>
-    private async Task<Loaded> ReadAsync(string key, LocalKey local, Route route, FillMark mark, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<Loaded> ReadAsync(string key, LocalKey local, Route route, FillMark mark, bool pointRead, CancellationToken cancellationToken)
     {
         var name = _registration.Name;
         var group = _registration.Group;
         var readStart = _core.Clock.GetUtcNow();
-        var first = await Client(route).ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        var first = await ReadPathAsync(Client(route), key, pointRead, cancellationToken).ConfigureAwait(false);
         if (first.Kind == ReadOutcome.Found)
         {
             return new Loaded(Hit(first, local, mark, readStart, route.Path, route.Reason, route.Tier && !first.Uncached), route, Found: true);
@@ -561,7 +596,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : new Loaded(null, route);
         }
 
-        var second = await Client(route.Other).ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        var second = await ReadPathAsync(Client(route.Other), key, pointRead, cancellationToken).ConfigureAwait(false);
         var firstUnavailable = first.Kind == ReadOutcome.Unavailable;
         switch (second.Kind)
         {
@@ -633,7 +668,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
     }
 
-    private ValueTask<WriteOutcome> WriteAsync(string key, T value, CacheExpiry expiry, Route route, Func<KeyState, bool>? validate, bool asFill, FillBox<T>? fill, CancellationToken cancellationToken)
+    private ValueTask<WriteOutcome> WriteAsync(string key, T value, CacheExpiry expiry, Route route, FillGuard? guard, bool asFill, FillBox<T>? fill, CancellationToken cancellationToken)
     {
         var deadline = Deadline(expiry);
         if (deadline is { } at && at <= _core.Clock.GetUtcNow())
@@ -645,28 +680,28 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             }
 
             // A deadline already passed is a delete, as the older client ends up doing.
-            return RemoveCoreAsync(key, route, validate, cancellationToken);
+            return RemoveCoreAsync(key, route, guard, cancellationToken);
         }
 
         if (asFill)
         {
-            return MutateAsync(key, route, (client, token) => client.FillAsync(key, value, deadline, fill, token), deadline ?? DateTimeOffset.MaxValue, validate, fill, cancellationToken);
+            return MutateAsync(key, route, (Key: key, Value: value, Deadline: deadline, Fill: fill), static (client, state, token) => client.FillAsync(state.Key, state.Value, state.Deadline, state.Fill, token), deadline ?? DateTimeOffset.MaxValue, guard, fill, cancellationToken);
         }
 
-        return MutateAsync(key, route, (client, token) => client.SetAsync(key, value, deadline, token), deadline ?? DateTimeOffset.MaxValue, validate, fill: null, cancellationToken);
+        return MutateAsync(key, route, (Key: key, Value: value, Deadline: deadline), static (client, state, token) => client.SetAsync(state.Key, state.Value, state.Deadline, token), deadline ?? DateTimeOffset.MaxValue, guard, fill: null, cancellationToken);
     }
 
     // A versioned cache deletes the key of every other live version after its own, and tells the peers of each version; a bypass stays on the older client alone.
-    private ValueTask<WriteOutcome> RemoveCoreAsync(string key, Route route, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
+    private ValueTask<WriteOutcome> RemoveCoreAsync(string key, Route route, FillGuard? guard, CancellationToken cancellationToken)
     {
         // Cutover can still send a bypassed call to the library, so choose its versions when the command runs.
         var plain = _versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _cutover is null);
         return plain
-            ? MutateAsync(key, route, (client, token) => client.RemoveAsync(key, token), null, validate, fill: null, cancellationToken)
-            : RemoveVersionsAsync(key, route, validate, cancellationToken);
+            ? MutateAsync(key, route, key, static (client, name, token) => client.RemoveAsync(name, token), null, guard, fill: null, cancellationToken)
+            : RemoveVersionsAsync(key, route, guard, cancellationToken);
     }
 
-    private async ValueTask<WriteOutcome> RemoveVersionsAsync(string key, Route route, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
+    private async ValueTask<WriteOutcome> RemoveVersionsAsync(string key, Route route, FillGuard? guard, CancellationToken cancellationToken)
     {
         var sent = false;
         string[] reached = [];
@@ -691,7 +726,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                     return await DeleteOtherVersionsAsync(own, reached, key, route, standards, sourceOnly, token).ConfigureAwait(false);
                 },
                 null,
-                validate,
+                guard,
                 fill: null,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -781,19 +816,27 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return deadline == DateTimeOffset.MaxValue ? null : deadline;
     }
 
-    private async ValueTask<WriteOutcome> MutateAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, Func<KeyState, bool>? validate, FillBox<T>? fill, CancellationToken cancellationToken)
+    private ValueTask<WriteOutcome> MutateAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken) =>
+        MutateAsync(key, route, command, static (client, send, token) => send(client, token), setDeadline, guard, fill, cancellationToken);
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteOutcome> MutateAsync<TCommand>(string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken)
     {
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
-        var announcement = new Announcement();
+        var announcement = Interlocked.Exchange(ref _spareAnnouncement, null) ?? new Announcement();
         try
         {
-            return await MutateLockedAsync(key, route, command, validate, announcement, fill, cancellationToken).ConfigureAwait(false);
+            return await MutateLockedAsync(key, route, arguments, command, guard, announcement, fill, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
+            var settled = announcement.Route;
+            announcement.Route = null;
+            Interlocked.CompareExchange(ref _spareAnnouncement, announcement, null);
+
             // The key lock and the write slot are free by now: a slow publish holds back neither the next write of the key nor a clear.
-            if (announcement.Route is { } announced)
+            if (settled is { } announced)
             {
                 // Started first and awaited last, so neither channel waits behind the other; the bridge needs no library, so bypass reaches it too.
                 var bridged = PublishBridgeAsync(BridgeMessageKind.Key, key).AsTask();
@@ -811,7 +854,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
     }
 
-    private async ValueTask<WriteOutcome> MutateLockedAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, Func<KeyState, bool>? validate, Announcement announcement, FillBox<T>? fill, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteOutcome> MutateLockedAsync<TCommand>(string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, FillGuard? guard, Announcement announcement, FillBox<T>? fill, CancellationToken cancellationToken)
     {
         await _fence.EnterWriteAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -822,9 +866,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                 await state.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    return validate is not null && !validate(state)
+                    return guard is { } expected && (state.Generation != expected.Generation || _epoch.Value != expected.Epoch)
                         ? WriteOutcome.NotSent
-                        : await SendAsync(key, route, command, state, announcement, fill, cancellationToken).ConfigureAwait(false);
+                        : await SendAsync(key, route, arguments, command, state, announcement, fill, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -842,28 +886,30 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
     }
 
-    private async ValueTask<WriteOutcome> SendAsync(string key, Route captured, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, FillBox<T>? fill, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteOutcome> SendAsync<TCommand>(string key, Route captured, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, FillBox<T>? fill, CancellationToken cancellationToken)
     {
         var route = _core.Revalidate(_cutover, captured);
-        var result = await CommandAsync(Client(route), key, route, command, state, announcement, cancellationToken).ConfigureAwait(false);
+        var result = await CommandAsync(Client(route), key, route, arguments, command, state, announcement, cancellationToken).ConfigureAwait(false);
 
         // A fill that lost to a stored value was sent and answered: the other client must not write over the winner.
         if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && fill?.Lost != true && MayFallBack(route))
         {
             // A token cancelled before the library sent anything must not reach the other client: that command would be sent already cancelled.
             cancellationToken.ThrowIfCancellationRequested();
-            result = await CommandAsync(Client(route.Other), key, route, command, state, announcement, cancellationToken).ConfigureAwait(false);
+            result = await CommandAsync(Client(route.Other), key, route, arguments, command, state, announcement, cancellationToken).ConfigureAwait(false);
         }
 
         Settle(key, result, route, state, announcement);
         return result.Outcome;
     }
 
-    private async ValueTask<WriteResult> CommandAsync(IPathClient<T> client, string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteResult> CommandAsync<TCommand>(IPathClient<T> client, string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, CancellationToken cancellationToken)
     {
         try
         {
-            return await command(client, cancellationToken).ConfigureAwait(false);
+            return await command(client, arguments, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -897,11 +943,14 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _flights.TryRemove(key, out _);
         announcement.Route = route;
     }
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask PublishKeyAsync(string key, DateTimeOffset? setDeadline, Route route)
     {
         var options = new RouterEntryOptions(key, _topic, setDeadline ?? _core.Clock.GetUtcNow());
         var publisher = _publisher;
-        var published = publisher is not null && await TryPublishAsync(() => setDeadline is null ? publisher.CacheRemovedAsync(options) : publisher.CacheSetAsync(options)).ConfigureAwait(false);
+        var published = publisher is not null && await TryPublishAsync((Publisher: publisher, Options: options, Remove: setDeadline is null), static state => state.Remove
+            ? state.Publisher.CacheRemovedAsync(state.Options, entryType: null)
+            : state.Publisher.CacheSetAsync(state.Options, entryType: null)).ConfigureAwait(false);
         if (!published)
         {
             CountPublishFailure(route);
@@ -974,17 +1023,23 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     // Without a started library nothing can be published; the failure is counted and retried like any other.
     private ValueTask<bool> PublishRemovalOnceAsync(string key) =>
         _publisher is { } publisher
-            ? TryPublishAsync(() => publisher.CacheRemovedAsync(new RouterEntryOptions(key, _topic, _core.Clock.GetUtcNow())))
+            ? TryPublishRemovalAsync(publisher, key, _topic)
             : ValueTask.FromResult(false);
 
     private ValueTask<bool> PublishClearOnceAsync() =>
-        _publisher is { } publisher ? TryPublishAsync(() => publisher.TopicInvalidatedAsync(_topic)) : ValueTask.FromResult(false);
+        _publisher is { } publisher ? TryPublishAsync((Publisher: publisher, Topic: _topic), static state => state.Publisher.TopicInvalidatedAsync(state.Topic)) : ValueTask.FromResult(false);
+
+    private ValueTask<bool> TryPublishRemovalAsync(CacheEventPublisher publisher, string key, TopicKey topic) =>
+        TryPublishAsync((Publisher: publisher, Key: key, Topic: topic, _core.Clock), static state =>
+            state.Publisher.CacheRemovedAsync(new RouterEntryOptions(state.Key, state.Topic, state.Clock.GetUtcNow()), entryType: null));
 
     private void CountPublishFailure(Route route)
     {
         RouterTelemetry.CountPublishFailed(_registration.Name, _registration.Group, route);
         _core.LogPublishFailed(_registration.Name);
     }
+
+    private readonly record struct FillGuard(long Generation, long Epoch);
 
     private readonly record struct Loaded(T? Value, Route Write, bool Found = false);
 
@@ -1008,11 +1063,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
         public ValueTask<bool> PublishRemovalAsync(string key) =>
             Publisher() is { } publisher
-                ? _owner.TryPublishAsync(() => publisher.CacheRemovedAsync(new RouterEntryOptions(key, _topic, _owner._core.Clock.GetUtcNow())))
+                ? _owner.TryPublishRemovalAsync(publisher, key, _topic)
                 : ValueTask.FromResult(false);
 
         public ValueTask<bool> PublishClearAsync() =>
-            Publisher() is { } publisher ? _owner.TryPublishAsync(() => publisher.TopicInvalidatedAsync(_topic)) : ValueTask.FromResult(false);
+            Publisher() is { } publisher ? _owner.TryPublishAsync((Publisher: publisher, Topic: _topic), static state => state.Publisher.TopicInvalidatedAsync(state.Topic)) : ValueTask.FromResult(false);
 
         private CacheEventPublisher? Publisher()
         {

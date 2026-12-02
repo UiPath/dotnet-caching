@@ -57,20 +57,23 @@ internal sealed partial class RedisCache
             : ReadEntryAsync<T, PlainEntryReader>(cacheKey, policy, token);
     }
 
-    public ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
+    public ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
+        ReadSnapshotAsync<T>(cacheKey, policy, SnapshotReadForm.ValueAndTtl, token);
+
+    public ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, SnapshotReadForm readForm, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var format = FormatFor(policy, forWrite: false);
         if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
         {
             return format.Sniff
-                ? ReadSnapshotInternalAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token)
-                : ReadSnapshotInternalAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token);
+                ? ReadSnapshotInternalAsync<T, FramedFormat<ValueFormat>>(cacheKey, new(format, frame), token, readForm: readForm)
+                : ReadSnapshotInternalAsync<T, FramedFormat<PlainFormat>>(cacheKey, new(default, frame), token, readForm: readForm);
         }
 
         return format.Sniff
-            ? ReadSnapshotInternalAsync<T, ValueFormat>(cacheKey, format, token)
-            : ReadSnapshotInternalAsync<T, PlainFormat>(cacheKey, default, token);
+            ? ReadSnapshotInternalAsync<T, ValueFormat>(cacheKey, format, token, readForm: readForm)
+            : ReadSnapshotInternalAsync<T, PlainFormat>(cacheKey, default, token, readForm: readForm);
     }
 
     public ValueTask<KeyValuePair<CacheKey, ICacheEntry<T?>>[]> GetCacheEntriesAsync<T>(CacheKey[] cacheKeys, CachePolicy? policy, CancellationToken token = default)
@@ -167,7 +170,8 @@ internal sealed partial class RedisCache
         window > TimeSpan.Zero ? KeyLife.Judged : KeyLife.Unknown;
 
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
-    private static async Task ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private static async ValueTask<bool> ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
     {
         if (atomic)
         {
@@ -180,13 +184,13 @@ internal sealed partial class RedisCache
             }
 
             Interlocked.CompareExchange(ref read.Value, new((await snapshotValue.ConfigureAwait(false), self.Clock.ToDateTimeOffset(await snapshotTimeToLive.ConfigureAwait(false)))), null);
-            return;
+            return true;
         }
 
         if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
         {
             Interlocked.CompareExchange(ref read.Value, new(ReadReply(reply, self.Clock)), null);
-            return;
+            return true;
         }
 
         // A GET with a PTTL in one round trip. Not atomic: a key that expires between them reads as a value without a TTL.
@@ -198,6 +202,7 @@ internal sealed partial class RedisCache
             var value = await valueTask.ConfigureAwait(false);
             var expiration = self.Clock.ToDateTimeOffset(await timeToLiveTask.ConfigureAwait(false));
             Interlocked.CompareExchange(ref read.Value, new((value, expiration)), null);
+            return true;
         }
         catch
         {
@@ -729,7 +734,8 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The snapshot read: the plain pair, then the anchored read when the frame asks for it. Under a format with a window the anchored read on the master answers alone, with no plain pair first.</summary>
-    private async ValueTask<SnapshotRead<T>> ReadSnapshotInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, StrongBox<RedisValue>? raw = null)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<SnapshotRead<T>> ReadSnapshotInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, StrongBox<RedisValue>? raw = null, SnapshotReadForm readForm = SnapshotReadForm.ValueAndTtl)
         where TFormat : struct, IValueFormat
     {
         token.ThrowIfCancellationRequested();
@@ -738,14 +744,8 @@ internal sealed partial class RedisCache
             return default;
         }
 
-        RedisKey redisKey;
-        try
+        if (!TryGetSnapshotKey(cacheKey, token, out var redisKey))
         {
-            redisKey = ToRedisKey(cacheKey, token);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && token.IsCancellationRequested))
-        {
-            LogRedisCacheException(ex);
             return default;
         }
 
@@ -753,17 +753,24 @@ internal sealed partial class RedisCache
         var found = false;
         try
         {
+            if (readForm != SnapshotReadForm.ValueAndTtl &&
+                await TryPointSnapshotAsync<T, TFormat>(redisKey, format, readForm, token).ConfigureAwait(false) is { } probe)
+            {
+                found = probe.Outcome == SnapshotOutcome.Found;
+                operation.Stop();
+                return probe;
+            }
+
             RedisValue value = default;
             SnapshotRead<T> snapshot = default;
             var anchoredOnly = format.Frame.Window > TimeSpan.Zero;
             if (!anchoredOnly)
             {
                 var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
-                var committed = await _read.ExecuteAsync(static async (s, token) =>
+                var committed = await _read.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true).ConfigureAwait(false);
-                    return true;
+                    return ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true);
                 },
                 (Self: this, Key: redisKey, Read: read),
                 default,
@@ -817,6 +824,51 @@ internal sealed partial class RedisCache
         {
             TrackRead(operation, found, redisKey);
         }
+    }
+
+    private bool TryGetSnapshotKey(CacheKey cacheKey, CancellationToken token, out RedisKey redisKey)
+    {
+        try
+        {
+            redisKey = ToRedisKey(cacheKey, token);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            LogRedisCacheException(ex);
+            redisKey = default;
+            return false;
+        }
+    }
+
+    // Redis enforces expiry for unframed bytes on GET. Only a leftover windowed frame that needs the key lifetime requests the snapshot.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<SnapshotRead<T>?> TryPointSnapshotAsync<T, TFormat>(RedisKey key, TFormat format, SnapshotReadForm readForm, CancellationToken token)
+        where TFormat : struct, IValueFormat
+    {
+        var probe = await _read.ExecuteAsync(
+            [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<RedisValue?> (state, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return await state.Cache.Database.StringGetAsync(state.Key, CommandFlags.DemandMaster).ConfigureAwait(false);
+            },
+            (Cache: this, Key: key),
+            default,
+            token).ConfigureAwait(false);
+
+        if (probe is not { } value)
+        {
+            return default(SnapshotRead<T>);
+        }
+
+        if (value.IsNull)
+        {
+            return new SnapshotRead<T>(SnapshotOutcome.Absent, null);
+        }
+
+        var life = readForm == SnapshotReadForm.FramedPoint ? KeyLife.Embedded : KeyLife.Unknown;
+        var snapshot = InterpretSnapshot<T, TFormat>(key, value, life, DateTimeOffset.MaxValue, format, out var frame);
+        return frame.ReadAgain ? null : snapshot;
     }
 
     private (ICacheEntry<T?>? Entry, bool ReadAgain, bool Expired, int Unreadable) InterpretEntryRead<T, TFormat>(

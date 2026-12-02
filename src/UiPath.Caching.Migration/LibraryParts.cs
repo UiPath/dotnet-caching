@@ -32,7 +32,8 @@ internal sealed record LibraryParts(
     IHashCache? HashCache = null,
     ISharedHashTier? HashTier = null,
     DryRunService? DryRuns = null,
-    IVersionSweep? Sweep = null)
+    IVersionSweep? Sweep = null,
+    bool UsesSourceEnvelope = false)
 {
     public IReadOnlyList<IHostedService> Started { get; } = Started ?? [];
 

@@ -122,6 +122,7 @@ public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionS
         return subscription;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> PublishAsync(T @event, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();

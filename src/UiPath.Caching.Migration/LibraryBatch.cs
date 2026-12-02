@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace UiPath.Caching.Migration;
 
 internal sealed class LibraryBatch<T>(ICache cache, Func<string, string> redisKey, Func<WriteLease>? writePolicy, Func<CachePolicy?>? readPolicy) : ILibraryBatch<T>
@@ -29,6 +31,7 @@ internal sealed class LibraryBatch<T>(ICache cache, Func<string, string> redisKe
 
     public ValueTask<bool> RemoveAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken) => cache.RemoveAsync<T>(Verbatim(keys), cancellationToken);
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<TState>(KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken cancellationToken)
         where TState : notnull
     {

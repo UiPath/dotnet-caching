@@ -5,6 +5,7 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache
 {
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<StoreOutcome> WriteAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         RedisKey redisKey;
@@ -130,6 +131,7 @@ internal sealed partial class RedisCache
         };
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<StoreOutcome> DeleteAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
         RedisKey redisKey;
@@ -160,6 +162,7 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The write of <c>SetAsync</c>, with the trace owned by this one command through every retry.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask SendSetAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, TimeSpan expiration, TFormat format, SendTrace trace, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -226,6 +229,7 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The delete of <c>RemoveAsync</c>, with the trace owned by this one command through every retry.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask SendDeleteAsync<T>(RedisKey redisKey, SendTrace trace, CancellationToken token)
     {
         var ret = false;

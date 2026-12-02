@@ -60,11 +60,15 @@ public abstract partial class RedisTopicProviderBase(
     public ITopic<ICacheEvent> Create(TopicKey topicKey)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var topic = _topics.GetOrAdd(topicKey, tk => new Lazy<ITopic<ICacheEvent>>(() => {
-            var t = CreateInternalTopic(tk);
-            t.OnDisposed += RemoveTopic;
-            return t;
-        })).Value;
+        var topic = _topics.GetOrAdd(
+            topicKey,
+            static (key, owner) => new Lazy<ITopic<ICacheEvent>>(() =>
+            {
+                var created = owner.CreateInternalTopic(key);
+                created.OnDisposed += owner.RemoveTopic;
+                return created;
+            }),
+            this).Value;
         if (IsDisposed)
         {
             // The provider was disposed while this topic was being created, so DisposeTopics skipped it.

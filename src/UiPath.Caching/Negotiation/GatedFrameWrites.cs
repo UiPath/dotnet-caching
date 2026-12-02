@@ -4,6 +4,8 @@ internal sealed class GatedFrameWrites(bool configured, IFormatWriteGate? gate, 
 {
     public static GatedFrameWrites Never { get; } = new(false, null, NullLogger.Instance);
 
+    public bool Configured => configured;
+
     public bool Allowed => configured && (gate is null || HoldOf(gate, logger) is null);
 
     internal static string? HoldOf(IFormatWriteGate gate, ILogger logger)

@@ -2,7 +2,7 @@ using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Migration;
 
-internal sealed class RouterEntryOptions(string key, TopicKey topic, DateTimeOffset expiration) : ICacheEntryOptions
+internal readonly struct RouterEntryOptions(string key, TopicKey topic, DateTimeOffset expiration) : ICacheEntryOptions
 {
     public IDictionary<string, string?>? Metadata => null;
 

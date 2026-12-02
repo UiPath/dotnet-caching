@@ -1,12 +1,16 @@
+using System.Runtime.CompilerServices;
+using UiPath.Caching.Redis;
+
 namespace UiPath.Caching.Migration;
 
 /// <summary>The library path: a failed snapshot read is unavailable and never absent, and a write that was not sent is told apart from one whose result is unknown, which is never replayed.</summary>
 /// <remarks><paramref name="writePolicy"/> is asked at each write, so a group can write another format than the stack default, and <paramref name="readPolicy"/> at each read, so a group that is not ready is never rewritten on read; neither may throw.</remarks>
-internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, Func<TimeSpan> settleWithin, Func<WriteLease>? writePolicy = null, Func<CachePolicy?>? readPolicy = null) : IPathClient<T>
+internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, Func<TimeSpan> settleWithin, Func<WriteLease>? writePolicy = null, Func<CachePolicy?>? readPolicy = null, bool tierless = false, bool usesSourceEnvelope = false) : IPathClient<T>
     where T : class
 {
     // Asked once: a library cache that keeps no bounds may hand up an entry it built anew from a windowed frame.
     private readonly bool _keepsBounds = FrameTiers.KeepsBounds(store);
+    private readonly SnapshotReadForm _pointReadForm = PointReadFormFor(store, tierless, usesSourceEnvelope);
     private ILibraryBatch<T>? _batch;
 
     public LibraryPathClient(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, TimeSpan settleWithin)
@@ -26,37 +30,14 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
 
     public bool KeepsStoredOnFill => Cache is not null;
 
-    public async ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken)
-    {
-        if (!connection.IsConnected)
-        {
-            return PathRead<T>.Of(ReadOutcome.Unavailable);
-        }
+    public ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken) =>
+        ReadCoreAsync(key, SnapshotReadForm.ValueAndTtl, cancellationToken);
 
-        try
-        {
-            var read = await store.ReadSnapshotAsync<T>(CacheKey.Verbatim(redisKey(key)), readPolicy?.Invoke(), cancellationToken).ConfigureAwait(false);
-            return read.Outcome switch
-            {
-                SnapshotOutcome.Found when read.Entry is { } entry && (entry.Value is not null || CacheNulls) => new PathRead<T>(ReadOutcome.Found, entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration, entry is ObservedEntry || !_keepsBounds),
-                SnapshotOutcome.Found or SnapshotOutcome.Absent => PathRead<T>.Of(ReadOutcome.Absent),
-                SnapshotOutcome.Unreadable => PathRead<T>.Of(ReadOutcome.Unreadable),
-                _ => PathRead<T>.Of(ReadOutcome.Unavailable),
-            };
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            return PathRead<T>.Of(ReadOutcome.Unavailable);
-        }
-    }
+    public ValueTask<PathRead<T>> ReadPointAsync(string key, CancellationToken cancellationToken) =>
+        ReadCoreAsync(key, _pointReadForm, cancellationToken);
 
     public ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
-        WriteAsync(
-            key,
-            writePolicy is null
-                ? (cacheKey, token) => store.WriteAsync<T>(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, null, token)
-                : (cacheKey, token) => WriteLeasedAsync(writePolicy, cacheKey, value, deadline, token),
-            cancellationToken);
+        WriteAsync(key, value, deadline, remove: false, cancellationToken);
 
     public async ValueTask<AddResult> TryCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
@@ -95,7 +76,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     }
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
-        WriteAsync(key, (cacheKey, token) => store.DeleteAsync<T>(cacheKey, token), cancellationToken);
+        WriteAsync(key, null, null, remove: true, cancellationToken);
 
     public async ValueTask<TryAddResult<T>> TryAddAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
@@ -151,6 +132,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     }
 
     /// <summary>A miss fill is the library's own fill, which writes only when absent; a lost one leaves the winner's value and expiration in the box.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken)
     {
         // Not sent is judged before the send only.
@@ -188,6 +170,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         }
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<FillResult<T>> TryFillAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         var cache = Cache ?? throw new NotSupportedException("The library cache is not available for a fill.");
@@ -292,19 +275,70 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         }
     }
 
+    private static SnapshotReadForm PointReadFormFor(IMigrationCache store, bool tierless, bool usesSourceEnvelope)
+    {
+        if (!tierless || store is not RedisCache redis)
+        {
+            return SnapshotReadForm.ValueAndTtl;
+        }
+
+        if (redis.FrameWritesConfigured)
+        {
+            return SnapshotReadForm.FramedPoint;
+        }
+
+        return usesSourceEnvelope ? SnapshotReadForm.EnvelopePoint : SnapshotReadForm.ValueAndTtl;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<PathRead<T>> ReadCoreAsync(string key, SnapshotReadForm readForm, CancellationToken cancellationToken)
+    {
+        if (!connection.IsConnected)
+        {
+            return PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
+        try
+        {
+            var cacheKey = CacheKey.Verbatim(redisKey(key));
+            var policy = readPolicy?.Invoke();
+            var read = readForm == SnapshotReadForm.ValueAndTtl
+                ? await store.ReadSnapshotAsync<T>(cacheKey, policy, cancellationToken).ConfigureAwait(false)
+                : await ((RedisCache)store).ReadSnapshotAsync<T>(cacheKey, policy, readForm, cancellationToken).ConfigureAwait(false);
+            return read.Outcome switch
+            {
+                SnapshotOutcome.Found when read.Entry is { } entry && (entry.Value is not null || CacheNulls) => new PathRead<T>(ReadOutcome.Found, entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration, entry is ObservedEntry || !_keepsBounds),
+                SnapshotOutcome.Found or SnapshotOutcome.Absent => PathRead<T>.Of(ReadOutcome.Absent),
+                SnapshotOutcome.Unreadable => PathRead<T>.Of(ReadOutcome.Unreadable),
+                _ => PathRead<T>.Of(ReadOutcome.Unavailable),
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+    }
+
     private async ValueTask<AddOutcome> CreateLeasedAsync(Func<WriteLease> policy, CacheKey cacheKey, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         using var lease = policy();
         return await store.TryCreateAsync<T>(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, cancellationToken).ConfigureAwait(false);
     }
 
+    private ValueTask<StoreOutcome> WriteValueAsync(CacheKey key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
+        writePolicy is null
+            ? store.WriteAsync<T>(key, value, deadline ?? DateTimeOffset.MaxValue, null, cancellationToken)
+            : WriteLeasedAsync(writePolicy, key, value, deadline, cancellationToken);
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<StoreOutcome> WriteLeasedAsync(Func<WriteLease> policy, CacheKey cacheKey, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         using var lease = policy();
         return await store.WriteAsync<T>(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<WriteResult> WriteAsync(string key, Func<CacheKey, CancellationToken, ValueTask<StoreOutcome>> command, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteResult> WriteAsync(string key, T? value, DateTimeOffset? deadline, bool remove, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested || !connection.IsConnected)
         {
@@ -324,7 +358,9 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         var bound = settleWithin();
         try
         {
-            var write = await command(cacheKey, cancellationToken).ConfigureAwait(false);
+            var write = remove
+                ? await store.DeleteAsync<T>(cacheKey, cancellationToken).ConfigureAwait(false)
+                : await WriteValueAsync(cacheKey, value!, deadline, cancellationToken).ConfigureAwait(false);
             return write switch
             {
                 StoreOutcome.Committed => WriteOutcome.Committed,

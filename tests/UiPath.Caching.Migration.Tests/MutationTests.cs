@@ -38,6 +38,34 @@ public sealed class MutationTests : RouterTestBase
         seen.Should().Equal("CacheRemoved/False/False");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Overlapping_publishes_share_a_timer_and_keep_their_own_deadlines(bool library)
+    {
+        var bound = TimeSpan.FromSeconds(5);
+        var stagger = TimeSpan.FromSeconds(2);
+        var node = NewNode(useLibrary: _ => library, localCap: TimeSpan.Zero, sourceTimeout: bound);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Bus.Hold = hold;
+        var originalTimers = Clock.TimerCount;
+
+        var first = node.Cache.SetAsync("first", new Item("1"), default, Ct).AsTask();
+        Clock.Advance(stagger);
+        var second = node.Cache.SetAsync("second", new Item("2"), default, Ct).AsTask();
+        var activeTimers = Clock.TimerCount;
+
+        Clock.Advance(bound - stagger);
+        (await first.WaitAsync(Ct)).Should().Be(WriteOutcome.Committed);
+        second.IsCompleted.Should().BeFalse();
+        Clock.HasTimerDueIn(stagger).Should().BeTrue();
+
+        hold.SetResult();
+        (await second.WaitAsync(Ct)).Should().Be(WriteOutcome.Committed);
+        Clock.TimerCount.Should().Be(originalTimers);
+        activeTimers.Should().Be(originalTimers + 1);
+    }
+
     [Fact]
     public async Task An_unknown_outcome_evicts_and_publishes_at_once_and_keeps_the_key_off_the_local_tier_until_the_window_passes()
     {

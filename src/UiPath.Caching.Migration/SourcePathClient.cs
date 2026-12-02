@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace UiPath.Caching.Migration;
 
 internal sealed class SourcePathClient<T>(ISourceCache<T> source, bool cacheNulls = false) : IPathClient<T>
@@ -5,6 +7,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, bool cacheNull
 {
     public TimeSpan? SettleWithin => null;
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken)
     {
         SourceRead<T> read;
@@ -25,6 +28,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, bool cacheNull
         return read.Value is not null || cacheNulls ? new PathRead<T>(ReadOutcome.Found, read.Value, null) : PathRead<T>.Of(ReadOutcome.Absent);
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         try
@@ -52,6 +56,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, bool cacheNull
     /// <summary>The source has no conditional write, so its fill is its set; no surface member of the cache reaches it (a fill by the library's contract is refused while the source serves).</summary>
     public ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken) => SetAsync(key, value, deadline, cancellationToken);
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
         try

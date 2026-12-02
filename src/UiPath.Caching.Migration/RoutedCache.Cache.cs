@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
 namespace UiPath.Caching.Migration;
@@ -96,22 +98,39 @@ internal sealed partial class RoutedCache<T>
         return keyed;
     }
 
-    private static (KeyValuePair<TState, T?>[] Result, List<int> Missing) BatchReads<TState>(KeyValuePair<string, TState>[] keyed, T?[] reads)
+    // All reads start before the first await. As with WhenAll, finish all reads and give faults precedence over cancellation.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private static async ValueTask<List<int>?> CollectRoutedReadsAsync<TState>(KeyValuePair<string, TState>[] keyed, ValueTask<T?>[] reads, KeyValuePair<TState, T?>[] result)
     {
-        var result = new KeyValuePair<TState, T?>[keyed.Length];
-        var missing = new List<int>();
+        List<int>? missing = null;
+        ExceptionDispatchInfo? canceled = null;
+        ExceptionDispatchInfo? failure = null;
         for (var i = 0; i < keyed.Length; i++)
         {
-            if (reads[i] is null)
+            try
             {
-                missing.Add(i);
+                var value = await reads[i].ConfigureAwait(false);
+                if (value is null)
+                {
+                    (missing ??= []).Add(i);
+                }
+                else
+                {
+                    result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, value);
+                }
             }
-            else
+            catch (OperationCanceledException ex)
             {
-                result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, reads[i]);
+                canceled ??= ExceptionDispatchInfo.Capture(ex);
+            }
+            catch (Exception ex)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(ex);
             }
         }
-        return (result, missing);
+
+        (failure ?? canceled)?.Throw();
+        return missing;
     }
 
     private static string KeyOf(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentException("A cache key is required.", nameof(cacheKey)) : cacheKey.Name;
@@ -241,6 +260,7 @@ internal sealed partial class RoutedCache<T>
     }
 
     // A null removes unless the library stores it and the keys do not move; a failed or unknown write is false, as the library's.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> StoredAsync(string key, T? value, CacheExpiry expiry, CancellationToken token)
     {
         if (value is null && CacheNullValues)
@@ -263,6 +283,7 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> RemovedAsync(string key, CancellationToken token)
     {
         try
@@ -550,18 +571,23 @@ internal sealed partial class RoutedCache<T>
     }
 
     // One generator call for the keys that missed; each made value is stored by a single get-or-add fill.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddManyAsync<TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken token)
         where TState : notnull
     {
         var keyed = KeysAndStates(entries);
-        if ((_cutover is null || _core.WriteFormats is null) && await TryPlainBatchAsync(keyed, (batch, pairs, ct) => batch.GetOrAddAsync(pairs, generator, Resolve(expiry), ct), token).ConfigureAwait(false) is { } plain)
+        var request = (Entries: keyed, Generator: generator, Owner: this, Expiry: expiry);
+        if ((_cutover is null || _core.WriteFormats is null) &&
+            await TryPlainBatchAsync(
+                request,
+                static (batch, args, ct) => batch.GetOrAddAsync(args.Entries, args.Generator, args.Owner.Resolve(args.Expiry), ct),
+                token).ConfigureAwait(false) is { } plain)
         {
             return plain;
         }
 
-        var reads = await Task.WhenAll(keyed.Select(e => TryGetAsync(e.Key, token).AsTask())).ConfigureAwait(false);
-        var (result, missing) = BatchReads(keyed, reads);
-        if (missing.Count == 0)
+        var (result, missing) = await ReadRoutedBatchAsync(keyed, token).ConfigureAwait(false);
+        if (missing is null)
         {
             return result;
         }
@@ -576,14 +602,39 @@ internal sealed partial class RoutedCache<T>
         foreach (var i in missing)
         {
             byState.TryGetValue(keyed[i].Value, out var value);
-            var stored = value is null ? null : await GetOrAddAsync(keyed[i].Key, _ => Task.FromResult<T?>(value), expiry, token).ConfigureAwait(false);
+            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, token).ConfigureAwait(false);
             result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, stored);
         }
 
         return result;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<(KeyValuePair<TState, T?>[] Result, List<int>? Missing)> ReadRoutedBatchAsync<TState>(KeyValuePair<string, TState>[] keyed, CancellationToken token)
+    {
+        var result = new KeyValuePair<TState, T?>[keyed.Length];
+        var reads = ArrayPool<ValueTask<T?>>.Shared.Rent(keyed.Length);
+        try
+        {
+            for (var i = 0; i < keyed.Length; i++)
+            {
+#pragma warning disable CA2012 // Every read starts here and is awaited exactly once by CollectRoutedReadsAsync.
+                reads[i] = TryGetAsync(keyed[i].Key, token);
+#pragma warning restore CA2012
+            }
+
+            var missing = await CollectRoutedReadsAsync(keyed, reads, result).ConfigureAwait(false);
+            return (result, missing);
+        }
+        finally
+        {
+            Array.Clear(reads, 0, keyed.Length);
+            ArrayPool<ValueTask<T?>>.Shared.Return(reads);
+        }
+    }
+
     // A read-only batch call on the plain library path goes to the library's batch.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<TResult?> TryPlainBatchAsync<TInput, TResult>(TInput input, Func<ILibraryBatch<T>, TInput, CancellationToken, ValueTask<TResult>> call, CancellationToken token)
         where TResult : class
     {
