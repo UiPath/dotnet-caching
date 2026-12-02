@@ -48,7 +48,7 @@ internal static class PlannerKit
         return state with { Values = values, FieldNames = [.. values.Keys] };
     }
 
-    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool pin = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true)
+    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool cutover = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true)
     {
         group ??= Group;
         var tokens = new List<string>();
@@ -77,9 +77,9 @@ internal static class PlannerKit
             tokens.Add(NodeAdvert.FormatSettled(group));
         }
 
-        if (pin)
+        if (cutover)
         {
-            tokens.Add($"pin={group}");
+            tokens.Add($"cut={group}");
         }
 
         if (kmg)

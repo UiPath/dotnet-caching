@@ -47,7 +47,7 @@ public class StepPlannerReverseTests
         blocked.Kind.Should().Be(StepKind.None);
         blocked.AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.km_support:n2");
 
-        (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", pin: false)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.pins:n2");
+        (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", cutover: false)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.cutovers:n2");
         (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", snap: 90)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.snapshot_freshness:n2");
         (await DecideAsync(Input(Copying, flag: lowered, stable: TimeSpan.Zero))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:view_changed");
     }

@@ -11,7 +11,7 @@ internal static class KeyMoveGateIds
     public const string CloseInPlaceReaders = "close.in_place_readers";
     public const string StartKeyMoveSupport = "start.km_support";
     public const string StartBinding = "start.binding";
-    public const string StartPins = "start.pins";
+    public const string StartCutovers = "start.cutovers";
     public const string StartNodeList = "start.node_list";
     public const string StartForeignNode = "start.foreign_node";
     public const string StartReleaseFloor = "start.release_floor";

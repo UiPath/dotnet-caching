@@ -472,7 +472,7 @@ public class FormatNegotiatorTests
         Settle(sut, view);
         sut.Allows(_writer).Should().BeTrue();
 
-        gate.Reason = "node_without_pin";
+        gate.Reason = "node_not_cut_over";
 
         sut.Allows(_writer).Should().BeFalse();
         sut.Observe(view);
@@ -494,7 +494,7 @@ public class FormatNegotiatorTests
         Settle(sut, view);
         sut.Allows(_writer).Should().BeTrue();
 
-        gate.Reason = "node_without_pin";
+        gate.Reason = "node_not_cut_over";
         sut.Allows(_writer).Should().BeFalse();
         gate.Reason = null;
 
@@ -514,7 +514,7 @@ public class FormatNegotiatorTests
         var view = View(Node("a", Binary));
         Settle(sut, view);
         sut.Allows(_writer).Should().BeTrue();
-        gate.Reason = "node_without_pin";
+        gate.Reason = "node_not_cut_over";
         sut.Allows(_writer).Should().BeFalse();
         gate.Reason = null;
         var duringView = new List<bool>();

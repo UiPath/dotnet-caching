@@ -42,9 +42,9 @@ public static class RouterServiceCollectionExtensions
             throw new InvalidOperationException("UseChannelBridge needs UseEnvelope: the bridge carries the older client's invalidations, and without an envelope the in-place keys hold the library's own format.");
         }
 
-        if (builder.WriteFormatPredicate is not null && builder.PinPredicate is null)
+        if (builder.WriteFormatPredicate is not null && builder.CutoverPredicate is null)
         {
-            throw new InvalidOperationException("UseWriteFormatWhen needs UsePinWhen: a group writes MessagePack only while it is pinned and switched.");
+            throw new InvalidOperationException("UseWriteFormatWhen needs UseCutoverWhen. A group writes MessagePack only after cutover and a recorded switch.");
         }
 
         if (builder.WriteFormatPredicate is not null && builder.ValueSerializers is null)
@@ -61,7 +61,7 @@ public static class RouterServiceCollectionExtensions
         }
 
         var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
-        var gate = builder.PinPredicate is null ? null : new PinFormatGate();
+        var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
         RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate);
 
         var section = configuration.GetSection(sectionName);
@@ -80,7 +80,7 @@ public static class RouterServiceCollectionExtensions
 
     // A router with no write format setting uses the stack’s default.
     internal static Func<string, WriteLease> InPlacePolicy(RouterCore core) =>
-        group => core.WriteFormats is { } formats && core.PinFor(group) is { } pin ? formats.CurrentPolicy(pin) : default;
+        group => core.WriteFormats is { } formats && core.CutoverFor(group) is { } cutover ? formats.CurrentPolicy(cutover) : default;
 
     internal static Func<TimeSpan> LibrarySettleWithin(IServiceProvider root, TimeSpan? explicitBound)
     {
@@ -202,7 +202,7 @@ public static class RouterServiceCollectionExtensions
         };
     }
 
-    private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, PinFormatGate? gate)
+    private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, CutoverFormatGate? gate)
     {
         var registered = services.Count;
         services
@@ -215,7 +215,7 @@ public static class RouterServiceCollectionExtensions
                     {
                         ConfigureStackRedis(options);
 
-                        // With a write format setting, the stack's negotiation takes the timings the pin was validated against, so the hold the pin checks is the hold the stack applies; a router without one keeps the stack's own defaults.
+                        // With a write format setting, the stack's negotiation takes the timings the cutover was validated against, so the hold the cutover checks is the hold the stack applies; a router without one keeps the stack's own defaults.
                         if (builder.WriteFormatPredicate is not null)
                         {
                             configuration.GetSection(sectionName).GetSection("Redis:FormatNegotiation").Bind(options.FormatNegotiation);
@@ -263,7 +263,7 @@ public static class RouterServiceCollectionExtensions
         }
     }
 
-    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, Func<string, bool> predicate, string processId, PinFormatGate? gate, IConfigurationSection section)
+    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, Func<string, bool> predicate, string processId, CutoverFormatGate? gate, IConfigurationSection section)
     {
         // A deterministic configuration error: it fails the host here, once, and never leaves a move cache on the source path.
         if (builder.KeyMove is { Caches.Count: > 0 })
@@ -293,10 +293,10 @@ public static class RouterServiceCollectionExtensions
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
             }
 
-            ConfigurePin(builder, core, gate, setup, section, keyMove, logger);
+            ConfigureCutover(builder, core, gate, setup, section, keyMove, logger);
 
             var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, logger);
-            if (advertiser is not null && core.Pins is { } attached)
+            if (advertiser is not null && core.Cutovers is { } attached)
             {
                 attached.OwnField = advertiser.Field;
                 attached.Fresh = advertiser.Fresh;
@@ -334,67 +334,67 @@ public static class RouterServiceCollectionExtensions
         logger.LogInformation("Caching router library options: {Options}", RegistrationValidator.Describe(stackCache, stackRedis));
     }
 
-    private static void ConfigurePin(RouterBuilder builder, RouterCore core, PinFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, ILogger logger)
+    private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, ILogger logger)
     {
-        if (builder.PinPredicate is { } pinWhen)
+        if (builder.CutoverPredicate is { } cutoverWhen)
         {
-            ValidatePinSetup(section, setup, logger);
+            ValidateCutoverSetup(section, setup, logger);
 
             var moves = keyMove is { HasGroups: true } ? builder.KeyMove : null;
             var switchHold = keyMove is not null && moves is not null
                 ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
                 : null;
 
-            // Before the caches, which take their group's pin from it.
-            var pins = new PinCoordinator(core, pinWhen, setup?.PinStore, setup?.Scope, setup?.RefreshInterval ?? TimeSpan.FromSeconds(15), setup?.MaxViewAge ?? TimeSpan.FromMinutes(2), logger)
+            // Before the caches, which take their group's cutover from it.
+            var cutovers = new CutoverCoordinator(core, cutoverWhen, setup?.CutoverStore, setup?.Scope, setup?.RefreshInterval ?? TimeSpan.FromSeconds(15), setup?.MaxViewAge ?? TimeSpan.FromMinutes(2), logger)
             {
                 WriteFormat = builder.WriteFormatPredicate,
                 SwitchHold = switchHold,
             };
-            core.Pins = pins;
+            core.Cutovers = cutovers;
             if (builder.WriteFormatPredicate is { } writeFormat)
             {
-                core.WriteFormats = new WriteFormatSelector(writeFormat, pins, logger)
+                core.WriteFormats = new WriteFormatSelector(writeFormat, cutovers, logger)
                 {
                     MoveHold = switchHold,
                     Alert = moves?.Alert,
                 };
             }
-            gate!.Attach(pins);
+            gate!.Attach(cutovers);
         }
     }
 
-    private static void ValidatePinSetup(IConfigurationSection section, AdvertisementSetup? setup, ILogger logger)
+    private static void ValidateCutoverSetup(IConfigurationSection section, AdvertisementSetup? setup, ILogger logger)
     {
         var negotiation = new FormatNegotiationOptions();
         section.GetSection("Redis:FormatNegotiation").Bind(negotiation);
         if (negotiation.Mode == FormatNegotiationMode.Force)
         {
-            throw new InvalidOperationException("UsePinWhen cannot be combined with Redis:FormatNegotiation:Mode Force: Force writes the format without asking the pin gate. Use Auto.");
+            throw new InvalidOperationException("UseCutoverWhen cannot be combined with Redis:FormatNegotiation:Mode Force. Force writes the format without asking the cutover gate. Use Auto.");
         }
 
         if (setup is null)
         {
-            throw new InvalidOperationException("UsePinWhen needs the router's pin store, and the node advertisement it lives in could not be set up (see the warning logged before this), so no group could ever be known unpinned.");
+            throw new InvalidOperationException("UseCutoverWhen needs the router's cutover store. See the warning about the failed node advertisement setup. The router cannot verify a group's cutover state without it.");
         }
 
         var needed = negotiation.LivenessWindow + (negotiation.AdvertiseInterval * 2);
         if (negotiation.UpgradeHold < needed)
         {
-            throw new InvalidOperationException($"UsePinWhen needs Redis:FormatNegotiation:UpgradeHold of at least LivenessWindow + 2 x AdvertiseInterval ({needed}), so a node that joins while the switch is recorded is seen before a format is written; it is {negotiation.UpgradeHold}.");
+            throw new InvalidOperationException($"UseCutoverWhen needs Redis:FormatNegotiation:UpgradeHold of at least LivenessWindow + 2 x AdvertiseInterval ({needed}), so a node that joins while the switch is recorded is seen before a format is written; it is {negotiation.UpgradeHold}.");
         }
 
         if (setup.Scope is null)
         {
-            logger.LogWarning("UsePinWhen is set but the application has no AppShortName, so the pin gate cannot attribute nodes to this application and stays closed.");
+            logger.LogWarning("UseCutoverWhen is set but the application has no AppShortName, so the cutover gate cannot attribute nodes to this application and stays closed.");
         }
     }
     private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, ILogger logger)
     {
         var sources = new List<IAdvertisementTokens> { new BypassTokens(core), new ScopeTokens(setup.Scope) };
-        if (core.Pins is { } pins)
+        if (core.Cutovers is { } cutovers)
         {
-            sources.Add(pins);
+            sources.Add(cutovers);
         }
 
         if (keyMove is { HasGroups: true })

@@ -8,10 +8,10 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>The router's node entry and pin state, built from its configuration section and never the library's container, so a failed library build cannot hold them.</summary>
+/// <summary>The router's node entry and cutover state, built from its configuration section and never the library's container, so a failed library build cannot hold them.</summary>
 internal sealed record AdvertisementSetup(
     RouterAdvertisementStore Store,
-    IPinStore PinStore,
+    ICutoverStore CutoverStore,
     string NodeId,
     string Build,
     string? Scope,
@@ -19,7 +19,7 @@ internal sealed record AdvertisementSetup(
     TimeSpan LivenessWindow,
     TimeSpan MaxViewAge)
 {
-    /// <summary>Null, logged, when the options cannot be read: the router then runs without an entry, and its pin has no store.</summary>
+    /// <summary>Null, logged, when the options cannot be read: the router then runs without an entry, and its cutover has no store.</summary>
     public static AdvertisementSetup? TryCreate(IServiceProvider root, RouterBuilder builder, string processId, IConfigurationSection section, ILogger logger)
     {
         try
@@ -51,7 +51,7 @@ internal sealed record AdvertisementSetup(
             var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
             return new AdvertisementSetup(
                 store,
-                new RedisPinStore(store, prefix, scope),
+                new RedisCutoverStore(store, prefix, scope),
                 RouterServiceCollectionExtensions.RouterIdentity(section, processId),
                 typeof(Router).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty,
                 scope,

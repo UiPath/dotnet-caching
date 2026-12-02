@@ -41,7 +41,7 @@ internal sealed class SimulatedFleet(StateStore store, string group) : IAdvertSo
                 fl: n.Fl,
                 km: n.Km,
                 binding: n.Binding,
-                pin: n.Pin,
+                cutover: n.Cutover,
                 kmg: n.Kmg,
                 ca: n.Ca,
                 acks: n.Acks && state is { Durable: true } ? state : null,

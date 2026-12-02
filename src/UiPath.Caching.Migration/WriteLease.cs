@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>The policy of one write, holding its group in the gate's coverage until the write has ended.</summary>
-internal readonly struct WriteLease(CachePolicy? policy, GroupPin? writing) : IDisposable
+internal readonly struct WriteLease(CachePolicy? policy, GroupCutover? writing) : IDisposable
 {
     public CachePolicy? Policy { get; } = policy;
 

@@ -48,7 +48,7 @@ A flag below `done` on a done group only raises the `flag_below_closed` alert.
 
 | Stage | What happens | What the leader checks |
 | --- | --- | --- |
-| `Off` | Every cache reads and writes its in-place keys. Initialize the group with `InitializeAsync`. | With a forward intent, the leader checks the node adverts, pin, settled format, server preflight, and standard keyspace. It runs a dry run if a report is needed. The report must account for the keys and fit each Redis primary’s memory headroom. |
+| `Off` | Every cache reads and writes its in-place keys. Initialize the group with `InitializeAsync`. | With a forward intent, the leader checks the node adverts, cutover, settled format, server preflight, and standard keyspace. It runs a dry run if a report is needed. The report must account for the keys and fit each Redis primary’s memory headroom. |
 | `Preparing` | Every node writes the move's forms. The in-place side still owns the data. | All fresh nodes acknowledge the state. |
 | `Switching` | Caches without an origin close their writes while the last in-place writers drain. | The leader waits for acknowledgements and replication. |
 | `Copying` | The standard side owns the data. Reads promote keys, and the mover copies the rest. | A confirming pass and idle promotions let the group advance to `Copied`. |
@@ -62,6 +62,7 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | Gate | What passes |
 | --- | --- |
 | `start.memory_headroom` | On every primary with a finite capacity, `used_memory` plus the full dry-run estimate fits within 80% of that capacity. The configured capacity takes precedence. Otherwise Redis supplies the limit via `CONFIG GET maxmemory`, or a positive `INFO` limit if `CONFIG` is unavailable. Only a zero confirmed by `CONFIG` means unlimited. Missing required readings block start and name the affected primary. |
+| `start.cutovers` | Every fresh node has cut over for the group and is out of bypass. |
 | `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
 | `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
 
@@ -115,9 +116,9 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 
 | Control | Default | Live or restart | Allowed changes | Refused or one way |
 | --- | --- | --- | --- | --- |
-| `UseBypassWhen` on the router | Off: no setting means the library path | Live, read on every call | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a pinned or switched group. A node in bypass blocks a start. |
-| `UsePinWhen` on the router | Not pinned | Live, polled about once a second | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays pinned whatever the setting says. The record is never undone. |
-| `UseWriteFormatWhen` on the router | `null`, the envelope | Live, read on every write | `messagepack` writes MessagePack once the group is pinned, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
+| `UseBypassWhen` on the router | Off: no setting means the library path | Live, read on every call | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a group that has cut over or switched. A node in bypass blocks a start. |
+| `UseCutoverWhen` on the router | No cutover | Live, polled about once a second | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays on the library path whatever the setting says. The record is never undone. |
+| `UseWriteFormatWhen` on the router | `null`, the envelope | Live, read on every write | `messagepack` writes MessagePack once the group is cut over, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
 | `FormatNegotiation:Mode` | `Auto` | Restart | `Auto` or `Force` | None. |
 | `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
 | Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |

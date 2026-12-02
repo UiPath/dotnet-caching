@@ -11,8 +11,8 @@ internal readonly record struct Route(RoutePath Path, string Reason, bool Bypass
     public const string LibraryUnavailable = "library_unavailable";
     public const string OtherClientRead = "other_client_read";
     public const string OtherClientUnreadable = "other_client_unreadable";
-    public const string Pinned = "pin";
-    public const string PinStateUnknown = "pin_state_unknown";
+    public const string CutOver = "cutover";
+    public const string CutoverStateUnknown = "cutover_state_unknown";
 
     public RoutePath Other => Path == RoutePath.Library ? RoutePath.Source : RoutePath.Library;
 }

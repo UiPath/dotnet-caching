@@ -117,7 +117,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         await cache.SetAsync("early", value, Lifetime, Ct);
 
-        (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value), "no node has acknowledged the pin yet, so the gate is closed and the group writes the envelope");
+        (await Bytes("early")).Should().Equal(InPlaceEnvelope.Write(value), "no node has acknowledged the cutover yet, so the gate is closed and the group writes the envelope");
         await RefreshFormatsAsync(node, TimeSpan.FromSeconds(4));
         await cache.SetAsync("k", value, Lifetime, Ct);
         (await Bytes("k"))![0].Should().Be(TestFormatSerializer.Id, "the group is switched once every node reads the format");
@@ -198,7 +198,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_pinned_node_that_asks_for_messagepack_during_a_move_switches_once_the_move_is_over_without_a_restart()
+    public async Task A_node_that_has_cut_over_and_asks_for_messagepack_during_a_move_switches_once_the_move_is_over_without_a_restart()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var alerts = new ConcurrentQueue<KeyMoveAlert>();
@@ -215,10 +215,10 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         await move.Monitor.StepAsync("g", Ct);
         move.Monitor.RulesFor("g").Acting!.State.Should().Be("S3");
 
-        var pin = router.Core.PinFor("g")!;
-        router.Core.Pins!.Want(pin, true);
-        await router.Core.Pins.RefreshAsync(Ct);
-        pin.Wanted.Should().BeFalse();
+        var cutover = router.Core.CutoverFor("g")!;
+        router.Core.Cutovers!.Want(cutover, true);
+        await router.Core.Cutovers.RefreshAsync(Ct);
+        cutover.Wanted.Should().BeFalse();
 
         // Managed writes use their move codecs. The router's bound plain path exercises the write format selector and stores real bytes.
         var plain = ((KeyMoveClient<List<long>>)routed.Library).Parts.Plain;
@@ -247,7 +247,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_group_that_asks_for_json_never_writes_the_header_format_even_when_it_is_pinned()
+    public async Task A_group_that_asks_for_json_never_writes_the_header_format_even_when_it_is_cut_over()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var node = NewNode("a", () => true, () => null);
@@ -284,7 +284,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         var restarted = new CountingSource(new InPlaceSource(_redis!, _cacheName));
         var afterRestart = Cache(NewNode("b", () => false, () => null, () => false, source: restarted));
-        (await afterRestart.GetAsync("k", Ct)).Should().Equal(value, "the switch is durable: the pin setting is gone and the group predicate says source, and the library still answers");
+        (await afterRestart.GetAsync("k", Ct)).Should().Equal(value, "the switch is durable: the cutover setting is gone and the group predicate says source, and the library still answers");
 
         var throwing = new CountingSource(new InPlaceSource(_redis!, _cacheName));
         var afterThrow = Cache(NewNode("c", () => throw new InvalidOperationException("no setting"), () => throw new InvalidOperationException("no setting"), () => throw new InvalidOperationException("no setting"), source: throwing));
@@ -325,7 +325,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         bool IsViewTimer(TimeSpan delay) => delay >= earliest && delay <= latest;
 
         (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
-        await router.Core.Pins!.RefreshAsync(Ct);
+        await router.Core.Cutovers!.RefreshAsync(Ct);
         if (_formatViewsArmed.Add(node))
         {
             await clock.WaitForTimerAsync(IsViewTimer, Ct);
@@ -339,13 +339,13 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private async Task UseSwitchedFormatAsync(Router router, ManualTimeProvider clock)
     {
-        var pin = router.Core.PinFor("g")!;
-        var pins = router.Core.Pins!;
+        var cutover = router.Core.CutoverFor("g")!;
+        var cutovers = router.Core.Cutovers!;
         await Db.StringSetAsync($"mg:{{{ScopeTokens.For(_app)}:g}}:sw", "1");
-        pins.Want(pin, true);
+        cutovers.Want(cutover, true);
         (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
-        await pins.RefreshAsync(Ct);
-        pins.HoldFor(pin).Should().BeNull();
+        await cutovers.RefreshAsync(Ct);
+        cutovers.HoldFor(cutover).Should().BeNull();
 
         var negotiation = router.Core.StartedParts!.Started.OfType<FormatNegotiationService>().Single();
         await negotiation.TickAsync(Ct);
@@ -357,7 +357,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool> pinned, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false)
+    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -400,7 +400,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
                         DefaultExpiry = Lifetime,
                     })
                     .UseLibraryWhen(_ => (useLibrary ?? (() => true))())
-                    .UsePinWhen(_ => pinned())
+                    .UseCutoverWhen(_ => cutOver())
                     .UseEnvelope(new InPlaceEnvelopeProxy())
                     .UseValueSerializers(stack => stack.AddValueSerializer("messagepack", [TestFormatSerializer.Id], _ => new TestFormatSerializer()))
                     .UseWriteFormatWhen(_ => format());

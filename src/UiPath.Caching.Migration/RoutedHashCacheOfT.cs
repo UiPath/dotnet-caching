@@ -10,7 +10,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     private readonly RouterCore _core;
     private readonly RouterHashCacheRegistration<T> _registration;
-    private readonly GroupPin? _pin;
+    private readonly GroupCutover? _cutover;
     private readonly IHashPathClient<T> _source;
     private readonly ConcurrentDictionary<string, SharedLoad<IDictionary<string, T?>>> _flights = new(StringComparer.Ordinal);
     private readonly CacheEpoch _epoch = new();
@@ -32,7 +32,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     {
         _core = core;
         _registration = registration;
-        _pin = core.PinFor(registration.Group);
+        _cutover = core.CutoverFor(registration.Group);
         _source = new SourceHashPathClient<T>(registration.Source, registration.Name);
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
@@ -159,7 +159,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private (IHashPathClient<T> Client, VersionClients<IHashPathClient<T>>? Versions) LibraryClient(LibraryParts library)
     {
         var store = library.HashStore ?? throw new InvalidOperationException($"The router has no library hash cache for '{_registration.Name}'.");
-        Func<WriteLease>? writePolicy = _core.WriteFormats is { } formats && _pin is { } pin ? () => formats.Select(pin) : null;
+        Func<WriteLease>? writePolicy = _core.WriteFormats is { } formats && _cutover is { } cutover ? () => formats.Select(cutover) : null;
         LibraryHashPathClient<T> Plain(Func<string, string> redisKey) => new(store, library.Connection, redisKey, library.LibrarySettleWithin) { Cache = library.HashCache, Tier = library.HashTier, WritePolicy = writePolicy };
         var plain = Plain(_registration.RedisKey);
         Func<string, string, string>? versioned = _versionedKeys is { } keys ? keys.KeyOf : null;
@@ -238,9 +238,9 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     private IHashPathClient<T> Client(Route route) => route.Hold ? UnavailableHashPathClient<T>.Instance : Client(route.Path);
 
-    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_pin);
+    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_cutover);
 
-    private Admission Admit(out Route route) => _pin is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_pin, _registration.Group, out route);
+    private Admission Admit(out Route route) => _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
 
     private DateTimeOffset? Deadline(CacheExpiry expiry)
     {

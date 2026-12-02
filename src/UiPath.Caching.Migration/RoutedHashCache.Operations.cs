@@ -39,7 +39,7 @@ internal sealed partial class RoutedHashCache<T>
 
         if (route.NoFallback || Client(route).NoFallback || !MayFallBack(route))
         {
-            return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer for the pinned group of cache '{name}'.") : Unanswered(first, fields, route);
+            return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : Unanswered(first, fields, route);
         }
 
         return await ReadOtherAsync(key, fields, route, first.Kind == ReadOutcome.Unavailable, cancellationToken).ConfigureAwait(false);
@@ -124,7 +124,7 @@ internal sealed partial class RoutedHashCache<T>
 
     private async ValueTask<WriteOutcome> SendAsync(string key, Route captured, Command command, KeyState state, Func<bool>? lostFill, CancellationToken cancellationToken)
     {
-        var route = _core.Revalidate(_pin, captured);
+        var route = _core.Revalidate(_cutover, captured);
         var client = Client(route);
         var result = await CommandAsync(client, key, route, command, state, cancellationToken).ConfigureAwait(false);
 

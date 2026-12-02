@@ -57,10 +57,10 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task A_node_that_is_not_pinned_or_reports_bypass_blocks_the_start()
+    public async Task A_node_that_has_not_cut_over_or_reports_bypass_blocks_the_start()
     {
-        Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", pin: false)])), "start.pins");
-        Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", byp: true)])), "start.pins");
+        Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", cutover: false)])), "start.cutovers");
+        Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", byp: true)])), "start.cutovers");
     }
 
     [Fact]

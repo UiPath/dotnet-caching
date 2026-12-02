@@ -7,10 +7,10 @@ namespace UiPath.Caching.Migration;
 /// <remarks>
 /// A write is MessagePack only while the group is switched and the gate is open, the envelope in every other case (the library's own JSON when the router has none).
 /// The setting is read on every write. An answer that throws, or that names no known format, writes the envelope and clears the group's wanted bit: the group is never moved toward MessagePack by a setting that cannot be read, and holds the gate no longer.
-/// The library still applies its own negotiation to a MessagePack write, so a node that joined without the pin turns the write back to the envelope there.
+/// The library still applies its own negotiation to a MessagePack write, so a node that joined without having cut over turns the write back to the envelope there.
 /// A group whose keys are moving keeps the format it has: a switch that has not happened waits until the move is over, so promoters, the mover and a reverse never meet L in two formats.
 /// </remarks>
-internal sealed partial class WriteFormatSelector(Func<string, string?> format, PinCoordinator pins, ILogger logger)
+internal sealed partial class WriteFormatSelector(Func<string, string?> format, CutoverCoordinator cutovers, ILogger logger)
 {
     private const string Held = "format_switch_held";
 
@@ -35,21 +35,21 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
     /// ready is the group's own state: it asks for MessagePack and is applied, acknowledged, switched and durable. The gate is not asked, since the library holds a rewrite on its own gate, which covers every group that asks.
     /// The envelope policy names no rewrite target, so a default <c>MigrateOnRead</c> does nothing for it.
     /// </remarks>
-    public static CachePolicy? ReadPolicy(GroupPin pin) => pin.Wanted && pin.Applied && pin.Acked && pin.Switched && pin.Durable ? null : WriteFormats.Envelope;
+    public static CachePolicy? ReadPolicy(GroupCutover cutover) => cutover.Wanted && cutover.Applied && cutover.Acked && cutover.Switched && cutover.Durable ? null : WriteFormats.Envelope;
 
     /// <summary>Whether the group has finished its configured format switch, or has settled on the envelope.</summary>
     public bool FormatSettled(string group)
     {
-        var pin = pins.GroupFor(group);
+        var cutover = cutovers.GroupFor(group);
         try
         {
-            var answer = format(pin.Group);
-            if (!WriteFormats.IsKnown(answer) || (pin.Switched && !pin.Durable))
+            var answer = format(cutover.Group);
+            if (!WriteFormats.IsKnown(answer) || (cutover.Switched && !cutover.Durable))
             {
                 return false;
             }
 
-            return WriteFormats.WantsMessagePack(answer) ? pin.Switched : !pin.Writing && (!pin.Wanted || pin.Switched);
+            return WriteFormats.WantsMessagePack(answer) ? cutover.Switched : !cutover.Writing && (!cutover.Wanted || cutover.Switched);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -58,55 +58,55 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
     }
 
     /// <summary>The policy of one write; a MessagePack lease keeps the group in the gate's coverage until it is disposed after the write.</summary>
-    public WriteLease Select(GroupPin pin)
+    public WriteLease Select(GroupCutover cutover)
     {
         string? answer;
         try
         {
-            answer = format(pin.Group);
+            answer = format(cutover.Group);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Report(pin.Group, ex);
-            Release(pin.Group);
-            pins.Want(pin, false);
+            Report(cutover.Group, ex);
+            Release(cutover.Group);
+            cutovers.Want(cutover, false);
             return new(WriteFormats.Envelope, null);
         }
 
         if (!WriteFormats.IsKnown(answer))
         {
-            Report(pin.Group, null);
-            Release(pin.Group);
-            pins.Want(pin, false);
+            Report(cutover.Group, null);
+            Release(cutover.Group);
+            cutovers.Want(cutover, false);
             return new(WriteFormats.Envelope, null);
         }
 
         // Only an answer that reads and validates ends a reported failure, so a setting that stays wrong is logged once.
-        Recover(pin.Group);
+        Recover(cutover.Group);
         var wanted = WriteFormats.WantsMessagePack(answer);
-        if (wanted && HoldsForMove(pin, answer!))
+        if (wanted && HoldsForMove(cutover, answer!))
         {
-            pins.Want(pin, false);
+            cutovers.Want(cutover, false);
             return new(WriteFormats.Envelope, null);
         }
 
-        pins.Want(pin, wanted);
+        cutovers.Want(cutover, wanted);
         if (!wanted)
         {
-            Release(pin.Group);
+            Release(cutover.Group);
             return new(WriteFormats.Envelope, null);
         }
 
-        return LeaseIfReady(pin);
+        return LeaseIfReady(cutover);
     }
 
     /// <summary>Chooses the format of a managed write. Only a group that has already switched can register demand.</summary>
-    public WriteLease CurrentPolicy(GroupPin pin, Action? observeWriting = null)
+    public WriteLease CurrentPolicy(GroupCutover cutover, Action? observeWriting = null)
     {
         string? answer;
         try
         {
-            answer = format(pin.Group);
+            answer = format(cutover.Group);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -114,57 +114,57 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
             return new(WriteFormats.Envelope, null);
         }
 
-        if (!pin.Switched || !WriteFormats.WantsMessagePack(answer))
+        if (!cutover.Switched || !WriteFormats.WantsMessagePack(answer))
         {
             return new(WriteFormats.Envelope, null);
         }
 
-        pins.Want(pin, true);
-        return LeaseIfReady(pin, observeWriting);
+        cutovers.Want(cutover, true);
+        return LeaseIfReady(cutover, observeWriting);
     }
 
     // Count before the gate check so a concurrent answer that clears demand cannot drop the writing group.
-    private WriteLease LeaseIfReady(GroupPin pin, Action? observeWriting = null)
+    private WriteLease LeaseIfReady(GroupCutover cutover, Action? observeWriting = null)
     {
-        pin.EnterWriting();
+        cutover.EnterWriting();
         try
         {
             observeWriting?.Invoke();
-            if (Ready(pin))
+            if (Ready(cutover))
             {
-                return new(WriteFormats.MessagePackPolicy, pin);
+                return new(WriteFormats.MessagePackPolicy, cutover);
             }
         }
         catch
         {
-            pin.ExitWriting();
+            cutover.ExitWriting();
             throw;
         }
 
-        pin.ExitWriting();
+        cutover.ExitWriting();
         return new(WriteFormats.Envelope, null);
     }
 
     // A group that has not switched yet waits while its keys move; one that switched before keeps its format, since the move started under it.
-    private bool HoldsForMove(GroupPin pin, string pending)
+    private bool HoldsForMove(GroupCutover cutover, string pending)
     {
-        if (pin.Switched || MoveHold is not { } holds || !holds(pin.Group))
+        if (cutover.Switched || MoveHold is not { } holds || !holds(cutover.Group))
         {
-            Release(pin.Group);
+            Release(cutover.Group);
             return false;
         }
 
-        RouterTelemetry.CountFormatSwitchHeld(pin.Group, pending);
+        RouterTelemetry.CountFormatSwitchHeld(cutover.Group, pending);
         bool first;
         lock (_held)
         {
-            first = _held.Add(pin.Group);
+            first = _held.Add(cutover.Group);
         }
 
         if (first)
         {
-            LogHeld(pin.Group, pending);
-            Alert?.Invoke(new KeyMoveAlert(pin.Group, Held, pending));
+            LogHeld(cutover.Group, pending);
+            Alert?.Invoke(new KeyMoveAlert(cutover.Group, Held, pending));
         }
 
         return true;
@@ -184,7 +184,7 @@ internal sealed partial class WriteFormatSelector(Func<string, string?> format, 
         }
     }
 
-    private bool Ready(GroupPin pin) => pin.Applied && pin.Acked && pin.Switched && pin.Durable && pins.HoldFor(pin) is null;
+    private bool Ready(GroupCutover cutover) => cutover.Applied && cutover.Acked && cutover.Switched && cutover.Durable && cutovers.HoldFor(cutover) is null;
 
     private void Report(string group, Exception? exception)
     {

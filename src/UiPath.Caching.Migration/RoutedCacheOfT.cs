@@ -16,7 +16,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private readonly RouterCore _core;
     private readonly RouterCacheRegistration<T> _registration;
-    private readonly GroupPin? _pin;
+    private readonly GroupCutover? _cutover;
     private readonly IPathClient<T> _source;
     private readonly TopicKey _topic;
     private readonly string _eventName;
@@ -47,7 +47,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     {
         _core = core;
         _registration = registration;
-        _pin = core.PinFor(registration.Group);
+        _cutover = core.CutoverFor(registration.Group);
         _source = new SourcePathClient<T>(registration.Source, registration.CacheNulls);
         _eventName = version is null ? registration.Name : $"{registration.Name}@{version}";
         _topic = new TopicKey($"router:{_eventName}");
@@ -391,13 +391,13 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private IPathClient<T> Client(Route route) => route.Hold ? UnavailablePathClient<T>.Instance : Client(route.Path);
 
-    private Func<WriteLease>? WritePolicy() => _core.WriteFormats is { } formats && _pin is { } pin ? () => formats.Select(pin) : null;
+    private Func<WriteLease>? WritePolicy() => _core.WriteFormats is { } formats && _cutover is { } cutover ? () => formats.Select(cutover) : null;
 
-    private Func<CachePolicy?>? ReadPolicy() => _core.WriteFormats is not null && _pin is { } pin ? () => WriteFormatSelector.ReadPolicy(pin) : null;
+    private Func<CachePolicy?>? ReadPolicy() => _core.WriteFormats is not null && _cutover is { } cutover ? () => WriteFormatSelector.ReadPolicy(cutover) : null;
 
-    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_pin);
+    private bool MayFallBack(Route route) => route.Other != RoutePath.Source || _core.MaySourceFallback(_cutover);
 
-    private Admission Admit(out Route route) => _pin is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_pin, _registration.Group, out route);
+    private Admission Admit(out Route route) => _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
 
     private bool TryLocal(LocalKey local, Route route, out T? value)
     {
@@ -501,10 +501,10 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             return new Loaded(null, route);
         }
 
-        // A pinned group has no other client: an answer that is not one, from the library, is no answer. The source is asked again whether it may be taken, as the state may have expired or changed since admission.
+        // A group that has cut over has no other client: an answer that is not one, from the library, is no answer. The source is asked again whether it may be taken, as the state may have expired or changed since admission.
         if (route.NoFallback || Client(route).NoFallback || !MayFallBack(route))
         {
-            return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer for the pinned group of cache '{name}'.") : new Loaded(null, route);
+            return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : new Loaded(null, route);
         }
 
         var second = await Client(route.Other).ReadAsync(key, cancellationToken).ConfigureAwait(false);
@@ -605,8 +605,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     // A versioned cache deletes the key of every other live version after its own, and tells the peers of each version; a bypass stays on the older client alone.
     private ValueTask<WriteOutcome> RemoveCoreAsync(string key, Route route, Func<KeyState, bool>? validate, CancellationToken cancellationToken)
     {
-        // A bypass that a pin can still send to the library chooses its versions when the command runs.
-        var plain = _versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _pin is null);
+        // Cutover can still send a bypassed call to the library, so choose its versions when the command runs.
+        var plain = _versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _cutover is null);
         return plain
             ? MutateAsync(key, route, (client, token) => client.RemoveAsync(key, token), null, validate, fill: null, cancellationToken)
             : RemoveVersionsAsync(key, route, validate, cancellationToken);
@@ -654,7 +654,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return outcome;
     }
 
-    // The route was asked again right before the command: a bypass sends it to the older client and reaches no other version, and a pin that applied meanwhile sends it to the library, which reaches every one.
+    // The route was asked again right before the command: a bypass sends it to the older client and reaches no other version, and a cutover that applied meanwhile sends it to the library, which reaches every one.
     private string[] OthersOn(Route captured, IPathClient<T> client) =>
         captured.Bypass && ReferenceEquals(client, _source) ? [] : _versions!.Others;
 
@@ -781,7 +781,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private async ValueTask<WriteOutcome> SendAsync(string key, Route captured, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, FillBox<T>? fill, CancellationToken cancellationToken)
     {
-        var route = _core.Revalidate(_pin, captured);
+        var route = _core.Revalidate(_cutover, captured);
         var result = await CommandAsync(Client(route), key, route, command, state, announcement, cancellationToken).ConfigureAwait(false);
 
         // A fill that lost to a stored value was sent and answered: the other client must not write over the winner.

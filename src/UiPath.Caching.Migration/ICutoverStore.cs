@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>What the pin keeps in Redis; every call may throw. A record is <c>{incarnation}:{generation}</c>, odd for an acknowledgement and even for a withdrawal.</summary>
-internal interface IPinStore
+/// <summary>What the cutover keeps in Redis; every call may throw. A record is <c>{incarnation}:{generation}</c>, odd for an acknowledgement and even for a withdrawal.</summary>
+internal interface ICutoverStore
 {
     Task<SwitchRead> ReadStateAsync(string group, CancellationToken cancellationToken);
 

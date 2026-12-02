@@ -8,44 +8,44 @@ public sealed class WriteFormatTests
     private static readonly TimeSpan MaxViewAge = TimeSpan.FromMinutes(2);
 
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 11, 21, 12, 0, 0, TimeSpan.Zero));
-    private readonly FakePinStore _store = new();
+    private readonly FakeCutoverStore _store = new();
     private readonly Dictionary<string, string?> _format = [];
-    private readonly Dictionary<string, bool> _pinned = [];
+    private readonly Dictionary<string, bool> _cutOver = [];
     private bool _formatThrows;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(true, false, false, false, null, "A wants it and nothing else does: a group that does not want it and is not pinned holds nothing")]
-    [InlineData(true, false, true, false, null, "an unwanted group that is pinned but not acknowledged holds nothing either")]
-    [InlineData(true, false, true, true, null, "an unwanted group that is pinned and acknowledged is not needed and not recorded")]
-    [InlineData(true, true, false, false, "unpinned_group", "a wanted group that is not pinned holds every wanted group")]
-    [InlineData(true, true, true, false, "unacknowledged", "a wanted group that is pinned but not acknowledged holds every wanted group")]
-    [InlineData(true, true, true, true, null, "every wanted group is pinned and acknowledged")]
+    [InlineData(true, false, false, false, null, "A wants it and nothing else does: a group that does not want it and has not cut over holds nothing")]
+    [InlineData(true, false, true, false, null, "an unwanted group that has cut over but not acknowledged holds nothing either")]
+    [InlineData(true, false, true, true, null, "an unwanted group that has cut over and acknowledged is not needed and not recorded")]
+    [InlineData(true, true, false, false, "group_not_cut_over", "a wanted group that has not cut over holds every wanted group")]
+    [InlineData(true, true, true, false, "unacknowledged", "a wanted group that has cut over but not acknowledged holds every wanted group")]
+    [InlineData(true, true, true, true, null, "every wanted group has cut over and acknowledged")]
     [InlineData(false, true, true, true, null, "only B wanted: A needs nothing")]
-    [InlineData(false, true, false, false, "unpinned_group", "only B wanted and it is not pinned")]
+    [InlineData(false, true, false, false, "group_not_cut_over", "only B wanted and it has not cut over")]
     [InlineData(false, false, true, true, "format_not_wanted", "no group wants it")]
-    public async Task The_gate_is_over_the_wanted_groups_only(bool aWanted, bool bWanted, bool bPinned, bool bAcked, string? hold, string because)
+    public async Task The_gate_is_over_the_wanted_groups_only(bool aWanted, bool bWanted, bool bCutOver, bool bAcked, string? hold, string because)
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        var b = pins.GroupFor("B");
-        _pinned["A"] = true;
-        _pinned["B"] = bPinned;
-        if (bPinned && !bAcked)
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        var b = cutovers.GroupFor("B");
+        _cutOver["A"] = true;
+        _cutOver["B"] = bCutOver;
+        if (bCutOver && !bAcked)
         {
-            // A call that started on the old path before the pin applied is still running, so the group is applied and not yet acknowledged.
+            // A call that started on the old path before the cutover applied is still running, so the group is applied and not yet acknowledged.
             b.TryBeginSource().Should().BeTrue();
         }
 
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        pins.Want(a, aWanted);
-        pins.Want(b, bWanted);
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        cutovers.Want(a, aWanted);
+        cutovers.Want(b, bWanted);
 
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().Be(hold, because);
+        cutovers.Hold().Should().Be(hold, because);
         _store.StateOf("A").Should().Be(hold is null && aWanted ? SwitchRead.Switched : SwitchRead.Unswitched, "the switch is recorded only when the gate opens");
         _store.StateOf("B").Should().Be(hold is null && bWanted ? SwitchRead.Switched : SwitchRead.Unswitched, "an unwanted group is never recorded as switched");
     }
@@ -53,15 +53,15 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task Nothing_wanted_keeps_the_gate_closed_and_records_nothing()
     {
-        var pins = Coordinator("a");
-        pins.GroupFor("A");
-        _pinned["A"] = true;
-        pins.EvaluatePins();
-        Advertise("a", pins);
+        var cutovers = Coordinator("a");
+        cutovers.GroupFor("A");
+        _cutOver["A"] = true;
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
 
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().Be("format_not_wanted");
+        cutovers.Hold().Should().Be("format_not_wanted");
         _store.Log.Should().NotContain("commit:A");
     }
 
@@ -71,9 +71,9 @@ public sealed class WriteFormatTests
     public async Task A_wanted_group_waits_to_switch_until_its_move_ends(bool writing)
     {
         var moving = false;
-        var pins = ReadyCoordinator(out var group, _ => moving);
+        var cutovers = ReadyCoordinator(out var group, _ => moving);
         _format[group.Group] = "messagepack";
-        pins.Want(group, true);
+        cutovers.Want(group, true);
         moving = true;
         if (writing)
         {
@@ -82,7 +82,7 @@ public sealed class WriteFormatTests
 
         try
         {
-            await pins.RefreshAsync(Ct);
+            await cutovers.RefreshAsync(Ct);
 
             group.Wanted.Should().BeFalse();
             group.Switched.Should().BeFalse();
@@ -97,8 +97,8 @@ public sealed class WriteFormatTests
         }
 
         moving = false;
-        pins.Want(group, true);
-        await pins.RefreshAsync(Ct);
+        cutovers.Want(group, true);
+        await cutovers.RefreshAsync(Ct);
 
         _store.Log.Should().ContainSingle(entry => entry == "commit:A");
         group.Switched.Should().BeTrue();
@@ -108,12 +108,12 @@ public sealed class WriteFormatTests
     public async Task A_move_that_starts_during_the_acknowledgement_read_prevents_the_switch()
     {
         var moving = false;
-        var pins = ReadyCoordinator(out var group, _ => moving);
+        var cutovers = ReadyCoordinator(out var group, _ => moving);
         _format[group.Group] = "messagepack";
-        pins.Want(group, true);
+        cutovers.Want(group, true);
         _store.DuringAckRead = () => moving = true;
 
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
         _store.Log.Should().Contain("acks:A").And.NotContain("commit:A");
         group.Switched.Should().BeFalse();
@@ -123,31 +123,31 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task One_closed_wanted_group_holds_the_others_and_the_group_that_is_ready_writes_the_envelope()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        var b = pins.GroupFor("B");
-        _pinned["A"] = true;
-        _pinned["B"] = false;
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        var b = cutovers.GroupFor("B");
+        _cutOver["A"] = true;
+        _cutOver["B"] = false;
         _format["A"] = "messagepack";
         _format["B"] = "messagepack";
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        var selector = new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance);
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a);
         selector.PolicyFor(b);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().Be("unpinned_group");
+        cutovers.Hold().Should().Be("group_not_cut_over");
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope, "A is ready by itself, but the gate is one for every wanted group");
         _store.StateOf("A").Should().Be(SwitchRead.Unswitched);
 
-        _pinned["B"] = true;
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        await pins.RefreshAsync(Ct);
+        _cutOver["B"] = true;
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().BeNull();
+        cutovers.Hold().Should().BeNull();
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
         selector.PolicyFor(b).Should().BeSameAs(WriteFormats.MessagePackPolicy);
     }
@@ -155,68 +155,68 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task A_wanted_group_that_goes_back_to_json_stops_holding_the_others_without_a_write()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        var b = pins.GroupFor("B");
-        _pinned["A"] = true;
-        _pinned["B"] = false;
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        var b = cutovers.GroupFor("B");
+        _cutOver["A"] = true;
+        _cutOver["B"] = false;
         _format["A"] = "messagepack";
         _format["B"] = "messagepack";
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        pins.Want(a, true);
-        pins.Want(b, true);
-        await pins.RefreshAsync(Ct);
-        pins.Hold().Should().Be("unpinned_group");
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        cutovers.Want(a, true);
+        cutovers.Want(b, true);
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().Be("group_not_cut_over");
 
         _format["B"] = "json";
-        pins.EvaluatePins();
-        await pins.RefreshAsync(Ct);
+        cutovers.EvaluateCutovers();
+        await cutovers.RefreshAsync(Ct);
 
         b.Wanted.Should().BeFalse();
-        pins.Hold().Should().BeNull();
+        cutovers.Hold().Should().BeNull();
     }
 
     [Fact]
     public async Task A_group_that_asks_after_the_gate_was_computed_is_not_covered_until_the_next_pass()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        var b = pins.GroupFor("B");
-        _pinned["A"] = true;
-        _pinned["B"] = true;
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        pins.Want(a, true);
-        await pins.RefreshAsync(Ct);
-        pins.Hold().Should().BeNull();
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        var b = cutovers.GroupFor("B");
+        _cutOver["A"] = true;
+        _cutOver["B"] = true;
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        cutovers.Want(a, true);
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().BeNull();
 
-        pins.Want(b, true);
+        cutovers.Want(b, true);
 
-        pins.Hold().Should().Be("group_not_evaluated", "B was not part of the view the gate was opened from, and its switch is not recorded");
-        await pins.RefreshAsync(Ct);
-        pins.Hold().Should().BeNull();
+        cutovers.Hold().Should().Be("group_not_evaluated", "B was not part of the view the gate was opened from, and its switch is not recorded");
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().BeNull();
         _store.StateOf("B").Should().Be(SwitchRead.Switched);
     }
 
     [Fact]
-    public async Task A_node_that_joins_without_the_pin_closes_the_gate_and_the_group_writes_the_envelope_again()
+    public async Task A_node_that_joins_without_the_cutover_closes_the_gate_and_the_group_writes_the_envelope_again()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        _pinned["A"] = true;
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        _cutOver["A"] = true;
         _format["A"] = "messagepack";
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        var selector = new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance);
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
 
         _store.Nodes.Add(Node("late", "ap=app"));
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().Be("node_without_pin");
+        cutovers.Hold().Should().Be("node_not_cut_over");
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope);
         a.Switched.Should().BeTrue("the switch is not undone, only the write format is held");
     }
@@ -229,10 +229,10 @@ public sealed class WriteFormatTests
     [InlineData(null, false)]
     public async Task A_group_writes_messagepack_only_for_that_answer_once_it_is_switched_and_the_gate_is_open(string? answer, bool messagePack)
     {
-        var pins = ReadyCoordinator(out var a);
-        var selector = new WriteFormatSelector(_ => answer, pins, NullLogger.Instance);
+        var cutovers = ReadyCoordinator(out var a);
+        var selector = new WriteFormatSelector(_ => answer, cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
         var policy = selector.PolicyFor(a);
 
@@ -243,11 +243,11 @@ public sealed class WriteFormatTests
     [Fact]
     public void A_group_that_wants_messagepack_writes_the_envelope_until_it_is_switched_and_asking_makes_it_wanted()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        _pinned["A"] = true;
-        pins.EvaluatePins();
-        var selector = new WriteFormatSelector(_ => "messagepack", pins, NullLogger.Instance);
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        _cutOver["A"] = true;
+        cutovers.EvaluateCutovers();
+        var selector = new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope);
 
@@ -257,11 +257,11 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task A_setting_that_throws_writes_the_envelope_even_when_the_gate_is_open_and_never_throws_to_the_caller()
     {
-        var pins = ReadyCoordinator(out var a);
+        var cutovers = ReadyCoordinator(out var a);
         var throwing = false;
-        var selector = new WriteFormatSelector(_ => throwing ? throw new InvalidOperationException("no such tenant") : "messagepack", pins, NullLogger.Instance);
+        var selector = new WriteFormatSelector(_ => throwing ? throw new InvalidOperationException("no such tenant") : "messagepack", cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
 
         throwing = true;
@@ -276,79 +276,79 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task An_answer_that_names_no_known_format_writes_the_envelope_and_does_not_count_as_wanted()
     {
-        var pins = ReadyCoordinator(out var a);
-        var selector = new WriteFormatSelector(_ => "xml", pins, NullLogger.Instance);
+        var cutovers = ReadyCoordinator(out var a);
+        var selector = new WriteFormatSelector(_ => "xml", cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope);
 
         a.Wanted.Should().BeFalse();
-        await pins.RefreshAsync(Ct);
-        pins.Hold().Should().Be("format_not_wanted");
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().Be("format_not_wanted");
     }
 
     [Fact]
     public async Task Without_a_write_format_setting_the_gate_is_over_every_group_as_before()
     {
         var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var pins = new PinCoordinator(core, g => g == "A", _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
-        core.Pins = pins;
-        pins.GroupFor("A");
-        pins.GroupFor("B");
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        pins.Hold().Should().Be("no_view");
+        var cutovers = new CutoverCoordinator(core, g => g == "A", _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+        core.Cutovers = cutovers;
+        cutovers.GroupFor("A");
+        cutovers.GroupFor("B");
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        cutovers.Hold().Should().Be("no_view");
 
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
 
-        pins.Hold().Should().Be("unpinned_group", "the unwanted group B holds the gate when no setting says which groups want it");
+        cutovers.Hold().Should().Be("group_not_cut_over", "the unwanted group B holds the gate when no setting says which groups want it");
     }
 
     [Fact]
     public async Task A_durable_group_whose_wanted_bit_is_cleared_before_its_write_is_still_checked_for_its_own_coverage()
     {
-        var pins = Coordinator("a");
-        var a = pins.GroupFor("A");
-        var b = pins.GroupFor("B");
-        _pinned["A"] = true;
-        _pinned["B"] = true;
+        var cutovers = Coordinator("a");
+        var a = cutovers.GroupFor("A");
+        var b = cutovers.GroupFor("B");
+        _cutOver["A"] = true;
+        _cutOver["B"] = true;
         _format["A"] = "messagepack";
         _format["B"] = "messagepack";
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        var selector = new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance);
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
         selector.PolicyFor(b);
-        await pins.RefreshAsync(Ct);
-        Advertise("a", pins);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+        Advertise("a", cutovers);
+        await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(b).Should().BeSameAs(WriteFormats.MessagePackPolicy, "B is switched and durable");
 
-        // B goes back to JSON, and a peer that never pinned B joins: the view the gate now opens from is A's alone.
+        // B goes back to JSON, and a peer that never cut over for B joins: the view the gate now opens from is A's alone.
         _format["B"] = "json";
-        pins.EvaluatePins();
-        _store.Nodes.Add(Node("peer", "ap=app", RouterAdvertisement.Pin + "A"));
-        await pins.RefreshAsync(Ct);
+        cutovers.EvaluateCutovers();
+        _store.Nodes.Add(Node("peer", "ap=app", RouterAdvertisement.Cutover + "A"));
+        await cutovers.RefreshAsync(Ct);
         b.Wanted.Should().BeFalse();
         b.Durable.Should().BeTrue();
-        pins.Hold().Should().BeNull("A alone is wanted, and the view covers it");
+        cutovers.Hold().Should().BeNull("A alone is wanted, and the view covers it");
 
         // The interleaving: a B write that read messagepack, then lost its wanted bit to a concurrent JSON answer before the gate check.
-        pins.HoldFor(b).Should().NotBeNull("B itself is not covered by the A-only view, whatever its wanted bit says");
+        cutovers.HoldFor(b).Should().NotBeNull("B itself is not covered by the A-only view, whatever its wanted bit says");
         using (new WriteLease(WriteFormats.MessagePackPolicy, Enter(b)))
         {
-            pins.Hold().Should().NotBeNull("the library's own check during the write covers the writing group too");
+            cutovers.Hold().Should().NotBeNull("the library's own check during the write covers the writing group too");
         }
 
-        pins.Hold().Should().BeNull();
+        cutovers.Hold().Should().BeNull();
     }
 
     [Fact]
     public void A_setting_that_stays_unknown_is_reported_once_and_a_valid_answer_ends_it()
     {
-        var pins = ReadyCoordinator(out var a);
+        var cutovers = ReadyCoordinator(out var a);
         var logger = new CountingLogger();
         var answer = "xml";
-        var selector = new WriteFormatSelector(_ => answer, pins, logger);
+        var selector = new WriteFormatSelector(_ => answer, cutovers, logger);
 
         for (var i = 0; i < 5; i++)
         {
@@ -366,17 +366,17 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task A_setting_that_throws_at_a_pass_clears_the_wanted_bit()
     {
-        var pins = ReadyCoordinator(out var a);
+        var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance).PolicyFor(a);
+        new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance).PolicyFor(a);
         a.Wanted.Should().BeTrue();
 
         _formatThrows = true;
-        pins.EvaluatePins();
+        cutovers.EvaluateCutovers();
 
         a.Wanted.Should().BeFalse("a group whose setting cannot be read holds the gate no longer");
-        await pins.RefreshAsync(Ct);
-        pins.Hold().Should().Be("format_not_wanted");
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().Be("format_not_wanted");
     }
 
     [Theory]
@@ -385,7 +385,7 @@ public sealed class WriteFormatTests
     [InlineData("cancel")]
     public async Task A_messagepack_write_keeps_its_group_in_the_gate_while_the_store_write_runs_and_not_after_it_ends(string end)
     {
-        var (selector, pins, a) = await ReadySelectorAsync();
+        var (selector, cutovers, a) = await ReadySelectorAsync();
         var store = new FakeMigrationCache();
         var blocked = new TaskCompletionSource<StoreOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         store.Write = (_, token) => blocked.Task.WaitAsync(token);
@@ -397,7 +397,7 @@ public sealed class WriteFormatTests
 
         a.Writing.Should().BeTrue("the lease is held while the store write blocks");
         store.WritePolicies.Should().ContainSingle().Which.Should().BeSameAs(WriteFormats.MessagePackPolicy);
-        pins.Hold().Should().BeNull();
+        cutovers.Hold().Should().BeNull();
         switch (end)
         {
             case "success":
@@ -420,16 +420,16 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task A_group_that_is_not_ready_reads_with_the_envelope_policy_and_a_ready_one_with_none()
     {
-        var pins = ReadyCoordinator(out var a);
+        var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        var selector = new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance);
+        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
         var store = new FakeMigrationCache();
         var client = new LibraryPathClient<Item>(store, new FakeConnection(), key => key, () => TimeSpan.FromSeconds(30), () => selector.Select(a), () => WriteFormatSelector.ReadPolicy(a));
 
         await client.ReadAsync("k", Ct);
         selector.PolicyFor(a);
         await client.ReadAsync("k", Ct);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
         await client.ReadAsync("k", Ct);
         _format["A"] = "json";
         selector.PolicyFor(a);
@@ -442,7 +442,7 @@ public sealed class WriteFormatTests
         store.ReadPolicies[3].Should().BeSameAs(WriteFormats.Envelope, "it stopped asking");
     }
 
-    private static GroupPin Enter(GroupPin group)
+    private static GroupCutover Enter(GroupCutover group)
     {
         group.EnterWriting();
         return group;
@@ -451,45 +451,45 @@ public sealed class WriteFormatTests
     private static NodeEntry Node(string node, params string[] tokens) =>
         new(node + RouterAdvertisement.FieldSuffix, new RouterAdvertisement(node, "b", tokens, false).Encode(), TimeSpan.Zero);
 
-    private async Task<(WriteFormatSelector Selector, PinCoordinator Pins, GroupPin Pin)> ReadySelectorAsync()
+    private async Task<(WriteFormatSelector Selector, CutoverCoordinator Cutovers, GroupCutover Cutover)> ReadySelectorAsync()
     {
-        var pins = ReadyCoordinator(out var a);
+        var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        var selector = new WriteFormatSelector(g => _format[g], pins, NullLogger.Instance);
+        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
-        await pins.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
-        return (selector, pins, a);
+        return (selector, cutovers, a);
     }
 
-    private PinCoordinator ReadyCoordinator(out GroupPin a, Func<string, bool>? switchHold = null)
+    private CutoverCoordinator ReadyCoordinator(out GroupCutover a, Func<string, bool>? switchHold = null)
     {
-        var pins = Coordinator("a", switchHold);
-        a = pins.GroupFor("A");
-        _pinned["A"] = true;
-        pins.EvaluatePins();
-        Advertise("a", pins);
-        return pins;
+        var cutovers = Coordinator("a", switchHold);
+        a = cutovers.GroupFor("A");
+        _cutOver["A"] = true;
+        cutovers.EvaluateCutovers();
+        Advertise("a", cutovers);
+        return cutovers;
     }
 
-    private PinCoordinator Coordinator(string node, Func<string, bool>? switchHold = null)
+    private CutoverCoordinator Coordinator(string node, Func<string, bool>? switchHold = null)
     {
         var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var pins = new PinCoordinator(core, group => _pinned.GetValueOrDefault(group), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance)
+        var cutovers = new CutoverCoordinator(core, group => _cutOver.GetValueOrDefault(group), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance)
         {
             OwnField = node + RouterAdvertisement.FieldSuffix,
             WriteFormat = group => _formatThrows ? throw new InvalidOperationException("no such tenant") : _format.GetValueOrDefault(group),
             SwitchHold = switchHold,
         };
-        core.Pins = pins;
-        return pins;
+        core.Cutovers = cutovers;
+        return cutovers;
     }
 
-    // The only node: its own entry carries the pin of every group it has acknowledged.
-    private void Advertise(string node, PinCoordinator pins)
+    // The only node: its own entry carries the cutover of every group it has acknowledged.
+    private void Advertise(string node, CutoverCoordinator cutovers)
     {
         var tokens = new List<string> { "ap=app" };
-        pins.AddTo(tokens);
+        cutovers.AddTo(tokens);
         _store.Nodes.RemoveAll(entry => entry.Field.StartsWith(node, StringComparison.Ordinal));
         _store.Nodes.Add(Node(node, [.. tokens]));
     }

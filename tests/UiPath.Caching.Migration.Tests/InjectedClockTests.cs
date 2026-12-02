@@ -76,16 +76,16 @@ public sealed class InjectedClockTests
     }
 
     [Fact]
-    public async Task The_start_read_of_the_pin_state_is_bounded_on_the_injected_clock()
+    public async Task The_start_read_of_the_cutover_state_is_bounded_on_the_injected_clock()
     {
         var clock = new SignalingTimeProvider(_clock);
         var bound = TimeSpan.FromSeconds(5);
         var core = new RouterCore(clock, _ => false, NullLogger.Instance);
-        var pins = new PinCoordinator(core, _ => true, new HangingPinStore(), "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "a#router" };
-        core.Pins = pins;
-        pins.GroupFor("g");
+        var cutovers = new CutoverCoordinator(core, _ => true, new HangingCutoverStore(), "app", TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "a#router" };
+        core.Cutovers = cutovers;
+        cutovers.GroupFor("g");
 
-        var starting = Task.Run(() => pins.Initialize(bound, clock), TestContext.Current.CancellationToken);
+        var starting = Task.Run(() => cutovers.Initialize(bound, clock), TestContext.Current.CancellationToken);
         await clock.WaitForTimerWhileRunningAsync(bound + TimeSpan.FromSeconds(1), starting, TestContext.Current.CancellationToken);
         starting.IsCompleted.Should().BeFalse();
 

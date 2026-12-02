@@ -37,7 +37,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     private RedisKey? _nodeKey;
     private string? _field;
     private RedisKey? _isolatedNodeKey;
-    private RedisPinStore? _startedGroupPins;
+    private RedisCutoverStore? _startedGroupCutovers;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -76,9 +76,9 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
             await Db.KeyDeleteAsync(isolatedNodeKey);
         }
 
-        if (_startedGroupPins is { } pins)
+        if (_startedGroupCutovers is { } cutovers)
         {
-            await Db.KeyDeleteAsync([pins.StateKey(Group), pins.AckKey(Group)]);
+            await Db.KeyDeleteAsync([cutovers.StateKey(Group), cutovers.AckKey(Group)]);
             var server = redis.GetServers().Single();
             await foreach (var remaining in server.KeysAsync(Db.Database, pattern: $"*{Group}*").WithCancellation(Ct))
             {
@@ -182,7 +182,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         await runtime.Driver!.StopAsync();
         await clock.ReadyAsync();
         var adverts = AdvertisementStore(leader);
-        _startedGroupPins = new RedisPinStore(adverts, string.Empty, ScopeTokens.For(RouterAppShortName));
+        _startedGroupCutovers = new RedisCutoverStore(adverts, string.Empty, ScopeTokens.For(RouterAppShortName));
         await runtime.Commands.InitAsync(Group, ["advc"], Ct);
 
         (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
@@ -407,8 +407,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                     .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = Group, Source = source, RedisKey = source.RedisKey });
                 if (startable)
                 {
-                    // A group starts only while every node pins it to the library.
-                    router.UsePinWhen(_ => true);
+                    // A group starts only while every node has cut over to the library.
+                    router.UseCutoverWhen(_ => true);
                 }
 
                 if (keyMove)
