@@ -243,7 +243,7 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
         await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
         var registration = new KeyMoveCache(kit.Cid, kit.Group, false, false, false, null, kit.L("*"), kit.L, _ => null, kit.N("*"), kit.N, _ => null) { Version = "v2" };
         var registry = new VersionRegistry([registration], clock);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance) { KeyMoveVersions = registry, SourceDatabase = _ => ValueTask.FromResult(kit.Db) };
+        var core = new RouterCore(clock, TestSettings.Of(_ => true, groups: kit.Group), NullLogger.Instance) { KeyMoveVersions = registry, SourceDatabase = _ => ValueTask.FromResult(kit.Db) };
         var member = new FakeBackend([], clock);
         await using var node = TestNode.Create(new FakeBus(), clock, [], kit.Cid, group: kit.Group, sharedCore: core, version: () => "v2", localCap: TimeSpan.Zero, previousVersion: "v1", versionClient: _ => member);
         using var source = new FakeHashBackend([], clock);
@@ -323,15 +323,16 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
         var move = new KeyMoveCache(kit.Cid, kit.Group, false, false, false, null, kit.L("*"), kit.L, _ => null, kit.N("*"), kit.N, _ => null) { Version = "v2" };
         var registry = new VersionRegistry([move], clock);
         var fail = failOnce;
-        var core = new RouterCore(clock, _ => fallBack, NullLogger.Instance)
+        var core = new RouterCore(clock, TestSettings.Of(_ => fallBack, groups: kit.Group), NullLogger.Instance)
         {
             KeyMoveVersions = registry,
             SourceDatabase = _ => fail ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.DemandMaster, "source unavailable") : ValueTask.FromResult(kit.Db),
         };
         var cutOver = false;
+        var cutOverSetting = TestSettings.Of(_ => cutOver, groups: kit.Group);
         if (cutOverBeforeRetry)
         {
-            core.Cutovers = new CutoverCoordinator(core, _ => cutOver, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+            core.Cutovers = new CutoverCoordinator(core, cutOverSetting, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
         }
 
         var bus = new FakeBus();
@@ -369,6 +370,7 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
                 (await kit.Db.KeyExistsAsync(previous)).Should().BeTrue();
                 fail = false;
                 cutOver = cutOverBeforeRetry;
+                TestSettings.Refresh(cutOverSetting);
                 core.Cutovers?.EvaluateCutovers();
                 clock.Advance(TimeSpan.FromMilliseconds(100));
                 await retry.FlushAsync();
@@ -398,7 +400,7 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
         var move = new KeyMoveCache(kit.Cid, kit.Group, false, false, false, null, kit.L("*"), kit.L, _ => null, kit.N("*"), kit.N, _ => null) { Version = "v2" };
         var registry = new VersionRegistry([move], clock);
         var fail = failOnce;
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance)
+        var core = new RouterCore(clock, TestSettings.Of(_ => true, groups: kit.Group), NullLogger.Instance)
         {
             KeyMoveVersions = registry,
             SourceDatabase = _ => fail ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.DemandMaster, "source unavailable") : ValueTask.FromResult(kit.Db),
@@ -475,9 +477,10 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var move = new KeyMoveCache("values", "group", false, false, false, null, "l:*", key => key, _ => null, "n:*", key => key, _ => null) { Version = "v2" };
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance) { KeyMoveVersions = new VersionRegistry([move], clock) };
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance) { KeyMoveVersions = new VersionRegistry([move], clock) };
         var cutOver = false;
-        core.Cutovers = new CutoverCoordinator(core, _ => cutOver, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+        var cutOverSetting = TestSettings.Of(_ => cutOver);
+        core.Cutovers = new CutoverCoordinator(core, cutOverSetting, new FakeCutoverStore(), null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
         var bus = new FakeBus();
         var store = new Dictionary<string, Item> { ["k"] = new("own") };
         await using var node = TestNode.Create(bus, clock, store, move.Name, group: move.Group, sharedCore: core, version: () => "v2");
@@ -493,6 +496,7 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
         var waitingClear = cutOverWhileWaiting ? node.Cache.ClearAsync(Ct).AsTask() : null;
 
         cutOver = true;
+        TestSettings.Refresh(cutOverSetting);
         core.Cutovers.EvaluateCutovers();
         held.SetResult();
         if (write is not null)
@@ -530,7 +534,7 @@ public sealed class KeyMoveVersionDeleteTests(RedisFixture fixture)
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var move = new KeyMoveCache("values", "group", false, false, false, null, "l:*", key => key, _ => null, "n:*", key => key, _ => null) { Version = "v2" };
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance) { KeyMoveVersions = new VersionRegistry([move], clock) };
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance) { KeyMoveVersions = new VersionRegistry([move], clock) };
         var own = new Dictionary<string, StoredHash> { ["k"] = new() { Fields = KeyMoveHashKit.Items(("f", "own")) } };
         using var source = new FakeHashBackend(own, clock);
         using var library = new FakeHashBackend([], clock);

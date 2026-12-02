@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -59,8 +60,7 @@ public sealed class VersionDeleteTests : RouterTestBase
     [Fact]
     public async Task A_bypassed_delete_stays_on_the_own_version()
     {
-        var bypass = true;
-        var node = Versioned("v2", previous: "v1", bypass: () => bypass);
+        var node = Versioned("v2", previous: "v1", bypass: TestFlag.On);
         _stores["v1"]["k"] = new Item("old");
 
         await node.Cache.RemoveAsync("k", Ct);
@@ -482,9 +482,9 @@ public sealed class VersionDeleteTests : RouterTestBase
     public async Task A_bypassed_delete_that_a_cutover_sends_to_the_library_reaches_every_version()
     {
         var cutOver = false;
-        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, bypass: () => true, cutoverWhen: _ => cutOver, cutoverStore: new FakeCutoverStore(), sweep: _sweep));
-        node.Core.Cutovers!.EvaluateCutovers();
-        (await node.Core.Cutovers.RefreshAsync(Ct)).Should().BeTrue();
+        var node = Own(TestNode.Create(Bus, Clock, _stores["v2"], CacheName, version: () => "v2", previousVersion: "v1", versionClient: Client, bypass: TestFlag.On, cutoverWhen: _ => cutOver, cutoverStore: new FakeCutoverStore(), sweep: _sweep));
+        node.EvaluateCutovers();
+        (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeTrue();
         _stores["v1"]["k"] = new Item("old");
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         node.SourceBackend.InFlight = _ => hold.Task;
@@ -492,7 +492,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         var remove = node.Cache.RemoveAsync("k", Ct).AsTask();
 
         cutOver = true;
-        node.Core.Cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         node.SourceBackend.InFlight = null;
         hold.SetResult();
         await first;
@@ -727,7 +727,8 @@ public sealed class VersionDeleteTests : RouterTestBase
 
     private RoutedHashCache<Item> Hash(Dictionary<string, StoredHash> old, bool bypass = false, FakeHashBackend? own = null, FakeHashBackend? previous = null)
     {
-        var core = new RouterCore(Clock, _ => true, NullLogger.Instance) { BypassFlag = bypass ? () => true : null };
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance) { BypassFlag = bypass ? new PolledFlag(TestFlag.On, TestNode.FlagInterval, Clock) : null };
+        core.Start();
         var registration = new RouterHashCacheRegistration<Item>
         {
             Name = CacheName,
@@ -742,7 +743,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         return new RoutedHashCache<Item>(core, registration, own ?? new FakeHashBackend([], Clock), "v2", v => v == "v1" ? older : throw new InvalidOperationException(v), _sweep);
     }
 
-    private TestNode Versioned(string version, string? previous = null, Func<bool>? bypass = null) =>
+    private TestNode Versioned(string version, string? previous = null, Func<CancellationToken, ValueTask<bool>>? bypass = null) =>
         Own(TestNode.Create(Bus, Clock, _stores[version], CacheName, version: () => version, previousVersion: previous, versionClient: Client, bypass: bypass, sweep: _sweep));
 
     private FakeBackend Client(string version)

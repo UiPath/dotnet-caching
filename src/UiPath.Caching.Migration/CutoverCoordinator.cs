@@ -1,10 +1,11 @@
 using Microsoft.Extensions.Logging;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
 /// <summary>Runs the cutover of a node and answers the format gate; nothing here throws to a caller.</summary>
-internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, bool> cutoverWhen, ICutoverStore? store, string? scope, TimeSpan refreshInterval, TimeSpan maxViewAge, ILogger logger) : IFormatWriteGate, IAdvertisementTokens
+internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<bool> cutoverWhen, ICutoverStore? store, string? scope, TimeSpan refreshInterval, TimeSpan maxViewAge, ILogger logger) : IFormatWriteGate, IAdvertisementTokens
 {
     private const string NotWanted = "format_not_wanted";
     private const string NoCutover = "no_cutover";
@@ -19,6 +20,11 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
 
     private readonly Dictionary<string, GroupCutover> _byName = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedPredicate = [];
+#if NET9_0_OR_GREATER
+    private readonly Lock _evaluating = new();
+#else
+    private readonly object _evaluating = new();
+#endif
     private readonly SemaphoreSlim _refreshing = new(1, 1);
     private readonly string _incarnation = Guid.NewGuid().ToString("N");
     private volatile GroupCutover[] _groups = [];
@@ -31,8 +37,10 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
+    public PolledGroups<bool> CutoverSetting { get; } = cutoverWhen;
+
     /// <summary>The per-group write format setting; with it the gate covers the groups that want MessagePack, without it every group, as soon as the gate is asked.</summary>
-    public Func<string, string?>? WriteFormat { get; init; }
+    public PolledGroups<string?>? WriteFormat { get; init; }
 
     /// <summary>True while a key move holds a group's pending format switch.</summary>
     public Func<string, bool>? SwitchHold { get; init; }
@@ -137,6 +145,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
     /// <summary>Reads the setting and the state once before the first call is admitted, for at most <paramref name="bound"/> on <paramref name="clock"/>; a group that is not known by then fails closed.</summary>
     public void Initialize(TimeSpan bound, TimeProvider clock)
     {
+        CutoverSetting.Changed += OnCutoverChanged;
         EvaluateCutovers();
         // Not disposed until the read ends, so a read that outlives the wait is still cut off at the bound.
         var system = ReferenceEquals(clock, TimeProvider.System);
@@ -173,28 +182,10 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
     /// <summary>Applies the setting to every group; false when it changed anything. A setting that throws leaves the group as it was.</summary>
     public bool EvaluateCutovers()
     {
-        var changed = false;
-        foreach (var group in _groups)
+        bool changed;
+        lock (_evaluating)
         {
-            bool cutOver;
-            try
-            {
-                cutOver = cutoverWhen(group.Group);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                if (_failedPredicate.Add(group.Group))
-                {
-                    LogPredicateFailed(ex, group.Group);
-                }
-
-                changed |= group.UpdateAck();
-                continue;
-            }
-
-            _failedPredicate.Remove(group.Group);
-            changed |= group.SetCutOver(cutOver);
-            ClearWanted(group);
+            changed = ApplyCutovers();
         }
 
         if (changed)
@@ -260,6 +251,37 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
         return core.Clock.GetElapsedTime(snapshot.Stamp) > maxViewAge ? "view_stale" : null;
     }
 
+    private bool ApplyCutovers()
+    {
+        var changed = false;
+        foreach (var group in _groups)
+        {
+            var reading = CutoverSetting.Get(group.Group);
+            if (reading.Failure is { } failure)
+            {
+                if (_failedPredicate.Add(group.Group))
+                {
+                    LogPredicateFailed(failure, group.Group);
+                }
+            }
+            else
+            {
+                _failedPredicate.Remove(group.Group);
+            }
+
+            if (!reading.Read)
+            {
+                changed |= group.UpdateAck();
+                continue;
+            }
+
+            changed |= group.SetCutOver(reading.Value);
+            ClearWanted(group);
+        }
+
+        return changed;
+    }
+
     // A group whose setting went back to JSON or null stops counting at once, without waiting for a write; asking again is what makes it count, so this never starts a switch.
     private void ClearWanted(GroupCutover group)
     {
@@ -268,19 +290,18 @@ internal sealed partial class CutoverCoordinator(RouterCore core, Func<string, b
             return;
         }
 
-        try
+        // The write path sends the envelope for an answer that has not landed and clears the bit, so this does the same.
+        var reading = format.Get(group.Group);
+        if (!reading.Read || !WriteFormats.WantsMessagePack(reading.Value))
         {
-            if (!WriteFormats.WantsMessagePack(format(group.Group)))
-            {
-                group.SetWanted(false);
-            }
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // The write path sends the envelope for an answer that throws and clears the bit, so this does the same.
-            _ = ex;
             group.SetWanted(false);
         }
+    }
+
+    private void OnCutoverChanged(string group)
+    {
+        EvaluateCutovers();
+        RequestRefresh();
     }
 
     private GroupCutover[] Wanted(GroupCutover[] groups)

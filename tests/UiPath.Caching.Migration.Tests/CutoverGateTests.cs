@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -10,6 +11,7 @@ public sealed class CutoverGateTests
 
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 11, 21, 12, 0, 0, TimeSpan.Zero));
     private readonly FakeCutoverStore _store = new();
+    private readonly Dictionary<CutoverCoordinator, PolledGroups<bool>> _settings = [];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -124,8 +126,8 @@ public sealed class CutoverGateTests
     [Fact]
     public async Task A_group_whose_old_path_calls_have_not_drained_is_not_acknowledged_and_holds_the_gate()
     {
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, _ => true, _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "a#router" };
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => true), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "a#router" };
         core.Cutovers = cutovers;
         var cutover = cutovers.GroupFor("g");
         cutover.TryBeginSource().Should().BeTrue();
@@ -377,6 +379,7 @@ public sealed class CutoverGateTests
         _store.BeforeCommit = async () =>
         {
             aCutOver = false;
+            TestSettings.Refresh(_settings[a]);
             a.EvaluateCutovers();
             (await a.RefreshAsync(Ct)).Should().BeTrue();
         };
@@ -458,8 +461,10 @@ public sealed class CutoverGateTests
 
     private CutoverCoordinator Coordinator(string node, Func<string, bool> cutoverWhen, string scope = "app")
     {
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, cutoverWhen, _store, scope, TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = node + RouterAdvertisement.FieldSuffix };
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var setting = TestSettings.Of(cutoverWhen);
+        var cutovers = new CutoverCoordinator(core, setting, _store, scope, TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = node + RouterAdvertisement.FieldSuffix };
+        _settings[cutovers] = setting;
         core.Cutovers = cutovers;
         cutovers.GroupFor("g");
         return cutovers;

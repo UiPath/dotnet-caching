@@ -130,7 +130,7 @@ public sealed class HardeningTests : RouterTestBase
     public async Task A_retrier_whose_publish_callback_throws_a_cancellation_keeps_its_key_and_its_worker()
     {
         var clock = new SignalingTimeProvider(Clock);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var attempts = 0;
         var retrier = new InvalidationRetrier(
             core,
@@ -158,7 +158,7 @@ public sealed class HardeningTests : RouterTestBase
     public async Task A_clock_that_moves_between_the_prune_and_the_wait_does_not_end_the_retrier()
     {
         var ticking = new TickingTimeProvider(Clock.GetUtcNow(), TimeSpan.FromMilliseconds(100));
-        var core = new RouterCore(ticking, _ => true, NullLogger.Instance);
+        var core = new RouterCore(ticking, TestSettings.Of(_ => true), NullLogger.Instance);
         var retrier = new InvalidationRetrier(core, TimeSpan.FromMilliseconds(150), _ => ValueTask.FromResult(true), () => ValueTask.FromResult(true), _ => { });
 
         retrier.ReportKey("k", new Route(RoutePath.Library, Route.Flag));

@@ -306,7 +306,7 @@ public sealed class CacheSurfaceRulesTests : RouterTestBase
 
     private (TestNode Node, FakeBackend Target, FakeBackend Other) Node(string mode)
     {
-        var node = NewNode(useLibrary: _ => mode == "library", bypass: mode == "bypass" ? () => true : null, localCap: TimeSpan.Zero);
+        var node = NewNode(useLibrary: _ => mode == "library", bypass: mode == "bypass" ? TestFlag.On : null, localCap: TimeSpan.Zero);
 
         // The flag is read at start: without it the first call sees the flag, begins the switch in the background and its fill is dropped by the epoch change.
         node.Router.Start();

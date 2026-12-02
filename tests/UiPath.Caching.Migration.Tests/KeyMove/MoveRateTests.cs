@@ -840,7 +840,7 @@ public sealed class MoveRateTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int DrainCompletedFailure()
     {
-        var core = new RouterCore(new ManualTimeProvider(Noon), _ => true, NullLogger.Instance);
+        var core = new RouterCore(new ManualTimeProvider(Noon), TestSettings.Of(_ => true), NullLogger.Instance);
         var task = Task.FromException(new InvalidOperationException("owned-drain-failure"));
         var id = task.Id;
         core.AddWithoutRemoval(task);

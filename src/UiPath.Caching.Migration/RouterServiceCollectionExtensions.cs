@@ -10,6 +10,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
 
@@ -31,7 +32,7 @@ public static class RouterServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configure);
         var builder = new RouterBuilder();
         configure(builder);
-        var predicate = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
+        _ = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
         if (builder.Registrations.Count == 0)
         {
             throw new InvalidOperationException("The router has no registered cache.");
@@ -65,7 +66,7 @@ public static class RouterServiceCollectionExtensions
         RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate);
 
         var section = configuration.GetSection(sectionName);
-        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, predicate, processId, gate, section));
+        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section));
         if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
         {
             services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
@@ -300,7 +301,7 @@ public static class RouterServiceCollectionExtensions
         }
     }
 
-    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, Func<string, bool> predicate, string processId, CutoverFormatGate? gate, IConfigurationSection section)
+    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section)
     {
         // A deterministic configuration error: it fails the host here, once, and never leaves a move cache on the source path.
         if (builder.KeyMove is { Caches.Count: > 0 })
@@ -309,9 +310,10 @@ public static class RouterServiceCollectionExtensions
         }
 
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
-        var core = new RouterCore(root.GetRequiredService<TimeProvider>(), predicate, logger)
+        var clock = root.GetRequiredService<TimeProvider>();
+        var core = new RouterCore(clock, new PolledGroups<bool>(builder.Groups, builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
         {
-            BypassFlag = builder.BypassFlag,
+            BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
             SourceTimeout = builder.SourceTimeout ?? TimeSpan.FromSeconds(30),
             CleanupBound = builder.CleanupBound,
             SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
@@ -340,7 +342,7 @@ public static class RouterServiceCollectionExtensions
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
             }
 
-            ConfigureCutover(builder, core, gate, setup, section, keyMove, logger);
+            ConfigureCutover(builder, core, gate, setup, section, keyMove, clock, logger);
 
             var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, logger);
             if (advertiser is not null && core.Cutovers is { } attached)
@@ -399,9 +401,9 @@ public static class RouterServiceCollectionExtensions
         return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey }, time);
     }
 
-    private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, ILogger logger)
+    private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, TimeProvider clock, ILogger logger)
     {
-        if (builder.CutoverPredicate is { } cutoverWhen)
+        if (builder.CutoverPredicate is { } cutoverPredicate)
         {
             ValidateCutoverSetup(section, setup, logger);
 
@@ -410,16 +412,24 @@ public static class RouterServiceCollectionExtensions
                 ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
                 : null;
 
+            var cutoverWhen = new PolledGroups<bool>(builder.Groups, cutoverPredicate, builder.CutoverPollInterval, clock);
+            core.AddPolled(cutoverWhen);
+            var writeFormatWhen = builder.WriteFormatPredicate is { } formatPredicate ? new PolledGroups<string?>(builder.Groups, formatPredicate, builder.WriteFormatPollInterval, clock) : null;
+            if (writeFormatWhen is not null)
+            {
+                core.AddPolled(writeFormatWhen);
+            }
+
             // Before the caches, which take their group's cutover from it.
             var cutovers = new CutoverCoordinator(core, cutoverWhen, setup?.CutoverStore, setup?.Scope, setup?.RefreshInterval ?? TimeSpan.FromSeconds(15), setup?.MaxViewAge ?? TimeSpan.FromMinutes(2), logger)
             {
-                WriteFormat = builder.WriteFormatPredicate,
+                WriteFormat = writeFormatWhen,
                 SwitchHold = switchHold,
             };
             core.Cutovers = cutovers;
-            if (builder.WriteFormatPredicate is { } writeFormat)
+            if (writeFormatWhen is not null)
             {
-                core.WriteFormats = new WriteFormatSelector(writeFormat, cutovers, logger)
+                core.WriteFormats = new WriteFormatSelector(writeFormatWhen, cutovers, logger)
                 {
                     MoveHold = switchHold,
                     Alert = moves?.Alert,

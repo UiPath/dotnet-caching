@@ -8,6 +8,7 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
     private readonly global::System.Threading.Channels.Channel<TimeSpan> _scheduled = global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private TimeSpan _elapsed;
     private TimeSpan _wallJump;
+    private Action? _afterNextRead;
 
     public event Action? TimersChanged;
 
@@ -57,11 +58,18 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
 
     public override DateTimeOffset GetUtcNow()
     {
+        DateTimeOffset now;
         lock (_gate)
         {
-            return start + _elapsed + _wallJump;
+            now = start + _elapsed + _wallJump;
         }
+
+        Interlocked.Exchange(ref _afterNextRead, null)?.Invoke();
+        return now;
     }
+
+    /// <summary>Runs <paramref name="action"/> once, right after the next read of the wall clock, which still returns the time before it.</summary>
+    public void AfterNextRead(Action action) => Volatile.Write(ref _afterNextRead, action);
 
     /// <summary>Moves the wall clock alone, as a clock correction does; timestamps and timers stay where they are.</summary>
     public void JumpWall(TimeSpan by)

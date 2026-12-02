@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -11,6 +12,8 @@ public sealed class WriteFormatTests
     private readonly FakeCutoverStore _store = new();
     private readonly Dictionary<string, string?> _format = [];
     private readonly Dictionary<string, bool> _cutOver = [];
+    private PolledGroups<bool>? _cutoverSetting;
+    private PolledGroups<string?>? _formatSetting;
     private bool _formatThrows;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -31,7 +34,9 @@ public sealed class WriteFormatTests
         var a = cutovers.GroupFor("A");
         var b = cutovers.GroupFor("B");
         _cutOver["A"] = true;
+        Poll();
         _cutOver["B"] = bCutOver;
+        Poll();
         if (bCutOver && !bAcked)
         {
             // A call that started on the old path before the cutover applied is still running, so the group is applied and not yet acknowledged.
@@ -56,6 +61,7 @@ public sealed class WriteFormatTests
         var cutovers = Coordinator("a");
         cutovers.GroupFor("A");
         _cutOver["A"] = true;
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
 
@@ -73,6 +79,7 @@ public sealed class WriteFormatTests
         var moving = false;
         var cutovers = ReadyCoordinator(out var group, _ => moving);
         _format[group.Group] = "messagepack";
+        Poll();
         cutovers.Want(group, true);
         moving = true;
         if (writing)
@@ -110,6 +117,7 @@ public sealed class WriteFormatTests
         var moving = false;
         var cutovers = ReadyCoordinator(out var group, _ => moving);
         _format[group.Group] = "messagepack";
+        Poll();
         cutovers.Want(group, true);
         _store.DuringAckRead = () => moving = true;
 
@@ -127,12 +135,16 @@ public sealed class WriteFormatTests
         var a = cutovers.GroupFor("A");
         var b = cutovers.GroupFor("B");
         _cutOver["A"] = true;
+        Poll();
         _cutOver["B"] = false;
+        Poll();
         _format["A"] = "messagepack";
+        Poll();
         _format["B"] = "messagepack";
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
-        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a);
         selector.PolicyFor(b);
@@ -143,6 +155,7 @@ public sealed class WriteFormatTests
         _store.StateOf("A").Should().Be(SwitchRead.Unswitched);
 
         _cutOver["B"] = true;
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
         await cutovers.RefreshAsync(Ct);
@@ -159,9 +172,13 @@ public sealed class WriteFormatTests
         var a = cutovers.GroupFor("A");
         var b = cutovers.GroupFor("B");
         _cutOver["A"] = true;
+        Poll();
         _cutOver["B"] = false;
+        Poll();
         _format["A"] = "messagepack";
+        Poll();
         _format["B"] = "messagepack";
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
         cutovers.Want(a, true);
@@ -170,6 +187,7 @@ public sealed class WriteFormatTests
         cutovers.Hold().Should().Be("group_not_cut_over");
 
         _format["B"] = "json";
+        Poll();
         cutovers.EvaluateCutovers();
         await cutovers.RefreshAsync(Ct);
 
@@ -184,7 +202,9 @@ public sealed class WriteFormatTests
         var a = cutovers.GroupFor("A");
         var b = cutovers.GroupFor("B");
         _cutOver["A"] = true;
+        Poll();
         _cutOver["B"] = true;
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
         cutovers.Want(a, true);
@@ -205,10 +225,12 @@ public sealed class WriteFormatTests
         var cutovers = Coordinator("a");
         var a = cutovers.GroupFor("A");
         _cutOver["A"] = true;
+        Poll();
         _format["A"] = "messagepack";
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
-        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
         await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
@@ -230,7 +252,7 @@ public sealed class WriteFormatTests
     public async Task A_group_writes_messagepack_only_for_that_answer_once_it_is_switched_and_the_gate_is_open(string? answer, bool messagePack)
     {
         var cutovers = ReadyCoordinator(out var a);
-        var selector = new WriteFormatSelector(_ => answer, cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => answer), cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
         await cutovers.RefreshAsync(Ct);
 
@@ -246,8 +268,9 @@ public sealed class WriteFormatTests
         var cutovers = Coordinator("a");
         var a = cutovers.GroupFor("A");
         _cutOver["A"] = true;
+        Poll();
         cutovers.EvaluateCutovers();
-        var selector = new WriteFormatSelector(_ => "messagepack", cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope);
 
@@ -255,29 +278,33 @@ public sealed class WriteFormatTests
     }
 
     [Fact]
-    public async Task A_setting_that_throws_writes_the_envelope_even_when_the_gate_is_open_and_never_throws_to_the_caller()
+    public async Task A_setting_that_was_never_read_writes_the_envelope_and_a_failed_read_keeps_the_last_answer()
     {
         var cutovers = ReadyCoordinator(out var a);
-        var throwing = false;
-        var selector = new WriteFormatSelector(_ => throwing ? throw new InvalidOperationException("no such tenant") : "messagepack", cutovers, NullLogger.Instance);
-        selector.PolicyFor(a);
-        await cutovers.RefreshAsync(Ct);
-        selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
+        var throwing = true;
+        var setting = TestSettings.Of<string?>(_ => throwing ? throw new InvalidOperationException("no such tenant") : "messagepack");
+        var selector = new WriteFormatSelector(setting, cutovers, NullLogger.Instance);
 
-        throwing = true;
         var policy = () => selector.PolicyFor(a);
 
         policy.Should().NotThrow().Subject.Should().BeSameAs(WriteFormats.Envelope);
-        a.Wanted.Should().BeFalse("a setting that throws clears the wanted bit, as an answer that is not messagepack does");
+        a.Wanted.Should().BeFalse("a setting that was never read clears the wanted bit, as an answer that is not messagepack does");
         throwing = false;
-        selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy, "the next answer that can be read is used");
+        TestSettings.Refresh(setting);
+        selector.PolicyFor(a);
+        await cutovers.RefreshAsync(Ct);
+        selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy, "the first answer that can be read is used");
+        throwing = true;
+        TestSettings.Refresh(setting);
+        selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy, "a read that fails keeps the last answer");
+        a.Wanted.Should().BeTrue();
     }
 
     [Fact]
     public async Task An_answer_that_names_no_known_format_writes_the_envelope_and_does_not_count_as_wanted()
     {
         var cutovers = ReadyCoordinator(out var a);
-        var selector = new WriteFormatSelector(_ => "xml", cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(TestSettings.Of<string?>(_ => "xml"), cutovers, NullLogger.Instance);
 
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.Envelope);
 
@@ -289,8 +316,8 @@ public sealed class WriteFormatTests
     [Fact]
     public async Task Without_a_write_format_setting_the_gate_is_over_every_group_as_before()
     {
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, g => g == "A", _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(g => g == "A"), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
         core.Cutovers = cutovers;
         cutovers.GroupFor("A");
         cutovers.GroupFor("B");
@@ -310,12 +337,16 @@ public sealed class WriteFormatTests
         var a = cutovers.GroupFor("A");
         var b = cutovers.GroupFor("B");
         _cutOver["A"] = true;
+        Poll();
         _cutOver["B"] = true;
+        Poll();
         _format["A"] = "messagepack";
+        Poll();
         _format["B"] = "messagepack";
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
-        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
+        var selector = new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
         selector.PolicyFor(b);
         await cutovers.RefreshAsync(Ct);
@@ -325,6 +356,7 @@ public sealed class WriteFormatTests
 
         // B goes back to JSON, and a peer that never cut over for B joins: the view the gate now opens from is A's alone.
         _format["B"] = "json";
+        Poll();
         cutovers.EvaluateCutovers();
         _store.Nodes.Add(Node("peer", "ap=app", RouterAdvertisement.Cutover + "A"));
         await cutovers.RefreshAsync(Ct);
@@ -348,7 +380,8 @@ public sealed class WriteFormatTests
         var cutovers = ReadyCoordinator(out var a);
         var logger = new CountingLogger();
         var answer = "xml";
-        var selector = new WriteFormatSelector(_ => answer, cutovers, logger);
+        var setting = TestSettings.Of<string?>(_ => answer);
+        var selector = new WriteFormatSelector(setting, cutovers, logger);
 
         for (var i = 0; i < 5; i++)
         {
@@ -357,26 +390,43 @@ public sealed class WriteFormatTests
 
         logger.Warnings.Should().Be(1);
         answer = "json";
+        TestSettings.Refresh(setting);
         selector.PolicyFor(a);
         answer = "xml";
+        TestSettings.Refresh(setting);
         selector.PolicyFor(a);
         logger.Warnings.Should().Be(2, "a valid answer in between ends the report, so the next failure is new");
     }
 
     [Fact]
-    public async Task A_setting_that_throws_at_a_pass_clears_the_wanted_bit()
+    public async Task A_setting_that_was_never_read_clears_the_wanted_bit_at_a_pass_and_a_failed_read_keeps_it()
+    {
+        _formatThrows = true;
+        var cutovers = ReadyCoordinator(out var a);
+        new WriteFormatSelector(TestSettings.Of<string?>(_ => "messagepack"), cutovers, NullLogger.Instance).PolicyFor(a);
+        a.Wanted.Should().BeTrue();
+
+        cutovers.EvaluateCutovers();
+
+        a.Wanted.Should().BeFalse("a group whose setting was never read holds the gate no longer");
+        await cutovers.RefreshAsync(Ct);
+        cutovers.Hold().Should().Be("format_not_wanted");
+    }
+
+    [Fact]
+    public void A_setting_that_fails_after_a_good_read_keeps_the_wanted_bit_at_a_pass()
     {
         var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance).PolicyFor(a);
+        Poll();
+        new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance).PolicyFor(a);
         a.Wanted.Should().BeTrue();
 
         _formatThrows = true;
+        Poll();
         cutovers.EvaluateCutovers();
 
-        a.Wanted.Should().BeFalse("a group whose setting cannot be read holds the gate no longer");
-        await cutovers.RefreshAsync(Ct);
-        cutovers.Hold().Should().Be("format_not_wanted");
+        a.Wanted.Should().BeTrue("a read that fails keeps the last answer");
     }
 
     [Theory]
@@ -422,7 +472,8 @@ public sealed class WriteFormatTests
     {
         var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
+        Poll();
+        var selector = new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance);
         var store = new FakeMigrationCache();
         var client = new LibraryPathClient<Item>(store, new FakeConnection(), key => key, () => TimeSpan.FromSeconds(30), () => selector.Select(a), () => WriteFormatSelector.ReadPolicy(a));
 
@@ -432,6 +483,7 @@ public sealed class WriteFormatTests
         await cutovers.RefreshAsync(Ct);
         await client.ReadAsync("k", Ct);
         _format["A"] = "json";
+        Poll();
         selector.PolicyFor(a);
         await client.ReadAsync("k", Ct);
 
@@ -455,7 +507,8 @@ public sealed class WriteFormatTests
     {
         var cutovers = ReadyCoordinator(out var a);
         _format["A"] = "messagepack";
-        var selector = new WriteFormatSelector(g => _format[g], cutovers, NullLogger.Instance);
+        Poll();
+        var selector = new WriteFormatSelector(cutovers.WriteFormat!, cutovers, NullLogger.Instance);
         selector.PolicyFor(a);
         await cutovers.RefreshAsync(Ct);
         selector.PolicyFor(a).Should().BeSameAs(WriteFormats.MessagePackPolicy);
@@ -467,6 +520,7 @@ public sealed class WriteFormatTests
         var cutovers = Coordinator("a", switchHold);
         a = cutovers.GroupFor("A");
         _cutOver["A"] = true;
+        Poll();
         cutovers.EvaluateCutovers();
         Advertise("a", cutovers);
         return cutovers;
@@ -474,15 +528,30 @@ public sealed class WriteFormatTests
 
     private CutoverCoordinator Coordinator(string node, Func<string, bool>? switchHold = null)
     {
-        var core = new RouterCore(_clock, _ => false, NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, group => _cutOver.GetValueOrDefault(group), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance)
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        _cutoverSetting = TestSettings.Of(group => _cutOver.GetValueOrDefault(group));
+        _formatSetting = TestSettings.Of<string?>(group => _formatThrows ? throw new InvalidOperationException("no such tenant") : _format.GetValueOrDefault(group));
+        var cutovers = new CutoverCoordinator(core, _cutoverSetting, _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance)
         {
             OwnField = node + RouterAdvertisement.FieldSuffix,
-            WriteFormat = group => _formatThrows ? throw new InvalidOperationException("no such tenant") : _format.GetValueOrDefault(group),
+            WriteFormat = _formatSetting,
             SwitchHold = switchHold,
         };
         core.Cutovers = cutovers;
         return cutovers;
+    }
+
+    private void Poll()
+    {
+        if (_cutoverSetting is not null)
+        {
+            TestSettings.Refresh(_cutoverSetting);
+        }
+
+        if (_formatSetting is not null)
+        {
+            TestSettings.Refresh(_formatSetting);
+        }
     }
 
     // The only node: its own entry carries the cutover of every group it has acknowledged.

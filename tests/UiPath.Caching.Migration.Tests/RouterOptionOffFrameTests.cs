@@ -230,7 +230,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
         var store = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var source = new InPlaceSource(_redis!, _cacheName);
         var sourceUri = new Uri("urn:test-framed-router");
-        var core = new RouterCore(_clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => true, groups: "frame"), NullLogger.Instance);
         var library = new LibraryParts(
             store.AsMigrationCache(),
             provider.GetRequiredService<IRedisConnector>(),

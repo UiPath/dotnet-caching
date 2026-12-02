@@ -10,7 +10,7 @@ public sealed class CutoverTests : RouterTestBase
     [Fact]
     public async Task A_group_that_has_cut_over_takes_the_library_whatever_the_predicate_and_the_bypass_setting_say()
     {
-        var node = NewNode(useLibrary: _ => false, bypass: () => true, cutoverWhen: _ => true, cutoverStore: _store);
+        var node = NewNode(useLibrary: _ => false, bypass: TestFlag.On, cutoverWhen: _ => true, cutoverStore: _store);
         await Settled(node);
         Store["k"] = new Item("stored");
 
@@ -24,7 +24,7 @@ public sealed class CutoverTests : RouterTestBase
     [Fact]
     public async Task A_group_that_has_cut_over_creates_on_the_library_whatever_the_predicate_and_the_bypass_setting_say()
     {
-        var node = NewNode(useLibrary: _ => false, bypass: () => true, cutoverWhen: _ => true, cutoverStore: _store);
+        var node = NewNode(useLibrary: _ => false, bypass: TestFlag.On, cutoverWhen: _ => true, cutoverStore: _store);
         await Settled(node);
 
         var outcome = await node.Cache.TryCreateAsync("k", new Item("created"), default, Ct);
@@ -46,14 +46,14 @@ public sealed class CutoverTests : RouterTestBase
         await UntilAsync(() => node.SourceBackend.Creates == 1);
 
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().NotContain("cut=g", "a create that started on the source is still running");
 
         node.SourceBackend.InFlight = null;
         release.SetResult();
         (await inFlight).Should().Be(AddOutcome.Added);
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().Contain("cut=g");
     }
@@ -64,7 +64,7 @@ public sealed class CutoverTests : RouterTestBase
         _store.Down = true;
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
         var cutovers = node.Core.Cutovers!;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         (await cutovers.RefreshAsync(Ct)).Should().BeFalse();
 
         var outcome = await node.Cache.TryCreateAsync("k", new Item("created"), default, Ct);
@@ -93,8 +93,8 @@ public sealed class CutoverTests : RouterTestBase
     public async Task A_group_that_has_not_cut_over_keeps_the_fallback_to_the_source_when_the_library_has_not_started()
     {
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store, lazyLibraryAsync: _ => throw new InvalidOperationException("no library"));
-        node.Core.Cutovers!.EvaluateCutovers();
-        await node.Core.Cutovers.RefreshAsync(Ct);
+        node.EvaluateCutovers();
+        await node.Core.Cutovers!.RefreshAsync(Ct);
 
         var value = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
@@ -114,7 +114,7 @@ public sealed class CutoverTests : RouterTestBase
         await UntilAsync(() => node.SourceBackend.Reads == 1);
 
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().NotContain("cut=g", "a call that started on the source is still running");
         node.Core.CutoverFor("g")!.Applied.Should().BeTrue();
@@ -125,7 +125,7 @@ public sealed class CutoverTests : RouterTestBase
 
         release.SetResult();
         await inFlight;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().Contain("cut=g");
     }
@@ -143,11 +143,11 @@ public sealed class CutoverTests : RouterTestBase
         await UntilAsync(() => node.SourceBackend.Reads == 1);
 
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         Tokens(cutovers).Should().NotContain("cut=g");
         release.SetResult();
         await inFlight;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().Contain("cut=g");
     }
@@ -161,11 +161,11 @@ public sealed class CutoverTests : RouterTestBase
         var running = node.Core.CutoverFor("g")!;
         running.TryBeginSource().Should().BeTrue();
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         Tokens(cutovers).Should().NotContain("cut=g", "a call that started on the source is still running");
 
         _cutOver = false;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         await node.Cache.TryGetAsync("k", Ct);
 
         node.SourceBackend.Reads.Should().Be(1, "no node was ever shown an acknowledgement, so no switch can be recorded on it");
@@ -179,11 +179,11 @@ public sealed class CutoverTests : RouterTestBase
         var cutovers = node.Core.Cutovers!;
         await Settled(node);
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         Tokens(cutovers).Should().Contain("cut=g");
 
         _cutOver = false;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         Tokens(cutovers).Should().NotContain("cut=g");
         var read = async () => await node.Cache.TryGetAsync("k", Ct);
@@ -204,10 +204,10 @@ public sealed class CutoverTests : RouterTestBase
         var cutovers = node.Core.Cutovers!;
         await Settled(node);
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
 
         _cutOver = false;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         _store.Set("g", SwitchRead.Switched);
         var before = async () => await node.Cache.TryGetAsync("k", Ct);
         await before.Should().ThrowAsync<CacheUnavailableException>();
@@ -226,12 +226,12 @@ public sealed class CutoverTests : RouterTestBase
         var cutovers = node.Core.Cutovers!;
         await Settled(node);
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         _store.DuringStateRead = () =>
         {
             _store.DuringStateRead = null;
             _cutOver = false;
-            cutovers.EvaluateCutovers();
+            node.EvaluateCutovers();
         };
 
         await cutovers.RefreshAsync(Ct);
@@ -412,7 +412,7 @@ public sealed class CutoverTests : RouterTestBase
         node.SourceBackend.Reads.Should().Be(1);
 
         _cutOver = true;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         release.SetResult();
 
         await running;
@@ -429,7 +429,7 @@ public sealed class CutoverTests : RouterTestBase
         await Settled(node);
 
         failing = true;
-        var changed = cutovers.EvaluateCutovers();
+        var changed = node.EvaluateCutovers();
 
         changed.Should().BeFalse();
         Tokens(cutovers).Should().Contain("cut=g", "an unreadable setting does not withdraw the group cutover");
@@ -484,7 +484,7 @@ public sealed class CutoverTests : RouterTestBase
         _store.Down = true;
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
         var cutovers = node.Core.Cutovers!;
-        cutovers.EvaluateCutovers();
+        node.EvaluateCutovers();
         (await cutovers.RefreshAsync(Ct)).Should().BeFalse();
         var made = 0;
 
@@ -506,9 +506,9 @@ public sealed class CutoverTests : RouterTestBase
     {
         _store.Set("g", SwitchRead.Unreadable);
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
-        node.Core.Cutovers!.EvaluateCutovers();
+        node.EvaluateCutovers();
 
-        (await node.Core.Cutovers.RefreshAsync(Ct)).Should().BeFalse();
+        (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeFalse();
 
         var read = async () => await node.Cache.TryGetAsync("k", Ct);
         await read.Should().ThrowAsync<CacheUnavailableException>();
@@ -543,7 +543,7 @@ public sealed class CutoverTests : RouterTestBase
     {
         _store.Down = true;
         var node = NewNode(cutoverWhen: _ => true, cutoverStore: _store);
-        node.Core.Cutovers!.EvaluateCutovers();
+        node.EvaluateCutovers();
         Store["k"] = new Item("stored");
 
         (await node.Cache.TryGetAsync("k", Ct)).Should().Be(new Item("stored"));
@@ -596,9 +596,9 @@ public sealed class CutoverTests : RouterTestBase
     public async Task With_the_state_missing_and_the_node_list_unreadable_the_group_is_not_known()
     {
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: new NodesDownStore(_store));
-        node.Core.Cutovers!.EvaluateCutovers();
+        node.EvaluateCutovers();
 
-        (await node.Core.Cutovers.RefreshAsync(Ct)).Should().BeFalse();
+        (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeFalse();
 
         var read = async () => await node.Cache.TryGetAsync("k", Ct);
         await read.Should().ThrowAsync<CacheUnavailableException>();
@@ -627,8 +627,8 @@ public sealed class CutoverTests : RouterTestBase
     [InlineData("a}b")]
     public void A_group_name_that_cannot_be_a_token_cannot_be_cut_over(string group)
     {
-        var core = new RouterCore(Clock, _ => true, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-        var cutovers = new CutoverCoordinator(core, _ => true, _store, null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => true), _store, null, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
         var create = () => cutovers.GroupFor(group);
 
@@ -680,8 +680,8 @@ public sealed class CutoverTests : RouterTestBase
 
     private static async Task Settled(TestNode node)
     {
-        node.Core.Cutovers!.EvaluateCutovers();
-        (await node.Core.Cutovers.RefreshAsync(Ct)).Should().BeTrue();
+        node.EvaluateCutovers();
+        (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeTrue();
     }
 
     private sealed class NodesDownStore(FakeCutoverStore inner) : ICutoverStore

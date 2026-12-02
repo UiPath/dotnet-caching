@@ -176,7 +176,7 @@ public sealed class PendingHoldTests
     private static (PendingMutations Pending, ObservedClock Clock) Pending()
     {
         var clock = new ObservedClock(DateTimeOffset.UnixEpoch);
-        var core = new RouterCore(clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
         return (new PendingMutations(core, "c", _ => ValueTask.CompletedTask, _ => { }), clock);
     }
 

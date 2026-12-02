@@ -5,15 +5,28 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class PathTests : RouterTestBase
 {
     [Fact]
-    public async Task The_predicate_is_read_once_per_call_and_the_whole_call_stays_on_that_path()
+    public async Task The_call_reads_the_cached_setting_and_the_whole_call_stays_on_that_path()
     {
+        var library = true;
         var reads = 0;
-        var node = NewNode(useLibrary: _ => reads++ == 0);
+        var node = NewNode(useLibrary: _ =>
+        {
+            reads++;
+            return library;
+        });
+        var polled = reads;
 
-        var value = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
+        Task<Item?> Make(CancellationToken token)
+        {
+            library = false;
+            node.PollSettings();
+            return Task.FromResult<Item?>(new Item("made"));
+        }
+
+        var value = await node.Cache.GetOrAddAsync("k", Make, default, Ct);
 
         value.Should().Be(new Item("made"));
-        reads.Should().Be(1);
+        reads.Should().Be(polled + TestSettings.GroupCount, "only the poll in the factory read the setting");
         node.LibraryBackend.Reads.Should().Be(1);
         node.LibraryBackend.Writes.Should().Be(1, "the write follows the path the read took");
         node.SourceBackend.Reads.Should().Be(0);
@@ -36,18 +49,14 @@ public sealed class PathTests : RouterTestBase
     }
 
     [Fact]
-    public async Task The_predicate_gets_the_group_of_the_cache()
+    public async Task The_setting_is_read_for_the_group_of_the_cache()
     {
-        var seen = new List<string>();
-        var node = NewNode(useLibrary: group =>
-        {
-            seen.Add(group);
-            return true;
-        });
+        var node = NewNode(useLibrary: group => group == "g");
 
         await node.Cache.TryGetAsync("k", Ct);
 
-        seen.Should().Equal("g");
+        node.LibraryBackend.Reads.Should().Be(1);
+        node.SourceBackend.Reads.Should().Be(0);
     }
 
     [Fact]
@@ -58,6 +67,7 @@ public sealed class PathTests : RouterTestBase
         Store["k"] = new Item("stored");
         (await node.Cache.TryGetAsync("k", Ct)).Should().Be(new Item("stored"));
         library = false;
+        node.PollSettings();
 
         var again = await node.Cache.GetOrAddAsync("k", _ => throw new InvalidOperationException("no factory run for a stored entry"), default, Ct);
 

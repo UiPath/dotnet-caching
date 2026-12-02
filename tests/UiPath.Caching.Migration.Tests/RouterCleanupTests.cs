@@ -15,7 +15,7 @@ public sealed class RouterCleanupTests
     [Fact]
     public async Task The_drain_ends_on_a_completed_task_whose_removal_has_not_run()
     {
-        var core = new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => true, NullLogger.Instance);
+        var core = new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), TestSettings.Of(_ => true), NullLogger.Instance);
         core.AddWithoutRemoval(Task.CompletedTask);
         core.AddWithoutRemoval(Task.FromException(new InvalidOperationException("ended badly")));
 
@@ -29,7 +29,7 @@ public sealed class RouterCleanupTests
     [Fact]
     public async Task The_drain_waits_for_a_running_task()
     {
-        var core = new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => true, NullLogger.Instance);
+        var core = new RouterCore(new ManualTimeProvider(DateTimeOffset.UnixEpoch), TestSettings.Of(_ => true), NullLogger.Instance);
         var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         core.Run(async _ =>

@@ -678,7 +678,7 @@ public sealed class KeyMoveReviewTests(RedisFixture fixture)
     }
 
     private static TestNode CreateNode(FakeBus bus, ObservedClock clock, KeyMoveKit kit, ILogger? logger = null) =>
-        TestNode.Create(bus, clock.Manual, [], "kmr" + kit.Unique, library: kit.Client, pendingWindow: TimeSpan.FromSeconds(5), sharedCore: new RouterCore(clock, _ => true, logger ?? NullLogger.Instance));
+        TestNode.Create(bus, clock.Manual, [], "kmr" + kit.Unique, library: kit.Client, pendingWindow: TimeSpan.FromSeconds(5), sharedCore: new RouterCore(clock, TestSettings.Of(_ => true), logger ?? NullLogger.Instance));
 
     private static Task<Task> ObservePendingHold(TestNode node)
     {

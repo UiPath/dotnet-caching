@@ -28,6 +28,8 @@ var stages = new StringFlagStageSource((group, fallback, cancellationToken) =>
     ValueTask.FromResult<string?>(configuration[$"KeyMove:{group}:Stage"] ?? fallback));
 ```
 
+The router settings (`UseFlags` on `RouterBuilder`) read their flags through the same `(key, default, token)` getter, so one getter can serve both when its keys cover the group names and the router keys.
+
 Set the flag to the stage you want the group to reach. The leader waits for the required node views and checks the gates at each transition.
 
 | Flag | The group goes to |
@@ -135,9 +137,9 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 
 | Control | Default | Live or restart | Allowed changes | Refused or one way |
 | --- | --- | --- | --- | --- |
-| `UseBypassWhen` on the router | Off: no setting means the library path | Live, read on every call | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a group that has cut over or switched. A node in bypass blocks a start. |
-| `UseCutoverWhen` on the router | No cutover | Live, polled about once a second | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays on the library path whatever the setting says. The record is never undone. |
-| `UseWriteFormatWhen` on the router | `null`, the envelope | Live, read on every write | `messagepack` writes MessagePack once the group is cut over, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
+| `UseBypassWhen` on the router | Off: no setting means the library path | Live, polled every 2 seconds by default | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a group that has cut over or switched. A node in bypass blocks a start. |
+| `UseCutoverWhen` on the router (or `UseFlags`) | No cutover | Live, polled every 2 seconds by default | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays on the library path whatever the setting says. The record is never undone. |
+| `UseWriteFormatWhen` on the router (or `UseFlags`) | `null`, the envelope | Live, polled every 30 seconds by default | `messagepack` writes MessagePack once the group is cut over, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
 | `FormatNegotiation:Mode` | `Auto` | Restart | `Auto` or `Force` | None. |
 | `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
 | Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |

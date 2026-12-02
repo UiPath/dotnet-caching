@@ -11,7 +11,7 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task A_bypass_flag_puts_every_call_on_the_source_with_no_library_and_no_shared_tier()
     {
-        var node = NewNode(bypass: () => true);
+        var node = NewNode(bypass: TestFlag.On);
         Store["k"] = new Item("stored");
 
         (await node.Cache.TryGetAsync("k", Ct)).Should().Be(new Item("stored"));
@@ -31,7 +31,7 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task In_bypass_an_unreadable_source_value_is_never_retried_on_the_library_and_a_refused_write_is_not_replayed_there()
     {
-        var node = NewNode(bypass: () => true);
+        var node = NewNode(bypass: TestFlag.On);
         node.SourceBackend.ReadOverride = ReadOutcome.Unreadable;
         node.SourceBackend.WriteOutcome = WriteOutcome.NotSent;
 
@@ -43,13 +43,13 @@ public sealed class ModeTests : RouterTestBase
     }
 
     [Theory]
-    [InlineData("on", "true", "source", "bypass", 0)]
-    [InlineData("on", "false", "source", "bypass", 0)]
-    [InlineData("off", "true", "library", "flag", 1)]
-    [InlineData("off", "false", "source", "flag", 1)]
-    [InlineData("off", "throws", "source", "predicate_error", 1)]
-    [InlineData("throws", "true", "source", "bypass_flag_error", 0)]
-    public async Task The_precedence_is_bypass_then_the_group_predicate(string flag, string predicate, string path, string reason, int predicateReads)
+    [InlineData("on", "true", "source", "bypass")]
+    [InlineData("on", "false", "source", "bypass")]
+    [InlineData("off", "true", "library", "flag")]
+    [InlineData("off", "false", "source", "flag")]
+    [InlineData("off", "throws", "source", "predicate_error")]
+    [InlineData("throws", "true", "source", "bypass_flag_error")]
+    public async Task The_precedence_is_bypass_then_the_group_predicate(string flag, string predicate, string path, string reason)
     {
         using var meters = new MeterCollector(CacheName);
         var reads = 0;
@@ -59,29 +59,92 @@ public sealed class ModeTests : RouterTestBase
                 reads++;
                 return predicate == "throws" ? throw new InvalidOperationException("flags down") : predicate == "true";
             },
-            bypass: () => flag == "throws" ? throw new InvalidOperationException("setting down") : flag == "on");
+            bypass: _ => flag == "throws" ? throw new InvalidOperationException("setting down") : ValueTask.FromResult(flag == "on"));
+        var polled = reads;
 
         await node.Cache.TryGetAsync("absent", Ct);
 
         meters.Count("miss", "path", path).Should().Be(1);
         meters.Count("miss", "path_reason", reason).Should().Be(1);
-        reads.Should().Be(predicateReads, "a bypassed call never reads the predicate");
+        reads.Should().Be(polled, "a call reads the cached answer and never the setting");
     }
 
     [Fact]
-    public async Task A_bypass_flag_that_throws_changes_no_mode_and_only_that_call_takes_the_source()
+    public async Task A_bypass_flag_that_cannot_be_read_puts_every_call_on_the_source_until_a_read_lands()
     {
-        var fail = true;
-        var node = NewNode(bypass: () => fail ? throw new InvalidOperationException("down") : false);
+        var flag = new TestFlag { Fails = true };
+        var node = NewNode(bypass: flag.ReadAsync);
         Store["k"] = new Item("stored");
 
         await node.Cache.TryGetAsync("k", Ct);
-        fail = false;
-        await node.Cache.TryGetAsync("k", Ct);
+        var left = NextMode(node);
+        flag.Fails = false;
+        await PollFlagAsync(node);
 
-        node.Router.Mode.Should().Be(RouterMode.Library);
+        (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
+        await node.Cache.TryGetAsync("k", Ct);
         node.SourceBackend.Reads.Should().Be(1);
         node.LibraryBackend.Reads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_bypass_flag_whose_read_fails_after_a_good_read_keeps_the_last_value()
+    {
+        using var meters = new MeterCollector(CacheName);
+        var flag = new TestFlag(initial: true);
+        var node = NewNode(bypass: flag.ReadAsync);
+        flag.Fails = true;
+        await PollFlagAsync(node);
+
+        await node.Cache.TryGetAsync("absent", Ct);
+
+        node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
+        meters.Count("miss", "path_reason", "bypass").Should().Be(1);
+        meters.Count("miss", "path_reason", "bypass_flag_error").Should().Be(0);
+        flag.Fails = false;
+        flag.Value = false;
+        var left = NextMode(node);
+        await PollFlagAsync(node);
+        (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
+    }
+
+    [Fact]
+    public async Task A_first_flag_read_that_has_not_landed_by_the_start_bound_counts_as_failed_until_it_does()
+    {
+        using var meters = new MeterCollector(CacheName);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startup = new SignalingTimeProvider(Clock);
+        var bound = TimeSpan.FromMilliseconds(300);
+        var creating = Task.Run(() => NewNode(bypass: _ => new ValueTask<bool>(release.Task), startBound: bound, time: startup), Ct);
+        await startup.WaitForTimerWhileRunningAsync(bound, creating, Ct);
+        creating.IsCompleted.Should().BeFalse("the start waits for the first read");
+        startup.Advance(bound);
+        var node = await creating.WaitAsync(Ct);
+
+        node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
+        await node.Cache.TryGetAsync("absent", Ct);
+        meters.Count("miss", "path_reason", "bypass_flag_error").Should().Be(1);
+        var left = NextMode(node);
+        release.SetResult(false);
+
+        (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
+        await node.Cache.TryGetAsync("absent", Ct);
+        meters.Count("miss", "path_reason", "flag").Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_call_reads_the_cached_flag_and_never_invokes_the_delegate()
+    {
+        var flag = new TestFlag();
+        var node = NewNode(bypass: flag.ReadAsync);
+        var before = flag.Reads;
+
+        await node.Cache.TryGetAsync("k", Ct);
+        await node.Cache.SetAsync("k", new Item("v"), default, Ct);
+        await node.Cache.TryGetAsync("k", Ct);
+        await node.Cache.RemoveAsync("k", Ct);
+
+        flag.Reads.Should().Be(before);
     }
 
     [Fact]
@@ -155,23 +218,23 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task A_flag_turned_on_and_off_enters_and_leaves_bypass_by_itself()
     {
-        var flag = false;
-        var node = NewNode(bypass: () => flag);
+        var flag = new TestFlag();
+        var node = NewNode(bypass: flag.ReadAsync);
         Store["k"] = new Item("stored");
         await node.Cache.TryGetAsync("k", Ct);
         node.IsLocal("k").Should().BeTrue();
         var entered = NextMode(node);
-        flag = true;
+        flag.Value = true;
 
-        await node.Cache.TryGetAsync("k", Ct);
+        await PollFlagAsync(node);
 
         (await entered.WaitAsync(Ct)).Should().Be(RouterMode.BypassLibrary);
         node.Router.ModeReason.Should().Be(RouterModeReason.Flag);
         node.IsLocal("k").Should().BeFalse();
         var left = NextMode(node);
-        flag = false;
+        flag.Value = false;
 
-        await node.Cache.TryGetAsync("k", Ct);
+        await PollFlagAsync(node);
 
         (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
         node.Router.ModeReason.Should().Be(RouterModeReason.Default);
@@ -284,7 +347,7 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task A_leave_while_the_flag_is_on_changes_nothing()
     {
-        var node = NewNode(bypass: () => true);
+        var node = NewNode(bypass: TestFlag.On);
         await node.Cache.TryGetAsync("k", Ct);
         await node.Router.EnterBypassAsync(Ct);
 
@@ -328,7 +391,7 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task A_write_in_bypass_still_evicts_and_announces_so_peers_on_the_library_stay_coherent()
     {
-        var bypassed = NewNode(bypass: () => true);
+        var bypassed = NewNode(bypass: TestFlag.On);
         var peer = NewNode();
         Store["k"] = new Item("old");
         await peer.Cache.TryGetAsync("k", Ct);
@@ -401,11 +464,13 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task With_the_bypass_flag_on_at_start_the_library_is_not_started_until_the_flag_goes_off()
     {
-        var flag = true;
+        var flag = new TestFlag(true);
         var attempts = 0;
         var store = new FakeMigrationCache();
+        var poll = TimeSpan.FromMilliseconds(250);
         var node = NewNode(
-            bypass: () => flag,
+            bypass: flag.ReadAsync,
+            bypassInterval: poll,
             lazyLibrary: () =>
             {
                 attempts++;
@@ -418,8 +483,8 @@ public sealed class ModeTests : RouterTestBase
         attempts.Should().Be(0, "the flag asks for no library at all");
         node.Router.ModeReason.Should().Be(RouterModeReason.Flag);
         var left = NextMode(node);
-        flag = false;
-        await node.Cache.TryGetAsync("k", Ct);
+        flag.Value = false;
+        await PollFlagAsync(node, poll);
         Clock.Advance(TimeSpan.FromSeconds(1));
 
         (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
@@ -429,14 +494,12 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public async Task Stopping_a_router_that_is_waiting_in_the_background_to_leave_bypass_ends_the_wait()
     {
-        var flag = true;
-        var node = NewNode(bypass: () => flag);
-        var entered = NextMode(node);
+        var flag = new TestFlag(true);
+        var node = NewNode(bypass: flag.ReadAsync);
         await node.Cache.TryGetAsync("k", Ct);
-        await entered.WaitAsync(Ct);
         Bus.Subscribed = false;
-        flag = false;
-        await node.Cache.TryGetAsync("k", Ct);
+        flag.Value = false;
+        await PollFlagAsync(node);
         await node.Time.WaitForTimerAsync(Poll, Ct);
         node.Core.IsIdle.Should().BeFalse("the leave is waiting for the subscription");
 
@@ -448,7 +511,7 @@ public sealed class ModeTests : RouterTestBase
     [Fact]
     public void The_banner_names_every_setting_and_the_precedence()
     {
-        var builder = new RouterBuilder().UseBypassWhen(() => false).UseNodeIdentity("node-1").UseSourceTimeout(TimeSpan.FromSeconds(7)).UseLibrarySettleBound(TimeSpan.FromSeconds(9));
+        var builder = new RouterBuilder().UseBypassWhen(TestFlag.Off).UseNodeIdentity("node-1").UseSourceTimeout(TimeSpan.FromSeconds(7)).UseLibrarySettleBound(TimeSpan.FromSeconds(9));
 
         var banner = RouterBanner.Describe(builder, "node-1");
 

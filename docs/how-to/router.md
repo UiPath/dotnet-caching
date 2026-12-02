@@ -17,8 +17,7 @@ services.AddCachingRouter(configuration, router => router
         LocalCap = TimeSpan.FromSeconds(30),            // zero: no local copy
         DefaultExpiry = TimeSpan.FromHours(1),
     })
-    .UseLibraryWhen(group => flags.IsOn(group))         // true: library path; read once per call
-    .UseBypassWhen(() => settings.BypassLibrary)        // optional live kill switch, read on every call
+    .UseFlags((key, defaultValue, token) => flags.GetStringAsync(key, defaultValue, token)) // bypass and library path from one getter; see below
     .UseEnvelope(new OldEnvelopeSerializer()));         // optional: ISerializerProxy<byte[]> of the old value format
 
 var folders = provider.GetRequiredService<IRouter>().Get<Folders>("folders");
@@ -48,7 +47,7 @@ The library cache must implement `IMigrationCache`; a stack whose cache does not
 
 ## Modes: bypass and draining
 
-`IRouter.Mode` is `Library` or `BypassLibrary`, `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained. In `BypassLibrary` every call takes the source path: no library client, no shared-tier hit or fill, no retry on the other client. A write still evicts on this node and, if the library is up, hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout. A router is in bypass while any of three things holds: the live `UseBypassWhen` setting is true, `EnterBypassAsync` was called and not withdrawn, or the library has not started. The setting is read on every call; an exception counts as true for that call and changes no mode.
+`IRouter.Mode` is `Library` or `BypassLibrary`, `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained. In `BypassLibrary` every call takes the source path: no library client, no shared-tier hit or fill, no retry on the other client. A write still evicts on this node and, if the library is up, hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout. A router is in bypass while any of three things holds: the live `UseBypassWhen` setting is true, `EnterBypassAsync` was called and not withdrawn, or the library has not started. The setting is a `Func<CancellationToken, ValueTask<bool>>` that the router polls in the background, every 2 seconds unless `UseBypassWhen(flag, pollInterval)` says otherwise, and every call reads the last value, so no call waits on it. A read that throws keeps the last value. A first read that has not landed when the router starts (it waits at most the start bound), or that failed, counts as true for each call, with reason `bypass_flag_error`, until a read succeeds.
 
 Entering: new calls take the source at once, the shared tier is cleared and every mark advanced (a fill that started before is rejected), then the transition waits for calls started in library mode, at most `UseSourceTimeout` (default 30 seconds; give it your old client's timeout). `EnterBypassAsync` returns after that. A late completion from the previous mode never fills the tier.
 
@@ -78,11 +77,27 @@ A call is decided by the first of these that applies, and the router logs this o
 
 1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source.
 2. Bypass (the setting, an explicit request, or a library that has not started): source path, no shared tier.
-3. The group predicate (`UseLibraryWhen`): library or source; an exception means source, except for a switched group.
+3. The group predicate (`UseLibraryWhen`): library or source; a group that has never been read means source (`predicate_error`), except for a switched group; a read that fails keeps the last answer.
 
 ## Cutover
 
-`UseCutoverWhen(group => ...)` is a live setting, polled about once a second, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source: a read the library cannot answer throws `CacheUnavailableException` without running the factory, and a write the library did not send is `NotSent`.
+`UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source: a read the library cannot answer throws `CacheUnavailableException` without running the factory, and a write the library did not send is `NotSent`.
+
+One flag getter can wire every setting. `UseFlags` takes the same `(key, default, token)` getter as `StringFlagStageSource`, with an empty default, and calls `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` and `UseWriteFormatWhen` for the keys that are set, each with its default interval:
+
+```csharp
+router.UseFlags(
+    (key, defaultValue, token) => flags.GetStringAsync(key, defaultValue, token),
+    keys =>
+    {
+        keys.Cutover = "Caching.Router.Cutover.{group}";             // default null: no cutover
+        keys.WriteFormat = "Caching.Router.WriteFormat.{group}";     // default null: no write format
+    });
+```
+
+`RouterFlagKeys` holds the keys: `Bypass` is `Caching.Router.Bypass` and `Library` is `Caching.Router.Library.{group}` by default, and `Cutover` and `WriteFormat` are null. A null key leaves that setting unset. `{group}` is replaced with the group name, and a key of `Library`, `Cutover` or `WriteFormat` without it is refused with an `ArgumentException`: these settings are per group, and one flag for every group is not what they mean. The bypass, library and cutover flags read `true` or `false`, ignoring case and surrounding whitespace; any other answer, null and empty included, is a failed read and the last good value stands. The write format passes the answer through (`messagepack`, `json` or null). Call `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` or `UseWriteFormatWhen` directly to read a setting some other way.
+
+Every setting of the router that takes a group name is read in the background and cached: `UseLibraryWhen` and `UseWriteFormatWhen` every 30 seconds, `UseCutoverWhen` every 2 seconds, `UseBypassWhen` every 2 seconds, each unless you pass a `pollInterval`. A call never waits on a setting. At start the router waits, within its start bound, for the first read of each. A read that fails keeps the last good value, and a warning is logged once per run of failures for the cutover and the write format. A setting never read has no value: the source path for the group predicate, the group as it was for the cutover, the envelope for the write format, bypass for the bypass flag. Keep the cutover interval short, since a node keeps acknowledging a cutover that was turned off until its next read, and a recorded switch is never undone.
 
 - **Acknowledgement.** A node advertises `cut=<group>` only after every call that started before the cutover applied (including a library call that fell back to the source) has ended. Withdrawing the setting withdraws the token at once; a node that had acknowledged keeps the source closed (calls are answered unavailable) until its withdrawal is recorded in Redis, in the same step that reads the switch state, and that read shows no switch, since a peer may have read the old acknowledgement. Each node keeps an acknowledgement record per group (`{prefix}mg:{app:group}:ack`, a hash by node field, expiring after a day and refreshed every pass), and a switch is recorded by a script that checks every live node's record is still the one the committing node read, so a withdrawal and a switch cannot both win. The cutover needs a Redis that runs scripts; without one it never switches and a withdrawn cutover keeps its group unavailable.
 - **Switch state.** Once something asks for a format write that needs it (the format negotiation asks the router's gate) and every group of the router has cut over and every live node of the application has cut over, the router records the group as switched in Redis, `{prefix}mg:{app:group}:sw` (no expiry; the prefix is `RedisCacheOptions.KeyPrefix` when `UseSourceConnection` is used, and otherwise the library connection adds it), and only then opens the gate. A switched group has cut over whatever the setting says, so a restart, a library that fails to start, a throwing predicate or `BypassLibrary` leave it on the library or unavailable. A cutover alone records nothing, and a recorded switch is not undone.
@@ -94,7 +109,7 @@ A call is decided by the first of these that applies, and the router logs this o
 
 ## Write format per group
 
-`UseValueSerializers(stack => stack.AddMessagePackSerializer())` registers value serializers in the router's own stack (the application's registrations are not seen there), and `UseWriteFormatWhen(group => ...)` is a live setting read on every library write: `"messagepack"`, `"json"` or `null` (`json`). Both need `UseCutoverWhen`, and `UseWriteFormatWhen` needs `UseValueSerializers`; registration fails otherwise.
+`UseValueSerializers(stack => stack.AddMessagePackSerializer())` registers value serializers in the router's own stack (the application's registrations are not seen there), and `UseWriteFormatWhen((group, token) => ...)` is a live setting, polled in the background every 30 seconds by default, whose cached value every library write reads: `"messagepack"`, `"json"` or `null` (`json`). Both need `UseCutoverWhen`, and `UseWriteFormatWhen` needs `UseValueSerializers`; registration fails otherwise.
 
 - **Envelope until ready.** `"json"` writes the older client's envelope. `"messagepack"` writes MessagePack only while the group is cut over, acknowledged and switched, and the gate is open; in every other case the group writes the envelope. The library's own negotiation still applies beneath: a node that joins before cutting over or without the format turns the write back to the envelope on the next write, and with `UseWriteFormatWhen` the stack's `FormatNegotiation` timings come from the router's configuration section, the one the cutover validates (a router without it keeps the stack's defaults).
 - **No switch during a key move.** While a group's keys move (key move state Preparing to Copied, in either direction), a group that has not switched yet keeps its format: a write that asks for `"messagepack"` writes the envelope and does not ask for the switch, so promoters, the mover and a reverse never meet the in-place keys in two formats. Each such write counts `format_switch_held` (tags `group` and `pending`), and the first one raises the key move alert `format_switch_held` with the pending format. A node also holds a group of its key move registration until it has read that group's state, so a node that restarts in the middle of a move cannot switch before it knows. Once the state is Off or Done, the next write asks for the switch again, with no restart. A group that switched before its move started keeps its format.

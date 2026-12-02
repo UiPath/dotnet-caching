@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
@@ -30,18 +31,24 @@ internal sealed class HashTestNode : IAsyncDisposable
 
     public FakeHashBackend Library { get; }
 
-    public static HashTestNode Create(ManualTimeProvider clock, string name, Func<string, bool>? useLibrary = null, Func<bool>? bypass = null, IHashPathClient<Item>? library = null, TimeSpan? defaultExpiry = null, TimeSpan? pendingWindow = null, Dictionary<string, StoredHash>? store = null, TimeProvider? time = null)
+    public static HashTestNode Create(ManualTimeProvider clock, string name, Func<string, bool>? useLibrary = null, Func<CancellationToken, ValueTask<bool>>? bypass = null, IHashPathClient<Item>? library = null, TimeSpan? defaultExpiry = null, TimeSpan? pendingWindow = null, Dictionary<string, StoredHash>? store = null, TimeProvider? time = null)
     {
         var shared = store ?? [];
         var source = new FakeHashBackend(shared, clock);
         var backend = new FakeHashBackend(shared, clock);
-        var core = new RouterCore(time ?? clock, useLibrary ?? (_ => true), NullLogger.Instance)
+        var coreClock = time ?? clock;
+        var core = new RouterCore(coreClock, TestSettings.Of(useLibrary ?? (_ => true), coreClock), NullLogger.Instance)
         {
-            BypassFlag = bypass,
+            BypassFlag = bypass is null ? null : new PolledFlag(bypass, TestNode.FlagInterval, coreClock),
             SourceTimeout = TimeSpan.FromSeconds(30),
             StartBound = TimeSpan.FromSeconds(5),
             CleanupBound = TimeSpan.FromSeconds(10),
         };
+        if (bypass is not null)
+        {
+            core.Start();
+        }
+
         var registration = new RouterHashCacheRegistration<Item>
         {
             Name = name,

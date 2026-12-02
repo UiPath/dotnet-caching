@@ -273,7 +273,7 @@ public sealed class HashRegistrationTests : RouterTestBase
         Kind = kind,
     };
 
-    private RouterCore NewCore() => new(Clock, _ => true, NullLogger.Instance);
+    private RouterCore NewCore() => new(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
 
     private LibraryParts HashParts(FakeMigrationHashCache? store = null) => Parts(new FakeMigrationCache()) with { HashStore = store ?? new FakeMigrationHashCache() };
 

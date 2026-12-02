@@ -65,7 +65,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var bound = TimeSpan.FromMilliseconds(375);
-        var core = new RouterCore(_clock, _ => true, NullLogger.Instance) { StartBound = bound };
+        var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance) { StartBound = bound };
         core.UseLibrary(token => new TaskCompletionSource<LibraryParts>(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token));
         var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ObserveWrites(Db)), _key);
         await using var router = new Router(core, Array.Empty<(string, Type, object)>()) { Advertiser = Advertiser(store, core) };
@@ -85,7 +85,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     public async Task A_mode_change_shows_at_once_and_a_stop_writes_the_departing_entry()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var core = new RouterCore(_clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ObserveWrites(Db)), _key);
         await using var router = new Router(core, Array.Empty<(string, Type, object)>()) { Advertiser = Advertiser(store, core) };
         router.Start();
@@ -107,7 +107,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(Db), _key);
-        var core = new RouterCore(_clock, _ => true, NullLogger.Instance);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var advertiser = new RouterAdvertiser(store, "urn:live", "b", [new BypassTokens(core)], TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50), _clock, NullLogger.Instance);
         var time = await Db.ExecuteAsync("TIME");
         var now = (long.Parse((string)((RedisResult[])time!)[0]!, CultureInfo.InvariantCulture) * 1000) - 60_000;

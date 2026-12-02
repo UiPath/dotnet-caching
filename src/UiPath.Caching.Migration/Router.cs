@@ -161,9 +161,10 @@ internal sealed class Router : IRouter, IAsyncDisposable
 
     internal void Start()
     {
-        // The switch state is read before the first call is admitted.
+        // The settings are read, then the switch state, before the first call is admitted.
+        var spent = _core.StartPollers();
         _core.Cutovers?.Initialize(_core.StartBound, _core.Clock);
-        _core.Start();
+        _core.Start(spent);
         AttachBridge();
         if (Advertiser is { } advertiser)
         {
@@ -279,6 +280,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
         var flush = Task.WhenAll(stoppables.Select(stoppable => stoppable.FlushAsync()));
         await CompleteStopPhaseAsync(flush, foreground).ConfigureAwait(false);
         _core.CancelBackground();
+        await _core.StopPollersAsync().ConfigureAwait(false);
 
         // Started on the pool, so the phase bound runs even if the drain does not yield. The token is None on purpose: the drain runs to the end.
         var background = Task.Run(_core.DrainAsync, CancellationToken.None);

@@ -74,7 +74,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     public async Task An_empty_merge_preserves_the_fields_and_expiry()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        _library = true;
+        await UseLibraryAsync(true);
         var cache = Cache(NewNode());
         var deadline = Clock.GetUtcNow() + Life;
         var original = Fields(("kept", "1"));
@@ -95,7 +95,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     public async Task An_empty_merge_with_metadata_stores_it_and_keeps_the_existing_fields()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        _library = true;
+        await UseLibraryAsync(true);
         var node = NewNode(useEnvelope: false);
         var cache = Cache(node);
         await RouterTestBase.WaitForLibraryAsync(node.GetRequiredService<IRouter>(), Ct);
@@ -114,22 +114,17 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     public async Task An_empty_merge_at_its_deadline_returns_false_and_keeps_the_existing_fields()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        Action? onRoute = null;
-        var node = NewNode(useLibrary: () =>
-        {
-            onRoute?.Invoke();
-            return true;
-        });
+        var node = NewNode(useLibrary: () => true);
         var cache = Cache(node);
         await RouterTestBase.WaitForLibraryAsync(node.GetRequiredService<IRouter>(), Ct);
         var original = Fields(("kept", "1"));
         (await cache.SetAsync("key", original, Ct)).Should().BeTrue();
         var options = new HashCacheEntryOptions(ExpireTime: Clock.GetUtcNow().AddMinutes(1), SetOption: HashCacheSetOption.HashReplace);
-        onRoute = () => Clock.Advance(TimeSpan.FromMinutes(1));
+        var clock = Clock;
+        clock.AfterNextRead(() => clock.Advance(TimeSpan.FromMinutes(1)));
 
         (await cache.SetAsync("key", Fields(), options, Ct)).Should().BeFalse();
 
-        onRoute = null;
         (await cache.GetAsync("key", Ct)).Should().BeEquivalentTo(original);
     }
 
@@ -145,7 +140,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         var key = RedisKeyOf("key");
         foreach (var library in new[] { false, true })
         {
-            _library = library;
+            await UseLibraryAsync(library);
             foreach (var expiration in new DateTimeOffset?[] { null, DateTimeOffset.MaxValue, explicitDeadline })
             {
                 (await cache.SetAsync("key", Fields(("kept", "1")), seededDeadline, Ct)).Should().BeTrue();
@@ -194,9 +189,9 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         var cache = Cache(NewNode());
         var deadline = Clock.ToDateTimeOffset(Life);
 
-        _library = false;
+        await UseLibraryAsync(false);
         await cache.SetAsync("k", Fields(("a", "1"), ("b", "2,3")), deadline, Ct);
-        _library = true;
+        await UseLibraryAsync(true);
 
         var read = await cache.GetAsync("k", Ct);
         read.Should().BeEquivalentTo(Fields(("a", "1"), ("b", "2,3")));
@@ -213,13 +208,13 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         var deadline = Clock.ToDateTimeOffset(Life);
         var fields = Fields(("a", "1"), ("b", "2,3"));
 
-        _library = false;
+        await UseLibraryAsync(false);
         await cache.SetAsync("viasource", fields, deadline, Ct);
-        _library = true;
+        await UseLibraryAsync(true);
         await cache.SetAsync("vialibrary", fields, deadline, Ct);
 
         await SameHashAsync("viasource", "vialibrary", deadline);
-        _library = false;
+        await UseLibraryAsync(false);
         (await cache.GetAsync("vialibrary", Ct)).Should().BeEquivalentTo(fields, "the source reads what the library wrote");
     }
 
@@ -234,7 +229,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
 
         foreach (var (library, key) in new[] { (false, "viasource"), (true, "vialibrary") })
         {
-            _library = library;
+            await UseLibraryAsync(library);
             await cache.SetAsync(key, Fields(("a", "1"), ("b", "2"), ("c", "3")), deadline, Ct);
             (await Db.HashLengthAsync(RedisKeyOf(key))).Should().Be(3, "after set " + key);
             (await cache.SetAsync(key, Fields(("b", "20"), ("d", "4")), merge, Ct)).Should().BeTrue();
@@ -244,7 +239,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         }
 
         await SameHashAsync("viasource", "vialibrary", deadline);
-        _library = true;
+        await UseLibraryAsync(true);
         (await cache.RefreshAsync("vialibrary", later, Ct)).Should().BeTrue();
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("vialibrary"), later);
         (await cache.GetAsync("vialibrary", Ct)).Keys.Should().BeEquivalentTo("b", "c", "d");
@@ -258,7 +253,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
 
         foreach (var (library, key) in new[] { (false, "viasource"), (true, "vialibrary") })
         {
-            _library = library;
+            await UseLibraryAsync(library);
             await cache.SetAsync(key, Fields(("a", "1")), DateTimeOffset.MaxValue, Ct);
             (await Db.KeyTimeToLiveAsync(RedisKeyOf(key))).Should().BeNull(library ? "library" : "source");
         }
@@ -273,7 +268,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         await RouterTestBase.WaitForLibraryAsync(node.GetRequiredService<IRouter>(), Ct);
 
         routed.IsSubscribed.Should().BeTrue();
-        _library = true;
+        await UseLibraryAsync(true);
         IHashCache<List<long>> surface = routed;
         var standard = ((LibraryHashPathClient<List<long>>)routed.Library).Cache!;
         await surface.SetAsync(new CacheKey("sel"), Fields(("a", "1"), ("b", "2,3")), Life, Ct);
@@ -386,6 +381,15 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
 
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(expected), deadline);
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(actual), deadline);
+    }
+
+    private async Task UseLibraryAsync(bool value)
+    {
+        _library = value;
+        if (_nodes.Count > 0)
+        {
+            await ((Router)_nodes[^1].GetRequiredService<IRouter>()).Core.LibrarySetting.RefreshAsync(Ct);
+        }
     }
 
     private ServiceProvider NewNode(bool hasDefault = true, bool cutOver = false, bool useEnvelope = true, Func<bool>? useLibrary = null, bool appRedis = false)
