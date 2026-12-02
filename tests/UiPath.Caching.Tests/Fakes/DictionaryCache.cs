@@ -92,15 +92,15 @@ internal class DictionaryCache : ICache
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull
-        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, policy, t), policy, token);
+        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, policy, t), true, policy, token);
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull
-        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, expiration, policy, t), policy, token);
+        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, expiration, policy, t), true, policy, token);
 
     public ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull
-        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, expiration, policy, t), policy, token);
+        => BatchGetOrAdd.RunAsync(this, entries, argument, generator, (pairs, t) => SetAsync(pairs, expiration, policy, t), true, policy, token);
 
     public ValueTask<T?> GetOrAddWithExpirationAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default) =>
         GetOrAddWithExpirationAsync(cacheKey, generator, static (g, ct) => g(ct), policy, token);

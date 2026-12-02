@@ -133,6 +133,7 @@ internal sealed partial class RedisCache
                 return generator(arg, states, ct);
             },
             (pairs, ct) => FillGeneratedBatchAsync(pairs, lifetime, policy, started.Value, ct),
+            _cacheNullValues,
             policy,
             token);
     }
