@@ -1,32 +1,46 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
+using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.MixedVersion;
 
-Action? subscriptionHeld = bool.Parse(args[5]) ? WriteSubscriptionHeld : null;
-var cap = TimeSpan.FromTicks(long.Parse(args[3], CultureInfo.InvariantCulture));
-await using var peer = new LibraryPeer(args[0], args[1], args[2], cap, bool.Parse(args[4]), subscriptionHeld);
-using var stopping = new CancellationTokenSource();
-var commands = Channel.CreateUnbounded<PeerCommand>();
-var input = Task.Run(() => ReadCommandsAsync(commands.Writer));
-var worker = ExecuteCommandsAsync(peer, commands.Reader, stopping.Token);
-
-if (await Task.WhenAny(input, worker) == input)
+if (bool.Parse(args[7]))
 {
-    await stopping.CancelAsync();
-    try
-    {
-        await worker;
-    }
-    catch (OperationCanceledException) when (stopping.IsCancellationRequested)
-    {
-    }
-
-    await input;
+    await using var source = new GoldenRedisPeer(await ConnectionMultiplexer.ConnectAsync(args[0]), args[1]);
+    await ServeAsync(source.ExecuteAsync);
 }
 else
 {
-    await worker;
+    Action? subscriptionHeld = bool.Parse(args[5]) ? WriteSubscriptionHeld : null;
+    var cap = TimeSpan.FromTicks(long.Parse(args[3], CultureInfo.InvariantCulture));
+    await using var peer = new LibraryPeer(args[0], args[1], args[2], cap, bool.Parse(args[4]), subscriptionHeld, bool.Parse(args[6]));
+    await ServeAsync(peer.ExecuteAsync);
+}
+
+static async Task ServeAsync(Func<PeerCommand, CancellationToken, Task<PeerReply>> execute)
+{
+    using var stopping = new CancellationTokenSource();
+    var commands = Channel.CreateUnbounded<PeerCommand>();
+    var input = Task.Run(() => ReadCommandsAsync(commands.Writer));
+    var worker = ExecuteCommandsAsync(execute, commands.Reader, stopping.Token);
+
+    if (await Task.WhenAny(input, worker) == input)
+    {
+        await stopping.CancelAsync();
+        try
+        {
+            await worker;
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+        }
+
+        await input;
+    }
+    else
+    {
+        await worker;
+    }
 }
 
 static async Task ReadCommandsAsync(ChannelWriter<PeerCommand> commands)
@@ -39,11 +53,11 @@ static async Task ReadCommandsAsync(ChannelWriter<PeerCommand> commands)
     }
 }
 
-static async Task ExecuteCommandsAsync(LibraryPeer peer, ChannelReader<PeerCommand> commands, CancellationToken token)
+static async Task ExecuteCommandsAsync(Func<PeerCommand, CancellationToken, Task<PeerReply>> execute, ChannelReader<PeerCommand> commands, CancellationToken token)
 {
     await foreach (var command in commands.ReadAllAsync(token))
     {
-        var reply = await peer.ExecuteAsync(command, token);
+        var reply = await execute(command, token);
         Console.WriteLine(JsonSerializer.Serialize(reply));
     }
 }

@@ -28,11 +28,11 @@ internal sealed class Placement : IAsyncDisposable
     /// <summary>The database that holds L.</summary>
     public IDatabase LDb => _other?.GetDatabase() ?? Kit.Db;
 
-    public static async Task<Placement> OpenAsync(RedisFixture fixture, string placement, bool scripts, bool noOrigin)
+    public static async Task<Placement> OpenAsync(RedisFixture fixture, string placement, bool scripts, bool noOrigin, IKeyMoveCodec<Item>? sourceCodec = null)
     {
         if (placement != Two)
         {
-            return new Placement(await KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, placement == Cluster), null, null);
+            return new Placement(await KeyMoveKit.CreateAsync(fixture, scripts, noOrigin, placement == Cluster, inPlace: sourceCodec), null, null);
         }
 
         var address = Environment.GetEnvironmentVariable("TWO_SERVER_SRC");
@@ -56,8 +56,9 @@ internal sealed class Placement : IAsyncDisposable
                     {
                         Data = new KeyMoveData(database, otherScripts, k.Names, () => 0, () => other.IsConnected),
                     };
-                    return new InPlaceMoveSide<Item>(plane, k.Group, k.L, ItemCodec.Instance, null, k.Clock);
-                });
+                    return new InPlaceMoveSide<Item>(plane, k.Group, k.L, sourceCodec ?? ItemCodec.Instance, null, k.Clock);
+                },
+                inPlace: sourceCodec);
             return new Placement(kit, other, otherScripts);
         }
         catch

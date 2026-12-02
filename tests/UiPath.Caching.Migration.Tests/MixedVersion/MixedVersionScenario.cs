@@ -2,9 +2,16 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.MixedVersion;
 
+internal enum InvalidationDelivery
+{
+    Unpublished,
+    Delivered,
+    Dropped,
+}
+
 internal sealed class MixedVersionScenario : IAsyncDisposable
 {
-    private static readonly TimeSpan LocalCap = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan LocalCap = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DeliveryDelay = TimeSpan.FromMilliseconds(5);
     private readonly LibraryPeer _current;
     private readonly LibraryPeer _otherCurrent;
@@ -42,13 +49,16 @@ internal sealed class MixedVersionScenario : IAsyncDisposable
         }
     }
 
-    public static async Task ProbeAsync(HarnessPeer writer, HarnessPeer[] readers, bool deliver, CancellationToken token)
+    public static Task ProbeAsync(HarnessPeer writer, HarnessPeer[] readers, bool deliver, CancellationToken token) =>
+        ProbeAsync(writer, readers, deliver ? InvalidationDelivery.Delivered : InvalidationDelivery.Unpublished, token);
+
+    public static async Task ProbeAsync(HarnessPeer writer, HarnessPeer[] readers, InvalidationDelivery delivery, CancellationToken token)
     {
         var key = Guid.NewGuid().ToString("N");
         await writer.SendAsync(new PeerCommand("seed", key, "before"), token);
         foreach (var reader in readers)
         {
-            if (deliver)
+            if (delivery != InvalidationDelivery.Unpublished)
             {
                 await reader.SendAsync(new PeerCommand("watch", key), token);
             }
@@ -59,6 +69,12 @@ internal sealed class MixedVersionScenario : IAsyncDisposable
         await writer.WriteAsync(key, "after", token);
         foreach (var reader in readers)
         {
+            if (delivery == InvalidationDelivery.Dropped)
+            {
+                await reader.SendAsync(new PeerCommand("drop"), token);
+            }
+
+            var deliver = delivery == InvalidationDelivery.Delivered;
             await CheckFreshnessAsync(reader, key, deliver ? DeliveryDelay : LocalCap, deliver, token);
         }
     }

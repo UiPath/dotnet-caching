@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../UiPath.Caching.Migration.Tests/MixedVersion/GoldenStorage.cs" Link="GoldenStorage.cs" />
     <Compile Include="../../UiPath.Caching.Migration.Tests/MixedVersion/LibraryPeer.cs" Link="LibraryPeer.cs" />
     <Compile Include="../../UiPath.Caching.Migration.Tests/MixedVersion/PeerCommand.cs" Link="PeerCommand.cs" />
     <Compile Include="../../UiPath.Caching.Migration.Tests/Support/InterceptingProxy.cs" Link="InterceptingProxy.cs" />

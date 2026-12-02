@@ -22,11 +22,17 @@ internal sealed class LibraryPeer : IAsyncDisposable
     private Receipt? _receipt;
     private TaskCompletionSource<Action>? _heldMessage;
 
-    public LibraryPeer(string endpoint, string scope, string name, TimeSpan localCap, bool broadcast, Action? subscriptionHeld = null)
+    public LibraryPeer(string endpoint, string scope, string name, TimeSpan localCap, bool broadcast, Action? subscriptionHeld = null, bool golden = false)
     {
         _scope = scope;
         _subscriptionHeld = subscriptionHeld;
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(_clock);
+        if (golden)
+        {
+            services.AddSingleton<ISerializerProxy<byte[]>, GoldenEnvelope>();
+        }
+
+        var redisKeys = golden ? new GoldenRedisKeys(scope) : null;
         _services = services.AddCaching(
             builder =>
             {
@@ -35,7 +41,11 @@ internal sealed class LibraryPeer : IAsyncDisposable
                     options.ConnectionString = endpoint;
                     options.ConnectionFactory = ConnectAsync;
                 });
-                builder.AddRedis();
+                builder.AddRedis(options =>
+                {
+                    options.RedisKeyStrategyFactory = redisKeys;
+                    options.CacheKeyStrategy = redisKeys;
+                });
                 builder.AddRedisPubSub(options =>
                 {
                     options.Enabled = broadcast;
@@ -44,6 +54,7 @@ internal sealed class LibraryPeer : IAsyncDisposable
                 builder.AddInMemoryRedis(options =>
                 {
                     options.BroadcastEnable = broadcast;
+                    options.CacheKeyStrategy = redisKeys;
                     options.LocalMaxExpiration = localCap;
                     options.LocalMaxExpirationDisconnected = localCap;
                 });
@@ -51,6 +62,7 @@ internal sealed class LibraryPeer : IAsyncDisposable
             options =>
             {
                 options.AppShortName = scope;
+                options.KeyCasing = golden ? CacheKeyCasing.Sensitive : CacheKeyCasing.Insensitive;
                 options.SourceUri = new Uri($"urn:{scope}-{name}");
                 options.BroadcastEnabled = broadcast;
                 options.DefaultTopic = KnownTopicNames.RedisPubSub;
@@ -60,36 +72,42 @@ internal sealed class LibraryPeer : IAsyncDisposable
         _layered = factory.CreateCache(KnownCacheProviderNames.InMemoryRedis);
     }
 
+    public static string? Version => typeof(ICacheFactory).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
     public async Task<PeerReply> ExecuteAsync(PeerCommand command, CancellationToken token)
     {
+        var key = new CacheKey(command.Key);
         switch (command.Operation)
         {
             case "version":
-                return new PeerReply(typeof(ICacheFactory).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+                return new PeerReply(Version);
             case "write":
-                await WriteAsync(_layered, command, token);
+                await WriteAsync(_layered, key, command.Value, token);
                 break;
             case "seed":
-                await WriteAsync(_shared, command, token);
+                await WriteAsync(_shared, key, command.Value, token);
                 break;
             case "read":
-                return new PeerReply(await _layered.GetAsync<string>(command.Key, InvalidateOnPeerWrite, token));
+                return new PeerReply(await _layered.GetAsync<string>(key, InvalidateOnPeerWrite, token));
             case "shared":
-                return new PeerReply(await _shared.GetAsync<string>(command.Key, token));
+                return new PeerReply(await _shared.GetAsync<string>(key, token));
             case "remove":
-                if (!await _layered.RemoveAsync<string>(command.Key, token))
+                if (!await _layered.RemoveAsync<string>(key, token))
                 {
                     throw new InvalidOperationException($"Could not remove {command.Key}.");
                 }
                 break;
             case "cleanup":
-                await _shared.RemoveAsync<string>(command.Key, token);
+                await _shared.RemoveAsync<string>(key, token);
                 break;
             case "watch":
                 await WatchAsync(command.Key, token);
                 break;
             case "receive":
-                await DeliverAsync(token);
+                await CompleteDeliveryAsync(deliver: true, token);
+                break;
+            case "drop":
+                await CompleteDeliveryAsync(deliver: false, token);
                 break;
             case "advance":
                 _clock.Advance(TimeSpan.FromTicks(command.Ticks));
@@ -107,11 +125,11 @@ internal sealed class LibraryPeer : IAsyncDisposable
         return _services.DisposeAsync();
     }
 
-    private static async Task WriteAsync(ICache cache, PeerCommand command, CancellationToken token)
+    private static async Task WriteAsync(ICache cache, CacheKey key, string? value, CancellationToken token)
     {
-        if (!await cache.SetAsync(command.Key, command.Value, SharedLifetime, token))
+        if (!await cache.SetAsync(key, value, SharedLifetime, token))
         {
-            throw new InvalidOperationException($"Could not write {command.Key}.");
+            throw new InvalidOperationException($"Could not write {key}.");
         }
     }
 
@@ -132,13 +150,16 @@ internal sealed class LibraryPeer : IAsyncDisposable
         Volatile.Write(ref _heldMessage, new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 
-    private async Task DeliverAsync(CancellationToken token)
+    private async Task CompleteDeliveryAsync(bool deliver, CancellationToken token)
     {
         var held = Volatile.Read(ref _heldMessage) ?? throw new InvalidOperationException("No invalidation was requested.");
         var dispatch = await held.Task.WaitAsync(token);
         Volatile.Write(ref _heldMessage, null);
-        dispatch();
-        await _receipt!.Delivered.Task.WaitAsync(token);
+        if (deliver)
+        {
+            dispatch();
+            await _receipt!.Delivered.Task.WaitAsync(token);
+        }
     }
 
     private async ValueTask<IConnectionMultiplexer> ConnectAsync(ConfigurationOptions options, CancellationToken token)

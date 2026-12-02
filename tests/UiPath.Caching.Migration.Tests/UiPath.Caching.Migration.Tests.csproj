@@ -24,16 +24,21 @@
     <ProjectReference Include="..\..\src\UiPath.Caching.Migration\UiPath.Caching.Migration.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.MessagePack\UiPath.Caching.MessagePack.csproj" />
     <ProjectReference Include="../TestPeers/LegacyPeer/LegacyPeer.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="../TestPeers/CurrentPeer/CurrentPeer.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
-  <Target Name="CopyLegacyPeer" AfterTargets="Build" Condition="'$(TargetFramework)' != ''">
+  <Target Name="CopyIsolatedPeers" AfterTargets="Build" Condition="'$(TargetFramework)' != ''">
     <PropertyGroup>
       <LegacyPeerDirectory>$(MSBuildThisFileDirectory)../TestPeers/LegacyPeer/bin/$(Configuration)/$(TargetFramework)/</LegacyPeerDirectory>
+      <CurrentPeerDirectory>$(MSBuildThisFileDirectory)../TestPeers/CurrentPeer/bin/$(Configuration)/$(TargetFramework)/</CurrentPeerDirectory>
     </PropertyGroup>
+    <Error Condition="!Exists('$(CurrentPeerDirectory)CurrentPeer.dll')" Text="The isolated current peer was not built for $(Configuration) $(TargetFramework)." />
     <Error Condition="!Exists('$(LegacyPeerDirectory)LegacyPeer.dll')" Text="The isolated legacy peer was not built for $(Configuration) $(TargetFramework)." />
     <ItemGroup>
       <LegacyPeerFiles Include="$(LegacyPeerDirectory)**/*" />
+      <CurrentPeerFiles Include="$(CurrentPeerDirectory)**/*" />
     </ItemGroup>
+    <Copy SourceFiles="@(CurrentPeerFiles)" DestinationFiles="@(CurrentPeerFiles->'$(TargetDir)peers/current/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(LegacyPeerFiles)" DestinationFiles="@(LegacyPeerFiles->'$(TargetDir)peers/legacy/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
