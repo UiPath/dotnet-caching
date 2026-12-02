@@ -143,7 +143,7 @@ internal sealed partial class RedisCache
         ArgumentNullException.ThrowIfNull(generator);
         var wrappedGenerator = WrapBatchWithFactoryTimeout(entries, generator, (policy ?? DefaultPolicy)?.FactoryTimeout);
         return _tombstoneGrace is null
-            ? BatchGetOrAdd.RunAsync(this, entries, argument, wrappedGenerator, setAsync, policy, token)
+            ? BatchGetOrAdd.RunAsync(this, entries, argument, wrappedGenerator, setAsync, _cacheNullValues, policy, token)
             : GetOrAddFencedBatchAsync(entries, argument, wrappedGenerator, lifetime, policy, token);
     }
 

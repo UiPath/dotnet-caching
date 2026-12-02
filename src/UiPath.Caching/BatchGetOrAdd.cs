@@ -18,7 +18,7 @@ public static class BatchGetOrAdd
         ArgumentNullException.ThrowIfNull(generator);
         ArgumentNullException.ThrowIfNull(setAsync);
         NotCacheableException.ThrowIfNotCacheable<T>();
-        return RunCoreAsync(cache, entries, generator, DirectBatch<T, TState>.Invoke, setAsync, policy, token);
+        return RunCoreAsync(cache, entries, generator, DirectBatch<T, TState>.Invoke, setAsync, true, policy, token);
     }
 
     /// <summary>As <see cref="RunAsync{T, TState}"/>, handing the generator <paramref name="argument"/> instead of a closure.</summary>
@@ -28,6 +28,7 @@ public static class BatchGetOrAdd
         TArg argument,
         Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         Func<KeyValuePair<CacheKey, T?>[], CancellationToken, ValueTask<bool>> setAsync,
+        bool storeNulls,
         CachePolicy? policy,
         CancellationToken token)
         where TState : notnull
@@ -37,7 +38,7 @@ public static class BatchGetOrAdd
         ArgumentNullException.ThrowIfNull(generator);
         ArgumentNullException.ThrowIfNull(setAsync);
         NotCacheableException.ThrowIfNotCacheable<T>();
-        return RunCoreAsync(cache, entries, argument, generator, setAsync, policy, token);
+        return RunCoreAsync(cache, entries, argument, generator, setAsync, storeNulls, policy, token);
     }
 
     private static async ValueTask<KeyValuePair<TState, T?>[]> RunCoreAsync<T, TState, TArg>(
@@ -46,6 +47,7 @@ public static class BatchGetOrAdd
         TArg argument,
         Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         Func<KeyValuePair<CacheKey, T?>[], CancellationToken, ValueTask<bool>> setAsync,
+        bool storeNulls,
         CachePolicy? policy,
         CancellationToken token)
         where TState : notnull
@@ -62,7 +64,7 @@ public static class BatchGetOrAdd
         var missKeys = probeKeys.Where(k => !valueByKey.ContainsKey(k)).ToArray();
         if (missKeys.Length > 0)
         {
-            await GenerateAndStoreMissesAsync(missKeys, representative, valueByKey, argument, generator, setAsync, token).ConfigureAwait(false);
+            await GenerateAndStoreMissesAsync(missKeys, representative, valueByKey, argument, generator, setAsync, storeNulls, token).ConfigureAwait(false);
         }
 
         var results = new KeyValuePair<TState, T?>[states.Count];
@@ -122,6 +124,7 @@ public static class BatchGetOrAdd
         TArg argument,
         Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         Func<KeyValuePair<CacheKey, T?>[], CancellationToken, ValueTask<bool>> setAsync,
+        bool storeNulls,
         CancellationToken token)
         where TState : notnull
     {
@@ -135,20 +138,23 @@ public static class BatchGetOrAdd
         var produced = await generator(argument, requestStates, token).ConfigureAwait(false);
 
         var claimed = new HashSet<TState>(missKeys.Length);
-        var generated = new List<KeyValuePair<CacheKey, T?>>(missKeys.Length);
+        var toStore = new List<KeyValuePair<CacheKey, T?>>(missKeys.Length);
         foreach (var pair in produced ?? [])
         {
             if (!keyOfRequest.TryGetValue(pair.Key, out var key) || !claimed.Add(pair.Key))
             {
                 continue;
             }
-            generated.Add(new KeyValuePair<CacheKey, T?>(key, pair.Value));
             valueByKey[key] = pair.Value;
+            if (storeNulls || !CacheValueHelpers.IsDefault(pair.Value))
+            {
+                toStore.Add(new KeyValuePair<CacheKey, T?>(key, pair.Value));
+            }
         }
 
-        if (generated.Count > 0)
+        if (toStore.Count > 0)
         {
-            await setAsync(generated.ToArray(), token).ConfigureAwait(false);
+            await setAsync(toStore.ToArray(), token).ConfigureAwait(false);
         }
     }
 }
