@@ -4,7 +4,7 @@ using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
-public class ChangeTokenTests : IAsyncLifetime
+public sealed class ChangeTokenTests : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
@@ -20,8 +20,8 @@ public class ChangeTokenTests : IAsyncLifetime
     private ChangeToken<byte[]>? _sut = null;
     private ChangeToken<byte[]> Sut => _sut ??= new ChangeToken<byte[]>(_key, _topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents);
 
-    public static IEnumerable<object[]> InvalidEvents() => new TestCacheEvent[]
-    {
+    public static TheoryData<TestCacheEvent> InvalidEvents() =>
+    [
         new TestCacheEvent
         {
             Id = Guid.NewGuid().ToString(),
@@ -57,7 +57,7 @@ public class ChangeTokenTests : IAsyncLifetime
             Source = new Uri("urn:machine"),
             Data = null,
         },
-    }.Select(cv => new object[] { cv });
+    ];
 
     [Fact]
     public void Verify_ActiveChangeCallbacks()
@@ -66,18 +66,18 @@ public class ChangeTokenTests : IAsyncLifetime
     }
 
     [Theory]
-    [MemberData(nameof(InvalidEvents))]
+    [MemberData(nameof(InvalidEvents), DisableDiscoveryEnumeration = true)]
     public void OnNext_NoChanges_wheniInvalid_event(TestCacheEvent cloudEvent)
     {
         object? actualState = null;
         var callbackCalled = false;
         var expectedState = _fixture.Create<object>();
-        Action<object?> callback = (state) =>
+        void Callback(object? state)
         {
             callbackCalled = true;
             actualState = state;
-        };
-        var d = Sut.RegisterChangeCallback(callback, expectedState);
+        }
+        var d = Sut.RegisterChangeCallback(Callback, expectedState);
 
         Sut.OnNext(cloudEvent);
         Sut.HasChanged.Should().BeFalse();
@@ -98,13 +98,13 @@ public class ChangeTokenTests : IAsyncLifetime
         object? actualState = null;
         var callbackCalled = false;
         var expectedState = _fixture.Create<object>();
-        Action<object?> callback = (state) =>
+        void Callback(object? state)
         {
             callbackCalled = true;
             actualState = state;
-        };
+        }
 
-        var d = Sut.RegisterChangeCallback(callback, expectedState);
+        var d = Sut.RegisterChangeCallback(Callback, expectedState);
         var cloudEVent = new TestCacheEvent
         {
             Id = Guid.NewGuid().ToString(),
@@ -123,13 +123,13 @@ public class ChangeTokenTests : IAsyncLifetime
         object? actualState = null;
         var callbackCalled = false;
         var expectedState = _fixture.Create<object>();
-        Action<object?> callback = (state) =>
+        void Callback(object? state)
         {
             callbackCalled = true;
             actualState = state;
-        };
+        }
 
-        var d = Sut.RegisterChangeCallback(callback, expectedState);
+        var d = Sut.RegisterChangeCallback(Callback, expectedState);
         Sut.OnCompleted();
         Sut.HasChanged.Should().BeFalse();
         callbackCalled.Should().BeFalse();
@@ -141,13 +141,13 @@ public class ChangeTokenTests : IAsyncLifetime
         object? actualState = null;
         var callbackCalled = false;
         var expectedState = _fixture.Create<object>();
-        Action<object?> callback = (state) =>
+        void Callback(object? state)
         {
             callbackCalled = true;
             actualState = state;
-        };
+        }
 
-        var d = Sut.RegisterChangeCallback(callback, expectedState);
+        var d = Sut.RegisterChangeCallback(Callback, expectedState);
         Sut.OnError(_fixture.Create<Exception>());
         Sut.HasChanged.Should().BeTrue();
         callbackCalled.Should().BeTrue();
@@ -248,6 +248,77 @@ public class ChangeTokenTests : IAsyncLifetime
         Sut.RegisterChangeCallback(_ => called = true, null);
 
         called.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_registration_does_not_wait_for_the_callbacks_of_a_change()
+    {
+        var registered = false;
+        Sut.RegisterChangeCallback(_ => registered = CompletesOnAnotherThread(() => Sut.RegisterChangeCallback(_ => { }, null), TimeSpan.FromSeconds(5)), null);
+
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+
+        registered.Should().BeTrue("a memory cache registers under its entry's lock, which a callback that replaces the entry waits for");
+    }
+
+    [Fact]
+    public void A_registration_does_not_wait_for_the_callback_of_a_late_one()
+    {
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+        var registered = false;
+
+        Sut.RegisterChangeCallback(_ => registered = CompletesOnAnotherThread(() => Sut.RegisterChangeCallback(_ => { }, null), TimeSpan.FromSeconds(5)), null);
+
+        registered.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_change_waits_for_the_callbacks_of_the_one_before_it()
+    {
+        using var started = new ManualResetEventSlim();
+        var loss = new Thread(() =>
+        {
+            started.Set();
+            ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+        }) { IsBackground = true };
+        var calls = 0;
+        var overlapped = true;
+        Sut.RegisterChangeCallback(
+            _ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    loss.Start();
+                    started.Wait(TimeSpan.FromSeconds(10));
+                    overlapped = loss.Join(TimeSpan.FromMilliseconds(200)) || Sut.Expiration is null;
+                }
+            },
+            null);
+
+        Sut.OnNext(new TestCacheEvent
+        {
+            Id = Guid.NewGuid().ToString(),
+            Source = new Uri("urn:machine"),
+            Data = new CacheEventData(_key, new Dictionary<string, object?> { ["_expiration_"] = DateTimeOffset.UnixEpoch.AddMinutes(5) }),
+            Type = _fixture.Create<string>(),
+        });
+
+        started.IsSet.Should().BeTrue("the loss must be under way, or the test proves nothing");
+        overlapped.Should().BeFalse("a loss must not clear the expiry while a callback rebuilds the entry with it");
+        loss.Join(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        calls.Should().Be(2, "each change runs the callbacks");
+        Sut.Expiration.Should().BeNull();
+    }
+
+    [Fact]
+    public void A_registration_does_not_wait_for_a_late_invalidating_callback()
+    {
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+        var registered = false;
+
+        ((IInvalidationSource)Sut).RegisterInvalidatingCallback((_, _) => registered = CompletesOnAnotherThread(() => Sut.RegisterChangeCallback(_ => { }, null), TimeSpan.FromSeconds(5)), null);
+
+        registered.Should().BeTrue();
     }
 
     [Fact]
@@ -660,6 +731,13 @@ public class ChangeTokenTests : IAsyncLifetime
         _serializer = new SystemJsonByteSerializerProxy();
         _fixture.Inject<IEventFormatterProxy<ICacheEvent>>(_formatter);
         return ValueTask.CompletedTask;
+    }
+
+    private static bool CompletesOnAnotherThread(Action action, TimeSpan timeout)
+    {
+        var thread = new Thread(() => action()) { IsBackground = true };
+        thread.Start();
+        return thread.Join(timeout);
     }
 
     private TestCacheEvent PeerEvent(string type, Dictionary<string, object?>? properties = null) =>

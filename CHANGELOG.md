@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+## [3.1.3] - 2026-12-02
+
+- **Dependency floors.** Unchanged from 3.1.2.
+
+### Fixed
+
+- **A refresh event no longer deadlocks with a local write of the same key.** A change token ran its callbacks under the lock that a registration takes. A refresh event replaced the local entry from such a callback, and waited for the entry's lock inside the memory cache, while a write that committed the entry held that lock and waited to register on the token. Both threads stayed blocked until the process restarted: the topic delivered no more events, and every later read of the key, or fill of a key in the same stripe, blocked one more thread. It needs a cache with a local tier and broadcast on, and a refresh event that arrives while the key is written locally. `RefreshAsync` calls make it more likely, and so does a sliding `IDistributedCache` entry on the `InMemoryRedis` tier, whose every read refreshes it. Present since 3.0.0. The callbacks now run outside that lock. Events of one token on different threads still take turns; a callback registered after the token changed runs at once and no longer waits for its turn.
+
 ## [3.1.2] - 2026-11-17
 
 - **Dependency floors.** Unchanged from 3.1.1. Only the sample app host's Aspire pin moved, to 13.6.5.
