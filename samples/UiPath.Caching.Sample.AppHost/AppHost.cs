@@ -1,3 +1,4 @@
+using Aspire.Hosting.Dotnet;
 using Microsoft.Extensions.Configuration;
 
 const string RedisConnectionStringKey = "Caching__Connections__Redis__ConnectionString";
@@ -6,6 +7,7 @@ const string SecondaryRedisConnectionStringKey = "Caching__Connections__Secondar
 const string ShardKeyEnabledKey = "Caching__ShardKeyEnabled";
 const string ShardedPubSubKey = "Caching__Broadcast__RedisStreams__NotifyShardedPubSub";
 const string UseOpenTelemetryKey = "SampleAspNetCore__UseOpenTelemetry";
+const string SampleProjectPath = "../UiPath.Caching.Sample/UiPath.Caching.Sample.csproj";
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -65,7 +67,7 @@ else
 
 await builder.Build().RunAsync();
 
-static IEnumerable<IResourceBuilder<ProjectResource>> AddSampleMachines(
+static IEnumerable<IResourceBuilder<DotnetProjectResource>> AddSampleMachines(
     IDistributedApplicationBuilder builder,
     ReferenceExpression redisConnectionString,
     ReferenceExpression secondaryRedisConnectionString,
@@ -85,7 +87,7 @@ static IEnumerable<IResourceBuilder<ProjectResource>> AddSampleMachines(
     yield return AddSampleMachine(builder, "sample-aspnetcore-machine2", "Machine2", redisConnectionString, secondaryRedisConnectionString, redisConnectionStringExtraParams, shardKeyEnabled, useShardedPubSub, useOpenTelemetry);
 }
 
-static IResourceBuilder<ProjectResource> AddSampleMachine(
+static IResourceBuilder<DotnetProjectResource> AddSampleMachine(
     IDistributedApplicationBuilder builder,
     string resourceName,
     string launchProfileName,
@@ -96,7 +98,7 @@ static IResourceBuilder<ProjectResource> AddSampleMachine(
     bool useShardedPubSub,
     bool useOpenTelemetry)
 {
-    return builder.AddProject<Projects.UiPath_Caching_Sample>(resourceName, launchProfileName)
+    return builder.AddDotnetProject(resourceName, SampleProjectPath, options => options.LaunchProfileName = launchProfileName)
         .WithEnvironment(RedisConnectionStringKey, redisConnectionString)
         .WithEnvironment(RedisConnectionStringExtraParamsKey, redisConnectionStringExtraParams)
         .WithEnvironment(SecondaryRedisConnectionStringKey, secondaryRedisConnectionString)
