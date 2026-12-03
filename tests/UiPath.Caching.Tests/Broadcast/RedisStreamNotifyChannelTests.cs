@@ -1316,7 +1316,7 @@ public class RedisStreamNotifyChannelTests
     }
 
     [Fact]
-    public void A_refusal_held_by_the_backoff_keeps_the_subscription_until_its_move_runs()
+    public void A_refusal_held_by_the_backoff_lets_go_at_once_and_subscribes_when_its_move_runs()
     {
         using var rig = new LiveRig(_fixture, clock: NewClock());
         rig.Subscribe();
@@ -1326,11 +1326,14 @@ public class RedisStreamNotifyChannelTests
 
         rig.Bell.Resubscribe();
 
-        rig.Subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
-        rig.Clock.Advance(1.Seconds());
-        rig.SubscriptionFinished();
         rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
+        rig.Clock.Advance(900.Milliseconds());
+        rig.SubscriptionFinished();
+        SubscribeCalls(rig).Should().Be(0, "the backoff holds the move");
+        rig.Clock.Advance(100.Milliseconds());
+        rig.SubscriptionFinished();
         SubscribeCalls(rig).Should().Be(1);
+        rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -1354,6 +1357,29 @@ public class RedisStreamNotifyChannelTests
         rig.SubscriptionFinished();
 
         log.Should().Equal("let go, 1 held", "let go, 0 held", "subscribed, 1 held", "subscribed, 2 held");
+    }
+
+    [Fact]
+    public void A_doorbell_that_waits_out_its_backoff_does_not_hold_the_channel_another_one_moves()
+    {
+        var handlers = 0;
+        var log = new List<string>();
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscriber.When(s => s.SubscribeAsync(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>())).Do(_ => log.Add($"subscribed, {++handlers} held"));
+        rig.Subscriber.When(s => s.Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>())).Do(_ => log.Add($"let go, {--handlers} held"));
+        using var waiter = new SignalingFetchWaiter(50.Milliseconds(), 30.Seconds(), rig.Clock);
+        using var other = new RedisStreamNotifyChannel(rig.Channel, rig.Redis, _fixture.Create<ILogger>(), waiter, 50.Milliseconds(), rig.DueTime, "other", clock: rig.Clock);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        handlers.Should().Be(2);
+        log.Clear();
+
+        rig.Bell.Resubscribe();
+        other.Resubscribe();
+        rig.Subscribe();
+
+        log.Should().Equal("let go, 1 held", "let go, 0 held", "subscribed, 1 held");
     }
 
     [Fact]
