@@ -13,8 +13,11 @@ name: CLA
 # Mark `legal/cla` as a required status check to enforce it.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+  # Runs from the default branch, so a pull request cannot change these rules.
+  # It must not check out or run code from the pull request.
+  workflow_run:
+    workflows: [PR events]
+    types: [completed]
 
 permissions:
   contents: read
@@ -23,13 +26,29 @@ permissions:
 
 jobs:
   cla:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate CLA status
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
-            const pr = context.payload.pull_request;
+            // The event has no pull request for a fork, so find it by its branch. Read it now,
+            // so the labels are current. A branch that moved on gets its own run.
+            const run = context.payload.workflow_run;
+            if (!run.head_repository) return; // the fork was deleted
+            const open = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+              per_page: 100,
+            });
+            const prs = open.filter(p =>
+              p.head.sha === run.head_sha && p.head.repo && p.head.repo.id === run.head_repository.id);
+            // Pull requests from one branch share its commit, and so this status. The strictest one decides.
+            const pr = prs.find(p => p.labels.some(l => l.name === 'cla-required')) ?? prs[0];
+            if (!pr) return;
             const required = pr.labels.map(l => l.name).includes('cla-required');
             const claUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CLA.md`;
             const registryUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/signatures/cla.json`;
