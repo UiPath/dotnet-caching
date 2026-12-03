@@ -181,14 +181,20 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             HoldMoveLocked(NextMoveDelayLocked() > TimeSpan.Zero);
             // Taken under the gate, so it is never the subscription of the attempt that consumes this request.
             release = Interlocked.Exchange(ref _unsubscribe, null);
-            _verifyMove = true;
-            Volatile.Write(ref _resubscribeRequested, 1);
-            _subscribed = false;
-            PublishLiveLocked();
+            RequestMoveLocked();
         }
 
         // Let go now, also when the backoff holds the move: the subscription of a shared channel moves only once no topic holds it.
         Release(release);
+        lock (_liveGate)
+        {
+            // A timer callback that came before the release subscribed while the old handler still held the subscription, so it moved nothing.
+            if (release is not null && Volatile.Read(ref _resubscribeRequested) == 0)
+            {
+                RequestMoveLocked();
+            }
+        }
+
         // A move held back by the backoff still runs when the gap ends: nothing else would move a subscription left on the replica.
         Rearm(_timerDueTime);
     }
@@ -447,6 +453,14 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         {
             LogUnsubscribeError(ex, Channel);
         }
+    }
+
+    private void RequestMoveLocked()
+    {
+        _verifyMove = true;
+        Volatile.Write(ref _resubscribeRequested, 1);
+        _subscribed = false;
+        PublishLiveLocked();
     }
 
     private void HoldMoveLocked(bool held)

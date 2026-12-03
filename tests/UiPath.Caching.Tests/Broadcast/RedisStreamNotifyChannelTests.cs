@@ -1383,6 +1383,43 @@ public class RedisStreamNotifyChannelTests
     }
 
     [Fact]
+    public void A_timer_callback_that_runs_before_the_release_still_lets_the_subscription_move()
+    {
+        var handlers = 0;
+        var lowest = int.MaxValue;
+        var armed = false;
+        TaskCompletionSource? pending = null;
+        using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => pending?.Task ?? Task.CompletedTask);
+        rig.Subscriber.When(s => s.SubscribeAsync(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>())).Do(_ => handlers++);
+        rig.Subscriber.When(s => s.Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>())).Do(_ =>
+        {
+            if (armed)
+            {
+                armed = false;
+                pending = new TaskCompletionSource();
+                RunTimerCallback(rig);
+            }
+
+            lowest = Math.Min(lowest, --handlers);
+        });
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        handlers.Should().Be(1);
+        armed = true;
+
+        rig.Bell.Resubscribe();
+        armed.Should().BeFalse("the timer callback ran inside the release");
+        pending!.SetResult();
+        rig.SubscriptionFinished();
+        pending = null;
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        lowest.Should().Be(0, "the subscription moves only once no handler holds it");
+        handlers.Should().Be(1);
+    }
+
+    [Fact]
     public void A_subscribe_that_throws_unregisters_its_handler()
     {
         using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "boom"));
