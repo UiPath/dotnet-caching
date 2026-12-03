@@ -15,6 +15,10 @@ internal static class RedisUtils
         (ex is RedisServerException &&
          ex.Message.Contains(StreamConstants.UnknownCommandErrorMessage, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>StackExchange.Redis refused a <see cref="CommandFlags.DemandMaster"/> command because the node it must use is a replica now, for example the node of a channel's subscription after a failover.</summary>
+    internal static bool IsReplicaRefusal(Exception ex) =>
+        ex is RedisCommandException && ex.Message.StartsWith("Command cannot be issued to a replica", StringComparison.Ordinal);
+
     /// <summary>A script refused for good (ACL, scripting off, a command a script may not run), not one that is busy or a server that is loading.</summary>
     internal static bool RefusesScript(Exception ex) =>
         IsDenied(ex)
