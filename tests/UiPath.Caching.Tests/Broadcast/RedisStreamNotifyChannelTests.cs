@@ -1338,16 +1338,257 @@ public class RedisStreamNotifyChannelTests
         rig.Subscribe();
         rig.SubscriptionFinished();
 
-        foreach (var gap in new[] { 0, 20, 40 })
+        foreach (var gap in new[] { 0, 1, 2 })
         {
-            rig.Clock.Advance(gap.Milliseconds());
-            rig.Bell.Resubscribe();
-            rig.Subscribe();
-            rig.SubscriptionFinished();
+            RunMove(rig, gap.Seconds());
         }
 
-        logger.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains("still on a replica", StringComparison.Ordinal)).Should().Be(warnings);
+        SubscribeCalls(rig).Should().Be(4, "each of the three moves completed");
+        PinWarnings(logger).Should().Be(warnings);
     }
+
+    [Fact]
+    public void A_refusal_during_a_subscribe_in_flight_does_not_warn_before_its_own_move_has_run()
+    {
+        var logger = new RecordingLogger();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource? pending = first;
+        using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => pending?.Task ?? Task.CompletedTask, logger: logger);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 6380);
+        var onReplica = true;
+        rig.Subscriber.SubscribedEndpoint(rig.Channel).Returns(endpoint);
+        rig.Subscriber.Multiplexer.GetServer(endpoint).IsReplica.Returns(_ => onReplica);
+        rig.Subscribe();
+
+        rig.Bell.Resubscribe();
+        pending = null;
+        first.SetResult();
+        rig.SubscriptionFinished();
+        var beforeTheMove = PinWarnings(logger);
+        onReplica = false;
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        var afterTheMove = PinWarnings(logger);
+        rig.Clock.Advance(10.Minutes());
+        onReplica = true;
+        RunMove(rig, TimeSpan.Zero);
+
+        beforeTheMove.Should().Be(0, "the move the refusal asked for has not run yet");
+        afterTheMove.Should().Be(0, "the move left the replica");
+        PinWarnings(logger).Should().Be(1, "a later move that stays on a replica is still reported");
+    }
+
+    [Fact]
+    public void A_move_that_fails_is_checked_for_a_replica_when_its_retry_succeeds()
+    {
+        var logger = new RecordingLogger();
+        var fail = false;
+        using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => fail ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "boom") : Task.CompletedTask, logger: logger);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 6380);
+        rig.Subscriber.SubscribedEndpoint(rig.Channel).Returns(endpoint);
+        rig.Subscriber.Multiplexer.GetServer(endpoint).IsReplica.Returns(true);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        fail = true;
+        RunMove(rig, TimeSpan.Zero);
+        var afterTheFailure = PinWarnings(logger);
+        fail = false;
+        rig.Clock.Advance(50.Milliseconds());
+        rig.SubscriptionFinished();
+
+        afterTheFailure.Should().Be(0);
+        PinWarnings(logger).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_held_move_that_arms_the_timer_late_does_not_push_out_a_prompt_request(bool reconnect)
+    {
+        var clock = new ArmHookClock(NewClock());
+        using var rig = new LiveRig(_fixture, clock: clock.Inner, bellClock: clock);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        var before = SubscribeCalls(rig);
+
+        clock.BeforeNextLongArm(rig.DueTime, () => AskPromptly(rig, reconnect));
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        clock.Hooked.Should().BeTrue();
+        SubscribeCalls(rig).Should().Be(before + 1, "the prompt request is due now, not at the deadline of the held move");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_callback_that_returns_early_does_not_push_out_a_prompt_request(bool reconnect)
+    {
+        var clock = new ArmHookClock(NewClock());
+        using var rig = new LiveRig(_fixture, clock: clock.Inner, bellClock: clock);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        rig.Bell.Resubscribe();
+        var before = SubscribeCalls(rig);
+
+        clock.BeforeNextLongArm(rig.DueTime, () => AskPromptly(rig, reconnect));
+        RunTimerCallback(rig);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        clock.Hooked.Should().BeTrue();
+        SubscribeCalls(rig).Should().Be(before + 1, "the prompt request is due now, not at the deadline of the held move");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_end_of_a_subscribe_does_not_push_out_a_prompt_request(bool reconnect)
+    {
+        var clock = new ArmHookClock(NewClock());
+        TaskCompletionSource? pending = null;
+        using var rig = new LiveRig(_fixture, clock: clock.Inner, bellClock: clock, subscribe: () => pending?.Task ?? Task.CompletedTask);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        var move = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending = move;
+        rig.Subscribe();
+        rig.Bell.Resubscribe();
+        var before = SubscribeCalls(rig);
+
+        pending = null;
+        clock.BeforeNextLongArm(rig.DueTime, () => AskPromptly(rig, reconnect));
+        move.SetResult();
+        rig.SubscriptionFinished();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        clock.Hooked.Should().BeTrue();
+        SubscribeCalls(rig).Should().Be(before + 1, "the prompt request is due now, not at the deadline of the held move");
+    }
+
+    [Fact]
+    public void A_timer_that_fires_just_before_the_deadline_does_not_add_the_due_time_to_a_held_move()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock(), dueTime: 300.Milliseconds());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        rig.Bell.Resubscribe();
+        var before = SubscribeCalls(rig);
+
+        rig.Clock.Advance(699.Milliseconds());
+        RunTimerCallback(rig);
+        var early = SubscribeCalls(rig);
+        rig.Clock.Advance(1.Milliseconds());
+        rig.SubscriptionFinished();
+
+        early.Should().Be(before, "the deadline is a second after the move's request, 1 ms from here");
+        SubscribeCalls(rig).Should().Be(before + 1);
+    }
+
+    [Fact]
+    public void The_backoff_stops_growing_at_a_minute()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        foreach (var gap in new[] { 0, 1, 2, 4, 8, 16, 32 })
+        {
+            RunMove(rig, gap.Seconds());
+        }
+
+        var before = SubscribeCalls(rig);
+        RunMove(rig, 1.Minutes());
+        RunMove(rig, 1.Minutes());
+
+        before.Should().Be(8, "the first subscribe and seven moves");
+        SubscribeCalls(rig).Should().Be(before + 2);
+    }
+
+    [Fact]
+    public void A_reconnect_takes_the_subscription_at_once_also_while_a_move_is_held()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        rig.Bell.Resubscribe();
+        var before = SubscribeCalls(rig);
+
+        rig.Redis.OnReconnected += Raise.Event();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        SubscribeCalls(rig).Should().Be(before + 1);
+    }
+
+    [Fact]
+    public void A_resubscribe_ends_the_notified_interval_before_the_move_is_due()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        var live = rig.Waiter.NotifyLive;
+
+        rig.Bell.Resubscribe();
+
+        live.Should().BeTrue();
+        rig.Waiter.NotifyLive.Should().BeFalse("a doorbell refused on the replica wakes nobody");
+    }
+
+    [Fact]
+    public void A_subscribe_that_no_refusal_asked_for_is_not_checked_for_a_replica()
+    {
+        var logger = new RecordingLogger();
+        using var rig = new LiveRig(_fixture, clock: NewClock(), logger: logger);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 6380);
+        var onReplica = false;
+        rig.Subscriber.SubscribedEndpoint(rig.Channel).Returns(endpoint);
+        rig.Subscriber.Multiplexer.GetServer(endpoint).IsReplica.Returns(_ => onReplica);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+
+        onReplica = true;
+        rig.Redis.OnReconnected += Raise.Event();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        SubscribeCalls(rig).Should().Be(3);
+        PinWarnings(logger).Should().Be(0, "a reconnect is not a move off a replica");
+    }
+
+    private static int PinWarnings(RecordingLogger logger) =>
+        logger.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains("still on a replica", StringComparison.Ordinal));
+
+    /// <summary>One refusal and the move it asks for, which runs <paramref name="gap"/> after the request of the move before it.</summary>
+    private static void RunMove(LiveRig rig, TimeSpan gap)
+    {
+        rig.Bell.Resubscribe();
+        rig.Clock.Advance(gap + rig.DueTime);
+        rig.SubscriptionFinished();
+    }
+
+    private static void AskPromptly(LiveRig rig, bool reconnect)
+    {
+        if (reconnect)
+        {
+            rig.Redis.OnReconnected += Raise.Event();
+        }
+        else
+        {
+            rig.Bell.UseChannel(RedisChannel.Literal("notify:1"));
+        }
+    }
+
+    private static void RunTimerCallback(LiveRig rig) =>
+        typeof(RedisStreamNotifyChannel).GetMethod("Subscribe", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(rig.Bell, [null]);
 
     private static int SubscribeCalls(LiveRig rig) =>
         rig.Subscriber.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ISubscriber.SubscribeAsync));
@@ -1375,7 +1616,7 @@ public class RedisStreamNotifyChannelTests
     /// <summary>A waiter with a 50 ms poll interval and a 30 s notified one, so a probe tells which applies.</summary>
     private sealed class LiveRig : IDisposable
     {
-        public LiveRig(IFixture fixture, TimeSpan? dueTime = null, Func<Task>? subscribe = null, ILogger? logger = null, TimeProvider? clock = null)
+        public LiveRig(IFixture fixture, TimeSpan? dueTime = null, Func<Task>? subscribe = null, ILogger? logger = null, TimeProvider? clock = null, TimeProvider? bellClock = null)
         {
             Channel = RedisChannel.Literal("notify:test");
             Redis = Substitute.For<IRedisConnector>();
@@ -1392,7 +1633,7 @@ public class RedisStreamNotifyChannelTests
             Clock = clock as ManualTimeProvider ?? NewClock();
             DueTime = dueTime ?? 10.Milliseconds();
             Waiter = new SignalingFetchWaiter(50.Milliseconds(), 30.Seconds(), Clock);
-            Bell = new RedisStreamNotifyChannel(Channel, Redis, logger ?? fixture.Create<ILogger>(), Waiter, 50.Milliseconds(), DueTime, "self", clock: Clock);
+            Bell = new RedisStreamNotifyChannel(Channel, Redis, logger ?? fixture.Create<ILogger>(), Waiter, 50.Milliseconds(), DueTime, "self", clock: bellClock ?? Clock);
         }
 
         public RedisChannel Channel { get; }
@@ -1452,6 +1693,54 @@ public class RedisStreamNotifyChannelTests
         {
             Bell.Dispose();
             Waiter.Dispose();
+        }
+    }
+
+    /// <summary>Runs an action right before a timer is armed, where a thread can lose the processor after it chose the delay.</summary>
+    private sealed class ArmHookClock(ManualTimeProvider inner) : TimeProvider
+    {
+        private Action? _hook;
+        private TimeSpan _longerThan;
+
+        public ManualTimeProvider Inner => inner;
+
+        public bool Hooked { get; private set; }
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public void BeforeNextLongArm(TimeSpan longerThan, Action hook)
+        {
+            _longerThan = longerThan;
+            Volatile.Write(ref _hook, hook);
+        }
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new HookTimer(this, inner.CreateTimer(callback, state, dueTime, period));
+
+        private void Arming(TimeSpan dueTime)
+        {
+            if (dueTime > _longerThan && Interlocked.Exchange(ref _hook, null) is { } hook)
+            {
+                Hooked = true;
+                hook();
+            }
+        }
+
+        private sealed class HookTimer(ArmHookClock owner, ITimer timer) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                owner.Arming(dueTime);
+                return timer.Change(dueTime, period);
+            }
+
+            public void Dispose() => timer.Dispose();
+
+            public ValueTask DisposeAsync() => timer.DisposeAsync();
         }
     }
 
