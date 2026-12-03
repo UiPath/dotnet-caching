@@ -1,0 +1,88 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Text;
+using System.Text.Unicode;
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>One instance's logical data view, physical scans and same-slot records.</summary>
+internal sealed class InstanceSide
+{
+    private readonly MoveViews _views;
+    private readonly RecordSide _side;
+    private readonly MoveKeyNames _names;
+    private readonly SideCapabilities _capabilities;
+    private readonly byte[] _connectionPrefix;
+    private readonly string[] _ownedLibraryPrefixes;
+
+    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes)
+    {
+        var prefix = side == RecordSide.Src ? views.SourcePrefix : string.Empty;
+        if (!string.Equals(names.ConnectorPrefix, prefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The key names must use the side's connection prefix.", nameof(names));
+        }
+
+        ArgumentNullException.ThrowIfNull(ownedLibraryPrefixes);
+        _ownedLibraryPrefixes = [.. ownedLibraryPrefixes];
+        if (Array.Exists(_ownedLibraryPrefixes, string.IsNullOrEmpty))
+        {
+            throw new ArgumentException("Owned library prefixes must be non-empty.", nameof(ownedLibraryPrefixes));
+        }
+
+        _views = views;
+        _side = side;
+        _names = names;
+        _capabilities = capabilities;
+        _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
+    }
+
+    public IDatabase Database => _side == RecordSide.Src ? _views.SourcePrefixed : _views.Destination;
+
+    public RedisKey ToPhysical(string logical) => _side == RecordSide.Src ? _views.ToRaw(logical) : logical;
+
+    /// <summary>Returns an owned data key whose physical name round trips exactly.</summary>
+    public bool TryGetOwnedLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
+    {
+        logical = null;
+        ReadOnlySpan<byte> raw = (byte[]?)physical;
+        if (!raw.StartsWith(_connectionPrefix) || raw.Length == _connectionPrefix.Length)
+        {
+            return false;
+        }
+
+        // A valid UTF-8 suffix encodes back to the same bytes when the connection restores the prefix.
+        var suffix = raw[_connectionPrefix.Length..];
+        if (!Utf8.IsValid(suffix))
+        {
+            return false;
+        }
+
+        var candidate = Encoding.UTF8.GetString(suffix);
+        if (ReservedKeys.IsReserved(_names.LibraryPrefix, candidate))
+        {
+            return false;
+        }
+
+        for (var index = 0; index < _ownedLibraryPrefixes.Length; index++)
+        {
+            if (candidate.StartsWith(_ownedLibraryPrefixes[index], StringComparison.Ordinal))
+            {
+                logical = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Scans a logical pattern and returns physical keys for ownership classification.</summary>
+    public Task<SideScanPage> ScanPageAsync(IServer primary, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
+        _side == RecordSide.Src
+            ? _capabilities.ScanPageAsync(primary, _views.SourceRaw, scan with { Pattern = _views.SourceScanPattern(scan.Pattern) }, cursor, count, cancellationToken)
+            : _capabilities.ScanPageAsync(primary, _views.Destination, scan, cursor, count, cancellationToken);
+
+    public InstanceKeyRecords Records(string group, string logical) => _names.InstanceRecords(_side, group, logical);
+
+    public RedisKey Staging(string logical, string nonce) => _names.InstanceStaging(_side, logical, nonce);
+}

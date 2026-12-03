@@ -111,7 +111,7 @@ internal sealed class MoveViews : IDisposable
     public RedisKey ToRaw(string logical) => SourcePrefix + logical;
 
     /// <summary>The Src scan pattern for a logical pattern, in the form the server stores keys.</summary>
-    public string SourceScanPattern(string logicalPattern) => SourcePrefix + logicalPattern;
+    public string SourceScanPattern(string logicalPattern) => MasterScanner.EscapeGlob(SourcePrefix) + logicalPattern;
 
     public void Dispose() => Changes.Dispose();
 

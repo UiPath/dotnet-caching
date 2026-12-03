@@ -98,6 +98,26 @@ internal sealed class MoveKeyNames
     /// <summary>The staging key of a reverse hash promotion, in the in-place key's slot.</summary>
     public RedisKey ReverseStaging(string inPlaceKey, string nonce) => InSlotOf(inPlaceKey, "s:" + nonce);
 
+    public InstanceKeyRecords InstanceRecords(RecordSide side, string group, string dataKey)
+    {
+        var perKey = InSlotOf(dataKey, "key:" + dataKey);
+        var fence = InstanceFence(side, dataKey);
+        var effect = new CheckedMoveKeys(ControlFor(group, dataKey), fence, dataKey, perKey.Append(":marker"), perKey.Append(":tokens"));
+        return new InstanceKeyRecords(effect, perKey.Append(":peer-witnesses"));
+    }
+
+    public RedisKey InstanceStaging(RecordSide side, string dataKey, string nonce)
+    {
+        if (!IsStagingNonce(nonce))
+        {
+            throw new ArgumentException("The staging nonce must contain 32 lowercase hexadecimal characters.", nameof(nonce));
+        }
+
+        return side == RecordSide.Dst && RedisHashTag.HasValidTag(dataKey)
+            ? ForwardStaging(dataKey, nonce)
+            : ReverseStaging(dataKey, nonce);
+    }
+
     /// <summary>The state hash of the group, tagged by the group name so it sits in one slot.</summary>
     public RedisKey State(string group)
     {
@@ -280,6 +300,25 @@ internal sealed class MoveKeyNames
         return Convert.ToBase64String(digest[..8]).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
+    private static bool IsStagingNonce(string nonce)
+    {
+        var hex = nonce.AsSpan();
+        if (hex.Length != 32)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < hex.Length; index++)
+        {
+            if (!char.IsAsciiHexDigitLower(hex[index]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private string UnitPrefix(string group, string unit)
     {
         ValidateName(group, nameof(group));
@@ -295,6 +334,16 @@ internal sealed class MoveKeyNames
         }
 
         return $"{LibraryPrefix}{Keyspace}:{{{SlotTags.For(SlotOf(dataKey))}}}:{rest}";
+    }
+
+    private RedisKey InstanceFence(RecordSide side, string dataKey)
+    {
+        if (side == RecordSide.Src)
+        {
+            return ReverseFence(dataKey);
+        }
+
+        return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
     }
 
     private string SameSlot(string dataKey, string name)
