@@ -318,6 +318,90 @@ public class InnerTierOutageTests
     }
 
     [Fact]
+    public async Task A_value_generated_after_a_read_the_inner_tier_could_not_confirm_is_kept_locally_and_not_written()
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance));
+        var clock = new ManualTimeProvider();
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { LocalMaxExpirationDisconnected = TimeSpan.FromSeconds(30), LocalMaxExpiration = TimeSpan.FromHours(1) }, inner, clock: clock);
+        var generated = 0;
+        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>($"fresh{Interlocked.Increment(ref generated)}");
+
+        var first = await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct);
+        var second = await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct);
+
+        (first, second).Should().Be(("fresh1", "fresh1"), "the value is kept locally, so the failing tier does not send every call to the generator");
+        await inner.DidNotReceive().TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        await inner.DidNotReceive().SetAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        inner.ClearReceivedCalls();
+        (await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct)).Should().Be("fresh2", "the local copy lasts the disconnected cap, not the connected one");
+        await inner.Received(1).GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_value_generated_after_a_confirmed_miss_is_written_to_the_inner_tier()
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
+        inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new FillResult<string>(FillOutcome.Added, null));
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("fresh"), policy: null, Ct)).Should().Be("fresh");
+
+        await inner.Received(1).TryFillAsync<string>(Arg.Any<CacheKey>(), "fresh", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_value_with_its_own_expiration_generated_after_an_unconfirmed_read_is_not_written()
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance));
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        var generated = 0;
+        Task<GeneratedValue<string>> Generate(CancellationToken token) =>
+            Task.FromResult(new GeneratedValue<string>($"fresh{Interlocked.Increment(ref generated)}", Clock.GetUtcNow().AddMinutes(5)));
+
+        var first = await cache.GetOrAddWithExpirationAsync("user:42", Generate, policy: null, Ct);
+        var second = await cache.GetOrAddWithExpirationAsync("user:42", Generate, policy: null, Ct);
+
+        (first, second).Should().Be(("fresh1", "fresh1"));
+        await inner.DidNotReceive().TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        await inner.DidNotReceive().SetAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_batch_writes_the_keys_the_inner_tier_missed_and_keeps_locally_those_it_could_not_confirm()
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(
+                ci.Arg<CacheKey[]>(),
+                k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, k.Name.EndsWith(":1", StringComparison.Ordinal) ? UnconfirmedMiss<string>.Instance : new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }))));
+        var tier = FillManyInner.Wrap(inner, out var many);
+        using var cache = InMemoryMultilayer.Cache(inner: tier, clock: Clock);
+        var generated = 0;
+        Task<KeyValuePair<int, string?>[]> Generate(int[] states, CancellationToken token)
+        {
+            Interlocked.Increment(ref generated);
+            return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}")));
+        }
+
+        var first = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], Generate, policy: null, Ct);
+        var second = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], Generate, policy: null, Ct);
+
+        first.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        second.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        generated.Should().Be(1, "both values are kept locally");
+        many.Calls.Should().ContainSingle().Which.Keys.Should().ContainSingle().Which.Name.Should().EndWith(":2", "only the key the tier answered for is written to it");
+    }
+
+    [Fact]
     public async Task A_cold_read_during_an_outage_is_kept_for_the_disconnected_cap()
     {
         var inner = RedisLikeTier.For<ICache, IConnectionState>();

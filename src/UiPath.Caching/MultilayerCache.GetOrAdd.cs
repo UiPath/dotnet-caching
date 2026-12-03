@@ -384,7 +384,7 @@ internal sealed partial class MultilayerCache
             return new ValueTask<T?>(entry.Value);
         }
 
-        var generated = GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<T?>>>(miss.Options, miss.Generator, miss.Policy, static (cache, options, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(options, g, p, scope), miss.Seen, miss.InnerMissed, token);
+        var generated = GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<T?>>>(miss.Options, miss.Generator, miss.Policy, entry is IUnconfirmedMiss ? static (cache, options, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(options, g, p, scope.AfterUnconfirmedRead()) : static (cache, options, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(options, g, p, scope), miss.Seen, miss.InnerMissed, token);
         if (generated.IsCompletedSuccessfully)
         {
             return new ValueTask<T?>(((ICacheEntry<T?>)generated.Result!).Value);

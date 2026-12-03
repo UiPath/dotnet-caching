@@ -65,7 +65,7 @@ internal sealed partial class MultilayerCache
         }
 
         var miss = new ConditionalRefreshRun<T, TState>(this, cacheEntryOptions.CacheKey, policy, state, generator);
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, miss, policy, static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: false), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, miss, policy, entry is IUnconfirmedMiss ? static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope.AfterUnconfirmedRead(), localOnly: false) : static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: false), seen, localMissed, token).ConfigureAwait(false))!;
         return result.Value;
     }
 
@@ -90,7 +90,9 @@ internal sealed partial class MultilayerCache
             options,
             miss,
             policy,
-            static (cache, o, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAnchoredAsync(o, r, p, scope),
+            entry is IUnconfirmedMiss
+                ? static (cache, o, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAnchoredAsync(o, r, p, scope.AfterUnconfirmedRead())
+                : static (cache, o, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAnchoredAsync(o, r, p, scope),
             seen,
             innerMissed: false,
             token).ConfigureAwait(false))!;

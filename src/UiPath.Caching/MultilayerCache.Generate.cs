@@ -283,7 +283,8 @@ internal sealed partial class MultilayerCache
             return false;
         }
 
-        disconnected = GetInnerCacheDisconnected();
+        // A tier whose read just failed is written no more than a disconnected one: the value is kept locally for the disconnected cap, and the next read after it asks the tier again.
+        disconnected = GetInnerCacheDisconnected() || scope.InnerUnconfirmed;
         if (localOnly && !disconnected)
         {
             RecordLateWrite(KeepGeneratedLocally(options, value, policy, entry));
@@ -373,7 +374,7 @@ internal sealed partial class MultilayerCache
             return entry.Value;
         }
 
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, entry is IUnconfirmedMiss ? static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope.AfterUnconfirmedRead()) : static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
         return result.Value;
     }
 
@@ -406,7 +407,7 @@ internal sealed partial class MultilayerCache
             return entry.Value;
         }
 
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, StatefulCacheExtensions.BindGenerated(state, generator), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, StatefulCacheExtensions.BindGenerated(state, generator), policy, entry is IUnconfirmedMiss ? static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope.AfterUnconfirmedRead()) : static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
         return result.Value;
     }
 

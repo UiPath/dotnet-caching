@@ -170,6 +170,18 @@ that arrive meanwhile join the run and share its value. When L2 refuses the
 write, the generated value is kept in L1 for `LocalMaxExpirationDisconnected`, so
 callers that come after reuse it instead of each running the generator again.
 
+A miss is one of two kinds. Redis answered that the key is absent, or the read
+failed: it threw, timed out, or an open circuit refused it. After a failed read
+the key may well hold a value, and Redis is in no state to take another, so the
+value the generator returns is kept in L1 only, for
+`LocalMaxExpirationDisconnected`, and is not written to L2. This is what happens
+while L2 is disconnected, applied to the one key whose read failed; it needs no
+connection monitor. The next read after the L1 copy expires asks L2 again. A
+batch `GetOrAddAsync` decides per key: on a cluster, the keys of a slot whose read
+failed are kept in L1 and the others are written. A stored value that cannot be
+deserialized is not a failed read: it is a miss, and the generated value replaces
+it.
+
 A refresh event from another node, sent by `RefreshAsync` or a metadata update,
 drops this node's L1 copy of the key when an L2 tier sits below it. The node does
 not renew the copy with the expiration the event carries, since L2 may not have

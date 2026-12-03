@@ -9,6 +9,9 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 {
     internal const long Untracked = -1;
 
+    /// <summary>In place of a fill token, for a generation whose inner read failed (<see cref="IUnconfirmedMiss"/>): no watch is begun, and the value is kept locally only. No watch gives this token.</summary>
+    internal const long UnconfirmedRead = long.MinValue;
+
     private const string FailedEvent = "cache.background_write.failed";
     private const string FillRefusedMetric = "cache.background_write.fill_refused";
     private const string CoalescedMetric = "cache.background_write.coalesced";

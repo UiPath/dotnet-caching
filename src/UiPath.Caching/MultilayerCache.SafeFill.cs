@@ -8,7 +8,8 @@ internal sealed partial class MultilayerCache
     /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill"/>; none with no inner tier to fill.</summary>
     private GenerationScope BeginFill(CacheEntryOptions options, GenerationScope scope, bool localOnly, bool independentTiming = false)
     {
-        if (localOnly || !_sharedInner)
+        // After a read the inner tier could not confirm nothing is written to it, so there is no fill to watch.
+        if (localOnly || !_sharedInner || scope.InnerUnconfirmed)
         {
             return scope;
         }
@@ -21,7 +22,7 @@ internal sealed partial class MultilayerCache
 
     private void EndFill(string name, long fill)
     {
-        if (fill != BackgroundWrites.Untracked)
+        if (fill != BackgroundWrites.Untracked && fill != BackgroundWrites.UnconfirmedRead)
         {
             _background.EndFill(name, fill);
         }
