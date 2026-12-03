@@ -299,11 +299,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             Reschedule(Timeout.InfiniteTimeSpan);
             _failures = 0;
             MarkSubscribed(failuresBefore);
-            if (verifyMove)
-            {
-                WarnWhenPinnedToReplica(subscriber, channel);
-            }
-
+            WarnWhenPinnedToReplica(verifyMove, subscriber, channel);
             LogSubscribed(Channel);
             _waiter.Signal();
         }
@@ -327,11 +323,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             // A disposed connector that throws from Subscriber or Multiplexer does not set _connectorGone; the next ConnectAsync does, at most one extra attempt.
             // The first failure of a streak is worth a warning; the retries, one per timer period, are not.
             LogSubscribeError(++_failures == 1 ? LogLevel.Warning : LogLevel.Debug, ex, Channel);
-            if (verifyMove)
-            {
-                VerifyNextAttempt();
-            }
-
+            KeepVerifyMove(verifyMove);
             Reschedule(_timerPeriod);
         }
         finally
@@ -377,8 +369,13 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
     }
 
     // Another handler on the same channel keeps the multiplexer's subscription where it is, so a move that did not happen shows only here.
-    private void WarnWhenPinnedToReplica(ISubscriber subscriber, RedisChannel channel)
+    private void WarnWhenPinnedToReplica(bool verifyMove, ISubscriber subscriber, RedisChannel channel)
     {
+        if (!verifyMove)
+        {
+            return;
+        }
+
         try
         {
             if (!_pinWarned && subscriber.SubscribedEndpoint(channel) is { } endpoint && subscriber.Multiplexer.GetServer(endpoint).IsReplica)
@@ -393,11 +390,12 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         }
     }
 
-    private void VerifyNextAttempt()
+    // The retry of an attempt that failed does its check.
+    private void KeepVerifyMove(bool verifyMove)
     {
         lock (_liveGate)
         {
-            _verifyMove = true;
+            _verifyMove |= verifyMove;
         }
     }
 
