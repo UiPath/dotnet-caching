@@ -347,7 +347,8 @@ builder
 Only registered names resolve to a real pipeline; `Get` on any other name is a no-op. To take full
 control of the Polly strategy chain (beyond what `ResiliencePoliciesOptions` exposes), subclass
 `ResiliencePipelineFactory`, override `Create`/`GetBuilder`, and register your factory after
-`AddResilienceStrategies`.
+`AddResilienceStrategies`. The base builder adds the fallback only together with its own breaker, so
+an override that adds a breaker while `DurationOfBreak` is zero must add its own fallback.
 
 ### Why exception count, not error rate
 
