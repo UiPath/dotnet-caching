@@ -24,8 +24,14 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
     private readonly List<(Action<object?> callback, object? state)> _callbacks = [];
 
+    // A memory cache registers one callback per entry: held here, so the list grows an array only for a second one.
+    private Action<object?>? _firstCallback;
+
+    private object? _firstState;
+
     // An event and a loss report can arrive on different threads; each notification takes its turn, callbacks included. No registration takes it.
-    private readonly Lock _notifyLock = new();
+    // Made by the first notification, since most entries never get one.
+    private Lock? _notifyLock;
 
     // Set once a removal, a loss or an error expired the entry: a refresh the dispatcher delivers after it would re-insert the old value.
     private bool _expired;
@@ -189,7 +195,16 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         {
             if (!HasChanged)
             {
-                _callbacks.Add(new(callback, state));
+                if (_firstCallback is null)
+                {
+                    _firstState = state;
+                    _firstCallback = callback;
+                }
+                else
+                {
+                    _callbacks.Add(new(callback, state));
+                }
+
                 return this;
             }
         }
@@ -227,7 +242,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return;
         }
 
-        lock (_notifyLock)
+        lock (NotifyLock())
         {
             lock (_callbacks)
             {
@@ -256,8 +271,23 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             }
 
             // A changed token adds no more callbacks, so the list is read without its lock.
-            _callbacks.ForEach(kv => kv.callback(kv.state));
+            _firstCallback?.Invoke(_firstState);
+            foreach (var (callback, state) in _callbacks)
+            {
+                callback(state);
+            }
         }
+    }
+
+    private Lock NotifyLock()
+    {
+        if (Volatile.Read(ref _notifyLock) is { } current)
+        {
+            return current;
+        }
+
+        var created = new Lock();
+        return Interlocked.CompareExchange(ref _notifyLock, created, null) ?? created;
     }
 
     /// <summary>Whether the update was applied or the refresh took the write, so the token stays unchanged; anything else, or a declined write, drops the entry.</summary>

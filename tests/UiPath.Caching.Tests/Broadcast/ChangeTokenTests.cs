@@ -240,6 +240,19 @@ public sealed class ChangeTokenTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_change_runs_every_registered_callback_in_order()
+    {
+        List<object?> called = [];
+        Sut.RegisterChangeCallback(called.Add, 1);
+        Sut.RegisterChangeCallback(called.Add, 2);
+        Sut.RegisterChangeCallback(called.Add, 3);
+
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+
+        called.Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public void OnEventsMissed_expires_the_entry()
     {
         var callbackCalled = false;
