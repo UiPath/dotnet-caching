@@ -170,6 +170,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             return;
         }
 
+        Action? release = null;
         lock (_liveGate)
         {
             if (Volatile.Read(ref _resubscribeRequested) != 0)
@@ -177,13 +178,22 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
                 return;
             }
 
-            HoldMoveLocked(NextMoveDelayLocked() > TimeSpan.Zero);
+            var held = NextMoveDelayLocked() > TimeSpan.Zero;
+            HoldMoveLocked(held);
+            if (!held)
+            {
+                // Taken under the gate, so it is never the subscription of the attempt that consumes this request.
+                release = Interlocked.Exchange(ref _unsubscribe, null);
+            }
+
             _verifyMove = true;
             Volatile.Write(ref _resubscribeRequested, 1);
             _subscribed = false;
             PublishLiveLocked();
         }
 
+        // Let go now and subscribe at the due time: topics that share the channel are refused together, and the subscription moves only once none holds it.
+        Release(release);
         // A move held back by the backoff still runs when the gap ends: nothing else would move a subscription left on the replica.
         Rearm(_timerDueTime);
     }
@@ -429,12 +439,14 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         }
     }
 
-    private void Unsubscribe()
+    // Taken and cleared in one step: a subscription landing between the two would stay registered.
+    private void Unsubscribe() => Release(Interlocked.Exchange(ref _unsubscribe, null));
+
+    private void Release(Action? unsubscribe)
     {
         try
         {
-            // Taken and cleared in one step: a subscription landing between the two would stay registered.
-            Interlocked.Exchange(ref _unsubscribe, null)?.Invoke();
+            unsubscribe?.Invoke();
         }
         catch (Exception ex)
         {

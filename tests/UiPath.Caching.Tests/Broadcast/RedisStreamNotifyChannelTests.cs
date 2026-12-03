@@ -1299,7 +1299,7 @@ public class RedisStreamNotifyChannelTests
     }
 
     [Fact]
-    public void A_resubscribe_keeps_the_old_subscription_until_the_new_one_is_taken()
+    public void A_first_refusal_lets_go_of_the_subscription_at_once()
     {
         using var rig = new LiveRig(_fixture, clock: NewClock());
         rig.Subscribe();
@@ -1307,10 +1307,53 @@ public class RedisStreamNotifyChannelTests
 
         rig.Bell.Resubscribe();
 
-        rig.Subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
+        rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
+        SubscribeCalls(rig).Should().Be(1, "the new subscription waits for the due time");
         rig.Subscribe();
         rig.SubscriptionFinished();
+        SubscribeCalls(rig).Should().Be(2);
         rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
+    }
+
+    [Fact]
+    public void A_refusal_held_by_the_backoff_keeps_the_subscription_until_its_move_runs()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        RunMove(rig, TimeSpan.Zero);
+        rig.Subscriber.ClearReceivedCalls();
+
+        rig.Bell.Resubscribe();
+
+        rig.Subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
+        rig.Clock.Advance(1.Seconds());
+        rig.SubscriptionFinished();
+        rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
+        SubscribeCalls(rig).Should().Be(1);
+    }
+
+    [Fact]
+    public void Two_doorbells_on_one_channel_that_are_refused_together_leave_it_without_a_handler()
+    {
+        var handlers = 0;
+        var log = new List<string>();
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscriber.When(s => s.SubscribeAsync(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>())).Do(_ => log.Add($"subscribed, {++handlers} held"));
+        rig.Subscriber.When(s => s.Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>())).Do(_ => log.Add($"let go, {--handlers} held"));
+        using var waiter = new SignalingFetchWaiter(50.Milliseconds(), 30.Seconds(), rig.Clock);
+        using var other = new RedisStreamNotifyChannel(rig.Channel, rig.Redis, _fixture.Create<ILogger>(), waiter, 50.Milliseconds(), rig.DueTime, "other", clock: rig.Clock);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        handlers.Should().Be(2);
+        log.Clear();
+
+        rig.Bell.Resubscribe();
+        other.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        log.Should().Equal("let go, 1 held", "let go, 0 held", "subscribed, 1 held", "subscribed, 2 held");
     }
 
     [Fact]
