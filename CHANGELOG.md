@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+- **Dependency floors.** `StackExchange.Redis` rises from 3.4.29 to 3.4.35. The others are unchanged from 3.1.3.
+
 ### Changed
 
 - **No fallback layer without a circuit breaker.** The resilience fallback answers only a broken circuit, so a pipeline without a breaker (`DurationOfBreak` zero or `ExceptionsAllowedBeforeBreaking` 1 or less) no longer adds it. Each Redis call skips one async layer (about 560 B per read). A `ResiliencePipelineFactory` subclass that adds its own breaker in `GetBuilder` while the built-in one is off now sees `BrokenCircuitException` from it: add a fallback in the override, or turn the built-in breaker on.
