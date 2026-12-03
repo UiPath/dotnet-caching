@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - **No fallback layer without a circuit breaker.** The resilience fallback answers only a broken circuit, so a pipeline without a breaker (`DurationOfBreak` zero or `ExceptionsAllowedBeforeBreaking` 1 or less) no longer adds it. Each Redis call skips one async layer (about 560 B per read). A `ResiliencePipelineFactory` subclass that adds its own breaker in `GetBuilder` while the built-in one is off now sees `BrokenCircuitException` from it: add a fallback in the override, or turn the built-in breaker on.
+- **Lighter change tokens.** A locally cached entry with broadcast invalidation keeps 3 fewer objects alive (about 160 B): its token holds the first change callback inline and creates its notification lock only when notified, and a key with one token stores it without an array. Behaviour is unchanged.
 
 ## [3.1.3] - 2026-12-02
 

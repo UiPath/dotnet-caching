@@ -5,8 +5,8 @@ namespace UiPath.Caching.Broadcast;
 
 internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEvent
 {
-    // Per key, its observers as an array replaced whole on every change under the keyed lock: readers take the array as it is. One token per entry is the norm, and a dictionary per key weighed more than the entry.
-    private readonly ConcurrentDictionary<string, IObserver<T>[]> _keyedObservers = new(StringComparer.OrdinalIgnoreCase);
+    // Per key, its observer, or its observers as an array replaced whole on every change under the keyed lock: readers take the value as it is. One token per entry is the norm, so one observer is held without an array.
+    private readonly ConcurrentDictionary<string, object> _keyedObservers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<IObserver<T>, byte> _broadcastObservers = new();
     private readonly Lock _keyedLock = new();
 
@@ -37,8 +37,8 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
             {
                 _keyedObservers.AddOrUpdate(
                     keyed.Key,
-                    static (_, added) => [added],
-                    static (_, current, added) => Array.IndexOf(current, added) >= 0 ? current : [.. current, added],
+                    static (_, added) => added,
+                    static (_, current, added) => Append(current, added),
                     observer);
             }
 
@@ -85,7 +85,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         var key = value.Key;
         if (key != null && _keyedObservers.TryGetValue(key, out var observers))
         {
-            foreach (var observer in observers)
+            foreach (var observer in new Observers(observers))
             {
                 SafeOnNext(observer, value);
             }
@@ -102,7 +102,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         _completed = true;
 
         // Taken and cleared in one step under the keyed lock, so the observers taken are this call's to complete. One registered before is taken here; one registered after sees the flag and completes itself.
-        KeyValuePair<string, IObserver<T>[]>[] keyed;
+        KeyValuePair<string, object>[] keyed;
         lock (_keyedLock)
         {
             keyed = _keyedObservers.ToArray();
@@ -111,7 +111,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
 
         foreach (var (_, observers) in keyed)
         {
-            foreach (var observer in observers)
+            foreach (var observer in new Observers(observers))
             {
                 SafeOnCompleted(observer);
             }
@@ -145,7 +145,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
 
         foreach (var observers in _keyedObservers.Values)
         {
-            foreach (var observer in observers)
+            foreach (var observer in new Observers(observers))
             {
                 SafeInvalidate(observer, reason);
             }
@@ -155,6 +155,17 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         {
             SafeInvalidate(kvp.Key, reason);
         }
+    }
+
+    private static object Append(object current, IObserver<T> added)
+    {
+        if (current is IObserver<T> single)
+        {
+            return single.Equals(added) ? current : new[] { single, added };
+        }
+
+        var observers = (IObserver<T>[])current;
+        return Array.IndexOf(observers, added) >= 0 ? current : (IObserver<T>[])[.. observers, added];
     }
 
     private bool CompletedMeanwhile(string? key, IObserver<T> observer)
@@ -233,11 +244,17 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
 
         lock (_keyedLock)
         {
-            if (!_keyedObservers.TryGetValue(key, out var current))
+            if (!_keyedObservers.TryGetValue(key, out var value))
             {
                 return false;
             }
 
+            if (value is IObserver<T> single)
+            {
+                return single.Equals(observer) && _keyedObservers.TryRemove(key, out _);
+            }
+
+            var current = (IObserver<T>[])value;
             var index = Array.IndexOf(current, observer);
             if (index < 0)
             {
@@ -247,6 +264,10 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
             if (current.Length == 1)
             {
                 _keyedObservers.TryRemove(key, out _);
+            }
+            else if (current.Length == 2)
+            {
+                _keyedObservers[key] = current[1 - index];
             }
             else
             {
@@ -287,6 +308,38 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Slow observer {Observer} took {ElapsedMs} ms in OnNext for event {EventId}.")]
     private partial void LogObserverSlow(string? observer, double elapsedMs, string? eventId);
+
+    /// <summary>A key's observers, held as one observer or as an array, enumerated without allocating.</summary>
+    internal readonly struct Observers(object value)
+    {
+        public Enumerator GetEnumerator() => new(value);
+
+        public struct Enumerator(object value)
+        {
+            private int _index = -1;
+
+            public IObserver<T> Current { get; private set; } = default!;
+
+            public bool MoveNext()
+            {
+                _index++;
+                if (value is IObserver<T> single)
+                {
+                    Current = single;
+                    return _index == 0;
+                }
+
+                var all = (IObserver<T>[])value;
+                if (_index >= all.Length)
+                {
+                    return false;
+                }
+
+                Current = all[_index];
+                return true;
+            }
+        }
+    }
 
     private sealed class Subscription(KeyedSubject<T> subject, string? key, IObserver<T> observer) : IDisposable
     {
