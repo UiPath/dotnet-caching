@@ -40,6 +40,10 @@ internal static class RedisUtils
         (ex is RedisServerException &&
          ex.Message.Contains(UnknownCommandErrorMessage, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>StackExchange.Redis refused a <see cref="CommandFlags.DemandMaster"/> command because the node it must use is a replica now, for example the node of a channel's subscription after a failover.</summary>
+    internal static bool IsReplicaRefusal(Exception ex) =>
+        ex is RedisCommandException && ex.Message.StartsWith("Command cannot be issued to a replica", StringComparison.Ordinal);
+
     /// <summary>An error that proves the script never started: the server refused the EVAL itself, as opposed to an error from inside a running script, which names the script and comes after commands that may have applied.</summary>
     internal static bool ScriptNeverRan(Exception ex) =>
         ex is RedisCommandException

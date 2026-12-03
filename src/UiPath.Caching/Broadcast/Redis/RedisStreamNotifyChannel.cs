@@ -141,6 +141,18 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         Reschedule(_timerDueTime);
     }
 
+    /// <summary>Takes the subscription again on the node that owns the channel's slot now. A publish goes to the node of the subscription, so this moves it off a node that became a replica.</summary>
+    public void Resubscribe()
+    {
+        RedisChannel channel;
+        lock (_liveGate)
+        {
+            channel = _channelValue;
+        }
+
+        UseChannel(channel);
+    }
+
     private void Subscribe(object? state)
     {
         if (Stopped)
