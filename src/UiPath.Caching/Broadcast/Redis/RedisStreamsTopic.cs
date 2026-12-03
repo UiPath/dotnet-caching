@@ -659,6 +659,14 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
             DoorbellFailed(ex);
             return false;
         }
+        catch (Exception ex) when (RedisUtils.IsReplicaRefusal(ex))
+        {
+            // StackExchange.Redis sends the publish to the node of the channel's subscription. After a failover that node can be a replica,
+            // and DemandMaster refuses every doorbell until the subscription moves. A new subscription goes to the slot's primary.
+            _notifyChannel?.Resubscribe();
+            DoorbellFailed(ex);
+            return false;
+        }
         catch (Exception ex)
         {
             // The refusal is logged once by the connector; the next doorbell goes out on the literal channel.

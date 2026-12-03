@@ -23,6 +23,7 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
     private IDatabase _database = default!;
     private ISubscriber _subscriber = default!;
     private Exception? _shardedError;
+    private Exception? _replicaError;
 
     public ValueTask InitializeAsync()
     {
@@ -48,6 +49,12 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
             {
                 _published.Add(channel);
                 _changes.Writer.TryWrite(true);
+            }
+
+            // Until the channel is subscribed again, its subscription stays on a replica, and StackExchange.Redis refuses the publish.
+            if (_replicaError is not null && Subscribed().Count < 2)
+            {
+                return Task.FromException<long>(_replicaError);
             }
 
             return channel.IsSharded && _shardedError is not null ? Task.FromException<long>(_shardedError) : Task.FromResult(1L);
@@ -197,6 +204,32 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
 
         Subscribed().Should().OnlyContain(c => c.IsSharded);
         Published().Should().OnlyContain(c => c.IsSharded);
+        BroadcastCapability.For(_redis).ShardedPubSubIsRefused.Should().BeFalse();
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task A_doorbell_refused_on_a_replica_subscribes_the_channel_again()
+    {
+        _replicaError = new RedisCommandException("Command cannot be issued to a replica: SPUBLISH channel");
+        var topic = NewTopic();
+        var token = TestContext.Current.CancellationToken;
+        await WaitAsync(() => Subscribed().Count >= 1);
+
+        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
+        await WaitAsync(() => Published().Count >= 1);
+        // The doorbell's own task handles the refusal and logs it; then the subscribe timer is due.
+        while (!_recorded.Records.Any(r => r.Message.Contains("doorbell publish failed", StringComparison.Ordinal)))
+        {
+            await Task.Yield();
+        }
+
+        _clock.Advance(_options.NotifySubscriberDueTime!.Value);
+        await WaitAsync(() => Subscribed().Count >= 2);
+
+        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
+        await WaitAsync(() => Published().Count >= 2);
+
+        Subscribed().Should().HaveCount(2).And.OnlyContain(c => c.IsSharded, "a replica is not a refusal of sharded Pub/Sub");
         BroadcastCapability.For(_redis).ShardedPubSubIsRefused.Should().BeFalse();
     }
 
