@@ -83,6 +83,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **No fallback layer without a circuit breaker.** The resilience fallback answers only a broken circuit, so a pipeline without a breaker (`DurationOfBreak` zero or `ExceptionsAllowedBeforeBreaking` 1 or less) no longer adds it. Each Redis call skips one async layer (about 560 B per read). Behaviour is unchanged.
 - **Cheaper memory-only writes and removals.** A cache with no distributed tier now stores and removes locally in the calling frame, with no inner write, ordering turn or extra state machine, and a batch miss no longer hashes a key for the factory timeout event unless a timeout is set. Behaviour is unchanged.
 - **Tagged Redis hashes miss on full, entry, and named-field reads.** Named reads include `_tags_` in the same Redis command. `GetOrAddAsync` replaces a tagged hash on fill, and a `HashReplace` write clears the marker while merging fields, so subsequent reads can see the hash. `GetItemAsync`, `GetMetadataAsync`, and `ContainsAsync` can still see data or presence because their Redis commands do not inspect the marker.
 
