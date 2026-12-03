@@ -10,6 +10,8 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
     private static readonly TimeSpan DisposeDrainTimeout = TimeSpan.FromSeconds(5);
     // StackExchange.Redis's default timeout, until the connection is up and can tell its own.
     private static readonly TimeSpan DefaultPeriod = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxResubscribeGap = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MinResubscribeGap = TimeSpan.FromSeconds(1);
 
     private readonly Func<Exception, bool>? _onRefused;
     private readonly IRedisConnector _redis;
@@ -33,6 +35,14 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
     private int _subscribing;
     private int _resubscribeRequested;
     private int _failures;
+    // Under _liveGate: when the last move was requested, and how long refusals must wait before the next one; doubles while they keep coming.
+    private long _lastMoveRequest;
+    private TimeSpan _moveGap;
+    private bool _moveRequestedBefore;
+    // Under _liveGate: the pending request is a move the backoff holds until _lastMoveRequest.
+    private bool _moveHeld;
+    private volatile bool _verifyMove;
+    private bool _pinWarned;
     // The server refuses the subscription for good (ACL, command disabled): this topic polls only.
     private volatile bool _denied;
     // ConnectAsync threw ObjectDisposedException: a tick already queued on the pool must not connect again.
@@ -136,21 +146,68 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
 
         Unsubscribe();
         _denied = false;
-        // Asked for first, so a subscribe in flight reads it and re-arms in its finally.
-        Volatile.Write(ref _resubscribeRequested, 1);
+        // Asked for first, so a subscribe in flight reads it and re-arms in its finally. Together with the held mark,
+        // so a refusal during the unsubscribe cannot hold this prompt request back to its deadline.
+        lock (_liveGate)
+        {
+            _moveHeld = false;
+            Volatile.Write(ref _resubscribeRequested, 1);
+        }
+
         Reschedule(_timerDueTime);
     }
 
-    /// <summary>Takes the subscription again on the node that owns the channel's slot now. A publish goes to the node of the subscription, so this moves it off a node that became a replica.</summary>
+    /// <summary>Takes the subscription again on the node that owns the channel's slot now, off a node that became a replica; repeated refusals back off.</summary>
     public void Resubscribe()
     {
-        RedisChannel channel;
-        lock (_liveGate)
+        if (_disposed || Stopped || Volatile.Read(ref _resubscribeRequested) != 0)
         {
-            channel = _channelValue;
+            return;
         }
 
-        UseChannel(channel);
+        lock (_liveGate)
+        {
+            if (Volatile.Read(ref _resubscribeRequested) != 0)
+            {
+                return;
+            }
+
+            _moveHeld = NextMoveDelayLocked() > TimeSpan.Zero;
+            _verifyMove = true;
+            Volatile.Write(ref _resubscribeRequested, 1);
+            _subscribed = false;
+            PublishLiveLocked();
+        }
+
+        // A move held back by the backoff still runs when the gap ends: nothing else would move a subscription left on the replica.
+        // Read again here, so a prompt request that came meanwhile is not pushed out to the deadline.
+        Reschedule(RearmDelay());
+    }
+
+    /// <summary>How long the next move waits: none after a quiet spell, else the rest of a gap that doubles while refusals keep coming.</summary>
+    private TimeSpan NextMoveDelayLocked()
+    {
+        var now = _clock.GetTimestamp();
+        var minGap = _timerDueTime > MinResubscribeGap ? _timerDueTime : MinResubscribeGap;
+        var since = _moveRequestedBefore ? _clock.GetElapsedTime(_lastMoveRequest, now) : TimeSpan.MaxValue;
+        var delay = TimeSpan.Zero;
+        if (since >= _moveGap.Multiply(2))
+        {
+            _moveRequestedBefore = true;
+            _moveGap = minGap;
+        }
+        else
+        {
+            if (since < _moveGap)
+            {
+                delay = _moveGap - (since > TimeSpan.Zero ? since : TimeSpan.Zero);
+            }
+
+            _moveGap = TimeSpan.FromTicks(Math.Min(_moveGap.Ticks * 2, Math.Max(MaxResubscribeGap.Ticks, minGap.Ticks)));
+        }
+
+        _lastMoveRequest = now + (long)(delay.TotalSeconds * _clock.TimestampFrequency);
+        return delay;
     }
 
     private void Subscribe(object? state)
@@ -171,7 +228,26 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             Interlocked.Exchange(ref _subscribing, 0);
             return;
         }
-        Volatile.Write(ref _resubscribeRequested, 0);
+        // Cleared together: a Resubscribe between the two would lose its held deadline.
+        bool early;
+        lock (_liveGate)
+        {
+            // A callback already running when a refusal held its move back must not take the move before the deadline.
+            early = _moveHeld && _clock.GetElapsedTime(_lastMoveRequest) < TimeSpan.Zero;
+            if (!early)
+            {
+                Volatile.Write(ref _resubscribeRequested, 0);
+                _moveHeld = false;
+            }
+        }
+
+        if (early)
+        {
+            Interlocked.Exchange(ref _subscribing, 0);
+            Reschedule(RearmDelay());
+            return;
+        }
+
         try
         {
             _subscribingDone.Reset();
@@ -203,7 +279,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             var failuresBefore = Interlocked.Read(ref _connectionFailures);
             // Taken once: the closure must undo this subscription even after UseChannel has moved on.
             var channel = Channel;
-            await subscriber.SubscribeAsync(channel, _handler).ConfigureAwait(false);
+            await SubscribeOrUndoAsync(subscriber, channel).ConfigureAwait(false);
             _unsubscribe = () => subscriber.Unsubscribe(channel, _handler, CommandFlags.FireAndForget);
             if (_disposed)
             {
@@ -215,6 +291,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             Reschedule(Timeout.InfiniteTimeSpan);
             _failures = 0;
             MarkSubscribed(failuresBefore);
+            WarnWhenPinnedToReplica(subscriber, channel);
             LogSubscribed(Channel);
             _waiter.Signal();
         }
@@ -247,7 +324,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             // arrived during this attempt — or one whose own callback bailed on it — is armed here.
             if (Volatile.Read(ref _resubscribeRequested) != 0 && !_denied && !_connectorGone)
             {
-                Reschedule(_timerDueTime);
+                Reschedule(RearmDelay());
             }
             try
             {
@@ -257,6 +334,51 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             {
                 // Dispose timed out waiting for this callback and disposed the gate; nothing to signal.
             }
+        }
+    }
+
+    // StackExchange.Redis registers the handler before the round trip; one left behind would be added again by the retry and keep the subscription alive.
+    private async Task SubscribeOrUndoAsync(ISubscriber subscriber, RedisChannel channel)
+    {
+        try
+        {
+            await subscriber.SubscribeAsync(channel, _handler).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                await subscriber.UnsubscribeAsync(channel, _handler, CommandFlags.FireAndForget).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogUnsubscribeError(ex, channel);
+            }
+
+            throw;
+        }
+    }
+
+    // Another handler on the same channel keeps the multiplexer's subscription where it is, so a move that did not happen shows only here.
+    private void WarnWhenPinnedToReplica(ISubscriber subscriber, RedisChannel channel)
+    {
+        if (!_verifyMove)
+        {
+            return;
+        }
+
+        _verifyMove = false;
+        try
+        {
+            if (!_pinWarned && subscriber.SubscribedEndpoint(channel) is { } endpoint && subscriber.Multiplexer.GetServer(endpoint).IsReplica)
+            {
+                _pinWarned = true;
+                LogSubscriptionPinnedToReplica(channel);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogSubscribeError(LogLevel.Debug, ex, channel);
         }
     }
 
@@ -303,6 +425,21 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         }
     }
 
+    /// <summary>A move the backoff holds keeps its deadline when an attempt in flight re-arms the timer.</summary>
+    private TimeSpan RearmDelay()
+    {
+        lock (_liveGate)
+        {
+            if (!_moveHeld)
+            {
+                return _timerDueTime;
+            }
+
+            var left = -_clock.GetElapsedTime(_lastMoveRequest);
+            return left > _timerDueTime ? left : _timerDueTime;
+        }
+    }
+
     private void Reschedule(TimeSpan dueTime)
     {
         try
@@ -330,6 +467,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
             _unnamedFailure = false;
             // Swapped in before this event, so a subscribe already on it is not mistaken for the retired one; read under the lock, so a later reconnect's wins.
             _current = CurrentMultiplexer();
+            _moveHeld = false;
             _subscribed = false;
             PublishLiveLocked();
         }
@@ -435,6 +573,9 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Stream notify subscription refused by the server for {Channel}; this topic polls only. Grant the connection user SUBSCRIBE and the channel (ACL &pattern), or set NotifyEnabled: false.")]
     private partial void LogSubscribeDenied(Exception ex, RedisChannel channel);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Stream notify subscription for {Channel} is still on a replica: another handler on the same channel holds it, so the doorbell publish keeps being refused and the topic polls until that handler goes.")]
+    private partial void LogSubscriptionPinnedToReplica(RedisChannel channel);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Stream notify unsubscribe error: {Channel}")]
     private partial void LogUnsubscribeError(Exception ex, RedisChannel channel);

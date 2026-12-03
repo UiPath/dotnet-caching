@@ -1,4 +1,5 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
+using System.Net;
 using Microsoft.Extensions.Logging;
 using NSubstitute.Extensions;
 using StackExchange.Redis;
@@ -24,6 +25,8 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
     private ISubscriber _subscriber = default!;
     private Exception? _shardedError;
     private Exception? _replicaError;
+    private int _replicaHealsAt = 2;
+    private IConnectionMultiplexer _multiplexer = default!;
 
     public ValueTask InitializeAsync()
     {
@@ -52,7 +55,7 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
             }
 
             // Until the channel is subscribed again, its subscription stays on a replica, and StackExchange.Redis refuses the publish.
-            if (_replicaError is not null && Subscribed().Count < 2)
+            if (_replicaError is not null && Subscribed().Count < _replicaHealsAt)
             {
                 return Task.FromException<long>(_replicaError);
             }
@@ -60,9 +63,9 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
             return channel.IsSharded && _shardedError is not null ? Task.FromException<long>(_shardedError) : Task.FromResult(1L);
         });
         _subscriber = Substitute.For<ISubscriber>();
-        var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        multiplexer.TimeoutMilliseconds.Returns(60_000);
-        _subscriber.Multiplexer.Returns(multiplexer);
+        _multiplexer = Substitute.For<IConnectionMultiplexer>();
+        _multiplexer.TimeoutMilliseconds.Returns(60_000);
+        _subscriber.Multiplexer.Returns(_multiplexer);
         _subscriber.SubscribeAsync(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>()).Returns(call =>
         {
             var channel = call.Arg<RedisChannel>();
@@ -85,7 +88,7 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         pipelines.Get(ResiliencePipelineNames.Read).Returns(noOp);
         pipelines.Get(ResiliencePipelineNames.Write).Returns(noOp);
         _fixture.Inject(_stop.Token);
-        _fixture.Inject<ILogger<RedisStreamsTopic<ICacheEvent>>>(new RecordedLogger<RedisStreamsTopic<ICacheEvent>>(_recorded));
+        _fixture.Inject<ILogger<RedisStreamsTopic<ICacheEvent>>>(new RecordedLogger<RedisStreamsTopic<ICacheEvent>>(_recorded, () => _changes.Writer.TryWrite(true)));
         _options = _fixture.Create<RedisStreamsTopicOptions>();
         _options.NotifiedPollInterval = null;
         _options.NotifyEnabled = true;
@@ -218,19 +221,65 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
         await WaitAsync(() => Published().Count >= 1);
         // The doorbell's own task handles the refusal and logs it; then the subscribe timer is due.
-        while (!_recorded.Records.Any(r => r.Message.Contains("doorbell publish failed", StringComparison.Ordinal)))
-        {
-            await Task.Yield();
-        }
+        await WaitAsync(DoorbellFailureLogged);
 
         _clock.Advance(_options.NotifySubscriberDueTime!.Value);
         await WaitAsync(() => Subscribed().Count >= 2);
+        _subscriber.Received(1).Unsubscribe(Arg.Is<RedisChannel>(c => c.IsSharded), Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
 
         (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
         await WaitAsync(() => Published().Count >= 2);
 
         Subscribed().Should().HaveCount(2).And.OnlyContain(c => c.IsSharded, "a replica is not a refusal of sharded Pub/Sub");
         BroadcastCapability.For(_redis).ShardedPubSubIsRefused.Should().BeFalse();
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData("other")]
+    [InlineData("readonly")]
+    [InlineData("timeout")]
+    public async Task A_doorbell_failure_that_is_not_a_replica_refusal_does_not_subscribe_again(string kind)
+    {
+        _replicaError = kind switch
+        {
+            "readonly" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "READONLY You can't write against a read only replica."),
+            "timeout" => new RedisTimeoutException(CommandFlags.None, "Timeout performing SPUBLISH", CommandStatus.Sent),
+            _ => new RedisCommandException("Command cannot be issued to a master: SPUBLISH channel"),
+        };
+        _replicaHealsAt = int.MaxValue;
+        var topic = NewTopic();
+        await WaitAsync(() => Subscribed().Count >= 1);
+
+        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), TestContext.Current.CancellationToken)).Should().BeTrue();
+        await WaitAsync(DoorbellFailureLogged);
+        _clock.Advance(_options.NotifySubscriberDueTime!.Value);
+
+        Subscribed().Should().HaveCount(1);
+        _subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task Topics_sharing_one_channel_warn_when_the_subscription_stays_on_a_replica()
+    {
+        // Another topic's handler keeps the multiplexer's one subscription to the channel where it is.
+        _replicaError = new RedisCommandException("Command cannot be issued to a replica: SPUBLISH channel");
+        _replicaHealsAt = int.MaxValue;
+        var replica = new IPEndPoint(IPAddress.Loopback, 6380);
+        _subscriber.SubscribedEndpoint(Arg.Any<RedisChannel>()).Returns(replica);
+        _multiplexer.GetServer(replica).IsReplica.Returns(true);
+        var strategy = Substitute.For<IRedisChannelStrategy>();
+        strategy.GetRedisChannel(Arg.Any<TopicKey>()).Returns(RedisChannel.Sharded("shared{1}"));
+        _options.NotifyChannelStrategy = strategy;
+        var first = NewTopic(new TopicKey("first"));
+        _ = NewTopic(new TopicKey("second"));
+        await WaitAsync(() => Subscribed().Count >= 2);
+
+        (await first.PublishAsync(_fixture.Create<ICacheEvent>(), TestContext.Current.CancellationToken)).Should().BeTrue();
+        await WaitAsync(DoorbellFailureLogged);
+        _clock.Advance(_options.NotifySubscriberDueTime!.Value);
+        await WaitAsync(() => _recorded.Records.Any(r => r.Level == LogLevel.Warning && r.Message.Contains("still on a replica", StringComparison.Ordinal)));
+
+        Subscribed().Should().HaveCount(3);
     }
 
     [Fact]
@@ -274,6 +323,9 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         return topic;
     }
 
+    private bool DoorbellFailureLogged() =>
+        _recorded.Records.Any(r => r.Message.Contains("doorbell publish failed", StringComparison.Ordinal));
+
     private List<RedisChannel> Subscribed()
     {
         lock (_subscribed)
@@ -290,14 +342,17 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         }
     }
 
-    private sealed class RecordedLogger<T>(RecordedLogger inner) : ILogger<T>
+    private sealed class RecordedLogger<T>(RecordedLogger inner, Action onLog) : ILogger<T>
     {
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
             inner.Log(logLevel, eventId, state, exception, formatter);
+            onLog();
+        }
     }
 }

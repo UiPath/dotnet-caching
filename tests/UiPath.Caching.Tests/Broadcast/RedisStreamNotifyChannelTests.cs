@@ -1102,6 +1102,256 @@ public class RedisStreamNotifyChannelTests
         (await rig.PollsAsync()).Should().BeTrue();
     }
 
+    [Fact]
+    public void Refusals_that_come_while_a_resubscribe_is_due_do_not_push_the_timer_out()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        rig.Bell.Resubscribe();
+        rig.Clock.Advance(5.Milliseconds());
+        rig.Bell.Resubscribe();
+        rig.Clock.Advance(5.Milliseconds());
+        rig.SubscriptionFinished();
+
+        SubscribeCalls(rig).Should().Be(2);
+    }
+
+    [Fact]
+    public void Refusals_that_keep_coming_subscribe_a_bounded_number_of_times()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        for (var i = 0; i < 1200; i++)
+        {
+            rig.Bell.Resubscribe();
+            rig.Clock.Advance(90.Milliseconds());
+            rig.Subscribe();
+            rig.SubscriptionFinished();
+        }
+
+        SubscribeCalls(rig).Should().BeInRange(7, 9, "moves 1, 2, 4 ... 32 s apart, then a minute: 7 in 2 minutes of rings, plus the first subscribe");
+    }
+
+    [Fact]
+    public void A_move_the_backoff_holds_back_runs_when_the_gap_ends_without_another_refusal()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        var held = SubscribeCalls(rig);
+        rig.Clock.Advance(1.Seconds());
+        rig.SubscriptionFinished();
+
+        held.Should().Be(2, "the second refusal came inside the gap");
+        SubscribeCalls(rig).Should().Be(3);
+    }
+
+    [Fact]
+    public void A_refusal_during_a_subscribe_in_flight_keeps_the_backoff_deadline()
+    {
+        TaskCompletionSource? pending = null;
+        using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => pending?.Task ?? Task.CompletedTask);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Subscribe();
+
+        rig.Bell.Resubscribe();
+        pending.SetResult();
+        rig.SubscriptionFinished();
+        pending = null;
+        var afterFirstMove = SubscribeCalls(rig);
+        rig.Clock.Advance(100.Milliseconds());
+        rig.SubscriptionFinished();
+        var early = SubscribeCalls(rig);
+        rig.Clock.Advance(1.Seconds());
+        rig.SubscriptionFinished();
+
+        early.Should().Be(afterFirstMove, "the second refusal came inside the gap, so its move waits for the gap to end");
+        SubscribeCalls(rig).Should().Be(afterFirstMove + 1);
+    }
+
+    [Fact]
+    public void A_timer_callback_already_running_does_not_take_a_held_move_before_its_deadline()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        var afterFirstMove = SubscribeCalls(rig);
+
+        rig.Bell.AfterEntryGuardForTests = () =>
+        {
+            rig.Bell.AfterEntryGuardForTests = null;
+            rig.Bell.Resubscribe();
+        };
+        typeof(RedisStreamNotifyChannel).GetMethod("Subscribe", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(rig.Bell, [null]);
+        var early = SubscribeCalls(rig);
+        rig.Clock.Advance(1.Seconds());
+        rig.SubscriptionFinished();
+
+        early.Should().Be(afterFirstMove, "the refusal came inside the gap, so its move waits for the deadline");
+        SubscribeCalls(rig).Should().Be(afterFirstMove + 1);
+    }
+
+    [Fact]
+    public void A_refusal_during_a_channel_move_s_unsubscribe_does_not_hold_the_new_subscription_back()
+    {
+        var literal = RedisChannel.Literal("notify:1");
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        var refused = false;
+        rig.Subscriber.When(s => s.Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>())).Do(_ =>
+        {
+            if (!refused)
+            {
+                refused = true;
+                rig.Bell.Resubscribe();
+            }
+        });
+
+        rig.Bell.UseChannel(literal);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        refused.Should().BeTrue();
+        rig.Subscriber.Received(1).SubscribeAsync(literal, Arg.Any<Action<RedisChannel, RedisValue>>());
+    }
+
+    [Fact]
+    public void A_zero_due_time_still_backs_off_repeated_refusals()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock(), dueTime: TimeSpan.Zero);
+        rig.Clock.Advance(1.Milliseconds());
+        rig.SubscriptionFinished();
+        var first = SubscribeCalls(rig);
+
+        for (var i = 0; i < 50; i++)
+        {
+            rig.Bell.Resubscribe();
+            rig.Clock.Advance(1.Milliseconds());
+            rig.SubscriptionFinished();
+        }
+
+        SubscribeCalls(rig).Should().Be(first + 1, "the gap is at least a second, whatever the due time");
+    }
+
+    [Fact]
+    public void A_refusal_after_a_quiet_spell_moves_the_subscription_without_the_earlier_backoff()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        foreach (var gap in new[] { 0, 10, 20, 40 })
+        {
+            rig.Clock.Advance(gap.Milliseconds());
+            rig.Bell.Resubscribe();
+            rig.Subscribe();
+            rig.SubscriptionFinished();
+        }
+
+        rig.Clock.Advance(10.Minutes());
+        rig.SubscriptionFinished();
+        rig.Bell.Resubscribe();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        var before = SubscribeCalls(rig);
+        rig.Bell.Resubscribe();
+        rig.Clock.Advance(1.Seconds());
+        rig.SubscriptionFinished();
+
+        SubscribeCalls(rig).Should().Be(before + 1, "after the quiet spell the gap is back to a second");
+    }
+
+    [Fact]
+    public void A_resubscribe_leaves_the_channel_to_the_subscribe_and_takes_the_one_in_force_then()
+    {
+        var literal = RedisChannel.Literal("notify:1");
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        rig.Bell.UseChannel(literal);
+        rig.Bell.Resubscribe();
+        rig.Subscriber.ClearReceivedCalls();
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        rig.Subscriber.Received(1).SubscribeAsync(literal, Arg.Any<Action<RedisChannel, RedisValue>>());
+        rig.Subscriber.DidNotReceive().SubscribeAsync(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>());
+    }
+
+    [Fact]
+    public void A_resubscribe_keeps_the_old_subscription_until_the_new_one_is_taken()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        rig.Bell.Resubscribe();
+
+        rig.Subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        rig.Subscriber.Received(1).Unsubscribe(rig.Channel, Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
+    }
+
+    [Fact]
+    public void A_subscribe_that_throws_unregisters_its_handler()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock(), subscribe: () => throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "boom"));
+
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        var handler = rig.Subscriber.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(ISubscriber.SubscribeAsync)).GetArguments()[1];
+        rig.Subscriber.Received(1).UnsubscribeAsync(rig.Channel, (Action<RedisChannel, RedisValue>)handler!, CommandFlags.FireAndForget);
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void A_subscription_still_on_a_replica_after_the_move_is_warned_about_once(bool onReplica, int warnings)
+    {
+        var logger = new RecordingLogger();
+        using var rig = new LiveRig(_fixture, clock: NewClock(), logger: logger);
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 6380);
+        rig.Subscriber.SubscribedEndpoint(rig.Channel).Returns(endpoint);
+        rig.Subscriber.Multiplexer.GetServer(endpoint).IsReplica.Returns(onReplica);
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+
+        foreach (var gap in new[] { 0, 20, 40 })
+        {
+            rig.Clock.Advance(gap.Milliseconds());
+            rig.Bell.Resubscribe();
+            rig.Subscribe();
+            rig.SubscriptionFinished();
+        }
+
+        logger.Records.Count(r => r.Level == LogLevel.Warning && r.Message.Contains("still on a replica", StringComparison.Ordinal)).Should().Be(warnings);
+    }
+
+    private static int SubscribeCalls(LiveRig rig) =>
+        rig.Subscriber.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ISubscriber.SubscribeAsync));
+
     private static void RaiseConnectionEvent(IRedisConnector redis, bool failed, EndPoint endPoint, ConnectionType connectionType, object? sender = null)
     {
         var args = (ConnectionFailedEventArgs)Activator.CreateInstance(
