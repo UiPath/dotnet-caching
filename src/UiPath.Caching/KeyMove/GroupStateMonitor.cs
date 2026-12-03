@@ -12,6 +12,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     internal Action<Task>? PollScheduled { get; init; }
 
+    private IInstanceStateReader InstanceReader =>
+        reader as IInstanceStateReader ?? throw new NotSupportedException("The state reader has no source instance.");
+
     public void Start(IEnumerable<GroupRegistration> registrations, CancellationToken cancellationToken)
     {
         if (_stop is not null)
@@ -96,8 +99,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     internal async Task<TimeSpan?> StepAsync(string group, CancellationToken cancellationToken)
     {
         var tracker = _groups[group];
-        var first = tracker.View().Answer == StateAnswer.Unknown;
-        var read = await ReadSnapshotAsync(group, tracker, first, cancellationToken).ConfigureAwait(false);
+        var read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
         RaiseAlerts(tracker);
         if (!read)
         {
@@ -129,34 +131,39 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         return made;
     }
 
-    private async Task<bool> ReadSnapshotAsync(string group, GroupTracker tracker, bool first, CancellationToken cancellationToken)
+    private static bool NeedsSample(GroupView view) => view.Answer != StateAnswer.Present || view.Conflict is not null;
+
+    private async Task<bool> ReadSnapshotAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
     {
-        var stateRead = false;
+        var before = tracker.View();
+        if (tracker.Registration.InstanceMove)
+        {
+            return await ReadInstanceSnapshotAsync(group, tracker, before, cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
-            // Read records first so a concurrent transition can only make the state newer.
-            var before = tracker.View();
-            var sampling = first || before.Answer != StateAnswer.Present || before.Conflict is not null;
+            var sampling = NeedsSample(before);
             var listed = tracker.Registration.Listed;
-            ControlSample? sample = null;
+            var sample = sampling ? await SampleAsync(group, listed, cancellationToken).ConfigureAwait(false) : null;
+            var record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
             if (sampling)
             {
-                sample = listed ? await reader.SampleAsync(group, cancellationToken).ConfigureAwait(false) : await reader.ProbeAsync(group, cancellationToken).ConfigureAwait(false);
+                if (record is not null && !listed)
+                {
+                    sample = await reader.SampleAsync(group, cancellationToken).ConfigureAwait(false);
+                    record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+                }
+
+                tracker.Probed(sample);
             }
 
-            stateRead = true;
-            await ApplySnapshotAsync(group, tracker, sampling, listed, sample, cancellationToken).ConfigureAwait(false);
+            tracker.Read(record);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var dstReadFailed = tracker.Registration.InstanceMove && stateRead;
-            if (dstReadFailed)
-            {
-                tracker.ReadFailed();
-            }
-
-            if (first || dstReadFailed)
+            if (before.Answer == StateAnswer.Unknown)
             {
                 await TryProbeAsync(tracker, cancellationToken).ConfigureAwait(false);
             }
@@ -165,33 +172,95 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
-    private async Task ApplySnapshotAsync(string group, GroupTracker tracker, bool sampling, bool listed, ControlSample? sample, CancellationToken cancellationToken)
+    private async Task<bool> ReadInstanceSnapshotAsync(string group, GroupTracker tracker, GroupView before, CancellationToken cancellationToken)
     {
-        var record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
-        // Sample all masters once an unlisted group proves it has a state.
-        if (sampling && record is not null && !listed)
+        try
         {
-            sample = await reader.SampleAsync(group, cancellationToken).ConfigureAwait(false);
+            var record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+            if (!NeedsSample(before) && !before.DstReadFailed && before.SrcReadAlert is null)
+            {
+                tracker.Read(record);
+                return true;
+            }
+
+            var sampleAll = tracker.Registration.Listed || record is not null || before.SrcRetired;
+            var evidence = await TrySampleInstanceAsync(tracker, sampleAll, before.SrcRetired, cancellationToken).ConfigureAwait(false);
+            if (evidence is null)
+            {
+                return false;
+            }
+
+            // Read after the sample so a concurrent transition can only make the state newer.
             record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
-        }
+            if (record is not null && !sampleAll)
+            {
+                evidence = await TrySampleInstanceAsync(tracker, true, before.SrcRetired, cancellationToken).ConfigureAwait(false);
+                if (evidence is null)
+                {
+                    return false;
+                }
 
-        if (sampling)
+                record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+            }
+
+            var (sample, srcAlert) = evidence.Value;
+            tracker.Probed(sample, srcAlert);
+            tracker.Read(record);
+            return srcAlert is null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            tracker.Probed(sample);
-        }
+            tracker.ReadFailed();
+            if (!before.SrcRetired)
+            {
+                await TryProbeAsync(tracker, cancellationToken).ConfigureAwait(false);
+            }
 
-        tracker.Read(record);
+            return false;
+        }
+    }
+
+    private Task<ControlSample?> SampleAsync(string group, bool allMasters, CancellationToken cancellationToken) =>
+        allMasters ? reader.SampleAsync(group, cancellationToken) : reader.ProbeAsync(group, cancellationToken);
+
+    private async Task<(ControlSample? Sample, string? SrcAlert)?> TrySampleInstanceAsync(GroupTracker tracker, bool allMasters, bool srcRetired, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var group = tracker.Registration.Name;
+            var sample = srcRetired
+                ? await InstanceReader.SampleDestinationAsync(group, cancellationToken).ConfigureAwait(false)
+                : await SampleAsync(group, allMasters, cancellationToken).ConfigureAwait(false);
+            return (sample, null);
+        }
+        catch (TwoServerStateReader.SourceSampleUnavailableException ex)
+        {
+            return (ex.Destination, KeyMoveGateIds.SrcUnreachable);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            tracker.ReadFailed(sampling: true);
+            return null;
+        }
     }
 
     private async Task TryProbeAsync(GroupTracker tracker, CancellationToken cancellationToken)
     {
+        var instance = tracker.Registration.InstanceMove;
         try
         {
-            tracker.Probed(await reader.ProbeAsync(tracker.Registration.Name, cancellationToken).ConfigureAwait(false));
+            var group = tracker.Registration.Name;
+            var sample = instance
+                ? await InstanceReader.ProbeSourceAsync(group, cancellationToken).ConfigureAwait(false)
+                : await reader.ProbeAsync(group, cancellationToken).ConfigureAwait(false);
+            tracker.Probed(sample);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The probe shares the outage; the group stays unknown.
+            if (instance)
+            {
+                tracker.SourceProbeFailed(ex is NotSupportedException ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable);
+            }
         }
     }
 

@@ -8,6 +8,56 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixture)
 {
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(1, false)]
+    public async Task A_denied_role_requires_proof_when_a_replica_count_is_configured(int? expectedReplicas, bool allowed)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(ExpectedReplicas: expectedReplicas));
+        await kit.SeedAsync();
+        var server = Substitute.For<IServer>();
+        server.IsConnected.Returns(true);
+        server.EndPoint.Returns(new System.Net.DnsEndPoint("denied", 6379));
+        var denied = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to run the 'role' command");
+        server.RoleAsync().Returns(Task.FromException<Role>(denied));
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.DstMux, (method, _) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : InterceptingProxy.Proceed);
+        var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
+            method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
+        await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
+
+        var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        result.Ok.Should().Be(allowed);
+        if (!allowed)
+        {
+            result.Failures.Should().Contain(f => f.Code == KeyMoveGateIds.DstReplicaUnhealthy && f.Detail.Contains("denied", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task A_disconnected_dst_primary_blocks_the_first_src_write_even_when_the_state_is_reachable()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var disconnected = Substitute.For<IServer>();
+        disconnected.EndPoint.Returns(new System.Net.DnsEndPoint("unreachable", 6379));
+        var servers = kit.DstMux.GetServers().Append(disconnected).ToArray();
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.DstMux, (method, _) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServers) ? servers : InterceptingProxy.Proceed);
+        var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
+            method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
+        await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
+
+        var result = await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), TwoServerKit.Target(seeded), null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        result.Detail.Should().Contain("dst_preflight").And.Contain("unreachable");
+        kit.Trace.Should().NotContain("src:ctlsync");
+    }
+
     [Fact]
     public async Task A_dst_repair_that_does_not_confirm_before_the_marker_stops_the_transition_even_though_a_master_read_shows_it()
     {

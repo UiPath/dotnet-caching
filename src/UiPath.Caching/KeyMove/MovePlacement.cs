@@ -15,6 +15,12 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public (IDatabase Db, RedisKey Key) Lead(string group) => (views.Destination, _dst.Lead(group));
 
+    public LeaderLease CreateLeaderLease(string group, KeyMoveStateOptions options, TimeProvider time)
+    {
+        var (database, key) = Lead(group);
+        return new LeaderLease(dst.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst)), key, options, time);
+    }
+
     public (IDatabase Db, RedisKey Key) Claim(RecordSide side) => (Database(side), Names(side).Claim(App));
 
     public IReadOnlyList<(int Slot, RedisKey Key)> Control(RecordSide side, string group) => Names(side).ControlRecords(group);

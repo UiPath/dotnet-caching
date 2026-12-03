@@ -54,6 +54,36 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_closed_group_still_fails_closed_during_a_dst_outage(bool startup)
+    {
+        var monitor = startup ? Monitor(instance: true) : await MonitorAtAsync(State("S5", 5, nPop: 1));
+        _reader.SampledRecord = Sample(5, "id", "S5", durable: true, np: 1);
+        _reader.DstDown = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Writes.Should().Be(WriteRule.FailClosed);
+        rules.Alerts.Should().Contain("dst_unreachable");
+    }
+
+    [Fact]
+    public async Task A_src_sample_with_a_different_identity_at_the_same_epoch_fails_closed_during_a_dst_outage()
+    {
+        var monitor = await MonitorAtAsync(State("S1", 5, nPop: 0));
+        _reader.SampledRecord = Sample(5, "other", "S1", durable: true, np: 0);
+        _reader.DstDown = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Writes.Should().Be(WriteRule.FailClosed);
+        rules.Alerts.Should().Contain("identity_conflict");
+    }
+
+    [Theory]
     [InlineData(0, true, "Follow", "Follow")]
     [InlineData(1, true, "UnionStandardFirst", "FailClosed")]
     public async Task A_newer_src_sample_with_dur_one_is_adopted_for_np_zero_and_closed_for_np_one(int np, bool durable, string reads, string writes)
@@ -208,7 +238,7 @@ public sealed class InstanceGroupRulesTests
     }
 
     // The Dst state and the Src sample as two servers that fail separately.
-    private sealed class InstanceReader : IStateReader
+    private sealed class InstanceReader : IInstanceStateReader
     {
         public StateRecord? StoredState { get; set; }
 
@@ -224,6 +254,10 @@ public sealed class InstanceGroupRulesTests
         public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Answer();
 
         public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Answer();
+
+        public Task<ControlSample?> ProbeSourceAsync(string group, CancellationToken cancellationToken) => Answer();
+
+        public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => Answer();
 
         private Task<ControlSample?> Answer() =>
             SrcDown ? Task.FromException<ControlSample?>(new TimeoutException("the Src is down")) : Task.FromResult(SampledRecord);

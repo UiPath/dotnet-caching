@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using StackExchange.Redis;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -29,15 +30,22 @@ internal sealed partial class InstanceTransitionSequence
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstStateMissing, "the Dst state hash is absent"));
             }
 
-            var masters = database.Multiplexer.GetServers().Where(static s => s.IsConnected && !s.IsReplica).ToArray();
+            var masters = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToArray();
             if (masters.Length == 0)
             {
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, "no Dst master is connected"));
+                failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, "the Dst topology lists no master"));
             }
 
             foreach (var server in masters)
             {
-                await CheckMasterAsync(server, failures, options.ExpectedReplicasPerMaster, bound.Token).ConfigureAwait(false);
+                if (server.IsConnected)
+                {
+                    await CheckMasterAsync(server, failures, options.ExpectedReplicasPerMaster, bound.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, $"Dst master {server.EndPoint} is unreachable"));
+                }
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -66,9 +74,12 @@ internal sealed partial class InstanceTransitionSequence
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"{server.EndPoint} has {master.Replicas.Count} of {wanted} replicas"));
             }
         }
-        catch (RedisServerException)
+        catch (RedisServerException ex) when (RedisUtils.IsServerRefusal(ex))
         {
-            // ROLE denied: the replicas are unknown, which the barrier's own WAIT decides.
+            if (expected is { } wanted)
+            {
+                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE was refused at {server.EndPoint}, so {wanted} expected replicas could not be verified"));
+            }
         }
     }
 
