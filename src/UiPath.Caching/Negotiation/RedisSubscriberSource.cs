@@ -1,10 +1,11 @@
 using System.Net;
 using Microsoft.Extensions.Logging;
+using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Negotiation;
 
-internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider clock, ILogger? logger = null) : ISubscriberSource
+internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider clock, ILogger? logger = null, IRedisChannelStrategy? probeChannels = null) : ISubscriberSource
 {
     private static readonly TimeSpan PollEvery = TimeSpan.FromMilliseconds(50);
 
@@ -117,8 +118,9 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider 
     {
         await redis.ConnectAsync(cancellationToken).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
         var endpoints = Endpoints();
-        var name = "caching-probe-" + Guid.NewGuid().ToString("N");
-        var channel = RedisChannel.Literal(name);
+        var probe = "caching-probe-" + Guid.NewGuid().ToString("N");
+        var channel = probeChannels?.GetRedisChannel(probe) ?? RedisChannel.Literal(probe);
+        var name = channel.ToString();
         var subscriber = redis.Database.Multiplexer.GetSubscriber();
         Action<RedisChannel, RedisValue> ignore = Ignore;
         await subscriber.SubscribeAsync(channel, ignore).ConfigureAwait(false);
