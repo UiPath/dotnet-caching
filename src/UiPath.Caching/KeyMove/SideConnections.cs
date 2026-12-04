@@ -1,3 +1,4 @@
+using System.Net;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Redis;
@@ -11,14 +12,21 @@ internal sealed class SideConnections : IAsyncDisposable
     private readonly IDatabase _dst;
     private readonly KeyMoveStateOptions _options;
     private readonly IAsyncDisposable? _owned;
+    private readonly Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? _openRecoveryWatch;
     private ConnectionChanges? _changes;
 
-    internal SideConnections(IDatabase src, IDatabase dst, KeyMoveStateOptions options, IAsyncDisposable? owned = null)
+    internal SideConnections(
+        IDatabase src,
+        IDatabase dst,
+        KeyMoveStateOptions options,
+        IAsyncDisposable? owned = null,
+        Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? openRecoveryWatch = null)
     {
         _src = src;
         _dst = dst;
         _options = options;
         _owned = owned;
+        _openRecoveryWatch = openRecoveryWatch;
     }
 
     public static async Task<SideConnections> OpenAsync(RedisConnector src, RedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
@@ -35,16 +43,28 @@ internal sealed class SideConnections : IAsyncDisposable
                 sourcePrefix.Length == 0 ? srcDatabase : srcDatabase.WithKeyPrefix(sourcePrefix),
                 dstMux.GetDatabase(dst.Database.Database),
                 options,
-                new Owned(srcMux, dstMux));
+                new Owned(srcMux, dstMux),
+                OpenRecoveryWatchAsync);
         }
         catch
         {
             await srcMux.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+
+        async Task<RecoveryWatchConnection> OpenRecoveryWatchAsync(RecordSide side, EndPoint endpoint, CancellationToken ct)
+        {
+            var connector = side == RecordSide.Src ? src : dst;
+            var configuration = (await connector.CreateConfigurationAsync(ct).ConfigureAwait(false)).Clone();
+            return await RecoveryWatchConnection.OpenAsync(configuration, endpoint, ct).ConfigureAwait(false);
+        }
     }
 
     public IDatabase Barrier(RecordSide side) => side == RecordSide.Src ? _src : _dst;
+
+    public Task<RecoveryWatchConnection> WatchControlAsync(RecordSide side, EndPoint endpoint, CancellationToken cancellationToken) =>
+        _openRecoveryWatch?.Invoke(side, endpoint, cancellationToken) ??
+        Task.FromException<RecoveryWatchConnection>(new RedisException("The original Redis configuration is unavailable for admitted WATCH."));
 
     public ClaimStore Claim(RecordSide side, MovePlacement placement, SideCapabilities caps)
     {

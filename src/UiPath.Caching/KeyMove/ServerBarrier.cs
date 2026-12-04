@@ -34,7 +34,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="owner">A key routed to the server the barrier covers, for example a control record.</param>
 /// <param name="clock">The monotonic clock of the episode.</param>
 /// <param name="replicaFree">Configured: the deployment runs without replicas. Never inferred from ROLE.</param>
-internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
+internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
 {
     private const string ClientCommand = "CLIENT";
     private const string InfoCommand = "INFO";

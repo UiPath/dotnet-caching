@@ -8,4 +8,5 @@ internal sealed record RecordOp(
     Func<ITransaction, Task<RedisResult>> Script,
     Func<HashEntry[], ConditionPlan> Plan,
     Func<HashEntry[], bool> Applied,
-    LeaseFence? Fence = null);
+    LeaseFence? Fence = null,
+    ControlRecord? AdmittedControl = null);

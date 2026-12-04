@@ -24,7 +24,7 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         Mirror = new InstanceMirrorRepair(DstClaim, _ => true, Alert);
         var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version);
         var sampler = new ControlSampler(kit.RawDst, dstNames, topology);
-        Store = new StateStore(kit.RawDst, dstNames, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), sampler, time);
+        Store = new StateStore(kit.RawDst, dstNames, kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), sampler, time, instanceSequence: kit.Sequence);
         StateReader = new TwoServerStateReader(Store, sampler, new SrcRecordReader(kit.RawSrc, srcNames));
         Records = new InstanceRecordReader(new ControlRecordReader(kit.RawSrc, srcNames), new ControlRecordReader(kit.RawDst, dstNames), kit.Views.Changes);
         Recovery = new InstanceClaimRecovery(Steps, Mirror, Reader, new ClaimReleaseEvidence(Records, Store.ReadAsync), kit.Options, time, Alert, Baselines, TwoServerKit.App, Tokens, kit.Generations, Tokens, g => Fence?.Invoke(g));

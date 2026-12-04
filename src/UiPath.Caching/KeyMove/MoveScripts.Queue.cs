@@ -66,7 +66,8 @@ internal sealed partial class MoveScripts
             control,
             t => QueueControlSync(t, control, record),
             held => PlanControlSync(control, held, record),
-            held => Field(held, "ep") == record.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, "id") == record.Id);
+            held => Field(held, "ep") == record.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, "id") == record.Id,
+            AdmittedControl: record.RecoveryGeneration is not null ? record : null);
 
     internal static RecordOp ControlCommitOp(RedisKey control, long ep, string id) =>
         new(
@@ -232,7 +233,7 @@ internal sealed partial class MoveScripts
         }
 
         var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
-        var clear = new List<RedisValue>(2);
+        var clear = new List<RedisValue>(5) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission };
         foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
         {
             if (Has(held, field))
@@ -280,9 +281,20 @@ internal sealed partial class MoveScripts
         }
 
         var fields = held.ToDictionary(static e => e.Name.ToString(), static e => e.Value);
+        if (!MatchesQueuedControlAdmission(record, fields))
+        {
+            return new ConditionPlan(IdentityConflict, [], null);
+        }
+
         var previous = new HeldControl(fields.GetValueOrDefault("ep"), fields.GetValueOrDefault("id"), fields.GetValueOrDefault("cl"), held.Length, fields);
         return new ConditionPlan(Written, [], t => QueueControlSync(t, control, record, previous, []));
     }
+
+    private static bool MatchesQueuedControlAdmission(ControlRecord record, Dictionary<string, RedisValue> fields) =>
+        record.RequireFreshSlot || record.RecoveryExpectation is { Present: false }
+            ? fields.Count == 0
+            : record.RecoveryExpectation is not { } admission ||
+                RecoveryControlFields.Select(field => (string?)fields.GetValueOrDefault(field.ToString())).SequenceEqual(admission.Fields());
 
     private static ConditionPlan PlanControlCommit(RedisKey control, HashEntry[] held, long ep, string id)
     {
@@ -293,6 +305,10 @@ internal sealed partial class MoveScripts
 
         return Field(held, "id") != id
             ? new ConditionPlan(IdentityConflict, [], null)
-            : new ConditionPlan(Written, IdentityConditions(control, held, "ep", "id"), t => _ = t.HashSetAsync(control, "dur", "1", When.Always, Master));
+            : new ConditionPlan(Written, IdentityConditions(control, held, "ep", "id"), t =>
+            {
+                _ = t.HashSetAsync(control, "dur", "1", When.Always, Master);
+                _ = t.HashDeleteAsync(control, StateFields.RecoveryControlReceipt, Master);
+            });
     }
 }

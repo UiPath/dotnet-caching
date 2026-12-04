@@ -1,3 +1,4 @@
+using System.Net;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -8,6 +9,17 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
     private readonly bool _useScripts = caps.UseScripts(side);
 
     public bool CanProveWrites => barrier.CanProveWrites;
+
+    public Task<RecordWrite> RunControlSyncAsync(
+        IReadOnlyList<RecordOp> ops, bool wayBack, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
+    {
+        if (!_useScripts && ops[0].AdmittedControl is not null)
+        {
+            return barrier.WriteAdmittedControlsAsync(ops, prefix, openWatch, cancellationToken);
+        }
+
+        return ops.Count == 1 ? RunAsync(ops[0], wayBack) : RunManyAsync(ops, wayBack);
+    }
 
     public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack)
     {
@@ -33,6 +45,11 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
 
         return _useScripts ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
     }
+
+    internal Task<RecordWrite> RunBootstrapPublicationAsync(
+        BootstrapPublication publication, Func<IServer, Task<bool>> verifyOwner, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken) =>
+        _useScripts ? RunFencedAsync(MoveScripts.BootstrapDurableOp(publication), verifyOwner) :
+            barrier.WriteBootstrapPublicationAsync(publication, openWatch, cancellationToken);
 
     internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _useScripts
         ? barrier.CanGuardActivationAsync(cancellationToken)

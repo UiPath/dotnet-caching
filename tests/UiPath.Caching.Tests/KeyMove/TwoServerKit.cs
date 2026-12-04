@@ -1,3 +1,4 @@
+using System.Net;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
@@ -33,7 +34,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         DstCapabilities = CapabilitiesOf(dstMux, kit.DstScripts);
         Views = MoveViews.Create(RawSrc, RawDst, SrcPrefix);
         Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false);
-        Conns = new SideConnections(SrcDb, DstDb, Options);
+        Conns = new SideConnections(SrcDb, DstDb, Options, openRecoveryWatch: OpenRecoveryWatchAsync);
         Generations = new ScriptedGenerations(Conns.Generations());
         Tokens = new StateAcquisitionTokens(new MoveScripts(RawDst, true, DstCapabilities.Version), RawDst, g => Placement.State(g).Key);
         var state = Placement.State(Group).Key;
@@ -112,6 +113,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
+
+    public Func<Task>? AfterCommitBeginAsync { get; set; }
 
     public Func<Task>? BeforeDstClaimWatchExecAsync { get; set; }
 
@@ -225,6 +228,19 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
         await _srcMux.DisposeAsync();
         await _dstMux.DisposeAsync();
+    }
+
+    private static DeferredControlScript? DeferredScript(string method, object?[] args)
+    {
+        if (method != nameof(ITransaction.ScriptEvaluateAsync) || args is not [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags])
+        {
+            return null;
+        }
+
+        var bootstrap = script.StartsWith("-- bootstrap publication", StringComparison.Ordinal);
+        var admitted = values.Length > MoveScripts.ControlGenerationArgument && script.Contains("wr:admitted-control", StringComparison.Ordinal) &&
+            values[MoveScripts.ControlGenerationArgument].ToString().Length != 0;
+        return bootstrap || admitted ? new DeferredControlScript(script, keys, values, flags, bootstrap) : null;
     }
 
     private static SideCapabilities CapabilitiesOf(ConnectionMultiplexer mux, bool scripts)
@@ -342,16 +358,79 @@ internal sealed class TwoServerKit : IAsyncDisposable
         onRead?.Invoke();
     }
 
+    private string KindOfQueuedCommand(string method, object?[] args) => (method, args) switch
+    {
+        (nameof(ITransaction.ScriptEvaluateAsync), [string script, ..]) => KindOf(script),
+        (nameof(ITransaction.HashSetAsync), [_, HashEntry[] fields, _]) when BeforeExecAsync is not null && fields.Any(field => field.Name == StateFields.RecordNPop) => "ctlsync",
+        (nameof(ITransaction.HashSetAsync), [_, RedisValue field, ..]) when AfterCommitBeginAsync is not null && field == StateFields.CommitBegun => "cmt",
+        _ => string.Empty,
+    };
+
+    private async Task<RecoveryWatchConnection> OpenRecoveryWatchAsync(RecordSide side, EndPoint endpoint, CancellationToken cancellationToken)
+    {
+        var config = ConfigurationOptions.Parse((side == RecordSide.Src ? SrcMux : DstMux).Configuration);
+        var connection = await RecoveryWatchConnection.OpenAsync(config, endpoint, cancellationToken);
+        var server = connection.Server;
+        var publishing = false;
+        connection.Server = InterceptingProxy.Wrap(server, (method, args) => (method.Name, args) switch
+        {
+            (nameof(IServer.ExecuteAsync), [_, "WATCH", ICollection<object> keys, _]) => ObserveWatch(keys),
+            (nameof(IServer.ExecuteAsync), [int db, "EXEC", ICollection<object> arguments, CommandFlags flags]) when publishing && BeforeExecAsync is { } before =>
+                ExecutePublicationAsync(db, arguments, flags, before("dst:durable")),
+            (nameof(IServer.ExecuteAsync), [int db, "INFO", ICollection<object> arguments, CommandFlags flags]) =>
+                ReadControlGenerationAsync(() => server.ExecuteAsync(db, "INFO", arguments, flags), dispatch: !publishing),
+            (nameof(IServer.ExecuteAsync), ["INFO", object[] arguments]) =>
+                ReadControlGenerationAsync(() => server.ExecuteAsync("INFO", arguments), dispatch: false),
+            _ => InterceptingProxy.Proceed,
+        });
+        return connection;
+
+        object ObserveWatch(ICollection<object> keys)
+        {
+            publishing = keys.Count == 3;
+            return InterceptingProxy.Proceed;
+        }
+
+        async Task<RedisResult> ExecutePublicationAsync(int db, ICollection<object> arguments, CommandFlags flags, Task ready)
+        {
+            await ready;
+            return await server.ExecuteAsync(db, "EXEC", arguments, flags);
+        }
+
+        async Task<RedisResult> ReadControlGenerationAsync(Func<Task<RedisResult>> read, bool dispatch)
+        {
+            if (dispatch && BeforeExecAsync is { } before)
+            {
+                await before(side == RecordSide.Src ? "src:ctlsync" : "dst:ctlsync");
+            }
+
+            var reply = await read();
+            if ((string?)reply is not { } info || RedisGenerationInfo.Parse(info) is not { } actual)
+            {
+                return reply;
+            }
+
+            var projected = Generations.Shifted(side, new ConnectionProof(0, actual.RunId, actual.ReplicationId));
+            return RedisResult.Create((RedisValue)info.Replace("run_id:" + actual.RunId, "run_id:" + projected.RunId, StringComparison.Ordinal));
+        }
+    }
+
     private ITransaction Transaction(ITransaction real, RecordSide side)
     {
         var target = side == RecordSide.Dst && BeforeDstClaimWatchExecAsync is not null ? WatchClaimTransaction(real) : real;
         var kind = string.Empty;
+        DeferredControlScript? admitted = null;
         return InterceptingProxy.Wrap(target, (method, args) =>
         {
-            if (method.Name == nameof(ITransaction.ScriptEvaluateAsync) && args[0] is string script && kind.Length == 0)
+            if (kind.Length == 0)
             {
-                kind = KindOf(script);
-                return InterceptingProxy.Proceed;
+                kind = KindOfQueuedCommand(method.Name, args);
+            }
+
+            if (DeferredScript(method.Name, args) is { } control)
+            {
+                admitted = control;
+                return control.Reply.Task;
             }
 
             if (method.Name != nameof(ITransaction.ExecuteAsync) || args[0] is not CommandFlags flags || kind.Length == 0)
@@ -368,18 +447,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
             OnExec?.Invoke(step);
 
             var cut = Cuts.FirstOrDefault(c => c.Side == side && c.Kind == kind && c.Take());
-            switch (cut?.Mode)
+            if (admitted is not null && cut is null)
             {
-                case CutMode.Down:
-                    real.AddCondition(Condition.KeyExists("key-move-cut-never-exists"));
-                    return InterceptingProxy.Proceed;
-                case CutMode.Lost:
-                    return LostReplyAsync(real);
-                case CutMode.Unsent:
-                    return Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation", null, CommandStatus.WaitingToBeSent));
-                default:
-                    return BeforeExecAsync is { } before ? DeliverAsync(real, flags, before(step)) : InterceptingProxy.Proceed;
+                return DeliverControlScriptAsync(target, flags, side, step, admitted);
             }
+
+            admitted?.Queue(target, Generations, side);
+            return DeliverOrdinary(target, flags, step, cut?.Mode);
         });
     }
 
@@ -396,6 +470,48 @@ internal sealed class TwoServerKit : IAsyncDisposable
             return method.Name == nameof(ITransaction.ExecuteAsync) && claimWrite && BeforeDstClaimWatchExecAsync is { } watch
                 ? DeliverAsync(real, (CommandFlags)args[0]!, watch()) : InterceptingProxy.Proceed;
         });
+    }
+
+    private object DeliverOrdinary(ITransaction real, CommandFlags flags, string step, CutMode? mode)
+    {
+        switch (mode)
+        {
+            case CutMode.Down:
+                real.AddCondition(Condition.KeyExists("key-move-cut-never-exists"));
+                return InterceptingProxy.Proceed;
+            case CutMode.Lost:
+                return LostReplyAsync(real);
+            case CutMode.Unsent:
+                return Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation", null, CommandStatus.WaitingToBeSent));
+            case null when step == "dst:cmt" && AfterCommitBeginAsync is { } observeMarker:
+                return DeliverCommitBeginAsync(real, flags, step, observeMarker);
+            default:
+                return BeforeExecAsync is { } before ? DeliverAsync(real, flags, before(step)) : InterceptingProxy.Proceed;
+        }
+    }
+
+    private async Task<bool> DeliverCommitBeginAsync(ITransaction transaction, CommandFlags flags, string step, Func<Task> observe)
+    {
+        var applied = BeforeExecAsync is { } before
+            ? await DeliverAsync(transaction, flags, before(step))
+            : await transaction.ExecuteAsync(flags);
+        if (applied)
+        {
+            await observe();
+        }
+
+        return applied;
+    }
+
+    private async Task<bool> DeliverControlScriptAsync(ITransaction real, CommandFlags flags, RecordSide side, string step, DeferredControlScript admitted)
+    {
+        if (BeforeExecAsync is { } before)
+        {
+            await before(step);
+        }
+
+        admitted.Queue(real, Generations, side);
+        return await real.ExecuteAsync(flags);
     }
 
     /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
@@ -456,4 +572,38 @@ internal sealed class TwoServerKit : IAsyncDisposable
         int? ExpectedReplicas = null,
         bool UseReplicaSrc = false,
         bool DstAllowsAdmin = true);
+
+
+    private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap)
+    {
+        public TaskCompletionSource<RedisResult> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Queue(ITransaction real, ScriptedGenerations generations, RecordSide side)
+        {
+            var values = (RedisValue[])Values.Clone();
+            if (Bootstrap)
+            {
+                values[MoveScripts.DurableGenerationArgument] = generations.ScriptRunId(
+                    side, values[MoveScripts.DurableGenerationArgument].ToString(), values[MoveScripts.DurableGenerationArgument + 1].ToString());
+            }
+            else
+            {
+                var index = MoveScripts.ControlGenerationArgument;
+                values[index] = generations.ScriptControlProof(side, values[index].ToString());
+            }
+            _ = ObserveAsync(real.ScriptEvaluateAsync(Script, Keys, values, Flags));
+        }
+
+        private async Task ObserveAsync(Task<RedisResult> reply)
+        {
+            try
+            {
+                Reply.SetResult(await reply);
+            }
+            catch (Exception ex)
+            {
+                Reply.SetException(ex);
+            }
+        }
+    }
 }

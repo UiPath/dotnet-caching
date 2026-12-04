@@ -23,13 +23,23 @@ internal sealed partial class InstanceWitness
         return slots.Count > 0;
     }
 
-    /// <summary>Settles both directions for every witnessed key, under the leader's current identity.</summary>
+    /// <summary>Settles every checkpoint on a single control slot source, then both directions for every witnessed key, under the leader's current identity.</summary>
     internal Task<bool> SettleAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
         PassAsync(group, id, holdsLease, retire: false, cancellationToken);
 
     /// <summary>Settles every witnessed key, then deletes its evidence and index entries; a rerun resumes with the keys left. Call it once effects are fenced.</summary>
     internal Task<bool> CompleteAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
         PassAsync(group, id, holdsLease, retire: true, cancellationToken);
+
+    private static Task<bool> SettleCheckpointDirectionAsync(MoveScripts scripts, CheckpointKeys keys, string id, RedisValue[] tokens, Func<bool> holdsLease)
+    {
+        if (!holdsLease())
+        {
+            return Task.FromResult(false);
+        }
+
+        return tokens.Length == 0 ? Task.FromResult(true) : scripts.WriteWitnessAsync(keys.Control, keys.PeerWitnesses, id, tokens);
+    }
 
     private static async Task<bool> VisitWitnessIndexAsync(
         MoveScripts scripts, RedisKey index, Func<string, Task<bool>> visit, VisitedKeys visited, CancellationToken cancellationToken)
@@ -69,6 +79,7 @@ internal sealed partial class InstanceWitness
             // A failover during the pass can restore evidence that an earlier visit already accepted, so the pass must end on the generations it began with.
             return holdsLease() &&
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
+                await SettleCheckpointsAsync(group, id, holdsLease, cancellationToken).ConfigureAwait(false) &&
                 await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false) &&
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } after && after == before &&
                 holdsLease();
@@ -104,7 +115,41 @@ internal sealed partial class InstanceWitness
         return true;
     }
 
-    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken)
+    private Task<bool> SettleCheckpointsAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        if (placement.Names(RecordSide.Src).NeedsContractSlotIndex)
+        {
+            // Witness passes on a sharded source still have per-key evidence, but checkpoint creation requires one source control.
+            return Task.FromResult(true);
+        }
+
+        var source = scripts(RecordSide.Src);
+        var destination = scripts(RecordSide.Dst);
+        return EveryShardAsync(placement.Names(RecordSide.Dst).SlotSet(), slot => SettleCheckpointAsync(group, id, slot, source, destination, holdsLease), cancellationToken);
+    }
+
+    private async Task<bool> SettleCheckpointAsync(string group, string id, int slot, MoveScripts source, MoveScripts destination, Func<bool> holdsLease)
+    {
+        var src = CheckpointRecords(group, slot, RecordSide.Src);
+        var dst = CheckpointRecords(group, slot, RecordSide.Dst);
+        if (!holdsLease() ||
+            await source.ReadCheckpointAsync(src, id).ConfigureAwait(false) is not { } l ||
+            await destination.ReadCheckpointAsync(dst, id).ConfigureAwait(false) is not { } n ||
+            !l.Covers(n) || !n.Covers(l))
+        {
+            return false;
+        }
+
+        return await SettleCheckpointDirectionAsync(destination, dst, id, l.Tokens, holdsLease).ConfigureAwait(false) &&
+            await SettleCheckpointDirectionAsync(source, src, id, n.Tokens, holdsLease).ConfigureAwait(false) &&
+            await source.ReadCheckpointAsync(src, id).ConfigureAwait(false) is { } finalSrc &&
+            await destination.ReadCheckpointAsync(dst, id).ConfigureAwait(false) is { } finalDst &&
+            finalSrc.Covers(finalDst) && finalDst.Covers(finalSrc) &&
+            finalSrc.Tokens.Length == finalDst.PeerWitnesses.Length &&
+            finalDst.Tokens.Length == finalSrc.PeerWitnesses.Length;
+    }
+
+    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken, IReadOnlyList<int>? dstSlots = null)
     {
         // Slot scans run concurrently, with one shared limit on the key operations they dispatch.
         using var inFlight = new SemaphoreSlim(WitnessBatchSize);
@@ -116,7 +161,7 @@ internal sealed partial class InstanceWitness
             var names = placement.Names(side);
             var database = scripts(side);
             return EveryShardAsync(
-                names.SlotSet(),
+                side == RecordSide.Dst && dstSlots is not null ? dstSlots : names.SlotSet(),
                 slot => VisitWitnessIndexAsync(database, names.WitnessIndex(group, slot), VisitAsync, visited, cancellationToken),
                 cancellationToken);
         }

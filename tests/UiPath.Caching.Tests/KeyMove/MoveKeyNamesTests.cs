@@ -9,6 +9,22 @@ public class MoveKeyNamesTests
     public static TheoryData<string> Prefixes => ["", "app:", "{shard}:"];
 
     [Theory]
+    [InlineData("{customer42}:value")]
+    [InlineData("{another}:value")]
+    public void On_a_multislot_source_the_control_and_witness_sets_share_the_data_slot(string logical)
+    {
+        const string prefix = "app:";
+        var names = new MoveKeyNames(prefix, "instance:", cluster: true);
+        var witness = names.WitnessRecords(RecordSide.Src, Group, logical);
+        var slot = HashSlot.Of(prefix + logical);
+
+        names.NeedsContractSlotIndex.Should().BeTrue();
+        HashSlot.Of(witness.Effect.Control.Prepend(prefix).ToString()).Should().Be(slot);
+        HashSlot.Of(witness.Effect.Tokens.Prepend(prefix).ToString()).Should().Be(slot);
+        HashSlot.Of(witness.PeerWitnesses.Prepend(prefix).ToString()).Should().Be(slot);
+    }
+
+    [Theory]
     [MemberData(nameof(Prefixes))]
     public void Contract_journal_and_token_inventory_share_the_data_slot(string prefix)
     {

@@ -26,4 +26,15 @@ internal sealed record ControlRecord(
     public string ForwardGeneration { get; init; } = string.Empty;
 
     public string RetiringGeneration { get; init; } = string.Empty;
+
+    /// <summary>The predecessor identity observed as durable Off before writing this transition.</summary>
+    public string OffPredecessorProof { get; init; } = string.Empty;
+
+    public bool RequireFreshSlot { get; init; }
+
+    public RecoveryControlIdentity? RecoveryExpectation { get; init; }
+
+    public ServerGeneration? RecoveryGeneration { get; init; }
+
+    public string RecoveryReceipt { get; init; } = string.Empty;
 }

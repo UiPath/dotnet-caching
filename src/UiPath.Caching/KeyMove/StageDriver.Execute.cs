@@ -133,6 +133,11 @@ internal sealed partial class StageDriver
     private async Task<TransitionResult?> TransitAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
         var spec = plan.Spec!;
+        if (spec.Pre != PreStep.None && services.Sequence.CheckPreparation(state, spec.State, spec.Direction) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (!await PrepareAsync(group, state, spec, cancellationToken).ConfigureAwait(false))
         {
             return null;

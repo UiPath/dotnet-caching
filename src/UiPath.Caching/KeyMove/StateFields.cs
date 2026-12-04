@@ -2,6 +2,20 @@ namespace UiPath.Caching.KeyMove;
 
 internal static class StateFields
 {
+    public const string OffPredecessorProof = "wr:off-prior";
+
+    public const string FreshInstance = "wr:fresh";
+    public const string BootstrapGenerations = "en:gen";
+    public const string RecoveryAdmissionId = "wr:admitted-id";
+    public const string RecoveryAdmission = "wr:admitted";
+    public const string RecoverySourceAdmission = "wr:admitted-src";
+    public const string RecoveryDestinationAdmission = "wr:admitted-dst";
+    public const string RecoveryControlReceipt = "wr:admitted-control";
+    public const string WitnessQuarantine = "wr:quarantine";
+    public const string WitnessQuarantineRelease = "wr:quarantine-release";
+
+    public const string RecoveryHoldIdentity = "wr:recovery";
+
     public const string State = "st";
     public const string Direction = "dir";
     public const string Ep = "ep";

@@ -88,6 +88,7 @@ internal sealed partial class MoveScripts
         local rg = redis.call('HGET', KEYS[1], 'rg')
         if rg then redis.call('HSET', KEYS[1], 'prg', rg) else redis.call('HDEL', KEYS[1], 'prg') end
         if ARGV[2] ~= '' then redis.call('HSET', KEYS[1], 'rel', ARGV[2]) end
+        redis.call('HDEL', KEYS[1], 'wr:admitted', 'wr:admitted-id', 'wr:admitted-src', 'wr:admitted-dst')
         return 1
         """;
 
@@ -188,6 +189,7 @@ internal sealed partial class MoveScripts
                     entries.Add(new HashEntry(StateFields.Release, release));
                 }
 
+                queued.Add(transaction.HashDeleteAsync(state, [StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission], Master));
                 queued.Add(transaction.HashSetAsync(state, [.. entries], Master));
             });
         });
@@ -374,7 +376,7 @@ internal sealed partial class MoveScripts
         }
 
         var optional = TransitFields(target);
-        var clear = target.Clear ?? [];
+        IReadOnlyList<string> clear = [.. target.Clear ?? [], StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission];
         var args = new List<RedisValue>
         {
             fence?.Token ?? string.Empty, expected.IsAbsent ? "c" : "u", expected.Ep ?? 0, expected.Id ?? string.Empty, expected.Durable,

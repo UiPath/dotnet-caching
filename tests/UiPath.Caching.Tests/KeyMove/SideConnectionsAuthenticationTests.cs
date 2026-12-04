@@ -45,11 +45,31 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
             destinationBarrier.Multiplexer.Should().NotBeSameAs(destination.Database.Multiplexer);
             ((string?)await sourceBarrier.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
             ((string?)await destinationBarrier.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+            await using var watchedSource = await opened.WatchControlAsync(RecordSide.Src, sourceBarrier.Multiplexer.GetEndPoints().Single(), ct);
+            await using var watchedDestination = await opened.WatchControlAsync(RecordSide.Dst, destinationBarrier.Multiplexer.GetEndPoints().Single(), ct);
+            ((string?)await watchedSource.Server.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+            ((string?)await watchedDestination.Server.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
         }
         finally
         {
             await server.ExecuteAsync("ACL", "DELUSER", user);
         }
+    }
+
+    [Fact]
+    public async Task Watch_control_without_configuration_refuses_to_open_a_connection()
+    {
+        Assert.SkipUnless(fixture.Enabled && !fixture.IsCluster, "Requires the standalone Redis integration fixture.");
+        await using var multiplexer = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString!);
+        var database = multiplexer.GetDatabase();
+        await using var connections = new SideConnections(database, database, new KeyMoveStateOptions());
+
+        var open = async () =>
+        {
+            await using var connection = await connections.WatchControlAsync(RecordSide.Src, multiplexer.GetEndPoints().Single(), TestContext.Current.CancellationToken);
+        };
+
+        await open.Should().ThrowAsync<RedisException>().WithMessage("*configuration is unavailable*");
     }
 
     private static RedisConnector Connector(string configuration, IRedisConnectionConfigurator[] configurators, TimeProvider time)
@@ -66,7 +86,7 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
 
         public override string Password => password;
 
-        public ValueTask ConfigureAsync(ConfigurationOptions configuration, CancellationToken cancellationToken)
+        public ValueTask ConfigureAsync(ConfigurationOptions configuration, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             configuration.Defaults = this;

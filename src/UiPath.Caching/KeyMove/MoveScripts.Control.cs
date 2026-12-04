@@ -8,18 +8,40 @@ internal sealed partial class MoveScripts
     public const long Written = 1;
     public const long AlreadyWrittenOrOlder = 0;
     public const long ExpectationFailed = 0;
+    public const long ControlGenerationChanged = -6;
+    internal const int ControlGenerationArgument = 25;
 
     // ARGV 1 ep, 2 id, 3 state, 4 direction, 5 np, 6 to 10 the previous state, 11 cl (the sorted cache ids joined by '+', which no cache id holds), 12 lim (empty leaves the record's own),
-    // 13 bf, 14 fg, 15 rg (set as given, removed when empty), then pairs of cache id and nonce.
+    // 13 require a fresh slot, 14 bf, 15 fg, 16 rg, 17 wr:off-prior (set as given, removed when empty),
+    // 18 admission mode, 19 to 24 exact admitted fields, 25 control receipt, 26 admitted generations, then pairs of cache id and nonce.
     // The gates of the previous transition are the ids in cl, so the cost does not grow with the markers of the record; a record that has no cl is scanned.
     private const string CtlSyncScript = """
+        if ARGV[26] ~= '' then
+          local info = redis.call('INFO')
+          local run_id = string.match(info, '[\r\n]run_id:([^\r\n]+)')
+          local repl_id = string.match(info, '[\r\n]master_replid:([^\r\n]+)')
+          local role = string.match(info, '[\r\n]role:([^\r\n]+)')
+          if role ~= 'master' or not run_id or not repl_id or
+            not string.find(ARGV[26], '|' .. run_id .. ':' .. repl_id .. '|', 1, true) then return -6 end
+        end
         local cur = redis.call('HGET', KEYS[1], 'ep')
+        local id = redis.call('HGET', KEYS[1], 'id')
+        if cur ~= ARGV[1] or id ~= ARGV[2] then
+          if (ARGV[13] == '1' or ARGV[18] == 'absent') and redis.call('EXISTS', KEYS[1]) == 1 then return -5 end
+          if ARGV[18] == 'held' then
+            local guard = redis.call('HMGET', KEYS[1], 'ep', 'id', 'dur', 'wr:id', 'wr:quarantine', 'wr:quarantine-release')
+            for i, held in ipairs(guard) do
+              local encoded = held and '+' .. held or '-'
+              if encoded ~= ARGV[18 + i] then return -5 end
+            end
+          end
+        end
         if cur then
           local c = tonumber(cur)
           local e = tonumber(ARGV[1])
           if e < c then return 0 end
           if e == c then
-            if redis.call('HGET', KEYS[1], 'id') == ARGV[2] then
+            if id == ARGV[2] then
               redis.call('HSET', KEYS[1], 'id', ARGV[2])
               return 0
             end
@@ -39,10 +61,12 @@ internal sealed partial class MoveScripts
           'pst', ARGV[6], 'pdir', ARGV[7], 'pnp', ARGV[8], 'pep', ARGV[9], 'pid', ARGV[10], 'cl', ARGV[11])
         for _, f in ipairs(old) do redis.call('HDEL', KEYS[1], f) end
         if ARGV[12] ~= '' then redis.call('HSET', KEYS[1], 'lim', ARGV[12]) end
-        for k, f in ipairs({'bf', 'fg', 'rg'}) do
-          if ARGV[12 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[12 + k]) else redis.call('HDEL', KEYS[1], f) end
+        for k, f in ipairs({'bf', 'fg', 'rg', 'wr:off-prior'}) do
+          if ARGV[13 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[13 + k]) else redis.call('HDEL', KEYS[1], f) end
         end
-        for i = 16, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
+        if ARGV[25] ~= '' then redis.call('HSET', KEYS[1], 'wr:admitted-control', ARGV[25])
+        else redis.call('HDEL', KEYS[1], 'wr:admitted-control') end
+        for i = 27, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
         return 1
         """;
 
@@ -51,6 +75,7 @@ internal sealed partial class MoveScripts
         if cur and tonumber(cur) == tonumber(ARGV[1]) then
           if redis.call('HGET', KEYS[1], 'id') ~= ARGV[2] then return -5 end
           redis.call('HSET', KEYS[1], 'dur', '1')
+          redis.call('HDEL', KEYS[1], 'wr:admitted-control')
           return 1
         end
         return 0
@@ -64,6 +89,9 @@ internal sealed partial class MoveScripts
         redis.call('HSET', KEYS[1], 'c:' .. ARGV[2], ARGV[3])
         return 1
         """;
+
+    private static readonly RedisValue[] RecoveryControlFields =
+        [StateFields.Ep, StateFields.Id, StateFields.Durable, InstanceWitness.RepairIdentity, StateFields.WitnessQuarantine, StateFields.WitnessQuarantineRelease];
 
     /// <summary>CTLSYNC: the monotone write of a transition into one control record, creating it when absent; the gates are replaced as a set.</summary>
     /// <returns>1 written; 0 for an older <c>ep</c> or a repeat of this one (which rewrites the id, so a following WAIT has an offset to confirm); -5 for the same <c>ep</c> under another id.</returns>
@@ -98,6 +126,7 @@ internal sealed partial class MoveScripts
             {
                 AddIdentityConditions(transaction, control, held[0], held[1]);
                 queued.Add(transaction.HashSetAsync(control, "dur", "1", When.Always, Master));
+                queued.Add(transaction.HashDeleteAsync(control, StateFields.RecoveryControlReceipt, Master));
             });
         });
 
@@ -137,6 +166,25 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false);
     }
 
+    internal static (long Code, HashEntry[] Set, RedisValue[] Clear) AdmittedControlChanges(RedisKey control, ControlRecord record, HashEntry[] held)
+    {
+        var plan = PlanControlSync(control, held, record);
+        if (plan.Code == AlreadyWrittenOrOlder && plan.Writes is not null)
+        {
+            return (AlreadyWrittenOrOlder, [new HashEntry(StateFields.Id, record.Id)], []);
+        }
+
+        if (plan.Code != Written)
+        {
+            return (IdentityConflict, [], []);
+        }
+
+        var fields = held.ToDictionary(static entry => entry.Name.ToString(), static entry => entry.Value);
+        var previous = new HeldControl(fields.GetValueOrDefault("ep"), fields.GetValueOrDefault("id"), fields.GetValueOrDefault("cl"), held.Length, fields);
+        var (set, clear) = ControlChanges(record, previous);
+        return (Written, set, clear);
+    }
+
     private static RedisValue[] ControlSyncArguments(ControlRecord record)
     {
         foreach (var (cid, _) in record.Gates)
@@ -144,12 +192,19 @@ internal sealed partial class MoveScripts
             MoveKeyNames.ValidateName(cid, nameof(record));
         }
 
-        var args = new List<RedisValue>(15 + (record.Gates.Count * 2))
+        var admission = record.RecoveryExpectation;
+        var args = new List<RedisValue>(26 + (record.Gates.Count * 2))
         {
             record.Ep, record.Id, record.State, record.Direction, record.NPop,
             record.PreviousState, record.PreviousDirection, record.PreviousNPop, record.PreviousEp, record.PreviousId, GateList(record),
-            record.Limit?.ToString(CultureInfo.InvariantCulture) ?? string.Empty, record.BindingField, record.ForwardGeneration, record.RetiringGeneration,
+            record.Limit?.ToString(CultureInfo.InvariantCulture) ?? string.Empty, record.RequireFreshSlot ? "1" : "0",
+            record.BindingField, record.ForwardGeneration, record.RetiringGeneration,
+            record.OffPredecessorProof,
+            AdmissionMode(admission),
         };
+        args.AddRange((admission ?? RecoveryControlIdentity.Absent).Fields().Select(static field => (RedisValue)(field is null ? "-" : "+" + field)));
+        args.Add(record.RecoveryReceipt);
+        args.Add(record.RecoveryGeneration?.ControlProof() ?? string.Empty);
         foreach (var (cid, nonce) in record.Gates)
         {
             args.Add(cid);
@@ -158,6 +213,13 @@ internal sealed partial class MoveScripts
 
         return [.. args];
     }
+
+    private static string AdmissionMode(RecoveryControlIdentity? admission) => admission switch
+    {
+        null => string.Empty,
+        { Present: false } => "absent",
+        _ => "held",
+    };
 
     private static string GateList(ControlRecord record) => string.Join('+', record.Gates.Select(g => g.Cid).Order(StringComparer.Ordinal));
 
@@ -169,6 +231,19 @@ internal sealed partial class MoveScripts
 
     private static void QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record, HeldControl held, List<Task> queued)
     {
+        if (record.RequireFreshSlot || record.RecoveryExpectation == RecoveryControlIdentity.Absent)
+        {
+            transaction.AddCondition(Condition.KeyNotExists(control));
+        }
+
+        else if (record.RecoveryExpectation is { } admission)
+        {
+            foreach (var (field, value) in RecoveryControlFields.Zip(admission.Fields()))
+            {
+                transaction.AddCondition(value is null ? Condition.HashNotExists(control, field) : Condition.HashEqual(control, field, value));
+            }
+        }
+
         AddIdentityConditions(transaction, control, held.Ep, held.Id);
 
         // The gates to drop are the listed ones; a gate added since the read changes the list, or the length of a record with none, so the delete below never misses one.
@@ -183,44 +258,76 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(Condition.HashEqual(control, "cl", held.GateIds));
         }
 
-        queued.Add(transaction.HashSetAsync(
-            control,
-            [
-                new("ep", record.Ep), new("id", record.Id), new("st", record.State), new("dir", record.Direction), new("np", record.NPop), new("dur", "0"),
-                new("pst", record.PreviousState), new("pdir", record.PreviousDirection), new("pnp", record.PreviousNPop), new("pep", record.PreviousEp), new("pid", record.PreviousId), new("cl", GateList(record)),
-            ],
-            Master));
-        var gates = (held.GateIds.IsNull
-            ? held.Fields.Keys.Where(f => f.StartsWith("c:", StringComparison.Ordinal))
-            : held.GateIds.ToString().Split('+', StringSplitOptions.RemoveEmptyEntries).Select(id => "c:" + id)).Select(f => (RedisValue)f).ToArray();
-        if (gates.Length > 0)
+        var (set, clear) = ControlChanges(record, held);
+        queued.Add(transaction.HashSetAsync(control, set, Master));
+        if (clear.Length > 0)
         {
-            queued.Add(transaction.HashDeleteAsync(control, gates, Master));
-        }
-
-        if (record.Limit is { } limit)
-        {
-            queued.Add(transaction.HashSetAsync(control, "lim", limit, When.Always, Master));
-        }
-
-        foreach (var (field, value) in new[] { (MarkerBinding.BindingFieldName, record.BindingField), ("fg", record.ForwardGeneration), (MarkerBinding.RetiringField, record.RetiringGeneration) })
-        {
-            queued.Add(value.Length > 0 ? transaction.HashSetAsync(control, field, value, When.Always, Master) : transaction.HashDeleteAsync(control, field, Master));
-        }
-
-        if (record.Gates.Count > 0)
-        {
-            queued.Add(transaction.HashSetAsync(control, [.. record.Gates.Select(g => new HashEntry("c:" + g.Cid, "OPEN:" + g.Nonce))], Master));
+            queued.Add(transaction.HashDeleteAsync(control, clear, Master));
         }
     }
 
+    private static (HashEntry[] Set, RedisValue[] Clear) ControlChanges(ControlRecord record, HeldControl held)
+    {
+        List<HashEntry> set =
+        [
+            new("ep", record.Ep), new("id", record.Id), new("st", record.State), new("dir", record.Direction), new("np", record.NPop), new("dur", "0"),
+            new("pst", record.PreviousState), new("pdir", record.PreviousDirection), new("pnp", record.PreviousNPop), new("pep", record.PreviousEp), new("pid", record.PreviousId), new("cl", GateList(record)),
+        ];
+        if (record.Limit is { } limit)
+        {
+            set.Add(new HashEntry("lim", limit));
+        }
+
+        var gates = held.GateIds.IsNull
+            ? held.Fields.Keys.Where(static f => f.StartsWith("c:", StringComparison.Ordinal))
+            : held.GateIds.ToString().Split('+', StringSplitOptions.RemoveEmptyEntries).Select(static id => "c:" + id);
+        var cleared = gates.ToHashSet(StringComparer.Ordinal);
+        foreach (var (cache, nonce) in record.Gates)
+        {
+            var field = "c:" + cache;
+            set.Add(new HashEntry(field, "OPEN:" + nonce));
+            cleared.Remove(field);
+        }
+
+        foreach (var (field, value) in new[]
+        {
+            (MarkerBinding.BindingFieldName, record.BindingField), ("fg", record.ForwardGeneration),
+            (MarkerBinding.RetiringField, record.RetiringGeneration), (StateFields.OffPredecessorProof, record.OffPredecessorProof),
+            (StateFields.RecoveryControlReceipt, record.RecoveryReceipt),
+        })
+        {
+            if (value.Length > 0)
+            {
+                set.Add(new HashEntry(field, value));
+            }
+            else
+            {
+                cleared.Add(field);
+            }
+        }
+
+        return ([.. set], [.. cleared.Select(static field => (RedisValue)field)]);
+    }
+
+
     private async Task<FallbackPlan> PlanControlSyncAsync(RedisKey control, ControlRecord record)
     {
+        if (record.RecoveryGeneration is not null)
+        {
+            // Admitted WATCH installs must run through the primary-pinned record writer.
+            return new FallbackPlan(ControlGenerationChanged, null);
+        }
+
         // The three fields are read directly; a record with no list is the only one that is enumerated, so the cost does not grow with the markers of a record that has one.
         var head = await _db.HashGetAsync(control, ["ep", "id", "cl"], Master).ConfigureAwait(false);
         var (ep, heldId, gateList) = (head[0], head[1], head[2]);
         var all = gateList.IsNull ? await _db.HashGetAllAsync(control, Master).ConfigureAwait(false) : [];
         var held = new HeldControl(ep, heldId, gateList, all.Length, all.ToDictionary(e => e.Name.ToString(), e => e.Value));
+        if ((ep != record.Ep || heldId != record.Id) && !await MatchesControlAdmissionAsync(control, record, held).ConfigureAwait(false))
+        {
+            return new FallbackPlan(IdentityConflict, null);
+        }
+
         if (!ep.IsNull)
         {
             var current = long.Parse(ep.ToString(), CultureInfo.InvariantCulture);
@@ -245,6 +352,23 @@ internal sealed partial class MoveScripts
         }
 
         return new FallbackPlan(Written, (transaction, queued) => QueueControlSync(transaction, control, record, held, queued));
+    }
+
+    private async Task<bool> MatchesControlAdmissionAsync(RedisKey control, ControlRecord record, HeldControl held)
+    {
+        var admission = record.RecoveryExpectation;
+        if (record.RequireFreshSlot || admission == RecoveryControlIdentity.Absent)
+        {
+            return held.Ep.IsNull && held.GateIds.IsNull && held.Length == 0;
+        }
+
+        if (admission is null)
+        {
+            return true;
+        }
+
+        var fields = await _db.HashGetAsync(control, RecoveryControlFields, Master).ConfigureAwait(false);
+        return fields.Select(static field => (string?)field).SequenceEqual(admission.Fields());
     }
 
     /// <summary>What the fallback read from a control record: its identity, its gate list, and its fields when it has no list.</summary>

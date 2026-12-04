@@ -4,6 +4,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Rechecking both generations narrows the race before DURABLE. The two servers cannot perform the recheck and write atomically.
+/// <param name="report">Receives barrier and witness recovery alerts, including <c>witness_exit_recovery_unproven</c>.</param>
 internal sealed partial class InstanceTransitionSequence(
     MovePlacement placement,
     SideConnections conns,
@@ -35,34 +36,45 @@ internal sealed partial class InstanceTransitionSequence(
             return blocked;
         }
 
-        var gateFailure = await CheckTransitGateAsync(group, expected, target, episode, cancellationToken).ConfigureAwait(false);
-        if (gateFailure is not null)
+        var stored = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
+        if (ReplacingGatedPending(stored, expected, target))
         {
-            return gateFailure;
+            return GateBlocked();
         }
 
-        if (episode.Approval is not null)
+        var reselect = stored is { Durable: false } && RecoveryAdmission.Required(stored) &&
+            target.Set?.Contains((StateFields.RecoveryAdmissionId, target.Id)) == true;
+        if (reselect)
         {
-            target = target with { Set = [.. target.Set ?? [], (StateFields.GatedTransit, target.Id)] };
+            if (stored!.Field(StateFields.CommitBegun) == stored.Id ||
+                await AnyCommittedAsync(group, stored.Ep, cancellationToken, abandoning: true).ConfigureAwait(false) != false)
+            {
+                return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the previously admitted stage already began commit");
+            }
+
+            expected = expected with { Abandon = true };
         }
 
-        var key = placement.State(group).Key;
-        var operation = MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence, bindPredecessor: expected.Durable == 1);
-        var write = await dstState.RunAsync(operation, episode.WayBack).ConfigureAwait(false);
-        var stopped = await TransitRefusalAsync(group, target, episode, write, cancellationToken).ConfigureAwait(false);
-        return stopped ?? await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
+        if (WitnessTransitionBlocked(target, stored, reselect) is { } witnessRefusal)
+        {
+            return witnessRefusal;
+        }
+
+        return await TransitAndCompleteAsync(group, expected, target, stored, episode, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
         ValidateLease(group, sequence);
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
-        if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id)
+        if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id ||
+            state.Field(StateFields.FreshInstance) == state.Id || state.Field(StateFields.RecoveryHoldIdentity) == state.Id ||
+            state.Field(InstanceWitness.RepairIdentity) == state.Id)
         {
-            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged or absent");
+            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged, absent or requires recovery");
         }
 
-        var committed = await AnyCommittedAsync(group, state.Ep, cancellationToken).ConfigureAwait(false);
+        var committed = await AnyCommittedAsync(group, state.Ep, cancellationToken, abandoning: true).ConfigureAwait(false);
         if (committed is null)
         {
             report?.Invoke(BarrierStuckAlert, "a server could not be read for the abandon");
@@ -71,7 +83,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (committed == true)
         {
-            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "a control record already shows dur=1 at this ep");
+            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "a control record is committed at this epoch or has a newer epoch");
         }
 
         if (InstanceGateApproval.PreviousState(state) is not { } prior)
@@ -103,6 +115,11 @@ internal sealed partial class InstanceTransitionSequence(
             await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is null;
     }
 
+    internal Task<GenerationPair?> ReadRecoveryGenerationAsync(CancellationToken cancellationToken) => generations.ReadPairAsync(cancellationToken);
+
+    private static TransitionResult AdmissionChanged() =>
+        new(TransitionOutcome.StateChanged, Detail: "reassert the stage from the current control identities and generations");
+
     private static TransitionResult? LeaseLost(Episode episode) =>
         episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
 
@@ -133,9 +150,21 @@ internal sealed partial class InstanceTransitionSequence(
         episode.Approval = decision.Failures.Count == 0 ? decision.Approval : null;
     }
 
-    private static bool ValidPendingPredecessor(StateRecord state) =>
-        InstanceGateApproval.PreviousState(state) is { } prior &&
-        (!RequiresGate(state) || (prior.Ep == state.Ep - 1 && InstanceGateApproval.Transition(state.Prev, state.State, state.Direction, state.NPop) is not null));
+    private static bool ReplacingGatedPending(StateRecord? stored, StateExpectation expected, StateTarget target) =>
+        stored is { Durable: false } && stored.Id != target.Id && RequiresGate(stored) &&
+        (!expected.Abandon || target.Recovery);
+
+    private static bool ValidPendingPredecessor(StateRecord state)
+    {
+        if (state is { State: KeyMoveStates.Off, Direction: "none", NPop: 0 } && state.Field(StateFields.FreshInstance) == state.Id)
+        {
+            // A fresh bootstrap has no predecessor. Its tuple is bound to the identity that INIT wrote.
+            return !RequiresGate(state) && state.Prev == StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, state.Id);
+        }
+
+        return InstanceGateApproval.PreviousState(state) is { } prior &&
+            (!RequiresGate(state) || (prior.Ep == state.Ep - 1 && InstanceGateApproval.Transition(state.Prev, state.State, state.Direction, state.NPop) is not null));
+    }
 
     private static async Task<bool> RefreshOnRetryAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
@@ -167,6 +196,35 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         return RequiresGate(state) && !dstState.CanProveWrites ? AdminRequired() : null;
+    }
+
+    private async Task<TransitionResult> TransitAndCompleteAsync(
+        string group, StateExpectation expected, StateTarget target, StateRecord? stored, Episode episode, CancellationToken cancellationToken)
+    {
+        var prepared = RecordWitnessRequirements(target, stored);
+        if (prepared.Set?.Contains((InstanceWitness.EntryCheckpoint, target.Id)) == true && CheckpointTopologyFailure() is { } topology)
+        {
+            return topology;
+        }
+
+        var gateFailure = await CheckTransitGateAsync(group, expected, target, episode, cancellationToken).ConfigureAwait(false);
+        if (gateFailure is not null)
+        {
+            return gateFailure;
+        }
+
+        if (episode.Approval is not null)
+        {
+            prepared = prepared with { Set = [.. prepared.Set ?? [], (StateFields.GatedTransit, target.Id)] };
+        }
+
+        target = prepared;
+        episode.Admission = target.Admission;
+        var key = placement.State(group).Key;
+        var operation = MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence, bindPredecessor: expected.Durable == 1);
+        var write = await dstState.RunAsync(operation, episode.WayBack).ConfigureAwait(false);
+        var stopped = await TransitRefusalAsync(group, target, episode, write, cancellationToken).ConfigureAwait(false);
+        return stopped ?? await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult?> CheckTransitGateAsync(
@@ -342,6 +400,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     private async Task<TransitionResult> VerifyAndPublishAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
+        if (!state.Durable && WitnessExitBlocked(state.State, state.Direction, state.Prev, state.Field(RecoveryExitProven) != state.Id) is { } exit)
+        {
+            return exit;
+        }
+
         for (var round = 0; round < options.BarrierRetries; round++)
         {
             episode.Final = null;
@@ -350,14 +413,12 @@ internal sealed partial class InstanceTransitionSequence(
                 return blocked;
             }
 
-            if (!episode.AlreadyDurable && episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
+            if (await CompleteBeforePublicationAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } halted)
             {
                 return halted;
             }
 
-            // The recheck is a step of its own, just before DURABLE: a generation that differs or cannot be read means the verification may no longer hold.
-            if (await RecheckAsync(episode, cancellationToken).ConfigureAwait(false) &&
-                await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } result)
+            if (await PublishVerifiedAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } result)
             {
                 return result;
             }
@@ -373,6 +434,34 @@ internal sealed partial class InstanceTransitionSequence(
         return Blocked(episode);
     }
 
+    private async Task<TransitionResult?> PublishVerifiedAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (!await RecheckAsync(episode, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        // The witness scan can outlast the approval that authorized the control writes.
+        if (!episode.AlreadyDurable && InstanceWitness.NeedsCheckpoint(state) && RequiresGate(state) &&
+            episode.Approval?.Remaining() <= TimeSpan.Zero && episode.Sequence.RecheckInstanceGate is { } recheck)
+        {
+            await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult?> CompleteBeforePublicationAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.AlreadyDurable)
+        {
+            return null;
+        }
+
+        return await CompleteWitnessWorkAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
+            ?? (episode.Sequence.BeforeDurable is { } hook ? await hook(cancellationToken).ConfigureAwait(false) : null);
+    }
+
     private async Task<TransitionResult?> CommitRecordsAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < options.BarrierRetries; attempt++)
@@ -380,6 +469,11 @@ internal sealed partial class InstanceTransitionSequence(
             episode.Blocked = null;
             if (await StartCommitAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } stopped)
             {
+                if (episode.RefreshAdmission)
+                {
+                    continue;
+                }
+
                 return stopped;
             }
 
@@ -410,6 +504,11 @@ internal sealed partial class InstanceTransitionSequence(
             return gated;
         }
 
+        if (await PrepareRecoveryAdmissionAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } admissionFailure)
+        {
+            return admissionFailure;
+        }
+
         if (await SyncStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } syncFailure)
         {
             return syncFailure;
@@ -438,8 +537,20 @@ internal sealed partial class InstanceTransitionSequence(
             }
         }
 
-        return await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
+        return await CheckAdmissionBeforeMarkerAsync(episode, cancellationToken).ConfigureAwait(false)
+            ?? await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult?> CheckAdmissionBeforeMarkerAsync(Episode episode, CancellationToken cancellationToken)
+    {
+        if (await AdmissionStillCurrentAsync(episode, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        episode.RefreshAdmission = episode.PastMarker;
+        return episode.PastMarker ? new TransitionResult(TransitionOutcome.CommitIncomplete) : AdmissionChanged();
     }
 
     private async Task<TransitionResult?> CheckPendingGateAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -469,7 +580,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     // Both generations now, against the pair the final verification recorded; unknown is a mismatch.
     private async Task<bool> RecheckAsync(Episode episode, CancellationToken cancellationToken) =>
-        episode.Final is { } final && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && now == final.Generations;
+        episode.Final is { } final && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && now == final.Generations &&
+        (episode.Admission is null || episode.Admission.Generations == now);
+
+    private async Task<bool> AdmissionStillCurrentAsync(Episode episode, CancellationToken cancellationToken) =>
+        episode.Admission is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == episode.Admission.Generations;
 
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
@@ -571,6 +686,11 @@ internal sealed partial class InstanceTransitionSequence(
             return refused;
         }
 
+        if (IsPendingBootstrap(state))
+        {
+            return await PublishBootstrapAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+        }
+
         var (stopped, proof) = await PrepareClaimActivationAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         if (stopped is not null)
         {
@@ -586,6 +706,41 @@ internal sealed partial class InstanceTransitionSequence(
 
         var write = await WriteDurableAsync(group, state, episode, proof, cancellationToken).ConfigureAwait(false);
         return await CompleteDurableWriteAsync(group, state, episode, proof, write, cancellationToken).ConfigureAwait(false);
+    }
+
+    private RedisKey? BootstrapPublicationControl(string group)
+    {
+        var names = placement.Names(RecordSide.Dst);
+        if (!names.Cluster)
+        {
+            return names.Control(group, 0);
+        }
+
+        // A bootstrap must publish in the same Redis operation that checks its Dst control.
+        var stateSlot = HashSlot.Of(placement.State(group).Key.ToString());
+        return !names.NeedsContractSlotIndex && names.FixedContractSlot == stateSlot ? names.Control(group, stateSlot) : (RedisKey?)null;
+    }
+
+    private async Task<TransitionResult> PublishBootstrapAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.Sequence.Fence is not { } fence)
+        {
+            return DestinationLeaseLost();
+        }
+
+        if (BootstrapPublicationControl(group) is not { } control || episode.Final is not { } final)
+        {
+            return ActivationStuck("bootstrap publication requires one Dst control that can be checked with the state");
+        }
+
+        var publication = new BootstrapPublication(placement.State(group).Key, control, fence, state.Ep, state.Id, final.Generations.Dst);
+        var write = await dstState.RunBootstrapPublicationAsync(
+            publication,
+            _ => RecheckAsync(episode, cancellationToken),
+            (endpoint, ct) => conns.WatchControlAsync(RecordSide.Dst, endpoint, ct),
+            cancellationToken).ConfigureAwait(false);
+        return await CompleteDurableWriteAsync(group, state, episode, null, write, cancellationToken).ConfigureAwait(false)
+            ?? ActivationStuck("bootstrap publication must reverify the committed Dst control after promotion");
     }
 
     private async Task<TransitionResult?> CompleteDurableWriteAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, RecordWrite write, CancellationToken cancellationToken)
@@ -814,6 +969,10 @@ internal sealed partial class InstanceTransitionSequence(
 
         /// <summary>The final verification of the commit attempt in progress; null until one has covered both servers under unchanged generations.</summary>
         public FinalVerification? Final { get; set; }
+
+        public RecoveryAdmission? Admission { get; set; }
+
+        public bool RefreshAdmission { get; set; }
 
         /// <summary>Why the last commit attempt could not reach the recheck, for the one alert of a sequence that stops blocked.</summary>
         public string? Blocked { get; set; }
