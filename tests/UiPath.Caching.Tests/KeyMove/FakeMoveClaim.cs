@@ -4,11 +4,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 internal sealed class FakeMoveClaim : IMoveClaim
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private bool _opened;
 
     public List<string> Calls { get; } = [];

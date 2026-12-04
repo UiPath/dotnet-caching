@@ -5,11 +5,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 internal sealed class RecordingMoveSide(IMoveSide<Item> inner, Func<KeyMoveSnap, KeyMoveSnap>? onSnapshot = null) : IMoveSide<Item>
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly List<string> _calls = [];
 
     public IKeyMoveCodec<Item> Codec

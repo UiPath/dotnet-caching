@@ -4,11 +4,7 @@ namespace UiPath.Caching.Migration.Tests.Support;
 
 internal sealed class RecordingLogger : ILogger
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly List<(LogLevel Level, string Message)> _entries = [];
 
     public IReadOnlyList<(LogLevel Level, string Message)> Entries

@@ -7,11 +7,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 /// <summary>A server that records the cursor of every SCAN sent to it, can pose as another endpoint, and can fail its scans.</summary>
 public class ScanRecordingServer : DispatchProxy
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly List<string> _cursors = [];
     private IServer _inner = default!;
     private EndPoint? _pose;

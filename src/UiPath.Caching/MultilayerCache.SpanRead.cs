@@ -18,7 +18,6 @@ internal sealed partial class MultilayerCache
         return probe == LocalProbe.Hit;
     }
 
-#if NET9_0_OR_GREATER
     /// <summary>The read behind <see cref="TryGetLocal{T}(ReadOnlySpan{char}, CancellationToken, out ICacheEntry{T})"/>, which also says when the tier definitively holds nothing.</summary>
     private LocalProbe ProbeLocal<T>(ReadOnlySpan<char> cacheKey, CancellationToken token, out ICacheEntry<T>? entry)
     {
@@ -50,18 +49,6 @@ internal sealed partial class MultilayerCache
         entry = found;
         return LocalProbe.Hit;
     }
-#else
-    /// <summary>Always <see cref="LocalProbe.Unavailable"/>: <see cref="MemoryCache"/> looks a key up by span only on .NET 9 and later.</summary>
-    [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Mirrors the .NET 9 signature so callers need no conditional code.")]
-    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "An instance member like the .NET 9 one, so its callers stay instance members on every target.")]
-    [SuppressMessage("Minor Code Smell", "S2325:Methods and properties that don't access instance data should be static", Justification = "An instance member like the .NET 9 one, so its callers stay instance members on every target.")]
-    [SuppressMessage("Major Code Smell", "S1172:Unused method parameters should be removed", Justification = "Mirrors the .NET 9 signature so callers need no conditional code.")]
-    private LocalProbe ProbeLocal<T>(ReadOnlySpan<char> cacheKey, CancellationToken token, out ICacheEntry<T>? entry)
-    {
-        entry = default;
-        return LocalProbe.Unavailable;
-    }
-#endif
 
     /// <summary>The read behind <see cref="TryGetLocal{T}(CacheKey, CancellationToken, out ICacheEntry{T})"/>, which also says when the tier definitively holds nothing.</summary>
     private LocalProbe ProbeLocal<T>(CacheKey cacheKey, CancellationToken token, out ICacheEntry<T>? entry)

@@ -12,6 +12,15 @@ on:
 jobs:
   # The oldest supported server: no ENTRIESREAD or max-deleted-entry-id, so the stream code takes its fallbacks.
   test-redis-6:
+    name: test-redis-6 (.NET ${{ matrix.dotnet }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tfm: net10.0
+            dotnet: '10'
+          - tfm: net11.0
+            dotnet: '11'
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     services:
@@ -27,33 +36,38 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           dotnet-version: 10.0.x
 
       - name: Build
-        run: dotnet build tests/UiPath.Caching.Tests -c Release -f net10.0
+        run: dotnet build tests/UiPath.Caching.Tests -c Release -f ${{ matrix.tfm }}
 
       - name: Build plugin contract tests
-        run: dotnet build tests/UiPath.Caching.PluginContract.Tests -c Release -f net10.0
+        run: dotnet build tests/UiPath.Caching.PluginContract.Tests -c Release -f ${{ matrix.tfm }}
 
       - name: Build migration tests
-        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f ${{ matrix.tfm }}
 
       - name: Test
         timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
           REDIS_CONNECTION_STRING: 'localhost:6379'
-        run: ./tests/UiPath.Caching.Tests/bin/Release/net10.0/UiPath.Caching.Tests
+        run: ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests
 
       - name: Plugin contract tests
         timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
           REDIS_CONNECTION_STRING: 'localhost:6379'
-        run: ./tests/UiPath.Caching.PluginContract.Tests/bin/Release/net10.0/UiPath.Caching.PluginContract.Tests
+        run: ./tests/UiPath.Caching.PluginContract.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.PluginContract.Tests
 
       - name: Migration tests
         timeout-minutes: 20
@@ -62,18 +76,32 @@ jobs:
           REDIS_CONNECTION_STRING: '127.0.0.1:6379'
         # These moving-cache scenarios require a replica.
         run: |
-          ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests \
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class- '*.KeyMoveLifecycleTests' \
             -class- '*.KeyMoveRestoreTests' \
             -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound'
 
   # Slot-sensitive tests need a real cluster: three masters, each with a replica, as eng/keymove-kit.sh starts it.
   test-redis-cluster:
+    name: test-redis-cluster (.NET ${{ matrix.dotnet }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tfm: net10.0
+            dotnet: '10'
+          - tfm: net11.0
+            dotnet: '11'
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -88,8 +116,8 @@ jobs:
 
       - name: Build
         run: |
-          dotnet build tests/UiPath.Caching.Tests -c Release -f net10.0
-          dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+          dotnet build tests/UiPath.Caching.Tests -c Release -f ${{ matrix.tfm }}
+          dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f ${{ matrix.tfm }}
 
       # The classes that hold a cluster test; their single-server tests run against the primary of the kit.
       - name: Cluster tests
@@ -105,8 +133,8 @@ jobs:
             core="$core -class UiPath.Caching.Tests.$c"
           done
           # shellcheck disable=SC2086 # one argument per word
-          ./tests/UiPath.Caching.Tests/bin/Release/net10.0/UiPath.Caching.Tests $core
-          ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests \
+          ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests $core
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests
@@ -119,11 +147,25 @@ jobs:
 
   # The fault tests (failover, restart, pause) run on main and nightly only: a failure there goes to the flaky list and blocks no pull request.
   test-chaos:
+    name: test-chaos (.NET ${{ matrix.dotnet }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tfm: net10.0
+            dotnet: '10'
+          - tfm: net11.0
+            dotnet: '11'
     if: github.event_name != 'pull_request'
     runs-on: uipath-ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -137,13 +179,13 @@ jobs:
           eng/keymove-kit.sh up replica --base 7010 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
 
       - name: Build
-        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f ${{ matrix.tfm }}
 
       - name: Fault tests
         timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
-        run: ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests -trait "Category=Chaos"
+        run: ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests -trait "Category=Chaos"
 
       - name: Stop Redis cluster and replica kit
         if: always()
@@ -152,6 +194,7 @@ jobs:
           eng/keymove-kit.sh down --base 7010
 
   build-linux:
+    name: build-linux (.NET 10)
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     env:
@@ -177,10 +220,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -228,17 +271,18 @@ jobs:
       - name: Pack
         run: dotnet pack UiPath.Caching.slnx -c Release --no-build -o packages
 
-  # net8.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
-  build-linux-net8:
+  # net11.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
+  build-linux-net11:
+    name: build-linux (.NET 11)
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -253,25 +297,26 @@ jobs:
 
       - name: Test
         timeout-minutes: 12
-        run: bash eng/shard-redis-tests.sh --tfm net8.0 --no-coverage
+        run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: test-results-ubuntu-latest-net8
+          name: test-results-ubuntu-latest-net11
           path: TestResults
 
   build-windows:
+    name: build-windows (.NET 10, .NET 11)
     if: github.event_name != 'schedule'
     runs-on: uipath-windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -311,10 +356,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0

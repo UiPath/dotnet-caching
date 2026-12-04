@@ -1,5 +1,4 @@
-﻿#if NET9_0_OR_GREATER
-using System.Buffers;
+﻿using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -339,4 +338,3 @@ public class UiPathBufferDistributedCacheTests
         }
     }
 }
-#endif

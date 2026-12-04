@@ -439,11 +439,7 @@ internal sealed class AimdMoveRate : IMoveRate
     // and the callbacks of any cancellation have run; completion, the start of the cancellation and the disposal are decided under one lock.
     private sealed class Call<T>(Task<T> task, CancellationTokenSource source)
     {
-#if NET9_0_OR_GREATER
         private readonly Lock _gate = new();
-#else
-        private readonly object _gate = new();
-#endif
         private Task? _cancelling;
         private bool _workDone;
 

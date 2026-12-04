@@ -7,11 +7,7 @@ internal sealed class PublishTimeouts(TimeProvider clock) : IDisposable
 {
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly LinkedList<Pending> _waiting = [];
     private ITimer? _timer;
     private bool _disposed;

@@ -8,11 +8,7 @@ internal static class SpanKey
 
     /// <summary>True when a typed cache composes <paramref name="key"/>'s text on the stack: on .NET 9 and later, under a strategy that changes the key, for a key with the default casing the span path normalizes with.</summary>
     internal static bool ComposesName(ICacheKeyStrategy strategy, CacheKey key) =>
-#if NET9_0_OR_GREATER
         strategy is not DefaultCacheKeyStrategy && key.Casing == CacheKey.DefaultCasing;
-#else
-        false;
-#endif
 
     /// <summary>Runs <paramref name="composed"/> with the name of <paramref name="key"/> composed on the stack, else <paramref name="fallback"/> with the key.</summary>
     internal static TResult Named<T, TOwner, TResult>(ICacheKeyStrategy strategy, TOwner owner, CacheKey key, KeyCall<TOwner, TResult> composed, Func<TOwner, CacheKey, CancellationToken, TResult> fallback, CancellationToken token)

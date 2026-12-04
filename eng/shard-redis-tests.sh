@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LC_ALL=C
 dry_run=false
 coverage=true
-tfms=(net8.0 net10.0)
+tfms=(net10.0 net11.0)
 while (($#)); do
   case "$1" in
     --dry-run) dry_run=true ;;

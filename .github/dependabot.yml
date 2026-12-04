@@ -14,21 +14,20 @@ updates:
         patterns:
           - "OpenTelemetry"
           - "OpenTelemetry.*"
-      # The Microsoft.Extensions 10.x packages depend on each other at the same patch; bumping
+      # The Microsoft.Extensions packages depend on each other at the same patch; bumping
       # one at a time fails restore with NU1605. Keep the family in a single PR.
       microsoft-extensions:
         patterns:
           - "Microsoft.Extensions.*"
     ignore:
       # Microsoft.Extensions.* versions are framework-aligned via TFM-conditional
-      # ItemGroups in Directory.Packages.props (net8 -> 8.x, net10 -> 10.x).
-      # Block major bumps so Dependabot can't push 10.x onto the net8 target;
+      # ItemGroups in Directory.Packages.props (net10 -> 10.x, net11 -> 11.x).
+      # Block major bumps so Dependabot can't push 11.x onto the net10 target;
       # cross-major moves are managed by hand. Not sufficient on its own: Dependabot does not
-      # evaluate the conditions, so it reads one version per ID (the highest, i.e. the net10 one)
-      # and a 10.x patch does not look major to this rule at all. What keeps it off the net8 floor
-      # is the layout: the net10 group is declared first, so the line it edits is that one, and its
-      # versions come from $(MEVersion10). PackageVersionFloorTests guards the order, the property
-      # and both majors.
+      # evaluate the conditions, so it reads one version per ID and a 10.x patch does not look
+      # major to this rule at all. What keeps it off the net11 floor is the layout: the net10 group
+      # is declared first, so the line it edits is that one, and its versions come from
+      # $(MEVersion10). PackageVersionFloorTests guards the order, the properties and both majors.
       - dependency-name: "Microsoft.Extensions.*"
         update-types: ["version-update:semver-major"]
       # Moq 4.21 needs Castle.Core 5.2.1, where an NSubstitute substitute throws ArgumentNullException
@@ -36,8 +35,8 @@ updates:
       # and bump Moq with a Castle.Core 6.0 reference.
       - dependency-name: "Moq"
         versions: [">= 4.21.0"]
-      # The analyzers ship in UiPath.Caching.Abstractions and must load in the .NET 8 SDK, whose
-      # compiler is Roslyn 4.8; a newer Roslyn here makes them, and the code fixes, fail to load.
+      # The analyzers ship in UiPath.Caching.Abstractions and must load in the oldest supported
+      # compiler, Roslyn 4.8; a newer Roslyn here makes them, and the code fixes, fail to load.
       - dependency-name: "Microsoft.CodeAnalysis.CSharp"
         versions: [">= 4.9.0"]
       - dependency-name: "Microsoft.CodeAnalysis.CSharp.Workspaces"

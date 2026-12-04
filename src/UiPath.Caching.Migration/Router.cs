@@ -9,11 +9,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
     private readonly RouterCore _core;
     private readonly Dictionary<string, (Type Type, object Cache)> _caches = new(StringComparer.Ordinal);
     private readonly IReadOnlyDictionary<string, string> _excluded;
-#if NET9_0_OR_GREATER
     private readonly Lock _stopGate = new();
-#else
-    private readonly object _stopGate = new();
-#endif
     private long _stopBegan;
     private TaskCompletionSource? _stop;
     private TaskCompletionSource? _cleaned;

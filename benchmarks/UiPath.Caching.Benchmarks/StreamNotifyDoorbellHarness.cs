@@ -30,11 +30,11 @@ namespace UiPath.Caching.Benchmarks;
 // hosts in one process; for a true 2-machine measurement, split this into a
 // `writer` and `reader` mode behind a CLI flag.
 //
-// Run with:  dotnet run -c Release --framework net8.0 -- doorbell [durationSec] [writeHz]
+// Run with:  dotnet run -c Release --framework net10.0 -- doorbell [durationSec] [writeHz]
 //
 // The load mode writes `keys` keys round-robin at `writeHz`, so every doorbell window holds several writes and no write is
 // overwritten before the reader saw it: each write is one sample. Cells are "streams:<spacing ms>" or "pubsub".
-// Run with:  dotnet run -c Release --framework net8.0 -- doorbell-load [durationSec] [writeHz] [keys] [cells]
+// Run with:  dotnet run -c Release --framework net10.0 -- doorbell-load [durationSec] [writeHz] [keys] [cells]
 internal static class StreamNotifyDoorbellHarness
 {
 

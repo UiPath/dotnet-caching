@@ -16,11 +16,7 @@ internal sealed class RouterAdvertiser(
     private const int PruneEvery = 10;
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(500);
 
-#if NET9_0_OR_GREATER
     private readonly Lock _lifetimeGate = new();
-#else
-    private readonly object _lifetimeGate = new();
-#endif
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _writing = new(1, 1);
     private TaskCompletionSource _nudge = new(TaskCreationOptions.RunContinuationsAsynchronously);

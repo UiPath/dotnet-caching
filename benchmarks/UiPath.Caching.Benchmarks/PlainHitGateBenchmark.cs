@@ -48,7 +48,7 @@ public class PlainHitGateBenchmark
     [Benchmark]
     public ValueTask<string?> R1() => _cache.GetAsync(Key);
 
-    /// <summary>The string cache by the public span form. On .NET 8 the call takes the key-path fallback.</summary>
+    /// <summary>The string cache by the public span form.</summary>
     [Benchmark]
     public ValueTask<string?> R2()
     {
@@ -61,7 +61,7 @@ public class PlainHitGateBenchmark
     [Benchmark]
     public ValueTask<string?> R3() => _hash.GetItemAsync(HashKey, Field);
 
-    /// <summary>A hash field by the public span form. On .NET 8 the call takes the key-path fallback.</summary>
+    /// <summary>A hash field by the public span form.</summary>
     [Benchmark]
     public ValueTask<string?> R4()
     {

@@ -327,7 +327,6 @@ public class SpanKeyOperationTests
         await getOrAdd.Should().ThrowAsync<OperationCanceledException>();
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task Warm_string_key_reads_through_a_typed_cache_allocate_nothing()
     {
@@ -426,7 +425,6 @@ public class SpanKeyOperationTests
 
         return fewest;
     }
-#endif
 
     /// <summary>Runs <paramref name="call"/> with <c>user:42</c> on the stack.</summary>
     private static ValueTask<TResult> BySpan<TResult>(SpanCall<TResult> call)

@@ -3,11 +3,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>One group's cutover on this node: applied means the library path and never the source, acknowledged once earlier calls have ended.</summary>
 internal sealed class GroupCutover(string group)
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private int _applied;
     private int _acked;
     private int _sourceCalls;

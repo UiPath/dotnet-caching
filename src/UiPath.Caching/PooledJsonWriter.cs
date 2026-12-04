@@ -86,11 +86,9 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
         Encoder = options.Encoder,
         Indented = options.WriteIndented,
         MaxDepth = options.MaxDepth == 0 ? DefaultMaxDepth : options.MaxDepth,
-#if NET9_0_OR_GREATER
         IndentCharacter = options.IndentCharacter,
         IndentSize = options.IndentSize,
         NewLine = options.NewLine,
-#endif
         SkipValidation = true,
     };
 

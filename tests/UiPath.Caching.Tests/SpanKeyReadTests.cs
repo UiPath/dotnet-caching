@@ -344,7 +344,6 @@ public class SpanKeyReadTests
         SpanReads.ExpireTime<string>(NullHashCache.Instance, "k", Ct).Should().BeNull();
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task A_span_read_does_not_serve_a_local_hit_when_the_connection_drops_during_the_lookup()
     {
@@ -486,7 +485,6 @@ public class SpanKeyReadTests
 
         return fewest;
     }
-#endif
 
     /// <summary>Appends an upper-case suffix; the key path lowercases it through <c>WithName</c>, the span path through the library.</summary>
     private sealed class SuffixStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy

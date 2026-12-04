@@ -5,11 +5,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 // Exercises the driver’s marker guard after the claim hook, including on resume.
 internal sealed class MarkerProbeSequence(ITransitionSequence inner) : ITransitionSequence
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
 
     public List<string> Blocked { get; } = [];
 
