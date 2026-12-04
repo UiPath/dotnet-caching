@@ -62,6 +62,8 @@ public class RedisPubSubTopicProvider : RedisTopicProviderBase, IPubSubSubscript
 
     public override bool Enabled { get; }
 
+    internal IRedisChannelStrategy DefaultChannelStrategy => _defaultChannelStrategy;
+
     IReadOnlyList<string> IPubSubSubscriptions.Channels() =>
         [.. Topics().Where(topic => topic.Countable).Select(topic => topic.ChannelName).Distinct(StringComparer.Ordinal)];
 

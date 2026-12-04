@@ -61,16 +61,17 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private long _maintenanceInProgress;
 
     public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock)
-        : this(telemetryProvider, redisConnector, clock, null)
-    {
-    }
-
-    /// <summary>Writes the probe key under the app's <see cref="CacheOptions.AppShortName"/>.</summary>
-    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions>? cacheOptions)
     {
         _clock = clock;
         _telemetryProvider = telemetryProvider;
         _redisConnector = redisConnector;
+    }
+
+    /// <summary>Writes the probe key under the app's <see cref="CacheOptions.AppShortName"/>.</summary>
+    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions> cacheOptions)
+        : this(telemetryProvider, redisConnector, clock)
+    {
+        ArgumentNullException.ThrowIfNull(cacheOptions);
         _cacheOptions = cacheOptions;
     }
 

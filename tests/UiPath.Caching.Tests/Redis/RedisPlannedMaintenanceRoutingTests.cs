@@ -992,7 +992,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
     {
         _connector.When(c => c.ForceReconnect()).Do(_ => _reconnected.TrySetResult());
         UseCommandConnection(connectionString);
-        var sut = new RedisPlannedMaintenance(telemetry ?? _telemetry, _connector, _clock, options);
+        var sut = options is null ? new RedisPlannedMaintenance(telemetry ?? _telemetry, _connector, _clock) : new RedisPlannedMaintenance(telemetry ?? _telemetry, _connector, _clock, options);
         _started.Add(sut);
         await sut.StartAsync(TestContext.Current.CancellationToken);
         return sut;
