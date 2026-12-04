@@ -37,9 +37,10 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private readonly Dictionary<MaintenanceNotificationType, HashSet<string>> _familyIdentities = [];
 #pragma warning restore SER010
     private readonly TimeProvider _clock;
-    private readonly string _probeKey;
+    private readonly IOptions<CacheOptions>? _cacheOptions;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private CancellationTokenSource? _windowTimer;
+    private string? _probeKey;
     private bool _reportedInProgress;
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private TimeSpan _relaxedTimeout = MaintenanceDefaults.MaintenanceRelaxedTimeout;
@@ -69,7 +70,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         _clock = clock;
         _telemetryProvider = telemetryProvider;
         _redisConnector = redisConnector;
-        _probeKey = ProbeKeyFor(cacheOptions?.Value);
+        _cacheOptions = cacheOptions;
     }
 
     public bool InProgress
@@ -83,14 +84,15 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 
     internal Task ProbeTask { get; private set; } = Task.CompletedTask;
 
-    internal string ProbeKey => _probeKey;
-
     internal Task WindowTask { get; private set; } = Task.CompletedTask;
 
     // A window plus its tail, published as one word so both bounds are read together.
     private TimeSpan SeenRetention => new(Volatile.Read(ref _seenRetentionTicks));
 
     private bool AnnouncedWindowOpen => _clock.GetTimestamp() < Volatile.Read(ref _openUntil);
+
+    // Read on the first probe, so resolving the hosted service does not validate the options.
+    private string ProbeKey => _probeKey ??= ProbeKeyFor(_cacheOptions?.Value);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -126,8 +128,10 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private static string ProbeKeyFor(CacheOptions? options)
     {
-        var key = "probeRedis_" + Environment.MachineName;
-        return string.IsNullOrWhiteSpace(options?.AppShortName) ? key : string.Join(options.Separator, options.AppShortName, key);
+        var key = new CacheKey("probeRedis_" + Environment.MachineName, CacheKeyCasing.Sensitive);
+        return string.IsNullOrWhiteSpace(options?.AppShortName)
+            ? key.Name
+            : new DefaultRedisKeyStrategyFactory().Create(options, RedisKeyspaces.Maintenance).GetRedisKey(key).ToString();
     }
 
     private static long RetentionTicks(TimeSpan relaxedWindowMax, TimeSpan postEventRelaxed)
@@ -760,7 +764,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         Task? probeTask = null;
         try
         {
-            probeTask = _redisConnector.Database.StringSetAsync(_probeKey, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
+            probeTask = _redisConnector.Database.StringSetAsync(ProbeKey, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
 
             await probeTask.WaitAsync(_hangingTime, _clock, token).ConfigureAwait(false);
             _disconnectedSince = null;

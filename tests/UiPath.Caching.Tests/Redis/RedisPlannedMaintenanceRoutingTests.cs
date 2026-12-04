@@ -241,7 +241,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
     [Fact]
     public async Task A_probe_writes_the_probe_key()
     {
-        var sut = await StartedAsync(options: Options.Create(new CacheOptions { AppShortName = "app" }));
+        await StartedAsync(options: Options.Create(new CacheOptions { AppShortName = "app" }));
 
         RaiseOnCommandConnection(AzureEvent());
         await AdvanceProbeAsync(TimeSpan.FromSeconds(1.5));
@@ -249,7 +249,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         _connector.Database.ReceivedCalls()
             .Where(call => call.GetMethodInfo().Name == nameof(IDatabaseAsync.StringSetAsync))
             .Select(call => (string?)(RedisKey)call.GetArguments()[0]!)
-            .Should().NotBeEmpty().And.OnlyContain(key => key == sut.ProbeKey && key == "app:probeRedis_" + Environment.MachineName);
+            .Should().NotBeEmpty().And.OnlyContain(key => key == "app:pm:probeRedis_" + Environment.MachineName);
     }
 
     [Fact]

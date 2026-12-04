@@ -1,6 +1,8 @@
+using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
@@ -39,16 +41,16 @@ public class RedisPlannedMaintenanceRegistrationTests
     [Fact]
     public void Planned_maintenance_depends_on_nothing_it_could_open_a_connection_with()
     {
-        typeof(RedisPlannedMaintenance).GetConstructors()
-            .SelectMany(constructor => constructor.GetParameters())
-            .Select(parameter => parameter.ParameterType)
-            .Distinct()
-            .Should().BeEquivalentTo([typeof(ICachingTelemetryProvider), typeof(IRedisConnector), typeof(TimeProvider), typeof(IOptions<CacheOptions>)]);
+        Type[] allowed = [typeof(ICachingTelemetryProvider), typeof(IRedisConnector), typeof(TimeProvider), typeof(IOptions<CacheOptions>)];
+
+        typeof(RedisPlannedMaintenance).GetConstructors().Should().AllSatisfy(constructor =>
+            constructor.GetParameters().Select(parameter => parameter.ParameterType).Should().BeSubsetOf(allowed));
     }
 
     [Fact]
-    public void The_registered_probe_writes_under_the_app_short_name()
+    public async Task The_registered_probe_writes_under_the_app_short_name()
     {
+        var connector = Substitute.For<IRedisConnector>();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Caching:AppShortName"] = "app",
@@ -60,27 +62,56 @@ public class RedisPlannedMaintenanceRegistrationTests
         services.AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         services.AddLogging();
         services.AddSingleton(Substitute.For<IConnectionMultiplexerFactory>());
+        services.AddSingleton(connector);
         services.AddCaching(configuration, b => b.AddRedisConnection().AddRedis());
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
-        provider.GetRequiredService<RedisPlannedMaintenance>().ProbeKey.Should().Be("app:probeRedis_" + Environment.MachineName);
+        var key = await WrittenProbeKeyAsync(provider.GetRequiredService<RedisPlannedMaintenance>(), connector);
+
+        key.Should().Be("app:pm:probeRedis_" + Environment.MachineName);
     }
 
     [Fact]
-    public void A_probe_built_without_cache_options_keeps_the_bare_key()
+    public async Task A_probe_built_without_cache_options_keeps_the_bare_key()
     {
-        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var connector = Substitute.For<IRedisConnector>();
+        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch));
 
-        sut.ProbeKey.Should().Be("probeRedis_" + Environment.MachineName);
+        (await WrittenProbeKeyAsync(sut, connector)).Should().Be("probeRedis_" + Environment.MachineName);
+    }
+
+    [Theory]
+    [InlineData("App", ':', "app:pm:")]
+    [InlineData("app", '$', "app$pm$")]
+    public async Task The_probe_key_is_built_like_the_cache_keys(string appShortName, char separator, string prefix)
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        var options = Options.Create(new CacheOptions { AppShortName = appShortName, Separator = separator });
+        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+
+        (await WrittenProbeKeyAsync(sut, connector)).Should().Be(prefix + "probeRedis_" + Environment.MachineName);
     }
 
     [Fact]
-    public void The_probe_key_uses_the_configured_separator()
+    public void Resolving_planned_maintenance_does_not_read_the_cache_options()
     {
-        var options = Options.Create(new CacheOptions { AppShortName = "app", Separator = '$' });
+        var options = Substitute.For<IOptions<CacheOptions>>();
 
-        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+        _ = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
 
-        sut.ProbeKey.Should().Be("app$probeRedis_" + Environment.MachineName);
+        _ = options.DidNotReceive().Value;
+    }
+
+    /// <summary>Runs one probe and returns the key it wrote.</summary>
+    private static async Task<string?> WrittenProbeKeyAsync(RedisPlannedMaintenance sut, IRedisConnector connector)
+    {
+        using var cancel = new CancellationTokenSource();
+        var probe = (Task)typeof(RedisPlannedMaintenance).GetMethod("ProbeOnceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(sut, [cancel.Token])!;
+        await cancel.CancelAsync();
+        await probe;
+        return connector.Database.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(IDatabaseAsync.StringSetAsync))
+            .Select(call => ((RedisKey)call.GetArguments()[0]!).ToString())
+            .Single();
     }
 }
