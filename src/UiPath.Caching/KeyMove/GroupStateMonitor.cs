@@ -133,6 +133,10 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     private static bool NeedsSample(GroupView view) => view.Answer != StateAnswer.Present || view.Conflict is not null;
 
+    // A Src that refuses the probe (ACL or unknown command), or a reader with no Src side, cannot give evidence however often it is retried.
+    private static string SourceAlert(Exception? ex) =>
+        ex is NotSupportedException || (ex is not null && RedisUtils.IsServerRefusal(ex)) ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable;
+
     private async Task<bool> ReadSnapshotAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
     {
         var before = tracker.View();
@@ -235,13 +239,18 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
         catch (TwoServerStateReader.SourceSampleUnavailableException ex)
         {
-            return (ex.Destination, KeyMoveGateIds.SrcUnreachable);
+            return (ex.Destination, SourceAlert(ex.InnerException));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A Dst that answers but cannot be sampled is handled like one that cannot be read: the Src record decides while nPop is 0.
             tracker.ReadFailed(sampling: true);
-            if (!srcRetired)
+            if (ex is NotSupportedException)
+            {
+                // The reader has no instance sides: a wiring error, not an unreachable Dst.
+                tracker.SourceProbeFailed(KeyMoveGateIds.SrcProbeUnsupported);
+            }
+            else if (!srcRetired)
             {
                 await TryProbeAsync(tracker, cancellationToken).ConfigureAwait(false);
             }
@@ -265,7 +274,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         {
             if (instance)
             {
-                tracker.SourceProbeFailed(ex is NotSupportedException ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable);
+                tracker.SourceProbeFailed(SourceAlert(ex));
             }
         }
     }

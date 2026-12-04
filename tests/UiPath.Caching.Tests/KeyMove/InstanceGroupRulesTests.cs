@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -312,6 +313,36 @@ public sealed class InstanceGroupRulesTests
         monitor.RulesFor(Group).Reads.Should().Be(ReadRule.Follow);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_src_that_refuses_the_probe_is_reported_as_unsupported_not_unreachable(bool dstDown)
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State("S1", 5, nPop: 0);
+        _reader.DstDown = dstDown;
+        _reader.SrcRefuses = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("src_probe_unsupported").And.NotContain("src_unreachable");
+    }
+
+    [Fact]
+    public async Task A_retired_group_whose_reader_has_no_instance_sides_reports_it_as_unsupported()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = await MonitorAtAsync(FakeStateReader.Record("S5", 5, nPop: 1, swept: "id") with { Release = "released" });
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, ct);
+        _reader.DstDown = false;
+        _reader.NoInstanceSides = true;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("src_probe_unsupported");
+    }
+
     private static StateRecord State(string state, long ep, int nPop, string id = "id", string direction = "fwd") =>
         FakeStateReader.Record(state, ep, id, direction: direction, nPop: nPop);
 
@@ -358,6 +389,10 @@ public sealed class InstanceGroupRulesTests
 
         public bool SrcProbeUnsupported { get; set; }
 
+        public bool SrcRefuses { get; set; }
+
+        public bool NoInstanceSides { get; set; }
+
         public int SrcProbes { get; private set; }
 
         public int SrcCalls { get; private set; }
@@ -378,11 +413,25 @@ public sealed class InstanceGroupRulesTests
                 return Task.FromException<ControlSample?>(new NotSupportedException("the Src side is not wired"));
             }
 
+            if (SrcRefuses)
+            {
+                return Task.FromException<ControlSample?>(Refusal());
+            }
+
             return SrcDown ? Task.FromException<ControlSample?>(new TimeoutException("the Src is down")) : Task.FromResult(SampledRecord);
         }
 
-        public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) =>
-            DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Task.FromResult(SampledRecord);
+        public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken)
+        {
+            if (NoInstanceSides)
+            {
+                return Task.FromException<ControlSample?>(new NotSupportedException("The state reader has no source instance."));
+            }
+
+            return DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Task.FromResult(SampledRecord);
+        }
+
+        private static RedisServerException Refusal() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'hgetall' command");
 
         // The Dst records first, then the Src record. A Src failure keeps the Dst part, as the real reader does.
         private Task<ControlSample?> Merged()
@@ -393,6 +442,11 @@ public sealed class InstanceGroupRulesTests
             }
 
             SrcCalls++;
+            if (SrcRefuses)
+            {
+                return Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, Refusal()));
+            }
+
             return SrcDown
                 ? Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, new TimeoutException("the Src is down")))
                 : Task.FromResult(SampledRecord);

@@ -11,7 +11,8 @@ internal static partial class GroupRuleEvaluator
             rules = rules with { Reads = ReadRule.Follow };
         }
 
-        if (!view.SrcRetired && view.SrcReadAlert is { } alert)
+        // A retired group no longer reads the Src, but a reader that cannot serve the move at all is still reported.
+        if (view.SrcReadAlert is { } alert && (!view.SrcRetired || alert == KeyMoveGateIds.SrcProbeUnsupported))
         {
             rules = rules with { Alerts = [.. rules.Alerts, alert] };
         }
