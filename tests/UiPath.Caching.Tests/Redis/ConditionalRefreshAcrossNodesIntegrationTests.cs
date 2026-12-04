@@ -214,7 +214,10 @@ public sealed class ConditionalRefreshAcrossNodesIntegrationTests(RedisContainer
 
         // Give the local copy a finite deadline so that it can trigger rehydration, then persist the Redis copy before the stamped read.
         (await b.RefreshAsync<string>(_key, Life, policy, Ct)).Should().BeTrue();
+        // The server counts the key's TTL on real time, so the read is given the full life for the fake clock to use up.
+        _rig.ReadTtl = static () => Life;
         (await b.GetAsync<string>(_key, policy, Ct)).Should().Be("value");
+        _rig.ReadTtl = null;
         (await _rig.Db.KeyPersistAsync(_rig.Raw(_key.Name))).Should().BeTrue();
         _rig.Manual.Advance(TimeSpan.FromSeconds(9));
 
