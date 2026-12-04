@@ -17,10 +17,10 @@ internal static class SideScan
 
     public static async Task<SideScanPage> PageAsync(IServer primary, IDatabase raw, MoveScan scan, string cursor, int count, bool typed, CancellationToken cancellationToken)
     {
-        var reply = await ReadAsync(primary, raw.Database, cursor, scan.Pattern, count, typed ? scan.RedisType : null)
+        var reply = await ReadAsync(primary, raw.Database, cursor, scan.Pattern, count, typed && scan.Kind.HasValue ? scan.RedisType : null)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         var keys = ((RedisKey[]?)reply[1])!;
-        if (!typed && keys.Length > 0)
+        if (!typed && scan.Kind.HasValue && keys.Length > 0)
         {
             var wanted = scan.Kind == KeyMoveKind.Hash ? RedisType.Hash : RedisType.String;
             keys = await FilterAsync(raw, keys, wanted, cancellationToken).ConfigureAwait(false);

@@ -98,6 +98,28 @@ internal sealed class MoveKeyNames
     /// <summary>The staging key of a reverse hash promotion, in the in-place key's slot.</summary>
     public RedisKey ReverseStaging(string inPlaceKey, string nonce) => InSlotOf(inPlaceKey, "s:" + nonce);
 
+    /// <summary>The logical record names of a data key on one side, all in the data key's slot.</summary>
+    public InstanceKeyRecords InstanceRecords(RecordSide side, string group, string dataKey)
+    {
+        var perKey = InSlotOf(dataKey, "key:" + dataKey);
+        var fence = InstanceFence(side, dataKey);
+        var effect = new CheckedMoveKeys(ControlFor(group, dataKey), fence, dataKey, perKey.Append(":marker"), perKey.Append(":tokens"));
+        return new InstanceKeyRecords(effect, perKey.Append(":peer-witnesses"));
+    }
+
+    /// <summary>The logical staging name of a data key on one side, in the data key's slot.</summary>
+    public RedisKey InstanceStaging(RecordSide side, string dataKey, string nonce)
+    {
+        if (!IsStagingNonce(nonce))
+        {
+            throw new ArgumentException("The staging nonce must contain 32 lowercase hexadecimal characters.", nameof(nonce));
+        }
+
+        return side == RecordSide.Dst && RedisHashTag.HasValidTag(dataKey)
+            ? ForwardStaging(dataKey, nonce)
+            : ReverseStaging(dataKey, nonce);
+    }
+
     /// <summary>The state hash of the group, tagged by the group name so it sits in one slot.</summary>
     public RedisKey State(string group)
     {
@@ -255,6 +277,17 @@ internal sealed class MoveKeyNames
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
 
+    /// <summary>The fence an instance move guards a data key with, on the given side.</summary>
+    internal RedisKey InstanceFence(RecordSide side, string dataKey)
+    {
+        if (side == RecordSide.Src)
+        {
+            return ReverseFence(dataKey);
+        }
+
+        return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
+    }
+
     // True for a prefix that tags every key; false for one with no braces; throws for one whose braces would take part of the key into the tag.
     private static bool PrefixTag(string prefix)
     {
@@ -278,6 +311,25 @@ internal sealed class MoveKeyNames
         Span<byte> digest = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(key), digest);
         return Convert.ToBase64String(digest[..8]).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    private static bool IsStagingNonce(string nonce)
+    {
+        var hex = nonce.AsSpan();
+        if (hex.Length != 32)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < hex.Length; index++)
+        {
+            if (!char.IsAsciiHexDigitLower(hex[index]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private string UnitPrefix(string group, string unit)
