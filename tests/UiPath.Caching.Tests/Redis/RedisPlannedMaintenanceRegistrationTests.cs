@@ -23,8 +23,6 @@ public class RedisPlannedMaintenanceRegistrationTests
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
         }).Build();
         var services = new ServiceCollection();
-        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
-        services.AddSingleton<TimeProvider>(clock);
         services.AddLogging();
         services.AddSingleton(factory);
         services.AddCaching(configuration, b => b.AddRedisConnection().AddRedis());
@@ -32,7 +30,7 @@ public class RedisPlannedMaintenanceRegistrationTests
         var maintenance = provider.GetRequiredService<RedisPlannedMaintenance>();
 
         await maintenance.StartAsync(TestContext.Current.CancellationToken);
-        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await Task.Delay(500, TestContext.Current.CancellationToken);
 
         factory.ReceivedCalls().Should().BeEmpty();
     }
@@ -46,7 +44,7 @@ public class RedisPlannedMaintenanceRegistrationTests
 
         typeof(RedisPlannedMaintenance).GetConstructors()
             .Select(constructor => Shape(constructor.GetParameters().Select(parameter => parameter.ParameterType)))
-            .Should().BeEquivalentTo(Shape(legacy), Shape([.. legacy, typeof(IOptions<CacheOptions>)]));
+            .Should().BeEquivalentTo(Shape(legacy), Shape([.. legacy, typeof(IOptions<CacheOptions>), typeof(IOptions<RedisCacheOptions>)]));
     }
 
     [Fact]
@@ -89,16 +87,32 @@ public class RedisPlannedMaintenanceRegistrationTests
     {
         var connector = Substitute.For<IRedisConnector>();
         var options = Options.Create(new CacheOptions { AppShortName = appShortName, Separator = separator });
-        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch), options, Options.Create(new RedisCacheOptions()));
 
         (await WrittenProbeKeyAsync(sut, connector)).Should().Be(prefix + "probeRedis_" + Environment.MachineName);
+    }
+
+    [Fact]
+    public async Task The_probe_key_follows_a_custom_key_strategy_factory()
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        var factory = Substitute.For<IRedisKeyStrategyFactory>();
+        factory.Create(Arg.Any<CacheOptions>(), RedisKeyspaces.Maintenance).Returns(new PrefixRedisKeyStrategy("custom", ':'));
+        var sut = new RedisPlannedMaintenance(
+            Substitute.For<ICachingTelemetryProvider>(),
+            connector,
+            new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new RedisCacheOptions { RedisKeyStrategyFactory = factory }));
+
+        (await WrittenProbeKeyAsync(sut, connector)).Should().Be("custom:probeRedis_" + Environment.MachineName);
     }
 
     [Fact]
     public async Task Options_without_an_app_short_name_fail_at_start_instead_of_falling_back_to_the_bare_key()
     {
         var options = Options.Create(new CacheOptions { AppShortName = " " });
-        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options, Options.Create(new RedisCacheOptions()));
 
         var start = () => sut.StartAsync(TestContext.Current.CancellationToken);
 
@@ -110,7 +124,7 @@ public class RedisPlannedMaintenanceRegistrationTests
     {
         var options = Substitute.For<IOptions<CacheOptions>>();
 
-        _ = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+        _ = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options, Options.Create(new RedisCacheOptions()));
 
         _ = options.DidNotReceive().Value;
     }

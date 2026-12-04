@@ -11,9 +11,9 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 {
     /// <summary>How long a notification stays recognisable as one already recorded, and so what bounds the set.</summary>
     private static readonly TimeSpan MinSeenRetention = TimeSpan.FromSeconds(30);
+    private static readonly string BareProbeKey = "probeRedis_" + Environment.MachineName;
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private static readonly ConfigurationOptions MaintenanceDefaults = new();
-    private static readonly string BareProbeKey = "probeRedis_" + Environment.MachineName;
 #pragma warning restore SER010
 
     private readonly ICachingTelemetryProvider _telemetryProvider;
@@ -39,6 +39,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 #pragma warning restore SER010
     private readonly TimeProvider _clock;
     private readonly IOptions<CacheOptions>? _cacheOptions;
+    private readonly IOptions<RedisCacheOptions>? _redisOptions;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private CancellationTokenSource? _windowTimer;
     private string _probeKey = BareProbeKey;
@@ -68,11 +69,13 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     }
 
     /// <summary>Writes the probe key under the app's <see cref="CacheOptions.AppShortName"/>.</summary>
-    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions> cacheOptions)
+    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions> cacheOptions, IOptions<RedisCacheOptions> redisOptions)
         : this(telemetryProvider, redisConnector, clock)
     {
         ArgumentNullException.ThrowIfNull(cacheOptions);
+        ArgumentNullException.ThrowIfNull(redisOptions);
         _cacheOptions = cacheOptions;
+        _redisOptions = redisOptions;
     }
 
     public bool InProgress
@@ -94,7 +97,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     {
         // Built at start rather than at construction, so resolving the hosted service does not validate the options,
         // and a configuration error surfaces once here instead of failing every probe.
-        _probeKey = ProbeKeyFor(_cacheOptions);
+        _probeKey = ProbeKeyFor(_cacheOptions, _redisOptions);
         // The connector's connection only: a second one would keep every node it learned, and only the
         // connector's is rebuilt when one retires. Via the connector, so the subscription survives that rebuild.
         _redisConnector.ServerMaintenance += OnServerMaintenance;
@@ -127,10 +130,13 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     internal Task<bool> ProbeOnceForTestsAsync(CancellationToken token) => ProbeOnceAsync(token);
 
-    private static string ProbeKeyFor(IOptions<CacheOptions>? options) =>
+    private static string ProbeKeyFor(IOptions<CacheOptions>? options, IOptions<RedisCacheOptions>? redisOptions) =>
         options is null
             ? BareProbeKey
-            : new DefaultRedisKeyStrategyFactory().Create(options.Value, RedisKeyspaces.Maintenance).GetRedisKey(new CacheKey(BareProbeKey, CacheKeyCasing.Sensitive)).ToString();
+            : (redisOptions?.Value.RedisKeyStrategyFactory ?? new DefaultRedisKeyStrategyFactory())
+                .Create(options.Value, RedisKeyspaces.Maintenance)
+                .GetRedisKey(new CacheKey(BareProbeKey, CacheKeyCasing.Sensitive))
+                .ToString();
 
     private static long RetentionTicks(TimeSpan relaxedWindowMax, TimeSpan postEventRelaxed)
     {
