@@ -183,6 +183,9 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
             {
                 await _clock.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(5), creating, Ct);
                 _clock.Advance(TimeSpan.FromSeconds(5));
+
+                // A settings read that ends after that move leaves the library its own 5 s wait, scheduled from the moved clock.
+                await _clock.AdvanceEachTimerUntilAsync(TimeSpan.FromSeconds(5), creating, Ct);
             }
 
             var router = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);

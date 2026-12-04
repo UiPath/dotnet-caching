@@ -103,12 +103,15 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
     }
 
     /// <summary>Runs the timers scheduled as due at once, until <paramref name="completion"/> ends. The clock does not move.</summary>
-    public async Task RunDueTimersUntilAsync(Task completion, CancellationToken token)
+    public Task RunDueTimersUntilAsync(Task completion, CancellationToken token) => AdvanceEachTimerUntilAsync(TimeSpan.Zero, completion, token);
+
+    /// <summary>Moves the clock by <paramref name="dueTime"/> each time a timer with that due time is scheduled, until <paramref name="completion"/> ends.</summary>
+    public async Task AdvanceEachTimerUntilAsync(TimeSpan dueTime, Task completion, CancellationToken token)
     {
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
         while (!completion.IsCompleted)
         {
-            var due = WaitForTimerAsync(TimeSpan.Zero, waiting.Token);
+            var due = WaitForTimerAsync(dueTime, waiting.Token);
             if (await Task.WhenAny(completion, due) == completion)
             {
                 await waiting.CancelAsync();
@@ -116,7 +119,7 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
             }
 
             await due;
-            Advance(TimeSpan.Zero);
+            Advance(dueTime);
         }
 
         await completion.WaitAsync(token);
