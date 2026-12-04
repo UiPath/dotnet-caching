@@ -96,6 +96,21 @@ public sealed class InstanceSideTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_side_that_enforces_slots_refuses_names_without_cluster_slots(bool source)
+    {
+        using var views = Views(out _, out _);
+        var role = source ? RecordSide.Src : RecordSide.Dst;
+
+        var refused = () => Side(views, role, slotEnforced: true, namesCluster: false);
+        var allowed = () => Side(views, role, slotEnforced: true, namesCluster: true);
+
+        refused.Should().Throw<ArgumentException>().WithParameterName("names");
+        allowed.Should().NotThrow();
+    }
+
+    [Theory]
     [InlineData("app:mg:{tag}:ctl:group")]
     [InlineData("app:mx:{tag}")]
     [InlineData("mg:app:s:{tag}:k")]
@@ -323,10 +338,10 @@ public sealed class InstanceSideTests
         }
     }
 
-    private static InstanceSide Side(MoveViews views, RecordSide role, bool slotEnforced = false, bool typed = false, string[]? ownedPrefixes = null, string? namesPrefix = null)
+    private static InstanceSide Side(MoveViews views, RecordSide role, bool slotEnforced = false, bool typed = false, string[]? ownedPrefixes = null, string? namesPrefix = null, bool? namesCluster = null)
     {
         var caps = new SideCapabilities([], ScanMode.PerShard, slotEnforced, [], []) { TypedScan = typed };
-        var names = new MoveKeyNames(namesPrefix ?? (role == RecordSide.Src ? views.SourcePrefix : string.Empty), Library, slotEnforced);
+        var names = new MoveKeyNames(namesPrefix ?? (role == RecordSide.Src ? views.SourcePrefix : string.Empty), Library, namesCluster ?? slotEnforced);
         return new InstanceSide(views, role, names, caps, ownedPrefixes ?? [Library, "second:"]);
     }
 

@@ -23,6 +23,11 @@ internal sealed class InstanceSide
             throw new ArgumentException("The key names must use the side's connection prefix.", nameof(names));
         }
 
+        if (capabilities.SlotEnforced && !names.Cluster)
+        {
+            throw new ArgumentException("The key names must place records in cluster slots when the side enforces them.", nameof(names));
+        }
+
         ArgumentNullException.ThrowIfNull(ownedLibraryPrefixes);
         _ownedLibraryPrefixes = [.. ownedLibraryPrefixes];
         if (Array.Exists(_ownedLibraryPrefixes, string.IsNullOrEmpty))
