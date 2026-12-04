@@ -85,15 +85,31 @@ public sealed class MovePlacementTests
         kit.Placement.Names(RecordSide.Src).SlotSet().Should().Equal(HashSlot.Of("{tag}:"));
     }
 
+    [Theory]
+    [InlineData(true, "data:{k1}:x")]
+    [InlineData(true, "plain-key")]
+    [InlineData(false, "data:{k1}:x")]
+    [InlineData(false, "plain-key")]
+    public void The_forward_fence_is_the_fence_the_dst_side_checks(bool dstCluster, string standardKey)
+    {
+        var kit = new Kit("{tag}:", srcCluster: true, dstCluster: dstCluster);
+        var side = new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), CreateCapabilities(), [Library]);
+
+        var fence = kit.Placement.ForwardFence(standardKey);
+
+        fence.Should().Be(side.Records("g1", standardKey).Effect.Fence);
+        if (dstCluster)
+        {
+            HashSlot.Of(fence.ToString()).Should().Be(HashSlot.Of(standardKey), "the script needs the fence in the data key's slot");
+        }
+    }
+
     [Fact]
-    public void The_forward_fence_sits_in_the_standard_keys_slot_on_the_dst()
+    public void The_forward_fence_of_an_untagged_key_is_the_hashed_instance_fence()
     {
         var kit = new Kit("{tag}:", srcCluster: true, dstCluster: true);
 
-        var fence = kit.Placement.ForwardFence("data:{k1}:x");
-
-        HashSlot.Of(fence.ToString()).Should().Be(HashSlot.Of("data:{k1}:x"));
-        kit.Placement.Invoking(p => p.ForwardFence("plain-key")).Should().Throw<ArgumentException>("an untagged standard key has no slot a fence could share");
+        kit.Placement.ForwardFence("plain-key").ToString().Should().StartWith($"{Library}mg:").And.Contain(":g:");
     }
 
     [Fact]
@@ -106,7 +122,7 @@ public sealed class MovePlacementTests
         var wrong = swapped.ForwardFence("plain-key");
 
         HashSlot.Of(wrong.ToString()).Should().NotBe(HashSlot.Of("plain-key"));
-        kit.Placement.Invoking(p => p.ForwardFence("plain-key")).Should().Throw<ArgumentException>();
+        HashSlot.Of(kit.Placement.ForwardFence("plain-key").ToString()).Should().Be(HashSlot.Of("plain-key"));
     }
 
     [Fact]
@@ -145,12 +161,15 @@ public sealed class MovePlacementTests
         {
             Src = Database();
             Dst = Database();
-            Placement = new MovePlacement(MoveViews.Create(Src, Dst, prefix), App, Library, srcCapabilities ?? CreateCapabilities(), dstCapabilities ?? CreateCapabilities(), dstCluster, srcCluster);
+            Views = MoveViews.Create(Src, Dst, prefix);
+            Placement = new MovePlacement(Views, App, Library, srcCapabilities ?? CreateCapabilities(), dstCapabilities ?? CreateCapabilities(), dstCluster, srcCluster);
         }
 
         public IDatabase Src { get; }
 
         public IDatabase Dst { get; }
+
+        public MoveViews Views { get; }
 
         public MovePlacement Placement { get; }
 

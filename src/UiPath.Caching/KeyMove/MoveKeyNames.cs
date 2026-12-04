@@ -275,6 +275,17 @@ internal sealed class MoveKeyNames
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
 
+    /// <summary>The fence an instance move guards a data key with, on the given side.</summary>
+    internal RedisKey InstanceFence(RecordSide side, string dataKey)
+    {
+        if (side == RecordSide.Src)
+        {
+            return ReverseFence(dataKey);
+        }
+
+        return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
+    }
+
     // True for a prefix that tags every key; false for one with no braces; throws for one whose braces would take part of the key into the tag.
     private static bool PrefixTag(string prefix)
     {
@@ -334,16 +345,6 @@ internal sealed class MoveKeyNames
         }
 
         return $"{LibraryPrefix}{Keyspace}:{{{SlotTags.For(SlotOf(dataKey))}}}:{rest}";
-    }
-
-    private RedisKey InstanceFence(RecordSide side, string dataKey)
-    {
-        if (side == RecordSide.Src)
-        {
-            return ReverseFence(dataKey);
-        }
-
-        return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
     }
 
     private string SameSlot(string dataKey, string name)
