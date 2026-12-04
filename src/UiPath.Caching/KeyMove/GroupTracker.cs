@@ -22,9 +22,12 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private long? _durZeroSince;
     private string? _durZeroIdentity;
     private bool _dstReadFailed;
+    private bool _dstSampleFailed;
     private bool _sampled;
     private long? _sampleDurZeroSince;
     private string? _sampleDurZeroIdentity;
+    private string? _srcReadAlert;
+    private bool _srcRetired;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -50,6 +53,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             _state = record;
             _readAt = now;
             _dstReadFailed = false;
+            _dstSampleFailed = false;
             _regressed = false;
             _everPresent |= record is not null;
             TrackPendingIdentity(record, now);
@@ -70,16 +74,21 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             }
 
             _lastKnown = ActedState.From(record);
+            if (Registration.InstanceMove && record.State == KeyMoveStates.Done && record.Swept == record.Id && record.Release.Length != 0)
+            {
+                _srcRetired = true;
+            }
         }
     }
 
     /// <summary>The control record found at the probe slot, null for none; a record makes the group relevant for good.</summary>
-    public void Probed(ControlSample? sample)
+    public void Probed(ControlSample? sample, string? srcReadAlert = null)
     {
         lock (_gate)
         {
             _sample = sample;
-            _sampled = true;
+            _sampled = srcReadAlert is null;
+            _srcReadAlert = srcReadAlert;
             _recordFound |= sample is not null;
             if (sample is null || sample.Durable)
             {
@@ -94,12 +103,21 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    public void SourceProbeFailed(string alert)
+    {
+        lock (_gate)
+        {
+            _srcReadAlert = alert;
+        }
+    }
+
     // After a failed Dst read, a newer Src sample may be a pending transition.
-    public void ReadFailed()
+    public void ReadFailed(bool sampling = false)
     {
         lock (_gate)
         {
             _dstReadFailed = true;
+            _dstSampleFailed = sampling;
         }
     }
 
@@ -138,7 +156,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 time.GetElapsedTime(_startedAt, now),
                 _dstReadFailed,
                 _sampled,
-                _sampleDurZeroSince is { } sampleSince ? time.GetElapsedTime(sampleSince, now) : null);
+                _sampleDurZeroSince is { } sampleSince ? time.GetElapsedTime(sampleSince, now) : null,
+                _dstSampleFailed,
+                _srcReadAlert,
+                _srcRetired);
         }
     }
 

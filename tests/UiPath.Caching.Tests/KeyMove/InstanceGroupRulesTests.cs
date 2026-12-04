@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -51,6 +52,36 @@ public sealed class InstanceGroupRulesTests
         await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
 
         monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.WithdrawAcks);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_closed_group_still_fails_closed_during_a_dst_outage(bool startup)
+    {
+        var monitor = startup ? Monitor(instance: true) : await MonitorAtAsync(State("S5", 5, nPop: 1));
+        _reader.SampledRecord = Sample(5, "id", "S5", durable: true, np: 1);
+        _reader.DstDown = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Writes.Should().Be(WriteRule.FailClosed);
+        rules.Alerts.Should().Contain("dst_unreachable");
+    }
+
+    [Fact]
+    public async Task A_src_sample_with_a_different_identity_at_the_same_epoch_fails_closed_during_a_dst_outage()
+    {
+        var monitor = await MonitorAtAsync(State("S1", 5, nPop: 0));
+        _reader.SampledRecord = Sample(5, "other", "S1", durable: true, np: 0);
+        _reader.DstDown = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Writes.Should().Be(WriteRule.FailClosed);
+        rules.Alerts.Should().Contain("identity_conflict");
     }
 
     [Theory]
@@ -186,6 +217,132 @@ public sealed class InstanceGroupRulesTests
         monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Alerts.Count == 0 && r.Acting!.Ep == 6);
     }
 
+    [Fact]
+    public async Task A_dst_that_answers_but_cannot_be_sampled_keeps_the_npop_zero_rules_and_probes_the_src()
+    {
+        var monitor = await MonitorAtAsync(State("S1", 5, nPop: 0));
+        await FailDstSampleAfterOutageAsync(monitor);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Should().Match<GroupRules>(r => r.Reads == ReadRule.Follow && r.Writes == WriteRule.Follow && r.Ready && !r.WithdrawAcks);
+        rules.Alerts.Should().Equal("dst_unreachable");
+        _reader.SrcProbes.Should().Be(2, "the failed Dst read and the failed Dst sample each probe the Src");
+    }
+
+    [Fact]
+    public async Task A_dst_that_answers_but_cannot_be_sampled_still_fails_closed_once_it_holds_data()
+    {
+        var monitor = await MonitorAtAsync(State("S3", 5, nPop: 1));
+        await FailDstSampleAfterOutageAsync(monitor);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.WithdrawAcks);
+    }
+
+    [Fact]
+    public async Task Startup_with_a_dst_that_cannot_be_sampled_adopts_a_durable_src_record_like_a_dst_outage()
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State("S1", 6, nPop: 0, id: "n");
+        _reader.DstSampleDown = true;
+        _reader.SampledRecord = Sample(6, "n", "S1", durable: true, np: 0);
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Acting!.Ep == 6 && r.Alerts.Contains("dst_unreachable"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_src_sample_failure_keeps_the_dst_state_fresh_and_retries_the_src(bool startup)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State("S1", 5, nPop: 0);
+        if (!startup)
+        {
+            await monitor.StepAsync(Group, ct);
+            _reader.StoredState = null;
+            await monitor.StepAsync(Group, ct);
+        }
+
+        _reader.SrcDown = true;
+        _reader.StoredState = State("S3", 6, nPop: 1, id: "new");
+        _time.Advance(TimeSpan.FromMinutes(10));
+        (await monitor.StepAsync(Group, ct)).Should().Be(_options.RetryInterval);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Acting!.Ep.Should().Be(6, "the Dst state was read, so it is fresh");
+        rules.Alerts.Should().Contain("src_unreachable").And.NotContain("dst_unreachable");
+
+        _reader.SrcDown = false;
+        await monitor.StepAsync(Group, ct);
+        monitor.RulesFor(Group).Alerts.Should().NotContain("src_unreachable");
+    }
+
+    [Fact]
+    public async Task An_unsupported_src_probe_is_reported_once_as_unsupported()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var alerts = new List<string>();
+        var monitor = new GroupStateMonitor(_reader, _options, _time, (_, code) => alerts.Add(code));
+        monitor.Register([new GroupRegistration(Group, false, true, InstanceMove: true)]);
+        _reader.DstDown = true;
+        _reader.SrcProbeUnsupported = true;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        alerts.Count(code => code == "src_probe_unsupported").Should().Be(1);
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed);
+    }
+
+    [Fact]
+    public async Task A_retired_group_keeps_s5_reads_on_the_dst_and_stops_probing_the_src()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = await MonitorAtAsync(FakeStateReader.Record("S5", 5, nPop: 1, swept: "id") with { Release = "released" });
+        var srcCalls = _reader.SrcCalls;
+
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, ct);
+        _reader.DstDown = false;
+        await monitor.StepAsync(Group, ct);
+
+        _reader.SrcCalls.Should().Be(srcCalls, "a group that finished its sweep and release no longer reads the Src");
+        monitor.RulesFor(Group).Reads.Should().Be(ReadRule.Follow);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_src_that_refuses_the_probe_is_reported_as_unsupported_not_unreachable(bool dstDown)
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State("S1", 5, nPop: 0);
+        _reader.DstDown = dstDown;
+        _reader.SrcRefuses = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("src_probe_unsupported").And.NotContain("src_unreachable");
+    }
+
+    [Fact]
+    public async Task A_retired_group_whose_reader_has_no_instance_sides_reports_it_as_unsupported()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = await MonitorAtAsync(FakeStateReader.Record("S5", 5, nPop: 1, swept: "id") with { Release = "released" });
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, ct);
+        _reader.DstDown = false;
+        _reader.NoInstanceSides = true;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("src_probe_unsupported");
+    }
+
     private static StateRecord State(string state, long ep, int nPop, string id = "id", string direction = "fwd") =>
         FakeStateReader.Record(state, ep, id, direction: direction, nPop: nPop);
 
@@ -200,6 +357,16 @@ public sealed class InstanceGroupRulesTests
         return monitor;
     }
 
+    // A full Dst outage, then a Dst that answers its state read but fails the control sample.
+    private async Task FailDstSampleAfterOutageAsync(GroupStateMonitor monitor)
+    {
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+        _reader.DstDown = false;
+        _reader.DstSampleDown = true;
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+    }
+
     private GroupStateMonitor Monitor(bool instance)
     {
         var monitor = new GroupStateMonitor(_reader, _options, _time);
@@ -207,8 +374,8 @@ public sealed class InstanceGroupRulesTests
         return monitor;
     }
 
-    // The Dst state and the Src sample as two servers that fail separately.
-    private sealed class InstanceReader : IStateReader
+    // The Dst state and the Src sample as two servers that fail separately, with the exceptions of TwoServerStateReader.
+    private sealed class InstanceReader : IInstanceStateReader
     {
         public StateRecord? StoredState { get; set; }
 
@@ -218,14 +385,71 @@ public sealed class InstanceGroupRulesTests
 
         public bool SrcDown { get; set; }
 
+        public bool DstSampleDown { get; set; }
+
+        public bool SrcProbeUnsupported { get; set; }
+
+        public bool SrcRefuses { get; set; }
+
+        public bool NoInstanceSides { get; set; }
+
+        public int SrcProbes { get; private set; }
+
+        public int SrcCalls { get; private set; }
+
         public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) =>
             DstDown ? Task.FromException<StateRecord?>(new TimeoutException("the Dst is down")) : Task.FromResult(StoredState);
 
-        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Answer();
+        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Merged();
 
-        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Answer();
+        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Merged();
 
-        private Task<ControlSample?> Answer() =>
-            SrcDown ? Task.FromException<ControlSample?>(new TimeoutException("the Src is down")) : Task.FromResult(SampledRecord);
+        public Task<ControlSample?> ProbeSourceAsync(string group, CancellationToken cancellationToken)
+        {
+            SrcProbes++;
+            SrcCalls++;
+            if (SrcProbeUnsupported)
+            {
+                return Task.FromException<ControlSample?>(new NotSupportedException("the Src side is not wired"));
+            }
+
+            if (SrcRefuses)
+            {
+                return Task.FromException<ControlSample?>(Refusal());
+            }
+
+            return SrcDown ? Task.FromException<ControlSample?>(new TimeoutException("the Src is down")) : Task.FromResult(SampledRecord);
+        }
+
+        public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken)
+        {
+            if (NoInstanceSides)
+            {
+                return Task.FromException<ControlSample?>(new NotSupportedException("The state reader has no source instance."));
+            }
+
+            return DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Task.FromResult(SampledRecord);
+        }
+
+        private static RedisServerException Refusal() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'hgetall' command");
+
+        // The Dst records first, then the Src record. A Src failure keeps the Dst part, as the real reader does.
+        private Task<ControlSample?> Merged()
+        {
+            if (DstSampleDown)
+            {
+                return Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled"));
+            }
+
+            SrcCalls++;
+            if (SrcRefuses)
+            {
+                return Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, Refusal()));
+            }
+
+            return SrcDown
+                ? Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, new TimeoutException("the Src is down")))
+                : Task.FromResult(SampledRecord);
+        }
     }
 }
