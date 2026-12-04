@@ -37,6 +37,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private readonly Dictionary<MaintenanceNotificationType, HashSet<string>> _familyIdentities = [];
 #pragma warning restore SER010
     private readonly TimeProvider _clock;
+    private readonly string _probeKey;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private CancellationTokenSource? _windowTimer;
     private bool _reportedInProgress;
@@ -58,10 +59,17 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private long _maintenanceInProgress;
 
     public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock)
+        : this(telemetryProvider, redisConnector, clock, null)
+    {
+    }
+
+    /// <summary>Writes the probe key under the app's <see cref="CacheOptions.AppShortName"/>.</summary>
+    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions>? cacheOptions)
     {
         _clock = clock;
         _telemetryProvider = telemetryProvider;
         _redisConnector = redisConnector;
+        _probeKey = ProbeKeyFor(cacheOptions?.Value);
     }
 
     public bool InProgress
@@ -74,6 +82,8 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     public TimeSpan? SuggestedTimeout => AnnouncedWindowOpen ? new TimeSpan(Volatile.Read(ref _relaxedTimeoutTicks)) : null;
 
     internal Task ProbeTask { get; private set; } = Task.CompletedTask;
+
+    internal string ProbeKey => _probeKey;
 
     internal Task WindowTask { get; private set; } = Task.CompletedTask;
 
@@ -114,6 +124,12 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     }
 
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
+    private static string ProbeKeyFor(CacheOptions? options)
+    {
+        var key = "probeRedis_" + Environment.MachineName;
+        return string.IsNullOrWhiteSpace(options?.AppShortName) ? key : string.Join(options.Separator, options.AppShortName, key);
+    }
+
     private static long RetentionTicks(TimeSpan relaxedWindowMax, TimeSpan postEventRelaxed)
     {
         var horizon = relaxedWindowMax + postEventRelaxed;
@@ -744,7 +760,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         Task? probeTask = null;
         try
         {
-            probeTask = _redisConnector.Database.StringSetAsync("probeRedis_" + Environment.MachineName, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
+            probeTask = _redisConnector.Database.StringSetAsync(_probeKey, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
 
             await probeTask.WaitAsync(_hangingTime, _clock, token).ConfigureAwait(false);
             _disconnectedSince = null;

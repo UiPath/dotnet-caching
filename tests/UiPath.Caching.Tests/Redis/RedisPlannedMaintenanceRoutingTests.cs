@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using StackExchange.Redis.Maintenance;
 using UiPath.Caching.Redis;
@@ -235,6 +236,20 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
 
         sut.InProgress.Should().BeTrue();
         _telemetry.Events.Should().Contain(e => e.Name == "Redis.Maintenance");
+    }
+
+    [Fact]
+    public async Task A_probe_writes_the_probe_key()
+    {
+        var sut = await StartedAsync(options: Options.Create(new CacheOptions { AppShortName = "app" }));
+
+        RaiseOnCommandConnection(AzureEvent());
+        await AdvanceProbeAsync(TimeSpan.FromSeconds(1.5));
+
+        _connector.Database.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(IDatabaseAsync.StringSetAsync))
+            .Select(call => (string?)(RedisKey)call.GetArguments()[0]!)
+            .Should().NotBeEmpty().And.OnlyContain(key => key == sut.ProbeKey && key == "app:probeRedis_" + Environment.MachineName);
     }
 
     [Fact]
@@ -973,11 +988,11 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         await _clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
     }
 
-    private async Task<RedisPlannedMaintenance> StartedAsync(string connectionString = "localhost:6379", ICachingTelemetryProvider? telemetry = null)
+    private async Task<RedisPlannedMaintenance> StartedAsync(string connectionString = "localhost:6379", ICachingTelemetryProvider? telemetry = null, IOptions<CacheOptions>? options = null)
     {
         _connector.When(c => c.ForceReconnect()).Do(_ => _reconnected.TrySetResult());
         UseCommandConnection(connectionString);
-        var sut = new RedisPlannedMaintenance(telemetry ?? _telemetry, _connector, _clock);
+        var sut = new RedisPlannedMaintenance(telemetry ?? _telemetry, _connector, _clock, options);
         _started.Add(sut);
         await sut.StartAsync(TestContext.Current.CancellationToken);
         return sut;
