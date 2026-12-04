@@ -416,6 +416,7 @@ public class FormatMigratorTests
         Offer("lossy", RewriteOutcome.Lossy).Should().BeTrue();
         Offer("changed", RewriteOutcome.Changed).Should().BeTrue();
         await WaitForAsync(() => Outcomes("lossy") == 1 && Outcomes("changed") == 1);
+        await sut.WhenIdleAsync(Ct);
 
         _clock.Advance(TimeSpan.FromMinutes(5));
         Offer("lossy", RewriteOutcome.Lossy).Should().BeFalse("it would only come out lossy again");
@@ -440,6 +441,7 @@ public class FormatMigratorTests
 
         sut.EnqueueClaimed("Redis", claimed, 3, 0, static _ => _ => ValueTask.FromResult(new RewriteTally(1, 0, 1) { LossyAt = [1] })).Should().BeTrue();
         await WaitForAsync(() => Outcomes("lossy") == 1);
+        await sut.WhenIdleAsync(Ct);
         _clock.Advance(TimeSpan.FromMinutes(5));
 
         sut.TryClaim(Owner, "a", "Redis", 1).Should().Be(FormatMigrator.ClaimResult.Claimed);
