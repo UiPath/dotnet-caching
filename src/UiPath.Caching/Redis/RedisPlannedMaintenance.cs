@@ -137,10 +137,13 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private static string ProbeKeyFor(IOptions<CacheOptions>? options, IOptions<RedisCacheOptions>? redisOptions) =>
         options is null
             ? BareProbeKey
-            : (redisOptions?.Value.RedisKeyStrategyFactory ?? new DefaultRedisKeyStrategyFactory())
-                .Create(options.Value, RedisKeyspaces.Maintenance)
+            : StrategyFor(options.Value, redisOptions?.Value ?? new RedisCacheOptions())
                 .GetRedisKey(new CacheKey(BareProbeKey, CacheKeyCasing.Sensitive))
                 .ToString();
+
+    // As the node list resolves its key: the key format, a custom factory, or the default.
+    private static IRedisKeyStrategy StrategyFor(CacheOptions options, RedisCacheOptions redisOptions) =>
+        RedisKeyStrategies.Resolve(redisOptions, options, RedisKeyspaces.Maintenance, redisOptions.PinnedKeyFormat);
 
     private static long RetentionTicks(TimeSpan relaxedWindowMax, TimeSpan postEventRelaxed)
     {

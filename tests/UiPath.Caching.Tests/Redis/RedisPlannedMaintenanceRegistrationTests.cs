@@ -95,6 +95,41 @@ public class RedisPlannedMaintenanceRegistrationTests
     }
 
     [Fact]
+    public async Task The_probe_key_follows_the_configured_key_format()
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        var sut = new RedisPlannedMaintenance(
+            Substitute.For<ICachingTelemetryProvider>(),
+            connector,
+            new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new RedisCacheOptions { KeyFormat = RedisKeyFormat.Dollar }));
+
+        (await WrittenProbeKeyAsync(sut, connector)).Should().Be("app$pm$probeRedis_" + Environment.MachineName);
+    }
+
+    [Fact]
+    public async Task A_connection_only_setup_still_resolves_and_starts_planned_maintenance()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Caching:AppShortName"] = "app",
+            ["Caching:Connections:Redis:ConnectionString"] = "localhost:6379",
+            ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IConnectionMultiplexerFactory>());
+        services.AddCaching(configuration, b => b.AddRedisConnection());
+        await using var provider = services.BuildServiceProvider();
+
+        var start = () => provider.GetRequiredService<RedisPlannedMaintenance>().StartAsync(TestContext.Current.CancellationToken);
+
+        await start.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public async Task The_probe_key_follows_a_custom_key_strategy_factory()
     {
         var connector = Substitute.For<IRedisConnector>();
