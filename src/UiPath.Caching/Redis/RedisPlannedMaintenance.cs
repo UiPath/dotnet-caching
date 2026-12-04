@@ -13,6 +13,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private static readonly TimeSpan MinSeenRetention = TimeSpan.FromSeconds(30);
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private static readonly ConfigurationOptions MaintenanceDefaults = new();
+    private static readonly string BareProbeKey = "probeRedis_" + Environment.MachineName;
 #pragma warning restore SER010
 
     private readonly ICachingTelemetryProvider _telemetryProvider;
@@ -40,7 +41,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private readonly IOptions<CacheOptions>? _cacheOptions;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private CancellationTokenSource? _windowTimer;
-    private string? _probeKey;
+    private string _probeKey = BareProbeKey;
     private bool _reportedInProgress;
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private TimeSpan _relaxedTimeout = MaintenanceDefaults.MaintenanceRelaxedTimeout;
@@ -91,11 +92,12 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 
     private bool AnnouncedWindowOpen => _clock.GetTimestamp() < Volatile.Read(ref _openUntil);
 
-    // Read on the first probe, so resolving the hosted service does not validate the options.
-    private string ProbeKey => _probeKey ??= ProbeKeyFor(_cacheOptions?.Value);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        // Built at start rather than at construction, so resolving the hosted service does not validate the options,
+        // and a configuration error surfaces once here instead of failing every probe.
+        _probeKey = ProbeKeyFor(_cacheOptions);
         // The connector's connection only: a second one would keep every node it learned, and only the
         // connector's is rebuilt when one retires. Via the connector, so the subscription survives that rebuild.
         _redisConnector.ServerMaintenance += OnServerMaintenance;
@@ -126,13 +128,12 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     }
 
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
-    private static string ProbeKeyFor(CacheOptions? options)
-    {
-        var key = new CacheKey("probeRedis_" + Environment.MachineName, CacheKeyCasing.Sensitive);
-        return string.IsNullOrWhiteSpace(options?.AppShortName)
-            ? key.Name
-            : new DefaultRedisKeyStrategyFactory().Create(options, RedisKeyspaces.Maintenance).GetRedisKey(key).ToString();
-    }
+    internal Task<bool> ProbeOnceForTestsAsync(CancellationToken token) => ProbeOnceAsync(token);
+
+    private static string ProbeKeyFor(IOptions<CacheOptions>? options) =>
+        options is null
+            ? BareProbeKey
+            : new DefaultRedisKeyStrategyFactory().Create(options.Value, RedisKeyspaces.Maintenance).GetRedisKey(new CacheKey(BareProbeKey, CacheKeyCasing.Sensitive)).ToString();
 
     private static long RetentionTicks(TimeSpan relaxedWindowMax, TimeSpan postEventRelaxed)
     {
@@ -764,7 +765,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         Task? probeTask = null;
         try
         {
-            probeTask = _redisConnector.Database.StringSetAsync(ProbeKey, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
+            probeTask = _redisConnector.Database.StringSetAsync(_probeKey, _clock.GetUtcNow().UtcDateTime.ToString(CultureInfo.InvariantCulture), expiry: TimeSpan.FromDays(1));
 
             await probeTask.WaitAsync(_hangingTime, _clock, token).ConfigureAwait(false);
             _disconnectedSince = null;
