@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [4.0.0] - Unreleased
 
-- **Breaking: targets net10.0 and net11.0; net8.0 is no longer supported.** On net11.0 the library compiles with runtime async.
+- **Breaking: targets net10.0 and net11.0; net8.0 is no longer supported.**
 
 ### Added
 

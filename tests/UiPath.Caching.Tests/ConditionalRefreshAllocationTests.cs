@@ -12,7 +12,12 @@ public sealed class ConditionalRefreshAllocationTests
 {
     private const int Hits = 1000;
     // Bytes per ordinary hit before the rehydrate threshold, measured on the base branch.
+#if NET11_0_OR_GREATER
+    // The net11 runtime allocates 16 B less on this path.
+    private const long OrdinaryRehydrateHitBytes = 416;
+#else
     private const long OrdinaryRehydrateHitBytes = 432;
+#endif
     // Includes the conditional refresh run, validator metadata, suspended write frames, and fake inner-tier allocations up to the blocked write.
     private const long MissBytes = 4528;
     private static readonly CacheKey Key = new("k");
