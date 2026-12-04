@@ -1,5 +1,6 @@
 using System.Net;
 using StackExchange.Redis;
+using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Tests.Fakes;
 
@@ -87,6 +88,24 @@ public class RedisSubscriberSourceTests
         await source.CountAsync(source.Endpoints()[0], [Channel, "other"], Ct);
 
         _numsub.Should().ContainSingle().Which.Should().Equal($"pfx:{Channel}", "pfx:other");
+    }
+
+    [Fact]
+    public async Task The_count_probe_subscribes_under_the_app_pub_sub_prefix()
+    {
+        Wire(Server("a", true, count: 1));
+        _multiplexer.Configuration.Returns("a:6379");
+        var subscriber = Substitute.For<ISubscriber>();
+        _multiplexer.GetSubscriber(Arg.Any<object?>()).Returns(subscriber);
+        var source = new RedisSubscriberSource(_connector, Clock, probeChannels: new PrefixStrategy(RedisKeyspaces.PubSub, new CacheOptions { AppShortName = "App" }));
+
+        await source.CheckCountsAsync(Ct);
+
+        _numsub.Should().ContainSingle().Which.Should().ContainSingle().Which.Should().StartWith("app:ps:caching-probe-");
+        await subscriber.Received(1).SubscribeAsync(
+            Arg.Is<RedisChannel>(channel => channel.ToString().StartsWith("app:ps:caching-probe-", StringComparison.Ordinal)),
+            Arg.Any<Action<RedisChannel, RedisValue>>(),
+            Arg.Any<CommandFlags>());
     }
 
     [Fact]
