@@ -343,14 +343,17 @@ internal sealed partial class InstanceTransitionSequence(
             return await FinishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
-        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
-        {
-            return lost;
-        }
-
         // Not confirmed, or confirmed with no code to show it applied: the identity, dur and the release certificate are read back. Only a state that shows all of them
         // is complete (an unconfirmed WAIT after an applied write is wait_skipped); anything else is resumable, and never reported as done.
-        if (await DurableShownAsync(group, state.Id, episode.Sequence.Release).ConfigureAwait(false) is not true)
+        var shown = await DurableShownAsync(group, state.Id, episode.Sequence.Release).ConfigureAwait(false) == true;
+
+        // The completion after DURABLE needs the lease: without it the successor finishes, and the detail says whether DURABLE applied.
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+        {
+            return shown ? lost with { Detail = "DURABLE is applied, but the lease was lost before the completion; the successor finishes it" } : lost;
+        }
+
+        if (!shown)
         {
             report?.Invoke(BarrierStuckAlert, "the DURABLE write of the state is not proven");
             return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the DURABLE write is not proven applied; ResumeAsync repeats it");

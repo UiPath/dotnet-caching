@@ -34,6 +34,25 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task A_lease_lost_after_an_applied_durable_write_with_a_lost_reply_says_the_write_applied()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await lease.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(lease.Fence.Key, (TimeSpan?)null);
+        var durableSent = false;
+        kit.OnExec = kind => durableSent |= kind == "dst:durable";
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "DURABLE", TwoServerKit.CutMode.Lost));
+
+        var result = await kit.RunAsync(state, TwoServerKit.Target(state), new SequenceOptions(HoldsLease: () => !durableSent && lease.HoldsLease, Fence: lease.Fence));
+
+        result.Outcome.Should().Be(TransitionOutcome.LeaseLost, "the completion after DURABLE is left to the successor");
+        result.Detail.Should().Contain("DURABLE is applied");
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("ctlsync")]
     [InlineData("ctlcommit")]
