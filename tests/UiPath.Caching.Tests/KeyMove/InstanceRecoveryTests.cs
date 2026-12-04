@@ -8,6 +8,147 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reassert_refuses_two_different_identities_at_the_same_epoch(bool source)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await rk.MoveToS1Async();
+        var (db, key) = source ? (kit.RawSrc, kit.SrcRecord) : (kit.RawDst, kit.DstRecord);
+        await db.HashSetAsync(key, StateFields.Id, MoveScripts.NewNonce());
+        kit.Trace.Clear();
+
+        var result = await rk.StateRecovery.ReassertAsync(kit.Group, "confirm", null, null, null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
+        (await kit.ReadStateAsync())!.Identity.Should().Be(state.Identity);
+        kit.Trace.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reassert_recovers_from_evidence_on_either_instance_alone(bool source)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await rk.MoveToS1Async();
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        var (missingDb, missingKey) = source ? (kit.RawDst, kit.DstRecord) : (kit.RawSrc, kit.SrcRecord);
+        await missingDb.KeyDeleteAsync(missingKey);
+
+        var result = await rk.StateRecovery.ReassertAsync(kit.Group, "confirm", null, null, null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(RecoveryOutcome.Done);
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
+        var rebuilt = (await kit.ReadStateAsync())!;
+        rebuilt.Ep.Should().Be(state.Ep + 1);
+        rebuilt.State.Should().Be(state.State);
+        rebuilt.Caches.Should().Be(state.Caches);
+        rebuilt.HoldOp.Should().Be("reassert");
+        (await kit.RecordAsync(RecordSide.Src)).Should().Contain(StateFields.Id, rebuilt.Id);
+        (await kit.RecordAsync(RecordSide.Dst)).Should().Contain(StateFields.Id, rebuilt.Id);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Reassert_checks_the_committed_epoch_and_ignores_conflicts_below_it(bool source, bool highestCommitted)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await rk.MoveToS1Async();
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        var src = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
+        var dst = await kit.RawDst.HashGetAllAsync(kit.DstRecord);
+        var conflicting = source ? src : dst;
+        var idIndex = Array.FindIndex(conflicting, entry => entry.Name == StateFields.Id);
+        conflicting[idIndex] = new HashEntry(StateFields.Id, MoveScripts.NewNonce());
+        var highest = new HashEntry[]
+        {
+            new(StateFields.Ep, state.Ep + 1), new(StateFields.Id, "highest"), new(StateFields.State, state.State),
+            new(StateFields.Direction, state.Direction), new(StateFields.RecordNPop, state.NPop),
+            new(StateFields.Durable, highestCommitted ? "1" : "0"), new("c:c1", "OPEN:highest"),
+        };
+        var dstNames = new MoveKeyNames(string.Empty, kit.LibraryPrefix, cluster: true);
+        var conflictingSlot = dstNames.Control(kit.Group, 0);
+        var highestSlot = dstNames.Control(kit.Group, 1);
+        var dstView = InterceptingProxy.Wrap(kit.RawDst, (_, args) =>
+        {
+            var key = (RedisKey)args[0]!;
+            if (key == conflictingSlot)
+            {
+                return Task.FromResult(dst);
+            }
+
+            return Task.FromResult(key == highestSlot ? highest : Array.Empty<HashEntry>());
+        });
+        var srcView = InterceptingProxy.Wrap(kit.RawSrc, (_, _) => Task.FromResult(src));
+        var records = new InstanceRecordReader(new ControlRecordReader(srcView, kit.Placement.Names(RecordSide.Src)), new ControlRecordReader(dstView, dstNames));
+        var recovery = new StateRecovery(rk.Store, rk.StateReader, records, kit.Sequence, kit.Time);
+        kit.Trace.Clear();
+
+        var result = await recovery.ReassertAsync(kit.Group, "confirm", null, null, null, TestContext.Current.CancellationToken);
+
+        if (highestCommitted)
+        {
+            result.Outcome.Should().Be(RecoveryOutcome.Done);
+            result.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
+            (await kit.ReadStateAsync())!.Ep.Should().Be(state.Ep + 2);
+        }
+        else
+        {
+            result.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
+            kit.Trace.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Reassert_refuses_evidence_that_moves_on_every_read()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await rk.MoveToS1Async();
+        var attempts = 0;
+        kit.BeforeSrcHashGetAll = () =>
+        {
+            attempts++;
+            kit.Views.Changes.Observe(RecordSide.Src);
+        };
+        var records = new InstanceRecordReader(
+            new ControlRecordReader(kit.SrcDb, kit.Placement.Names(RecordSide.Src)),
+            new ControlRecordReader(kit.DstDb, kit.Placement.Names(RecordSide.Dst)),
+            kit.Views.Changes);
+        var recovery = new StateRecovery(rk.Store, rk.StateReader, records, kit.Sequence, kit.Time);
+        kit.Trace.Clear();
+
+        var result = await recovery.ReassertAsync(kit.Group, "confirm", null, null, null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(RecoveryOutcome.StateChanged);
+        attempts.Should().Be(InstanceRecordReader.Attempts);
+        kit.Trace.Should().BeEmpty();
+        (await kit.ReadStateAsync())!.Identity.Should().Be(state.Identity);
+    }
+
+    [Theory]
+    [InlineData("Src")]
+    [InlineData("Dst")]
+    public async Task A_committed_state_with_an_uncommitted_record_on_either_instance_needs_rebuild(string side)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await rk.MoveToS1Async();
+        var (db, key) = side == "Src" ? (kit.RawSrc, kit.SrcRecord) : (kit.RawDst, kit.DstRecord);
+        await db.HashSetAsync(key, StateFields.Durable, "0");
+
+        var (verdict, _) = await rk.Upkeep.CheckAsync(kit.Group, state, TestContext.Current.CancellationToken);
+
+        verdict.Should().Be(UpkeepVerdict.Rebuild);
+    }
+
     [Fact]
     public async Task A_src_flush_raises_src_records_missing_rebuilds_the_record_at_once_and_restores_the_claim_from_ct()
     {

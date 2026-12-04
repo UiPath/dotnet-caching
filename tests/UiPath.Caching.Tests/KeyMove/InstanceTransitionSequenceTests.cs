@@ -8,6 +8,140 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
 {
+    [Theory]
+    [InlineData(false, "ctlsync")]
+    [InlineData(true, "ctlcommit")]
+    public async Task An_expired_dst_leader_leaves_the_next_write_to_its_successor(bool reverse, string step)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        if (reverse)
+        {
+            var copiedBack = TwoServerKit.Target(state, KeyMoveStates.Copied, "rev") with { NPop = 1 };
+            (await kit.RunAsync(state, copiedBack)).Outcome.Should().Be(TransitionOutcome.Completed);
+            state = (await kit.ReadStateAsync())!;
+        }
+
+        var old = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        var next = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await old.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(old.Fence.Key, (TimeSpan?)null);
+        (await next.TryHoldAsync()).Should().BeFalse();
+        var ct = TestContext.Current.CancellationToken;
+        var target = TwoServerKit.Target(state, reverse ? KeyMoveStates.Off : KeyMoveStates.Preparing);
+        kit.Trace.Clear();
+        kit.OnExec = kind =>
+        {
+            if (kind == $"dst:{step}")
+            {
+                kit.Time.Advance(kit.Options.LeaseTtl);
+                kit.RawDst.KeyDelete(old.Fence.Key);
+            }
+        };
+
+        var lost = await kit.RunAsync(state, target, new SequenceOptions(HoldsLease: () => old.HoldsLease, Fence: old.Fence));
+
+        lost.Outcome.Should().Be(TransitionOutcome.LeaseLost);
+        kit.Trace.Should().NotContain($"src:{step}");
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        kit.OnExec = null;
+        (await next.TryHoldAsync()).Should().BeTrue();
+        (await kit.Sequence.ResumeAsync(kit.Group, new SequenceOptions(HoldsLease: () => next.HoldsLease, Fence: next.Fence), ct))
+            .Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.RecordAsync(RecordSide.Src))["id"].Should().Be(target.Id);
+        (await kit.RawDst.StringGetAsync(next.Fence.Key)).Should().Be((RedisValue)next.Token);
+        (await kit.RawSrc.KeyExistsAsync(kit.Placement.Names(RecordSide.Src).Lead(kit.Group))).Should().BeFalse();
+        (await kit.Views.SourceRaw.KeyExistsAsync(next.Fence.Key)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_durable_message_delivered_after_a_server_side_lease_takeover_is_refused()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var old = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await old.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(old.Fence.Key, (TimeSpan?)null);
+        kit.OnExec = kind =>
+        {
+            if (kind == "dst:durable")
+            {
+                kit.RawDst.StringSet(old.Fence.Key, "successor");
+            }
+        };
+
+        var result = await kit.RunAsync(state, TwoServerKit.Target(state), new SequenceOptions(HoldsLease: () => old.HoldsLease, Fence: old.Fence));
+
+        old.HoldsLease.Should().BeTrue();
+        result.Outcome.Should().Be(TransitionOutcome.LeaseLost);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resuming_a_durable_state_reconciles_a_lost_record_before_republishing(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var target = TwoServerKit.Target(state);
+        (await kit.RunAsync(state, target)).Outcome.Should().Be(TransitionOutcome.Completed);
+        var (db, key) = source ? (kit.RawSrc, kit.SrcRecord) : (kit.RawDst, kit.DstRecord);
+        await db.KeyDeleteAsync(key);
+        kit.Trace.Clear();
+
+        var result = await kit.Sequence.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.RecordAsync(source ? RecordSide.Src : RecordSide.Dst))["id"].Should().Be(target.Id);
+        kit.Trace[^1].Should().Be("dst:durable");
+    }
+
+    [Theory]
+    [InlineData("Src")]
+    [InlineData("Dst")]
+    public async Task A_failover_between_commits_is_repaired_before_the_state_becomes_durable(string side)
+    {
+        var failed = Enum.Parse<RecordSide>(side);
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var target = TwoServerKit.Target(state);
+        kit.OnExec = kind =>
+        {
+            if (kind != "src:ctlcommit")
+            {
+                return;
+            }
+
+            kit.OnExec = null;
+            kit.Generations.Change(failed);
+            if (failed == RecordSide.Src)
+            {
+                kit.RawSrc.KeyDelete(kit.SrcRecord);
+            }
+            else
+            {
+                kit.RawDst.KeyDelete(kit.DstRecord);
+                kit.RawDst.HashDelete(kit.StateKey, StateFields.CommitBegun);
+            }
+        };
+        var options = new SequenceOptions(BeforeDurable: async ct =>
+        {
+            (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+            var verified = kit.Sequence.LastFinal!;
+            verified.Covers([kit.SrcRecord], [kit.DstRecord]).Should().BeTrue();
+            IGenerationSource generations = kit.Generations;
+            verified.Generations.Should().Be((await generations.ReadPairAsync(ct))!.Value);
+            return null;
+        });
+
+        (await kit.RunAsync(state, target, options)).Outcome.Should().Be(TransitionOutcome.Completed);
+
+        (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
+        (await kit.RecordAsync(RecordSide.Dst))["dur"].Should().Be("1");
+        (await kit.ReadStateAsync())!.Field(StateFields.CommitBegun).Should().Be(target.Id);
+    }
+
     [Fact]
     public async Task Completing_the_group_removes_registered_token_sets_from_both_sides()
     {
@@ -352,7 +486,8 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var seeded = await kit.SeedAsync();
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded), new SequenceOptions(HoldsLease: () => false));
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded), new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence));
 
         result.Outcome.Should().Be(TransitionOutcome.LeaseLost);
         kit.Trace.Should().BeEmpty();
@@ -363,13 +498,22 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: false, DstScripts: false));
         var seeded = await kit.SeedAsync();
+        const string generation = "forward-generation";
+        var target = TwoServerKit.Target(seeded) with { Set = [(StateFields.Fg, generation)] };
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, target);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
-        (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
-        (await kit.RecordAsync(RecordSide.Dst))["dur"].Should().Be("1");
-        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var record = await kit.RecordAsync(side);
+            record["dur"].Should().Be("1");
+            record.Should().Contain(StateFields.Fg, generation);
+        }
+
+        var state = (await kit.ReadStateAsync())!;
+        state.Durable.Should().BeTrue();
+        state.Field(StateFields.PrevFg).Should().Be(generation);
     }
 
     [Fact]

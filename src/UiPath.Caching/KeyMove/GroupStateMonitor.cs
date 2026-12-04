@@ -133,6 +133,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     private static bool NeedsSample(GroupView view) => view.Answer != StateAnswer.Present || view.Conflict is not null;
 
+    private static bool CanReuseInstanceSample(GroupView before, StateRecord? record) =>
+        !NeedsSample(before) && !before.DstReadFailed && before.SrcReadAlert is null &&
+        before.State is { Durable: true } prior && record is { Durable: true } &&
+        record.Ep == prior.Ep && record.Id == prior.Id;
+
     // A Src that refuses the probe (ACL or unknown command), or a reader with no Src side, cannot give evidence however often it is retried.
     private static string SourceAlert(Exception? ex) =>
         ex is NotSupportedException || (ex is not null && RedisUtils.IsServerRefusal(ex)) ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable;
@@ -181,7 +186,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         try
         {
             var record = await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false);
-            if (!NeedsSample(before) && !before.DstReadFailed && before.SrcReadAlert is null)
+            if (CanReuseInstanceSample(before, record))
             {
                 tracker.Read(record);
                 return true;
