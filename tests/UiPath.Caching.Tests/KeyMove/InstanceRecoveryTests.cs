@@ -67,6 +67,9 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         var conflicting = source ? src : dst;
         var idIndex = Array.FindIndex(conflicting, entry => entry.Name == StateFields.Id);
         conflicting[idIndex] = new HashEntry(StateFields.Id, MoveScripts.NewNonce());
+        // The scanned slot identities must be the same ones the controller can compare on each primary.
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, src);
+        await kit.RawDst.HashSetAsync(kit.DstRecord, dst);
         var highest = new HashEntry[]
         {
             new(StateFields.Ep, state.Ep + 1), new(StateFields.Id, "highest"), new(StateFields.State, state.State),
@@ -224,13 +227,14 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         stuck.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
         var cutEp = (await kit.ReadStateAsync())!.Ep;
         await rk.FlushStateAsync();
+        kit.Cuts.Clear();
 
         var result = await rk.StateRecovery.ReassertAsync(kit.Group, "confirm", null, null, null, TestContext.Current.CancellationToken);
 
         result.Outcome.Should().Be(RecoveryOutcome.Done);
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
         var state = (await kit.ReadStateAsync())!;
 
-        // A Src cut leaves no committed record, so the state is the one the transition started from; a Dst cut still let the Src record commit, so the committed target stands.
         state.State.Should().Be(cutSide == RecordSide.Src ? KeyMoveStates.Off : KeyMoveStates.Preparing);
         state.Ep.Should().BeGreaterThan(cutEp);
     }

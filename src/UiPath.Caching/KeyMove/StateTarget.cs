@@ -10,6 +10,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="HoldOp">The reason of an operator hold written with the state, as a recreation and <c>Reassert</c> do.</param>
 /// <param name="Clear">Fields deleted in the same step: what a rebuilt state must not inherit.</param>
 /// <param name="Set">Fields written in the same step, after the deletions.</param>
+/// <param name="UnprovenWitnessExit">Recovery evidence that an instance exit may have committed controls without publishing the state.</param>
 internal sealed record StateTarget(
     string State,
     string Direction,
@@ -25,4 +26,8 @@ internal sealed record StateTarget(
     string? Release = null,
     string? HoldOp = null,
     IReadOnlyList<string>? Clear = null,
-    IReadOnlyList<(string Field, string Value)>? Set = null);
+    IReadOnlyList<(string Field, string Value)>? Set = null,
+    bool UnprovenWitnessExit = false,
+    bool NamedRecovery = false,
+    bool Recovery = false,
+    RecoveryAdmission? Admission = null);

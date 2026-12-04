@@ -1,0 +1,172 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class InstanceTransitionSequence
+{
+    private const string RecoveryExitProven = "wr:exit-known";
+
+    public TransitionResult? CheckPreparation(StateRecord state, string target, string direction) =>
+        IsWitnessExit(target, direction, state.State, state.Direction) ? StagedExitBlocked() : null;
+
+    private static bool IsWitnessExit(string target, string direction, string prior, string priorDirection) =>
+        InstanceWitness.IsTwoCopyStage(prior, priorDirection) && !InstanceWitness.IsTwoCopyStage(target, direction);
+
+    // This is the delivery seam for a staged two-copy exit. Until it exists, leave the old state in effect.
+    private static bool ExitRequiresWitnessGate(string target, string direction, string previous) =>
+        previous.Split(':') is [var prior, var priorDirection, ..] && IsWitnessExit(target, direction, prior, priorDirection);
+
+    private static bool LegalNamedSuccessor(StateTarget target)
+    {
+        var next = (target.State, target.Direction);
+        var prior = target.Prev.Split(':');
+        var current = (prior[0], prior[1]);
+        if (next == current)
+        {
+            return true;
+        }
+
+        return current switch
+        {
+            (KeyMoveStates.Off, "none") => next is (KeyMoveStates.Preparing, "fwd"),
+            (KeyMoveStates.Preparing, "fwd") => next is (KeyMoveStates.Off, "none") or (KeyMoveStates.Switching or KeyMoveStates.Copying, "fwd"),
+            (KeyMoveStates.Switching, "fwd") => next is (KeyMoveStates.Off, "none") or (KeyMoveStates.Copying, "fwd"),
+            (KeyMoveStates.Copying, "fwd") => next is (KeyMoveStates.Copied, "fwd") or (KeyMoveStates.Preparing, "rev"),
+            (KeyMoveStates.Copied, "fwd") => next is (KeyMoveStates.Copying or KeyMoveStates.Done, "fwd") or (KeyMoveStates.Preparing, "rev"),
+            (KeyMoveStates.Preparing or KeyMoveStates.Switching, "rev") => next is (KeyMoveStates.Copying, "rev"),
+            (KeyMoveStates.Copying, "rev") => next is (KeyMoveStates.Copied, "rev"),
+            (KeyMoveStates.Copied, "rev") or (KeyMoveStates.Done, "fwd") => next is (KeyMoveStates.Off, "none"),
+            _ => false,
+        };
+    }
+
+    private static StateTarget RecordWitnessRequirements(StateTarget target, StateRecord? stored)
+    {
+        if (stored is { Durable: true, State: KeyMoveStates.Off, Direction: "none", NPop: 0 })
+        {
+            target = target with { Set = [.. target.Set ?? [], (StateFields.OffPredecessorProof, stored.Id)] };
+        }
+
+        if (target.Recovery)
+        {
+            target = target with { Set = [.. target.Set ?? [], (StateFields.RecoveryHoldIdentity, target.Id)] };
+        }
+
+        if (target.State is KeyMoveStates.Done or KeyMoveStates.Off)
+        {
+            return target with { Set = [.. target.Set ?? [], (RecoveryExitProven, target.Id)] };
+        }
+
+        if (!InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
+        {
+            return target;
+        }
+
+        var required = target.Recovery || (stored switch
+        {
+            { Durable: true } => InstanceWitness.IsCheckpointEntry(target.State, target.Direction, stored.State, stored.Direction),
+            { } => InstanceWitness.NeedsCheckpoint(stored) ||
+                InstanceWitness.IsCheckpointEntry(target.State, target.Direction, stored.Prev),
+            null => InstanceWitness.IsCheckpointEntry(target.State, target.Direction, target.Prev),
+        });
+        // Keep the obligation across fresh identities, including recovery that uses committed controls as its Prev.
+        var checkpoint = required ? target.Id : "none:" + target.Id;
+        return target with { Set = [.. (target.Set ?? []).Where(field => field.Field != InstanceWitness.EntryCheckpoint), (InstanceWitness.EntryCheckpoint, checkpoint)] };
+    }
+
+    private TransitionResult? WitnessTransitionBlocked(StateTarget target, StateRecord? stored, bool reselect)
+    {
+        if (target.Recovery && stored is { Durable: false } && !reselect)
+        {
+            const string detail = "the pending transition must be resumed before replacing its identity";
+            report?.Invoke(BarrierStuckAlert, detail);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
+        }
+
+        if (target.NamedRecovery && !target.Prev.EndsWith(":0", StringComparison.Ordinal) && !LegalNamedSuccessor(target))
+        {
+            const string detail = "the named recovery stage is not a legal successor of the newest durable evidence";
+            report?.Invoke(BarrierStuckAlert, detail);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
+        }
+
+        var unproven = target.UnprovenWitnessExit ||
+            (target.Recovery && stored is null && target.Prev.EndsWith(":0", StringComparison.Ordinal));
+        return WitnessExitBlocked(target.State, target.Direction, target.Prev, unproven, stored);
+    }
+
+    private TransitionResult StagedExitBlocked()
+    {
+        const string detail = "the two-copy exit is disabled pending a staged witness gate";
+        report?.Invoke(BarrierStuckAlert, detail);
+        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
+    }
+
+    private TransitionResult? WitnessExitBlocked(string target, string direction, string previous, bool unproven, StateRecord? stored = null)
+    {
+        if (ExitRequiresWitnessGate(target, direction, previous) ||
+            stored is { Durable: true } && IsWitnessExit(target, direction, stored.State, stored.Direction) ||
+            stored is { Durable: false } && ExitRequiresWitnessGate(target, direction, stored.Prev))
+        {
+            return StagedExitBlocked();
+        }
+
+        if (unproven && target is KeyMoveStates.Done or KeyMoveStates.Off)
+        {
+            const string detail = "the terminal state has no surviving proof of adoption";
+            report?.Invoke("witness_exit_recovery_unproven", detail);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
+        }
+
+        return null;
+    }
+
+    private TransitionResult? CheckpointTopologyFailure() => placement.Names(RecordSide.Src).NeedsContractSlotIndex
+        ? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "a group checkpoint requires a single Src control slot")
+        : null;
+
+    private async Task<TransitionResult?> CompleteWitnessWorkAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (!InstanceWitness.NeedsCheckpoint(state))
+        {
+            return null;
+        }
+
+        if (CheckpointTopologyFailure() is { } topology)
+        {
+            return topology;
+        }
+
+        TransitionResult? lost = null;
+        async Task<bool> CheckLease()
+        {
+            var failure = await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false);
+            if (failure is not null)
+            {
+                Interlocked.CompareExchange(ref lost, failure, null);
+            }
+
+            return Volatile.Read(ref lost) is null;
+        }
+
+        try
+        {
+            if (!await CheckLease().ConfigureAwait(false))
+            {
+                return lost;
+            }
+
+            var witness = placement.Witnesses(generations, time);
+            if (!await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))
+            {
+                return lost ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the checkpoint is unproven; the state remains unadoptable");
+            }
+
+            return await CheckLease().ConfigureAwait(false) ? null : lost;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return lost ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: ex.Message);
+        }
+    }
+}

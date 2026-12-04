@@ -10,6 +10,35 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
 {
     private static readonly TimeSpan Ten = TimeSpan.FromSeconds(10);
 
+    [Fact]
+    public async Task A_blocked_instance_exit_never_purges_standard_data()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await using var instance = await TwoServerKit.CreateAsync(new TwoServerFixture());
+        await ToCopiedBackAsync(kit);
+        var fence = new LeaseFence(instance.Placement.Lead(kit.Group).Key, MoveScripts.NewNonce());
+        await kit.Kit.Db.StringSetAsync(fence.Key, fence.Token);
+        kit.Fence = fence;
+        var state = await kit.StateAsync();
+        var driver = kit.CreateDriver(sequence: instance.Sequence);
+        kit.Data.Standard = 1;
+
+        try
+        {
+            var result = await driver.StepAsync(kit.Group, ct);
+
+            result!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+            kit.Data.Calls.Should().NotContain("purge_n");
+            kit.Data.Standard.Should().Be(1);
+            (await kit.StateAsync()).Id.Should().Be(state.Id);
+        }
+        finally
+        {
+            await kit.Kit.Db.KeyDeleteAsync(fence.Key);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

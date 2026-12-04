@@ -4,7 +4,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The state hash of each group through the view with no connector prefix, and the control record probe of its slots.</summary>
-internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time, ContractJournal? journal = null) : IStateReader
+internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time, ContractJournal? journal = null, InstanceTransitionSequence? instanceSequence = null) : IStateReader
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
@@ -36,8 +36,14 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     public async Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken)
     {
         var caches = StateRecord.EncodeCaches(cacheIds);
+        var cacheSet = StateRecord.HashOfCaches(caches);
+        if (instanceSequence is not null)
+        {
+            return await instanceSequence.InitAsync(group, caches, cacheSet, scripts, cancellationToken).ConfigureAwait(false);
+        }
+
         var sample = await sampler.SampleAsync(group, cancellationToken).ConfigureAwait(false);
-        return await scripts.InitAsync(names.State(group), caches, StateRecord.HashOfCaches(caches), sample?.Ep ?? 0, time.GetUtcNow().ToUnixTimeMilliseconds()).ConfigureAwait(false);
+        return await scripts.InitAsync(names.State(group), caches, cacheSet, sample?.Ep ?? 0, time.GetUtcNow().ToUnixTimeMilliseconds()).ConfigureAwait(false);
     }
 
     /// <summary>ALLACK: stores that every fresh node acknowledged <paramref name="id"/>, when it is still the stored identity.</summary>

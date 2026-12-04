@@ -132,6 +132,8 @@ internal sealed record StateRecord(
             BindingField = ForwardGeneration.Length > 0 || RetiringGeneration.Length > 0 ? StateFields.Fg : string.Empty,
             ForwardGeneration = ForwardGeneration,
             RetiringGeneration = RetiringGeneration,
+            OffPredecessorProof = Field(StateFields.OffPredecessorProof) == prev[4] ? prev[4] : string.Empty,
+            RequireFreshSlot = Field(StateFields.FreshInstance) == Id,
         };
     }
 

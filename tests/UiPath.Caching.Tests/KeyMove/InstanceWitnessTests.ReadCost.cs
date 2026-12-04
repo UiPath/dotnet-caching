@@ -82,7 +82,7 @@ public sealed partial class InstanceWitnessTests
             kind = method.Name switch
             {
                 nameof(IDatabase.SetLengthAsync) => SummarySample,
-                nameof(IDatabase.SetMembersAsync) => FullSample,
+                nameof(IDatabase.SetMembersAsync) => kind ?? FullSample,
                 _ => kind,
             };
             if (method.Name == nameof(ITransaction.ExecuteAsync) && kind is not null)

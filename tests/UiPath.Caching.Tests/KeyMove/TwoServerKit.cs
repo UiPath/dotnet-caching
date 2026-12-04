@@ -278,15 +278,21 @@ internal sealed class TwoServerKit : IAsyncDisposable
         onRead?.Invoke();
     }
 
+    private string KindOfQueuedCommand(string method, object?[] args) => (method, args) switch
+    {
+        (nameof(ITransaction.ScriptEvaluateAsync), [string script, ..]) => KindOf(script),
+        (nameof(ITransaction.HashSetAsync), [_, HashEntry[] fields, _]) when BeforeExecAsync is not null && fields.Any(field => field.Name == StateFields.RecordNPop) => "ctlsync",
+        _ => string.Empty,
+    };
+
     private ITransaction Transaction(ITransaction real, RecordSide side)
     {
         var kind = string.Empty;
         return InterceptingProxy.Wrap(real, (method, args) =>
         {
-            if (method.Name == nameof(ITransaction.ScriptEvaluateAsync) && args[0] is string script && kind.Length == 0)
+            if (kind.Length == 0)
             {
-                kind = KindOf(script);
-                return InterceptingProxy.Proceed;
+                kind = KindOfQueuedCommand(method.Name, args);
             }
 
             if (method.Name != nameof(ITransaction.ExecuteAsync) || args[0] is not CommandFlags flags || kind.Length == 0)
