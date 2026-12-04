@@ -142,9 +142,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Each rehydration does one shared-tier read before it generates.** The read counts in the Redis read metrics, and `cache.rehydrate.succeeded` no longer counts runs that adopted a fresh shared copy (`cache.rehydrate.adopted` does); a batch that adopted some keys adds an `adopted` tag with their count to `succeeded`. Dashboards that count `succeeded` as refresh volume should add `adopted`.
 - **Telemetry work is skipped while nothing listens.** `CachingTelemetryProvider` checks each instrument and the activity source before building tags, and the Redis-tier operation timer and the topic metrics skip their work when the provider reports nothing would be recorded. Per-key read telemetry, stream events and the Redis profiler are unchanged; emitted names, tags and values are unchanged.
 
-### Deprecated
+### Removed
 
-- **`RedisConnectionOptions.ProfilerFeatureFlagKey`** is `[Obsolete]`. The library never read it; each app owns its profiler flag and decides per request whether to open a session.
+- **Breaking: `LockProfile.LocalLockEnabled` and `LocalLockTimeout`** are removed; use `LocalSingleFlightEnabled` and `LocalSingleFlightTimeout`.
+- **Breaking: `IMultilayerCacheOptions`, `InMemoryCacheOptions` and `InMemoryRedisCacheOptions` lose `LocalLockEnabled` and `LocalLockTimeout`**; use `LocalSingleFlightEnabled` and `LocalSingleFlightTimeout`.
+- **Breaking: `RedisConnectionOptions.ProfilerFeatureFlagKey`** is removed. The library never read it; each app owns its profiler flag.
+- The old configuration keys `LocalLockEnabled`, `LocalLockTimeout` and `ProfilerFeatureFlagKey` are now ignored by binding, without an error.
 
 ### Fixed
 

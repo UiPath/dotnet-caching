@@ -22,14 +22,6 @@ public interface IMultilayerCacheOptions : ICacheOptions
     /// <summary>L1 cap on entry lifetime while the L2 connection is unhealthy (paired with <see cref="UseLocalOnlyWhenDisconnected"/>).</summary>
     TimeSpan? LocalMaxExpirationDisconnected { get; set; }
 
-#pragma warning disable S1133 // removing an [Obsolete] public member is a breaking change for consumers
-    [Obsolete("Use LocalSingleFlightEnabled; the in-process lock it named is gone.")]
-    bool? LocalLockEnabled { get => LocalSingleFlightEnabled; set => LocalSingleFlightEnabled = value; }
-
-    [Obsolete("Use LocalSingleFlightTimeout; the in-process lock it named is gone.")]
-    TimeSpan? LocalLockTimeout { get => LocalSingleFlightTimeout; set => LocalSingleFlightTimeout = value; }
-#pragma warning restore S1133
-
     /// <summary>
     /// Callers of one process share one generator run per key: the first runs it and the rest join
     /// it. Defaults to true. Turning it off with <see cref="DistributedLockEnabled"/> on makes every
