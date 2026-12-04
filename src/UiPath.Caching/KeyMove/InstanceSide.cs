@@ -42,8 +42,10 @@ internal sealed class InstanceSide
         _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
     }
 
+    /// <summary>The data view of this side. It takes logical keys, and on the source it adds the connection prefix itself.</summary>
     public IDatabase Database => _side == RecordSide.Src ? _views.SourcePrefixed : _views.Destination;
 
+    /// <summary>The physical key of a logical key, with the connection prefix on the source. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
     public RedisKey ToPhysical(string logical) => _side == RecordSide.Src ? _views.ToRaw(logical) : logical;
 
     /// <summary>Returns an owned data key whose physical name round trips exactly.</summary>
@@ -87,7 +89,9 @@ internal sealed class InstanceSide
             ? _capabilities.ScanPageAsync(primary, _views.SourceRaw, scan with { Pattern = _views.SourceScanPattern(scan.Pattern) }, cursor, count, cancellationToken)
             : _capabilities.ScanPageAsync(primary, _views.Destination, scan, cursor, count, cancellationToken);
 
+    /// <summary>The record names of a data key, as logical names for <see cref="Database"/>.</summary>
     public InstanceKeyRecords Records(string group, string logical) => _names.InstanceRecords(_side, group, logical);
 
+    /// <summary>The staging name of a data key, as a logical name for <see cref="Database"/>.</summary>
     public RedisKey Staging(string logical, string nonce) => _names.InstanceStaging(_side, logical, nonce);
 }

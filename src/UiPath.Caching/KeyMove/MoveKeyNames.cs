@@ -98,6 +98,7 @@ internal sealed class MoveKeyNames
     /// <summary>The staging key of a reverse hash promotion, in the in-place key's slot.</summary>
     public RedisKey ReverseStaging(string inPlaceKey, string nonce) => InSlotOf(inPlaceKey, "s:" + nonce);
 
+    /// <summary>The logical record names of a data key on one side, all in the data key's slot.</summary>
     public InstanceKeyRecords InstanceRecords(RecordSide side, string group, string dataKey)
     {
         var perKey = InSlotOf(dataKey, "key:" + dataKey);
@@ -106,6 +107,7 @@ internal sealed class MoveKeyNames
         return new InstanceKeyRecords(effect, perKey.Append(":peer-witnesses"));
     }
 
+    /// <summary>The logical staging name of a data key on one side, in the data key's slot.</summary>
     public RedisKey InstanceStaging(RecordSide side, string dataKey, string nonce)
     {
         if (!IsStagingNonce(nonce))
