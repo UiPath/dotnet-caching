@@ -9,8 +9,8 @@ namespace UiPath.Caching.Tests;
 public class PackageVersionFloorTests
 {
     [Theory]
-    [InlineData("net8.0", 8)]
     [InlineData("net10.0", 10)]
+    [InlineData("net11.0", 11)]
     public void FloorGroupStaysOnItsOwnMajor(string tfm, int expectedMajor)
     {
         var offenders = FloorGroup(tfm)
@@ -26,16 +26,16 @@ public class PackageVersionFloorTests
     [Fact]
     public void FloorGroupsDeclareTheSamePackages()
     {
-        var net8 = FloorGroup("net8.0").Select(e => PackageOf(e).Id).Order().ToArray();
+        var net11 = FloorGroup("net11.0").Select(e => PackageOf(e).Id).Order().ToArray();
         var net10 = FloorGroup("net10.0").Select(e => PackageOf(e).Id).Order().ToArray();
 
-        net8.Should().Equal(net10, "both floors must declare the same package IDs so neither TFM loses a pin");
+        net10.Should().Equal(net11, "both floors must declare the same package IDs so neither TFM loses a pin");
     }
 
     [Fact]
     public void FloorPackagesAreNotAlsoPinnedUnconditionally()
     {
-        var floored = FloorGroup("net8.0").Concat(FloorGroup("net10.0"))
+        var floored = FloorGroup("net10.0").Concat(FloorGroup("net11.0"))
             .Select(e => PackageOf(e).Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -52,25 +52,21 @@ public class PackageVersionFloorTests
 
     /// <summary>
     /// A floor only reaches a consumer through a shipped project, so that is what this checks: every
-    /// Microsoft.Extensions.* package a src project references has to be floored per TFM. The one that
-    /// cannot be is Logging.Abstractions, because StackExchange.Redis 3.x asks for >= 10.0.5 on every
-    /// target, net8.0 included, and an 8.0.x floor for it fails restore. Anything else escaping the
-    /// floors is a floor net8.0 consumers lose, and should be argued for here rather than land quietly.
+    /// Microsoft.Extensions.* package a src project references has to be floored per TFM.
     /// Packages only samples or tests reference are not in the published dependency groups at all.
     /// </summary>
     [Fact]
-    public void EveryShippedExtensionsPackageIsFlooredExceptLoggingAbstractions()
+    public void EveryShippedExtensionsPackageIsFloored()
     {
-        var floored = FloorGroup("net8.0").Select(e => PackageOf(e).Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var floored = FloorGroup("net10.0").Select(e => PackageOf(e).Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shipped = ShippedPackageReferences()
             .Where(id => id.StartsWith("Microsoft.Extensions.", StringComparison.Ordinal))
-            .Where(id => !id.Equals("Microsoft.Extensions.Logging.Abstractions", StringComparison.Ordinal))
             .Where(id => !floored.Contains(id))
             .Order()
             .ToArray();
 
         shipped.Should().BeEmpty(
-            "a Microsoft.Extensions.* package that a shipped project references without a per-TFM floor resolves 10.x for net8.0 consumers too, which is what the floors exist to avoid; Logging.Abstractions is the documented exception, forced by StackExchange.Redis 3.x asking for 10.0.5 or later on every target");
+            "a Microsoft.Extensions.* package that a shipped project references without a per-TFM floor resolves one major for every target, which is what the floors exist to avoid");
     }
 
     [Fact]
@@ -78,21 +74,23 @@ public class PackageVersionFloorTests
     {
         var groups = Root().Elements("ItemGroup").ToList();
         var net10 = groups.FindIndex(IsFloor("net10.0"));
-        var net8 = groups.FindIndex(IsFloor("net8.0"));
+        var net11 = groups.FindIndex(IsFloor("net11.0"));
 
         // Both have to be found first: a missing net10 group would leave -1, which is less than any
         // index and would pass the order check while there is no floor to order.
         net10.Should().BeGreaterThanOrEqualTo(0, "Directory.Packages.props should declare a floor gated on 'net10.0'");
-        net8.Should().BeGreaterThanOrEqualTo(0, "Directory.Packages.props should declare a floor gated on 'net8.0'");
-        net10.Should().BeLessThan(net8,
-            "Dependabot edits the first PackageVersion line it finds for an ID, so the net10 floor has to be the one it lands on rather than the net8 one");
+        net11.Should().BeGreaterThanOrEqualTo(0, "Directory.Packages.props should declare a floor gated on 'net11.0'");
+        net10.Should().BeLessThan(net11,
+            "Dependabot edits the first PackageVersion line it finds for an ID, so the net10 floor has to be the one it lands on rather than the net11 one");
     }
 
     [Fact]
-    public void TheNet10FloorIsPinnedThroughOneProperty()
+    public void EachFloorIsPinnedThroughOneProperty()
     {
         FloorGroup("net10.0").Select(e => e.Attribute("Version")!.Value).Should().AllBe("$(MEVersion10)",
             "the net10 family ships in lockstep, so a bump should have one line to change and no way to leave the group disagreeing");
+        FloorGroup("net11.0").Select(e => e.Attribute("Version")!.Value).Should().AllBe("$(MEVersion11)",
+            "the net11 family ships in lockstep, so a bump should have one line to change and no way to leave the group disagreeing");
     }
 
     private static IEnumerable<string> ShippedPackageReferences()

@@ -261,7 +261,6 @@ public class SpanGeneratedExpirationTests
         memory.Lookups.Should().Be(1);
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task Warm_span_get_or_add_with_expiration_allocates_nothing()
     {
@@ -298,7 +297,6 @@ public class SpanGeneratedExpirationTests
 
         return fewest;
     }
-#endif
 
     private static Task<GeneratedValue<string>> Generate(CancellationToken _) => Task.FromResult(new GeneratedValue<string>("v", Deadline));
 

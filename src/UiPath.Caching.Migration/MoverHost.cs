@@ -5,11 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>Runs and stops the leased scan units for one group on this node.</summary>
 internal sealed class MoverHost
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _lifetimeGate = new();
-#else
-    private readonly object _lifetimeGate = new();
-#endif
     private readonly string _group;
     private readonly IKeyMovePlane _plane;
     private readonly IGroupKeySpace _space;

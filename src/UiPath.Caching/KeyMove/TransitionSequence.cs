@@ -853,11 +853,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
 
     private sealed class Episode(IStateTopology topology, SequenceOptions sequence) : IAsyncDisposable
     {
-#if NET9_0_OR_GREATER
         private readonly Lock _gate = new();
-#else
-        private readonly object _gate = new();
-#endif
         private bool _terminal;
 
         public MasterChannels Channels { get; } = new(topology);

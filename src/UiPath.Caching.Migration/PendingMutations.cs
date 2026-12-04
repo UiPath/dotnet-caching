@@ -5,11 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>Keys of one cache whose last write has an unknown outcome: off the local tier until the late commit can no longer land, then evicted and announced again. One timer per key, and a key's retirement and replacement never interleave.</summary>
 internal sealed class PendingMutations(RouterCore core, string cache, Func<string, ValueTask> announceRemoval, Action<string> detach)
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private TaskCompletionSource? _empty;
     private int _announcing;

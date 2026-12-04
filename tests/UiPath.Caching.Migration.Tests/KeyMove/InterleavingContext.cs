@@ -8,11 +8,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, List<string> violations)
 {
     private const string Key = "k";
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private int _created;
 
     public int Created => _created;

@@ -3,11 +3,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove.Harness;
 // Runs actors as real tasks and lets exactly one of them take its next step at a time: an actor parks at every schedule point, and the driver picks which parked actor goes on.
 internal sealed class StepScheduler
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly Dictionary<int, TaskCompletionSource> _parked = [];
     private readonly SemaphoreSlim _changed = new(0);
     private readonly AsyncLocal<int> _actor = new();

@@ -8,11 +8,7 @@ internal sealed class MoverLatency(TimeProvider time)
 
     private const int Capacity = 512;
 
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly long _frequency = time.TimestampFrequency;
     private readonly (long At, TimeSpan Elapsed)[] _ring = new (long, TimeSpan)[Capacity];
     private int _next;

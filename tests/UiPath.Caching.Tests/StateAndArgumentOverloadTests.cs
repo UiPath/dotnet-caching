@@ -195,7 +195,6 @@ public class StateAndArgumentOverloadTests
         (await typed.GetOrAddAsync(Entries(2), loader, static (l, states, ct) => l.LoadAsync(states, ct), Ct)).Single().Value.Should().Be("v:2");
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task A_warm_hash_state_hit_allocates_nothing()
     {
@@ -268,7 +267,6 @@ public class StateAndArgumentOverloadTests
 
         return fewest;
     }
-#endif
 
     private static Task<IDictionary<string, string?>> LoadHash(Request request, CancellationToken token) =>
         Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["id"] = $"{request.Id}:{request.Version}" });

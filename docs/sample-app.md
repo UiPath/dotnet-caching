@@ -4,7 +4,7 @@ The sample is an Aspire-orchestrated host (`Sample.AspNetCore.AppHost`) that boo
 
 ## Prerequisites
 
-- .NET 10 SDK (matching `global.json`).
+- .NET 11 SDK (matching `global.json`).
 - Docker Desktop (Aspire spins up Redis containers).
 
 ## Run

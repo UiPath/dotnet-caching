@@ -4,11 +4,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 {
     private const string IdentityConflict = "identity_conflict";
 
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly long _startedAt = time.GetTimestamp();
     private StateAnswer _answer;
     private StateRecord? _state;

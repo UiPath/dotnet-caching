@@ -61,7 +61,6 @@ public class OwnerArgumentTests
         calls.Should().Be(1);
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task A_warm_hit_allocates_nothing_for_every_untyped_form()
     {
@@ -103,7 +102,6 @@ public class OwnerArgumentTests
         AllocatedBy(() => Complete(typedHash.GetOrAddAsync(key, owner, 1, UnexpectedHash, Ct))).Should().Be(0, "the typed hash CacheKey form");
         AllocatedBy(() => TypedHashHandlerHit(typedHash, owner)).Should().Be(0, "the typed hash handler-key form");
     }
-#endif
 
     [Fact]
     public async Task Generator_exception_surfaces_and_nothing_is_cached()
@@ -326,7 +324,6 @@ public class OwnerArgumentTests
     private static Task<GeneratedValue<string>> ComposeExpiring(Owner owner, int argument, CancellationToken token) =>
         Task.FromResult(new GeneratedValue<string>($"{owner.Name}:{argument}", Deadline));
 
-#if NET9_0_OR_GREATER
     private static long AllocatedBy(Action read)
     {
         var fewest = long.MaxValue;
@@ -376,7 +373,6 @@ public class OwnerArgumentTests
 #pragma warning disable S5034 // read once: the result of a completed read, or the awaited one; AsTask on every read would allocate
     private static TResult Complete<TResult>(ValueTask<TResult> read) => read.IsCompletedSuccessfully ? read.Result : read.AsTask().GetAwaiter().GetResult();
 #pragma warning restore S5034
-#endif
 
     private static async Task<string> Outcome(Func<Task<string?>> call)
     {

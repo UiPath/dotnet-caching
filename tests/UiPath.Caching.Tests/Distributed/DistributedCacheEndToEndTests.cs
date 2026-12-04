@@ -1,6 +1,4 @@
-#if NET9_0_OR_GREATER
 using System.Buffers;
-#endif
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Internal;
@@ -83,7 +81,6 @@ public class DistributedCacheEndToEndTests
         }
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task Buffer_half_interoperates_with_the_array_half()
     {
@@ -118,7 +115,6 @@ public class DistributedCacheEndToEndTests
         clock.Advance(TimeSpan.FromMinutes(31));
         (await buffered.TryGetAsync("AbC", new ArrayBufferWriter<byte>(), token)).Should().BeFalse("the entry expired");
     }
-#endif
 
     /// <summary>Documented deviation: <see cref="CacheKey"/> trims, so " k " and "k" are one key.</summary>
     [Fact]

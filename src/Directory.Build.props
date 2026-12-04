@@ -32,7 +32,8 @@
   -->
   <PropertyGroup>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>3.0.0</PackageValidationBaselineVersion>
+    <!-- Unset for 4.0.0: net8.0 was dropped, so no earlier release is comparable. Set it to 4.0.0 once that ships. -->
+    <PackageValidationBaselineVersion />
     <!-- The version comes from the release tag (/p:Version in release.yml); a local or PR build packs 1.0.0,
          so the assembly-version comparison (CP0003) only means something when a version was passed. -->
     <NoWarn Condition="'$(Version)' == ''">$(NoWarn);CP0003</NoWarn>

@@ -54,7 +54,6 @@ internal sealed partial class MultilayerHashCache
         return probe == LocalProbe.Hit;
     }
 
-#if NET9_0_OR_GREATER
     /// <inheritdoc cref="MultilayerCache.ProbeLocal{T}(ReadOnlySpan{char}, CancellationToken, out ICacheEntry{T})"/>
     private LocalProbe ProbeLocal<T>(ReadOnlySpan<char> cacheKey, out ICacheEntry<IDictionary<string, T?>>? entry)
     {
@@ -86,17 +85,6 @@ internal sealed partial class MultilayerHashCache
         entry = found;
         return LocalProbe.Hit;
     }
-#else
-    /// <summary>Always <see cref="LocalProbe.Unavailable"/>: <see cref="MemoryCache"/> looks a key up by span only on .NET 9 and later.</summary>
-    [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Mirrors the .NET 9 signature so callers need no conditional code.")]
-    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "An instance member like the .NET 9 one, so its callers stay instance members on every target.")]
-    [SuppressMessage("Minor Code Smell", "S2325:Methods and properties that don't access instance data should be static", Justification = "An instance member like the .NET 9 one, so its callers stay instance members on every target.")]
-    private LocalProbe ProbeLocal<T>(ReadOnlySpan<char> cacheKey, out ICacheEntry<IDictionary<string, T?>>? entry)
-    {
-        entry = default;
-        return LocalProbe.Unavailable;
-    }
-#endif
 
     /// <inheritdoc cref="MultilayerCache.ProbeLocal{T}(CacheKey, CancellationToken, out ICacheEntry{T})"/>
     private LocalProbe ProbeLocal<T>(CacheKey cacheKey, out ICacheEntry<IDictionary<string, T?>>? entry)

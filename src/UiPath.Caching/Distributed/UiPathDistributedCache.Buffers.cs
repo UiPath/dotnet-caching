@@ -1,4 +1,3 @@
-#if NET9_0_OR_GREATER
 using System.Buffers;
 using Microsoft.Extensions.Caching.Distributed;
 
@@ -52,4 +51,3 @@ internal sealed partial class UiPathDistributedCache : IBufferDistributedCache
         }
     }
 }
-#endif

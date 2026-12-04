@@ -1,7 +1,4 @@
 using System.Text.Json;
-#if !NET9_0_OR_GREATER
-using System.Text.Json.Nodes;
-#endif
 
 namespace UiPath.Caching.Serialization;
 
@@ -13,13 +10,9 @@ internal static class LosslessCheck
     {
         try
         {
-#if NET9_0_OR_GREATER
             using var first = JsonDocument.Parse(original.ToArray());
             using var second = JsonDocument.Parse(reencoded.ToArray());
             return JsonElement.DeepEquals(first.RootElement, second.RootElement);
-#else
-            return JsonNode.DeepEquals(JsonNode.Parse(original), JsonNode.Parse(reencoded));
-#endif
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {

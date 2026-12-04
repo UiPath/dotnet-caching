@@ -363,7 +363,7 @@ Entries are stored as a Redis hash (`data`, `absexp`, `sldexp`) in a keyspace di
 application's own caches, so `Refresh` reads only the expiration metadata. Keys are always
 case-sensitive regardless of `CacheOptions.KeyCasing`.
 
-**`IBufferDistributedCache`.** On `net9.0` and later the registered `IDistributedCache` also implements
+**`IBufferDistributedCache`.** The registered `IDistributedCache` also implements
 [`IBufferDistributedCache`][ibdc], the buffer-based half of the same contract, so a caller reads into an
 `IBufferWriter<byte>` and writes from a `ReadOnlySequence<byte>` instead of trading a fresh array per
 operation. Consumers find it the way the framework's own caches expose it — a type check on the resolved
@@ -378,9 +378,7 @@ array in between, since the connection copies it as the command is written and t
 completion (see [`IMemorySerializerProxy`](../how-to/extending.md#lending-memory-imemoryserializerproxy)) —
 and flattens a segmented one into a rented buffer returned after the await; the memory tiers keep what
 they are handed, so there the sequence is copied into an owned array. Either way a pooled buffer is safe
-to reuse the moment the call returns. The `net8.0` floor pins
-`Microsoft.Extensions.Caching.Abstractions` to 8.0.0, which predates the interface; there the type check
-comes up empty and consumers stay on the array path.
+to reuse the moment the call returns.
 
 [ibdc]: https://learn.microsoft.com/dotnet/api/microsoft.extensions.caching.distributed.ibufferdistributedcache
 

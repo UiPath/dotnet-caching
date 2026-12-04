@@ -6,11 +6,7 @@ namespace UiPath.Caching.Migration;
 internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
 {
     private readonly IOptionsMonitor<KeyMoveMoverOptions> _inner;
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private KeyMoveMoverOptions? _good;
 
     private LastGoodOptions(IOptionsMonitor<KeyMoveMoverOptions> inner) => _inner = inner;
@@ -20,18 +16,10 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
         get
         {
             // Read and kept under one lock, so a reader that read older options cannot store them over the snapshot of a newer one.
-#if NET9_0_OR_GREATER
             if (!_gate.TryEnter())
-#else
-            if (!Monitor.TryEnter(_gate))
-#endif
             {
                 Contended?.Invoke();
-#if NET9_0_OR_GREATER
                 _gate.Enter();
-#else
-                Monitor.Enter(_gate);
-#endif
             }
 
             try
@@ -44,11 +32,7 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
             }
             finally
             {
-#if NET9_0_OR_GREATER
                 _gate.Exit();
-#else
-                Monitor.Exit(_gate);
-#endif
             }
         }
     }

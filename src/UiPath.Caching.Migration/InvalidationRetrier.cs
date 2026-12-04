@@ -13,11 +13,7 @@ internal sealed class InvalidationRetrier(
     private static readonly TimeSpan FirstDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MaxDelay = TimeSpan.FromSeconds(5);
 
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly Dictionary<string, Waiting> _keys = new(StringComparer.Ordinal);
     private Waiting? _clear;
     private bool _running;

@@ -1,4 +1,3 @@
-#if NET9_0_OR_GREATER
 using System.Buffers;
 using Microsoft.Extensions.Caching.Distributed;
 
@@ -18,4 +17,3 @@ internal sealed partial class NullDistributedCache : IBufferDistributedCache
     public ValueTask SetAsync(string key, ReadOnlySequence<byte> value, DistributedCacheEntryOptions options, CancellationToken token = default) =>
         default;
 }
-#endif

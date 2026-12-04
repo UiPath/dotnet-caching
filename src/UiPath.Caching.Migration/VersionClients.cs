@@ -7,11 +7,7 @@ internal sealed class VersionClients<TClient>(Func<string, TClient> make) : IDis
     where TClient : class
 {
     private readonly ConcurrentDictionary<string, TClient> _made = new(StringComparer.Ordinal);
-#if NET9_0_OR_GREATER
     private readonly Lock _making = new();
-#else
-    private readonly object _making = new();
-#endif
 
     public IEnumerable<TClient> All => _made.Values;
 

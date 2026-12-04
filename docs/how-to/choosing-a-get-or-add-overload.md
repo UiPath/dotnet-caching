@@ -23,14 +23,14 @@ below is what it costs.
 `GeneratorShapeBenchmark` in `benchmarks/UiPath.Caching.Benchmarks` (in-memory provider, one key, BenchmarkDotNet default
 job; times are indicative and move by a few tens of nanoseconds between runs, the allocations are exact):
 
-| Shape | Local hit, .NET 10 | Local hit, .NET 8 | Miss (generator runs, answers `null`, nothing stored), .NET 10 / .NET 8 |
-|---|---|---|---|
-| `ct => Load(ct)` - lambda that captures `this` | 118 ns, **64 B** (the delegate) | 131 ns, **64 B** | 1.00 µs, 392 B / 1.31 µs, 376 B |
-| `ct => Load(id, ct)` - lambda that captures a local too | 158 ns, **96 B** (closure + delegate) | 129 ns, **96 B** | - |
-| `_load` - delegate built once, in the constructor | 145 ns, **0 B** | 127 ns, **0 B** | 1.04 µs, 328 B / 0.91 µs, 312 B |
-| `this, static (self, ct) => self.Load(ct)` - state is `this` | 153 ns, **0 B** | 157 ns, **0 B** | 0.62 µs, 424 B / 0.87 µs, 408 B |
-| `this, id, static (self, id, ct) => self.Load(id, ct)` - owner and argument | 155 ns, **0 B** | 253 ns, **0 B** | - |
-| `(Self: this, Id: id), static (s, ct) => s.Self.Load(s.Id, ct)` - state is a tuple | 164 ns, **0 B** | 258 ns, **0 B** | - |
+| Shape | Local hit | Miss (generator runs, answers `null`, nothing stored) |
+|---|---|---|
+| `ct => Load(ct)` - lambda that captures `this` | 118 ns, **64 B** (the delegate) | 1.00 µs, 392 B |
+| `ct => Load(id, ct)` - lambda that captures a local too | 158 ns, **96 B** (closure + delegate) | - |
+| `_load` - delegate built once, in the constructor | 145 ns, **0 B** | 1.04 µs, 328 B |
+| `this, static (self, ct) => self.Load(ct)` - state is `this` | 153 ns, **0 B** | 0.62 µs, 424 B |
+| `this, id, static (self, id, ct) => self.Load(id, ct)` - owner and argument | 155 ns, **0 B** | - |
+| `(Self: this, Id: id), static (s, ct) => s.Self.Load(s.Id, ct)` - state is a tuple | 164 ns, **0 B** | - |
 
 So the lambda costs 64-96 bytes per call. The delegate built once and the state overloads make a local hit allocate
 nothing; on a miss the lambda still costs its bytes (392 B against 328 B for the prebuilt delegate, since the lambda is
@@ -38,12 +38,7 @@ created before the lookup), and a miss that stores its value also pays for the w
 small. At a thousand calls a second that is under 100 KB/s of short-lived garbage, a rounding error next to the request that
 made the call.
 
-On .NET 8 the two forms whose state is a struct holding a reference (owner and argument, a tuple) measured about 100 ns
-slower on a hit; closures and `this` as state did not, and on .NET 10 they match. In short net8 runs, a class holding
-the same fields and a `(int, int)` tuple stayed at the speed of `this`, and with `DOTNET_TieredPGO=0` the gap was gone,
-so it follows the struct-with-a-reference shape and the runtime's dynamic PGO rather than anything the call does. On
-.NET 8 hot paths pass `this` when the generator needs nothing else; when it needs a per-call value too, the closure
-(about 129 ns, 96 B) is faster than both struct forms, which buy their 0 B with about 100 ns. Measure the shape you use.
+Measure the shape you use.
 
 ## When a shape other than the plain lambda is worth it
 
@@ -128,7 +123,7 @@ Only the library's own extension classes count as state overloads: an extension 
 namespace, is not looked at.
 
 The rule is **Info** by default: the IDE shows a suggestion and the build prints nothing, because the plain lambda stays
-the default. **On a hot path on .NET 10, raise it to a warning** in `.editorconfig`, for the whole project or for one
+the default. **On a hot path, raise it to a warning** in `.editorconfig`, for the whole project or for one
 folder, so a new capturing lambda there shows up in the build:
 
 ```ini
@@ -136,8 +131,7 @@ folder, so a new capturing lambda there shows up in the build:
 dotnet_diagnostic.UIPCACHE001.severity = warning
 ```
 
-On .NET 8 leave it at Info on hot paths too: for two or more captures the fix writes the owner-and-argument or tuple
-form, which is slower there than the closure it replaces (see above). Leave it at Info elsewhere, or silence it with `dotnet_diagnostic.UIPCACHE001.severity = none`. The rule has a category of its own, `UiPath.Caching`, so
+Leave it at Info elsewhere, or silence it with `dotnet_diagnostic.UIPCACHE001.severity = none`. The rule has a category of its own, `UiPath.Caching`, so
 raising a whole category such as `Performance` does not turn it on.
 
 The code fix, *Pass captured values as state*, moves the call to the state overload and keeps the other arguments

@@ -122,7 +122,6 @@ public class StatefulGetOrAddTests
         SpanFallback(cache).Should().Be("a:2");
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task A_warm_stateful_get_or_add_that_hits_locally_allocates_nothing()
     {
@@ -182,7 +181,6 @@ public class StatefulGetOrAddTests
 
         return fewest;
     }
-#endif
 
     private static Task<string?> Load(Request request, CancellationToken token) => Task.FromResult<string?>($"{request.Id}:{request.Version}");
 

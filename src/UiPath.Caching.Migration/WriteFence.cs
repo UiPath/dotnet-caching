@@ -3,11 +3,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>Lets any number of writes of one cache run together, and a clear run alone: it waits for the writes under way and holds new ones back until it ends.</summary>
 internal sealed class WriteFence
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly SemaphoreSlim _clearSerial = new(1, 1);
     private int _writers;
     private bool _clearing;

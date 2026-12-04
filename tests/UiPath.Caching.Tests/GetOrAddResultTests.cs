@@ -311,7 +311,6 @@ public class GetOrAddResultTests
         await FluentActions.Awaiting(async () => await cache.GetOrAddResultAsync("k:n", new Owner("o"), 1, (Func<Owner, int, CancellationToken, Task<string?>>)null!, policy: null, Ct)).Should().ThrowAsync<ArgumentNullException>();
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task Hit_allocates_nothing()
     {
@@ -378,7 +377,6 @@ public class GetOrAddResultTests
 #pragma warning disable S5034 // the hit completes synchronously; the wait only covers a miss
     private static TResult Complete<TResult>(ValueTask<TResult> read) => read.IsCompletedSuccessfully ? read.Result : read.AsTask().GetAwaiter().GetResult();
 #pragma warning restore S5034
-#endif
 
     private static ValueTask<CacheResult<string>> GetOrAddResultByHandlerAsync(ICache cache)
     {

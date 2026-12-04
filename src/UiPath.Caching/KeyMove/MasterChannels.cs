@@ -6,11 +6,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class MasterChannels(IStateTopology topology) : IAsyncDisposable
 {
     private readonly Dictionary<EndPoint, Task<IMasterChannel>> _open = [];
-#if NET9_0_OR_GREATER
     private readonly Lock _lock = new();
-#else
-    private readonly object _lock = new();
-#endif
 
     public async Task<IMasterChannel> GetAsync(EndPoint master, CancellationToken cancellationToken)
     {

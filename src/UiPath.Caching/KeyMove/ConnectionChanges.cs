@@ -11,11 +11,7 @@ namespace UiPath.Caching.KeyMove;
 /// </remarks>
 internal sealed class ConnectionChanges : IDisposable
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly IConnectionMultiplexer[] _multiplexers;
     private readonly IRedisConnector[] _connectors;
     private readonly EventHandler[] _handlers;

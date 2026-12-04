@@ -177,10 +177,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -228,17 +228,17 @@ jobs:
       - name: Pack
         run: dotnet pack UiPath.Caching.slnx -c Release --no-build -o packages
 
-  # net8.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
-  build-linux-net8:
+  # net11.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
+  build-linux-net11:
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -253,13 +253,13 @@ jobs:
 
       - name: Test
         timeout-minutes: 12
-        run: bash eng/shard-redis-tests.sh --tfm net8.0 --no-coverage
+        run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: test-results-ubuntu-latest-net8
+          name: test-results-ubuntu-latest-net11
           path: TestResults
 
   build-windows:
@@ -268,10 +268,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
@@ -311,10 +311,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Setup .NET 8
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0

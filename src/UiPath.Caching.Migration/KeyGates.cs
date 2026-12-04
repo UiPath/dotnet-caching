@@ -3,11 +3,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>Per-key state of one cache on one node: a lock that serializes writes to the key, and a generation that every settled mutation, peer eviction and final pending eviction advances. An entry lives only while a mutation or a load holds it.</summary>
 internal sealed class KeyGates
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly Dictionary<string, KeyState> _states = new(StringComparer.Ordinal);
     private KeyState? _spare;
 

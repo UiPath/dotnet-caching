@@ -5,11 +5,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // Records every schedule point and lets a test run something at the n-th time a step is reached.
 internal sealed class RecordingSchedule : ISchedulePoint
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly List<SchedulePointStep> _steps = [];
     private readonly AsyncLocal<List<SchedulePointStep>?> _flow = new();
 

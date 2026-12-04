@@ -1,6 +1,4 @@
-﻿#if NET9_0_OR_GREATER
-using System.Buffers;
-#endif
+﻿using System.Buffers;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -173,7 +171,6 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         await hash.RemoveAsync<byte[]>(cacheKey, token);
     }
 
-#if NET9_0_OR_GREATER
     [Fact]
     public async Task Buffer_half_round_trips_through_redis_on_the_same_wire_layout()
     {
@@ -206,7 +203,6 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         await cache.RemoveAsync(key, token);
         (await buffered.TryGetAsync(key, new ArrayBufferWriter<byte>(), token)).Should().BeFalse();
     }
-#endif
 
     private static async Task<ServiceProvider> BuildAsync(string connectionString)
     {
@@ -231,7 +227,6 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
     private Task<ConnectionMultiplexer> ConnectAsync() =>
         ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
 
-#if NET9_0_OR_GREATER
     private sealed class BufferSegment : ReadOnlySequenceSegment<byte>
     {
         public BufferSegment(ReadOnlyMemory<byte> memory, long runningIndex)
@@ -247,6 +242,5 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
             return next;
         }
     }
-#endif
 
 }

@@ -187,11 +187,7 @@ public sealed class HardeningTests : RouterTestBase
         object gate = null!;
         var pending = new PendingMutations(node.Core, "gate", _ => ValueTask.CompletedTask, _ =>
         {
-#if NET9_0_OR_GREATER
             held = ((Lock)gate).IsHeldByCurrentThread;
-#else
-            held = Monitor.IsEntered(gate);
-#endif
         });
         gate = typeof(PendingMutations).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(pending)!;
 

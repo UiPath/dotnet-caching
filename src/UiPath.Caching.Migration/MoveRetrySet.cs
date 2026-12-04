@@ -8,11 +8,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="dropped">Told of a key whose waiting retry was dropped at stop.</param>
 internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, Action<string> exhausted, bool background = true, Action<string>? dropped = null) : IDisposable
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, KeyGroup> _groups = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stop = new();

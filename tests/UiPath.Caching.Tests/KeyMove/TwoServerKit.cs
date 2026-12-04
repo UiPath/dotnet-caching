@@ -11,11 +11,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private readonly ConnectionMultiplexer _srcMux;
     private readonly ConnectionMultiplexer _dstMux;
-#if NET9_0_OR_GREATER
     private readonly Lock _traceLock = new();
-#else
-    private readonly object _traceLock = new();
-#endif
     private readonly string _id = Guid.NewGuid().ToString("N")[..10];
     private int _verifyReads;
 
@@ -323,11 +319,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
     internal sealed class Cut(RecordSide side, string kind, CutMode mode, int times = -1, int skip = 0)
     {
-#if NET9_0_OR_GREATER
         private readonly Lock _gate = new();
-#else
-        private readonly object _gate = new();
-#endif
         private int _left = times;
         private int _skip = skip;
 

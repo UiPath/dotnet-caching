@@ -20,11 +20,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     private readonly Dictionary<string, GroupCutover> _byName = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedPredicate = [];
-#if NET9_0_OR_GREATER
     private readonly Lock _evaluating = new();
-#else
-    private readonly object _evaluating = new();
-#endif
     private readonly SemaphoreSlim _refreshing = new(1, 1);
     private readonly string _incarnation = Guid.NewGuid().ToString("N");
     private volatile GroupCutover[] _groups = [];

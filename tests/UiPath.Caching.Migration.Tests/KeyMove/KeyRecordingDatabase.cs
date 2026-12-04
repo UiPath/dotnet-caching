@@ -6,11 +6,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 public class KeyRecordingDatabase : DispatchProxy
 {
-#if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
-#else
-    private readonly object _gate = new();
-#endif
     private readonly List<string> _touched = [];
     private IDatabase? _inner;
 

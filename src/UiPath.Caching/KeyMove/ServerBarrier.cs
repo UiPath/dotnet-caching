@@ -46,11 +46,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
     private static readonly TimeSpan FallbackAsyncTimeout = TimeSpan.FromSeconds(5);
 
     private readonly bool _provable = AllowsAdmin(database.Multiplexer);
-#if NET9_0_OR_GREATER
     private readonly Lock _proofLock = new();
-#else
-    private readonly object _proofLock = new();
-#endif
     private long _failedAt = long.MinValue;
     private int _sawReplicas;
     private TimeSpan? _timeout;
