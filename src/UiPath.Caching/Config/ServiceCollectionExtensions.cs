@@ -69,7 +69,6 @@ public static class ServiceCollectionExtensions
         services.ReserveRedisKeyspace(RedisKeyspaces.Hash, "IHashCache");
         services.ReserveRedisKeyspace(RedisKeyspaces.PubSub, "broadcast pub/sub channels");
         services.ReserveRedisKeyspace(RedisKeyspaces.Streams, "broadcast streams");
-        services.ReserveRedisKeyspace(RedisKeyspaces.Maintenance, "the planned-maintenance probe");
         var builder = new CachingBuilder(services, configuration)
         {
             Enabled = options.Enabled,
