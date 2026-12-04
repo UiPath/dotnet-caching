@@ -217,6 +217,7 @@ public class RedisStreamNotifyChannelTests
         redis.OnReconnected += Raise.Event();
 
         await second.Task.WaitAsync(10.Seconds(), token);
+        second.Task.IsCompletedSuccessfully.Should().BeTrue();
     }
 
     [Fact]
