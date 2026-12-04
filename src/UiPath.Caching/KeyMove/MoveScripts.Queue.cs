@@ -14,8 +14,8 @@ internal sealed partial class MoveScripts
     internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence) =>
         transaction.ScriptEvaluateAsync(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty], Master);
 
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release) =>
-        transaction.ScriptEvaluateAsync(DurableScript, [state], [id, release], Master);
+    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null) =>
+        transaction.ScriptEvaluateAsync(DurableScript, KeysOf(state, fence), [id, release, fence?.Token ?? string.Empty], Master);
 
     internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
         transaction.ScriptEvaluateAsync(CtlSyncScript, [control], ControlSyncArguments(record), Master);
@@ -44,12 +44,14 @@ internal sealed partial class MoveScripts
             held => Field(held, StateFields.CommitBegun) == id,
             fence);
 
-    internal static RecordOp DurableOp(RedisKey state, string id, string release) =>
+    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release),
-            held => PlanDurable(state, held, id, release),
-            held => Field(held, StateFields.Id) == id && Field(held, StateFields.Durable) == "1");
+            t => QueueDurable(t, state, id, release, fence),
+            held => PlanDurable(state, held, id, release, fence),
+            held => Field(held, StateFields.Id) == id && Field(held, StateFields.Durable) == "1" &&
+                (release.Length == 0 || Field(held, StateFields.Release) == release),
+            fence);
 
     internal static RecordOp ControlSyncOp(RedisKey control, ControlRecord record) =>
         new(
@@ -150,7 +152,7 @@ internal sealed partial class MoveScripts
         };
     }
 
-    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release)
+    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence)
     {
         string[] fields = [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep];
         if (Field(held, StateFields.Id) != id || fields.Skip(1).Any(f => !Has(held, f)))
@@ -168,7 +170,32 @@ internal sealed partial class MoveScripts
             entries.Add(new HashEntry(StateFields.Release, release));
         }
 
-        return new ConditionPlan(Written, [.. fields.Select(f => Condition.HashEqual(state, f, Field(held, f)))], t => _ = t.HashSetAsync(state, [.. entries], Master));
+        var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
+        var clear = new List<RedisValue>(2);
+        foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
+        {
+            if (Has(held, field))
+            {
+                var generation = Field(held, field);
+                conditions.Add(Condition.HashEqual(state, field, generation));
+                entries.Add(new HashEntry(previous, generation));
+            }
+            else
+            {
+                conditions.Add(Condition.HashNotExists(state, field));
+                clear.Add(previous);
+            }
+        }
+
+        return new ConditionPlan(Written, WithFence(fence, [.. conditions]), t =>
+        {
+            if (clear.Count > 0)
+            {
+                _ = t.HashDeleteAsync(state, [.. clear], Master);
+            }
+
+            _ = t.HashSetAsync(state, [.. entries], Master);
+        });
     }
 
     private static ConditionPlan PlanControlSync(RedisKey control, HashEntry[] held, ControlRecord record)
@@ -191,29 +218,9 @@ internal sealed partial class MoveScripts
             }
         }
 
-        // A gate added since the read changes the length, so the delete never misses one.
-        var gates = held.Where(e => e.Name.ToString().StartsWith("c:", StringComparison.Ordinal)).Select(e => e.Name).ToArray();
-        return new ConditionPlan(Written, [.. conditions, Condition.HashLengthEqual(control, held.Length)], t => WriteControlRecord(t, control, record, gates));
-    }
-
-    private static void WriteControlRecord(ITransaction transaction, RedisKey control, ControlRecord record, RedisValue[] gates)
-    {
-        _ = transaction.HashSetAsync(
-            control,
-            [
-                new("ep", record.Ep), new("id", record.Id), new("st", record.State), new("dir", record.Direction), new("np", record.NPop), new("dur", "0"),
-                new("pst", record.PreviousState), new("pdir", record.PreviousDirection), new("pnp", record.PreviousNPop), new("pep", record.PreviousEp), new("pid", record.PreviousId),
-            ],
-            Master);
-        if (gates.Length > 0)
-        {
-            _ = transaction.HashDeleteAsync(control, gates, Master);
-        }
-
-        if (record.Gates.Count > 0)
-        {
-            _ = transaction.HashSetAsync(control, [.. record.Gates.Select(g => new HashEntry("c:" + g.Cid, "OPEN:" + g.Nonce))], Master);
-        }
+        var fields = held.ToDictionary(static e => e.Name.ToString(), static e => e.Value);
+        var previous = new HeldControl(fields.GetValueOrDefault("ep"), fields.GetValueOrDefault("id"), fields.GetValueOrDefault("cl"), held.Length, fields);
+        return new ConditionPlan(Written, [], t => QueueControlSync(t, control, record, previous, []));
     }
 
     private static ConditionPlan PlanControlCommit(RedisKey control, HashEntry[] held, long ep, string id)

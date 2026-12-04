@@ -9,6 +9,162 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixture)
 {
     [Theory]
+    [InlineData("ctlsync")]
+    [InlineData("ctlcommit")]
+    public async Task Control_writes_stop_when_the_destination_lease_key_has_changed(string step)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await lease.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(lease.Fence.Key, (TimeSpan?)null);
+        kit.OnExec = kind =>
+        {
+            if (kind == $"dst:{step}")
+            {
+                kit.RawDst.StringSet(lease.Fence.Key, "successor");
+            }
+        };
+
+        var result = await kit.RunAsync(state, TwoServerKit.Target(state), Leased(lease));
+
+        lease.HoldsLease.Should().BeTrue();
+        result.Outcome.Should().Be(TransitionOutcome.LeaseLost);
+        kit.Trace.Should().Contain($"dst:{step}").And.NotContain($"src:{step}");
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_lease_lost_after_an_applied_durable_write_with_a_lost_reply_says_the_write_applied()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await lease.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(lease.Fence.Key, (TimeSpan?)null);
+        var durableSent = false;
+        kit.OnExec = kind => durableSent |= kind == "dst:durable";
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "DURABLE", TwoServerKit.CutMode.Lost));
+
+        var result = await kit.RunAsync(state, TwoServerKit.Target(state), new SequenceOptions(HoldsLease: () => !durableSent && lease.HoldsLease, Fence: lease.Fence));
+
+        result.Outcome.Should().Be(TransitionOutcome.LeaseLost, "the completion after DURABLE is left to the successor");
+        result.Detail.Should().Contain("DURABLE is applied");
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("ctlsync")]
+    [InlineData("ctlcommit")]
+    public async Task A_delayed_control_write_keeps_the_successors_epoch_and_commit_flag(string step)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var seeded = await kit.SeedAsync();
+        var old = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        var successor = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await old.TryHoldAsync()).Should().BeTrue();
+        await kit.RawDst.KeyExpireAsync(old.Fence.Key, (TimeSpan?)null);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.BeforeExecAsync = command =>
+        {
+            if (command != $"src:{step}")
+            {
+                return Task.CompletedTask;
+            }
+
+            kit.BeforeExecAsync = null;
+            queued.SetResult();
+            return deliver.Task;
+        };
+
+        var delayed = kit.RunAsync(seeded, TwoServerKit.Target(seeded), Leased(old));
+        StateTarget advanced;
+        try
+        {
+            await Task.WhenAny(queued.Task, delayed).WaitAsync(ct);
+            queued.Task.IsCompletedSuccessfully.Should().BeTrue();
+            await kit.RawDst.KeyDeleteAsync(old.Fence.Key);
+            (await successor.TryHoldAsync()).Should().BeTrue();
+            await kit.RawDst.KeyExpireAsync(successor.Fence.Key, (TimeSpan?)null);
+            (await kit.Sequence.ResumeAsync(kit.Group, Leased(successor), ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+            var committed = (await kit.ReadStateAsync())!;
+            advanced = TwoServerKit.Target(committed, KeyMoveStates.Switching);
+            var stop = Leased(successor) with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)) };
+            (await kit.RunAsync(committed, advanced, stop)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        }
+        finally
+        {
+            deliver.SetResult();
+            await delayed;
+        }
+
+        var record = await kit.RecordAsync(RecordSide.Src);
+        record.Should().Contain(StateFields.Id, advanced.Id).And.Contain(StateFields.Durable, "0");
+        record[StateFields.Ep].Should().Be(advanced.Ep.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData(false, "Dst")]
+    [InlineData(true, "Src")]
+    public async Task A_surviving_commit_record_recovers_a_lost_marker_on_resume_or_repeated_transit(bool repeat, string survivor)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, "DURABLE", TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        (await kit.RunAsync(seeded, target)).Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
+        cut.Lift();
+        await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.CommitBegun);
+        var (db, key) = survivor == "Src" ? (kit.RawDst, kit.DstRecord) : (kit.RawSrc, kit.SrcRecord);
+        await db.HashSetAsync(key, StateFields.Durable, "0");
+        var options = new KeyMoveStateOptions { BarrierRetries = 2, ExpectedReplicasPerMaster = 1 };
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time);
+
+        var result = repeat
+            ? await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, null, ct)
+            : await sequence.ResumeAsync(kit.Group, null, ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        state.Durable.Should().BeTrue();
+        state.Field(StateFields.CommitBegun).Should().Be(target.Id);
+    }
+
+    [Theory]
+    [InlineData("run", "local")]
+    [InlineData("resume", "server")]
+    [InlineData("abandon", "local")]
+    [InlineData("resume", "wrong-group")]
+    public async Task Invalid_lease_options_fault_each_sequence_entry_point(string entry, string invalid)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var state = await kit.SeedAsync();
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        var options = invalid switch
+        {
+            "local" => new SequenceOptions(HoldsLease: () => true),
+            "server" => new SequenceOptions(Fence: lease.Fence),
+            _ => Leased(kit.Placement.CreateLeaderLease(kit.Group + "other", kit.Options, kit.Time)),
+        };
+
+        var result = entry switch
+        {
+            "run" => kit.RunAsync(state, TwoServerKit.Target(state), options),
+            "resume" => kit.Sequence.ResumeAsync(kit.Group, options, ct),
+            _ => kit.Sequence.AbandonAsync(kit.Group, false, 0, options, ct),
+        };
+
+        var awaitResult = async () => await result;
+        await awaitResult.Should().ThrowAsync<ArgumentException>();
+        kit.Trace.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData(1, false)]
     public async Task A_denied_role_requires_proof_when_a_replica_count_is_configured(int? expectedReplicas, bool allowed)
@@ -167,4 +323,6 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
+
+    private static SequenceOptions Leased(LeaderLease lease) => new(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence);
 }

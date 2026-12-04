@@ -94,6 +94,9 @@ internal sealed partial class InstanceTransitionSequence
     private static TransitionResult RecordConflict() =>
         new(TransitionOutcome.IdentityConflict, Detail: "a control record holds another identity at this ep, or a higher ep");
 
+    private static Phase CommittedPhase(StateRecord state) =>
+        new(state.Ep, state.Id, NeedDurable: true, key => MoveScripts.ControlCommitOp(key, state.Ep, state.Id), code => code == MoveScripts.Written);
+
     // dst_preflight before a Src write: a failure stops the transition with nothing written to the Src.
     private async Task<TransitionResult?> PreflightGateAsync(string group, CancellationToken cancellationToken)
     {
@@ -111,6 +114,7 @@ internal sealed partial class InstanceTransitionSequence
     // CTLSYNC to the Dst records, the Dst health read, the Src record last; then barrier 1 on both servers.
     private async Task<TransitionResult?> SyncStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
+        // Repair gives a missing record fresh gates. A surviving record retains its own gate state.
         var record = state.ToControlRecord([.. state.CacheIds.Select(cid => (cid, MoveScripts.NewNonce()))]);
         var phase = new Phase(state.Ep, state.Id, NeedDurable: false, key => MoveScripts.ControlSyncOp(key, record), code => code is MoveScripts.Written or MoveScripts.AlreadyWrittenOrOlder);
         return await SyncRecordsAsync(group, phase, episode, cancellationToken).ConfigureAwait(false)
@@ -119,7 +123,12 @@ internal sealed partial class InstanceTransitionSequence
 
     private async Task<TransitionResult?> SyncRecordsAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken)
     {
-        var dst = await WriteSideAsync(RecordSide.Dst, Keys(RecordSide.Dst, group), phase, episode).ConfigureAwait(false);
+        var dst = await WriteSideAsync(RecordSide.Dst, Keys(RecordSide.Dst, group), phase, episode, cancellationToken).ConfigureAwait(false);
+        if (dst.Stop is { } stopped)
+        {
+            return stopped;
+        }
+
         if (dst.Conflict)
         {
             return RecordConflict();
@@ -137,7 +146,12 @@ internal sealed partial class InstanceTransitionSequence
             return unhealthy;
         }
 
-        var srcWrite = await WriteSideAsync(RecordSide.Src, Keys(RecordSide.Src, group), phase, episode).ConfigureAwait(false);
+        var srcWrite = await WriteSideAsync(RecordSide.Src, Keys(RecordSide.Src, group), phase, episode, cancellationToken).ConfigureAwait(false);
+        if (srcWrite.Stop is { } srcStopped)
+        {
+            return srcStopped;
+        }
+
         if (srcWrite.Conflict)
         {
             return RecordConflict();
@@ -188,8 +202,13 @@ internal sealed partial class InstanceTransitionSequence
     // CTLCOMMIT to the Dst records, then the Src; barrier 2 reads dur=1 on both servers. Null on success; CommitIncomplete asks for the steps again.
     private async Task<TransitionResult?> CommitStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
-        var phase = new Phase(state.Ep, state.Id, NeedDurable: true, key => MoveScripts.ControlCommitOp(key, state.Ep, state.Id), code => code == MoveScripts.Written);
-        var dst = await WriteSideAsync(RecordSide.Dst, Keys(RecordSide.Dst, group), phase, episode).ConfigureAwait(false);
+        var phase = CommittedPhase(state);
+        var dst = await WriteSideAsync(RecordSide.Dst, Keys(RecordSide.Dst, group), phase, episode, cancellationToken).ConfigureAwait(false);
+        if (dst.Stop is { } stopped)
+        {
+            return stopped;
+        }
+
         if (dst.Conflict)
         {
             return RecordConflict();
@@ -200,7 +219,12 @@ internal sealed partial class InstanceTransitionSequence
             return new TransitionResult(TransitionOutcome.CommitIncomplete);
         }
 
-        var srcWrite = await WriteSideAsync(RecordSide.Src, Keys(RecordSide.Src, group), phase, episode).ConfigureAwait(false);
+        var srcWrite = await WriteSideAsync(RecordSide.Src, Keys(RecordSide.Src, group), phase, episode, cancellationToken).ConfigureAwait(false);
+        if (srcWrite.Stop is { } srcStopped)
+        {
+            return srcStopped;
+        }
+
         if (srcWrite.Conflict)
         {
             return RecordConflict();
@@ -220,10 +244,20 @@ internal sealed partial class InstanceTransitionSequence
     }
 
     // Bracket verification with generation reads to detect a failover during the read.
-    private async Task<TransitionResult?> VerifyCommittedRecordsAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken)
+    private async Task<TransitionResult?> VerifyCommittedRecordsAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken, bool repair = true)
     {
         var before = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
-        var barrier = await BarrierAsync(group, phase, episode, cancellationToken).ConfigureAwait(false);
+        BarrierCheck barrier;
+        if (repair)
+        {
+            barrier = await BarrierAsync(group, phase, episode, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var read = await VerifyAsync(group, phase, cancellationToken).ConfigureAwait(false);
+            barrier = new BarrierCheck(read.Conflict, read.Pending.Count, Verified: read.Verified);
+        }
+
         if (barrier.Conflict)
         {
             return RecordConflict();
@@ -264,7 +298,7 @@ internal sealed partial class InstanceTransitionSequence
     private RedisKey[] Keys(RecordSide side, string group) => [.. placement.Control(side, group).Select(static r => r.Key)];
 
     // The records of one server, each master's records in transactions of its own with one WAIT.
-    private async Task<SideWrite> WriteSideAsync(RecordSide side, RedisKey[] keys, Phase phase, Episode episode)
+    private async Task<SideWrite> WriteSideAsync(RecordSide side, RedisKey[] keys, Phase phase, Episode episode, CancellationToken cancellationToken)
     {
         if (keys.Length == 0)
         {
@@ -272,6 +306,11 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         var (groups, unresolved) = await ResolveRecordOwnersAsync(side, keys).ConfigureAwait(false);
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return new SideWrite(false, false, false, stopped);
+        }
+
         var results = await Task.WhenAll(groups.Select(g => g.Keys.Count == 1
             ? g.Writer.RunAsync(phase.Op(g.Keys[0]), episode.WayBack)
             : g.Writer.RunManyAsync([.. g.Keys.Select(phase.Op)], episode.WayBack))).ConfigureAwait(false);
@@ -356,7 +395,12 @@ internal sealed partial class InstanceTransitionSequence
                 return new BarrierCheck(false, 0, unhealthy);
             }
 
-            var repair = await WriteSideAsync(side, again, phase, episode).ConfigureAwait(false);
+            var repair = await WriteSideAsync(side, again, phase, episode, cancellationToken).ConfigureAwait(false);
+            if (repair.Stop is { } stopped)
+            {
+                return new BarrierCheck(false, 0, stopped);
+            }
+
             if (repair.Conflict)
             {
                 return new BarrierCheck(true, 0);
@@ -422,22 +466,24 @@ internal sealed partial class InstanceTransitionSequence
         return new Verification(pending, verified, false);
     }
 
-    private async Task<bool?> AnyCommittedAsync(string group, long ep, CancellationToken cancellationToken)
+    private async Task<bool?> AnyCommittedAsync(string group, long ep, CancellationToken cancellationToken, string? id = null)
     {
+        var unavailable = false;
         foreach (var side in new[] { RecordSide.Dst, RecordSide.Src })
         {
-            if (await ReadFieldsAsync(side, Keys(side, group), [StateFields.Ep, StateFields.Durable], cancellationToken).ConfigureAwait(false) is not { } read)
+            if (await ReadFieldsAsync(side, Keys(side, group), [StateFields.Ep, StateFields.Durable, StateFields.Id], cancellationToken).ConfigureAwait(false) is not { } read)
             {
-                return null;
+                unavailable = true;
+                continue;
             }
 
-            if (read.Any(h => h[1] == "1" && h[0] == ep))
+            if (read.Any(h => h[1] == "1" && h[0] == ep && (id is null || h[2] == id)))
             {
                 return true;
             }
         }
 
-        return false;
+        return unavailable ? null : false;
     }
 
     // HMGET of the fields on the master of each record, pipelined in batches; null when the server cannot be read.
@@ -463,7 +509,7 @@ internal sealed partial class InstanceTransitionSequence
 
     private sealed record Phase(long TargetEp, string TargetId, bool NeedDurable, Func<RedisKey, RecordOp> Op, Func<long, bool> Accepts);
 
-    private sealed record SideWrite(bool Conflict, bool Refused, bool Unconfirmed);
+    private sealed record SideWrite(bool Conflict, bool Refused, bool Unconfirmed, TransitionResult? Stop = null);
 
     private sealed record BarrierCheck(bool Conflict, int Unverified, TransitionResult? Stop = null, IReadOnlyList<(RecordSide Side, RedisKey Key)>? Verified = null);
 

@@ -35,6 +35,7 @@ internal sealed partial class MoveScripts
         """;
 
     private const string DurableScript = """
+        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         local v = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep')
         if (not v[1]) or (not v[2]) or (not v[3]) or (not v[4]) then return 0 end

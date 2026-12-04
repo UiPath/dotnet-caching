@@ -111,6 +111,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Called with <c>side:kind</c> as each transaction with a known script is executed.</summary>
     public Action<string>? OnExec { get; set; }
 
+    /// <summary>Pauses an already queued transaction before it is sent.</summary>
+    public Func<string, Task>? BeforeExecAsync { get; set; }
+
     /// <summary>Called with the count of three-field record reads so far, before each one goes through.</summary>
     public Action<int>? OnVerify { get; set; }
 
@@ -214,6 +217,12 @@ internal sealed class TwoServerKit : IAsyncDisposable
         throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the reply was lost", null, CommandStatus.Sent);
     }
 
+    private static async Task<bool> DeliverAsync(ITransaction transaction, CommandFlags flags, Task ready)
+    {
+        await ready;
+        return await transaction.ExecuteAsync(flags);
+    }
+
     private static async Task<RedisResult> LostScriptAsync(IDatabase real, string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags)
     {
         await real.ScriptEvaluateAsync(script, keys, values, flags);
@@ -284,17 +293,18 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 return InterceptingProxy.Proceed;
             }
 
-            if (method.Name != nameof(ITransaction.ExecuteAsync) || args[0] is not CommandFlags || kind.Length == 0)
+            if (method.Name != nameof(ITransaction.ExecuteAsync) || args[0] is not CommandFlags flags || kind.Length == 0)
             {
                 return InterceptingProxy.Proceed;
             }
 
+            var step = $"{side}:{kind}".ToLowerInvariant();
             lock (_traceLock)
             {
-                Trace.Add($"{side}:{kind}".ToLowerInvariant());
+                Trace.Add(step);
             }
 
-            OnExec?.Invoke($"{side}:{kind}".ToLowerInvariant());
+            OnExec?.Invoke(step);
 
             var cut = Cuts.FirstOrDefault(c => c.Side == side && c.Kind == kind && c.Take());
             switch (cut?.Mode)
@@ -305,7 +315,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 case CutMode.Lost:
                     return LostReplyAsync(real);
                 default:
-                    return InterceptingProxy.Proceed;
+                    return BeforeExecAsync is { } before ? DeliverAsync(real, flags, before(step)) : InterceptingProxy.Proceed;
             }
         });
     }

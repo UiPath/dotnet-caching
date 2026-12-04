@@ -1,3 +1,5 @@
+using StackExchange.Redis;
+
 namespace UiPath.Caching.KeyMove;
 
 // Retry a combined read when either connection changes during it.
@@ -9,26 +11,31 @@ internal sealed class InstanceRecordReader(ControlRecordReader src, ControlRecor
 
     public async Task<IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)>> ReadAllAsync(string group, CancellationToken cancellationToken)
     {
-        var attempt = 1;
-        while (true)
+        for (var attempt = 0; attempt < Attempts; attempt++)
         {
-            var (srcMark, dstMark) = (changes?.SourceCurrent ?? 0, changes?.DestinationCurrent ?? 0);
-            var reads = await Task.WhenAll(src.ReadAllAsync(group, cancellationToken), dst.ReadAllAsync(group, cancellationToken)).ConfigureAwait(false);
+            var mark = changes?.Current ?? 0;
+            var reads = await Task.WhenAll(
+                src.ReadAllAsync(group, cancellationToken, includeMissing: true),
+                dst.ReadAllAsync(group, cancellationToken, includeMissing: true)).ConfigureAwait(false);
+            if (changes?.ChangedSince(mark) == true)
+            {
+                continue;
+            }
+
             var all = new List<(RecordSide, int, IReadOnlyDictionary<string, string>)>();
             for (var i = 0; i < _sides.Length; i++)
             {
                 all.AddRange(reads[i].Select(r => (_sides[i], r.Slot, r.Fields)));
             }
 
-            if (changes is null || attempt == Attempts || (!changes.ChangedSince(RecordSide.Src, srcMark) && !changes.ChangedSince(RecordSide.Dst, dstMark)))
-            {
-                return all;
-            }
-
-            attempt++;
+            return all;
         }
+
+        throw new UnstableReadException();
     }
 
     public Task<IReadOnlyDictionary<string, string>> ReadSampledAsync(string group, ControlSample sample, CancellationToken cancellationToken) =>
         ((IRecordReader)(sample.SrcHome ? src : dst)).ReadSampledAsync(group, sample, cancellationToken);
+
+    internal sealed class UnstableReadException() : RedisException("A connection changed during each read of the instance control records.");
 }

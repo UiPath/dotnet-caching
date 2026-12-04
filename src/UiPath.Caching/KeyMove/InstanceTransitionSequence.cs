@@ -26,7 +26,7 @@ internal sealed partial class InstanceTransitionSequence(
 
     public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
-        var episode = new Episode(sequence ?? new SequenceOptions(), views.Changes.SourceCurrent, views.Changes.DestinationCurrent);
+        var episode = StartEpisode(group, sequence);
         if (await HeldByContractAsync(group, episode, cancellationToken).ConfigureAwait(false))
         {
             return ContractHold();
@@ -64,11 +64,12 @@ internal sealed partial class InstanceTransitionSequence(
             }
         }
 
-        return await CompleteAsync(group, episode, target.Id, cancellationToken).ConfigureAwait(false);
+        return await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
+        ValidateLease(group, sequence);
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id)
         {
@@ -92,19 +93,66 @@ internal sealed partial class InstanceTransitionSequence(
         return await RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 0, abandon: true), target, (sequence ?? new SequenceOptions()) with { SkipAtOnce = true, WayBack = true }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken)
+    public async Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
-        var episode = new Episode(sequence ?? new SequenceOptions(), views.Changes.SourceCurrent, views.Changes.DestinationCurrent);
-        return CompleteAsync(group, episode, null, cancellationToken);
+        var episode = StartEpisode(group, sequence);
+        return await CompleteAsync(group, episode, null, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
     }
 
     private static TransitionResult? LeaseLost(Episode episode) =>
         episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
 
+    private static TransitionResult DestinationLeaseLost() =>
+        new(TransitionOutcome.LeaseLost, Detail: "the destination lease could not be verified");
+
     private static TransitionResult ContractHold() =>
         new(TransitionOutcome.BarrierStuck, Detail: "checked keys need reconciliation");
 
-    private async Task<TransitionResult> CompleteAsync(string group, Episode episode, string? expectedId, CancellationToken cancellationToken)
+    private Episode StartEpisode(string group, SequenceOptions? sequence)
+    {
+        ValidateLease(group, sequence);
+        return new Episode(sequence ?? new SequenceOptions(), views.Changes.SourceCurrent, views.Changes.DestinationCurrent);
+    }
+
+    private void ValidateLease(string group, SequenceOptions? sequence)
+    {
+        if ((sequence?.HoldsLease is null) != (sequence?.Fence is null))
+        {
+            throw new ArgumentException("Supply both the lease validity check and the destination fence.", nameof(sequence));
+        }
+
+        if (sequence?.Fence is { } fence && fence.Key != placement.Lead(group).Key)
+        {
+            throw new ArgumentException("The lease must be for this group on the destination.", nameof(sequence));
+        }
+    }
+
+    // EPSYNC and COMMIT can target a different server or slot. Check the destination lease before dispatch.
+    // In-flight messages still face the identity check, and an epoch never goes down.
+    private async Task<TransitionResult?> CheckLeaseAsync(Episode episode, CancellationToken cancellationToken)
+    {
+        if (LeaseLost(episode) is { } lost)
+        {
+            return lost;
+        }
+
+        if (episode.Sequence.Fence is not { } fence)
+        {
+            return null;
+        }
+
+        try
+        {
+            var held = await conns.Barrier(RecordSide.Dst).StringGetAsync(fence.Key, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return held == fence.Token ? LeaseLost(episode) : DestinationLeaseLost();
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return DestinationLeaseLost();
+        }
+    }
+
+    private async Task<TransitionResult> CompleteAsync(string group, Episode episode, string? expectedId, bool readCommitEvidence, CancellationToken cancellationToken)
     {
         if (await HeldByContractAsync(group, episode, cancellationToken).ConfigureAwait(false))
         {
@@ -117,8 +165,9 @@ internal sealed partial class InstanceTransitionSequence(
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the one being completed");
         }
 
-        // A stored commit marker for this identity is the line of no abandon: the episode starts past it, so no completion step aborts.
-        if (state.Field(StateFields.CommitBegun) == state.Id)
+        // A surviving commit record proves the transition crossed the no-abandon boundary even if the state lost its marker.
+        if (state.Field(StateFields.CommitBegun) == state.Id ||
+            (readCommitEvidence && !state.Durable && await AnyCommittedAsync(group, state.Ep, cancellationToken, state.Id).ConfigureAwait(false) == true))
         {
             episode.PastMarker = true;
         }
@@ -127,10 +176,28 @@ internal sealed partial class InstanceTransitionSequence(
         if (state.Durable)
         {
             episode.PastMarker = true;
-            return LeaseLost(episode) ?? await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+            episode.AlreadyDurable = true;
+            return await RepeatDurableAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
         return await VerifyAndPublishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult> RepeatDurableAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+        {
+            return lost;
+        }
+
+        var check = await VerifyCommittedRecordsAsync(group, CommittedPhase(state), episode, cancellationToken, repair: false).ConfigureAwait(false);
+        if (check?.Outcome == TransitionOutcome.CommitIncomplete ||
+            (check is null && !await RecheckAsync(episode, cancellationToken).ConfigureAwait(false)))
+        {
+            return await VerifyAndPublishAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+        }
+
+        return check ?? await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult> VerifyAndPublishAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -144,7 +211,7 @@ internal sealed partial class InstanceTransitionSequence(
                 return blocked;
             }
 
-            if (episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
+            if (!episode.AlreadyDurable && episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
             {
                 return halted;
             }
@@ -160,11 +227,6 @@ internal sealed partial class InstanceTransitionSequence(
         if (!rechecked)
         {
             return Blocked(episode);
-        }
-
-        if (LeaseLost(episode) is { } beforeDurableWrite)
-        {
-            return beforeDurableWrite;
         }
 
         return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
@@ -207,7 +269,7 @@ internal sealed partial class InstanceTransitionSequence(
             return beforeCommit;
         }
 
-        if (episode.Sequence.BeforeCommit is { } hook && await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
+        if (!episode.AlreadyDurable && episode.Sequence.BeforeCommit is { } hook && await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
         {
             return stopped;
         }
@@ -254,13 +316,23 @@ internal sealed partial class InstanceTransitionSequence(
         episode.PastMarker = write.Code == MoveScripts.Written || episode.PastMarker;
 
         // The guard of the caller sees the generation the marker was written in; the marker stays, so the stop is resumable and the next attempt repairs and writes it again.
-        return episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
+        return !episode.AlreadyDurable && episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
     }
 
     private async Task<TransitionResult> DurableStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
+        if (LeaseLost(episode) is { } expired)
+        {
+            return expired;
+        }
+
         var key = placement.State(group).Key;
-        var write = await dstState.RunAsync(MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release), episode.WayBack).ConfigureAwait(false);
+        var write = await dstState.RunAsync(MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence), episode.WayBack).ConfigureAwait(false);
+        if (write.Code == MoveScripts.LeaseNotHeld)
+        {
+            return DestinationLeaseLost();
+        }
+
         if (write.Code != RecordWrite.NoCode && write.Code != MoveScripts.Written)
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored id changed before DURABLE");
@@ -273,7 +345,15 @@ internal sealed partial class InstanceTransitionSequence(
 
         // Not confirmed, or confirmed with no code to show it applied: the identity, dur and the release certificate are read back. Only a state that shows all of them
         // is complete (an unconfirmed WAIT after an applied write is wait_skipped); anything else is resumable, and never reported as done.
-        if (await DurableShownAsync(group, state.Id, episode.Sequence.Release).ConfigureAwait(false) is not true)
+        var shown = await DurableShownAsync(group, state.Id, episode.Sequence.Release).ConfigureAwait(false) == true;
+
+        // The completion after DURABLE needs the lease: without it the successor finishes, and the detail says whether DURABLE applied.
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+        {
+            return shown ? lost with { Detail = "DURABLE is applied, but the lease was lost before the completion; the successor finishes it" } : lost;
+        }
+
+        if (!shown)
         {
             report?.Invoke(BarrierStuckAlert, "the DURABLE write of the state is not proven");
             return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the DURABLE write is not proven applied; ResumeAsync repeats it");
@@ -403,6 +483,9 @@ internal sealed partial class InstanceTransitionSequence(
 
         /// <summary>The commit marker is confirmed or this is a completion: from here on nothing aborts.</summary>
         public bool PastMarker { get; set; }
+
+        /// <summary>The stored state is already durable: its hooks passed before DURABLE, so a repair rewrites the records without them.</summary>
+        public bool AlreadyDurable { get; set; }
 
         public bool WayBack => Sequence.WayBack || Sequence.SkipAtOnce;
     }

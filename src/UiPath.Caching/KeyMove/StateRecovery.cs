@@ -51,7 +51,17 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
 
         // Read the CAS expectation first so a concurrent state change rejects stale evidence.
         var stored = await store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
-        var found = (await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false)).Where(r => r.Fields.ContainsKey(StateFields.Ep)).Select(r => r.Fields).ToArray();
+        IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> read;
+        try
+        {
+            read = await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InstanceRecordReader.UnstableReadException ex)
+        {
+            return new RecoveryResult(RecoveryOutcome.StateChanged, Detail: ex.Message);
+        }
+
+        var found = read.Where(r => r.Fields.ContainsKey(StateFields.Ep)).Select(r => r.Fields).ToArray();
         var again = await store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
         if (again?.Identity != stored?.Identity || again?.Durable != stored?.Durable)
         {
@@ -144,6 +154,12 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     private static int ParseNPop(IReadOnlyDictionary<string, string> record, string field) =>
         record.TryGetValue(field, out var v) && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
+    private static bool ConflictingInstanceEvidence(IReadOnlyDictionary<string, string>[] found, long highest, long committed) =>
+        found.GroupBy(r => long.Parse(r[StateFields.Ep], CultureInfo.InvariantCulture))
+            .Where(epoch => epoch.Key == highest || epoch.Key == committed)
+            .Any(epoch => epoch.Select(r => (r.GetValueOrDefault(StateFields.Id), r.GetValueOrDefault(StateFields.State),
+                r.GetValueOrDefault(StateFields.Direction), ParseNPop(r, StateFields.RecordNPop))).Distinct().Skip(1).Any());
+
     private async Task<(RecoveryEvidence Evidence, RecoveryResult? Failure)> SelectReassertEvidenceAsync(
         string group, (string State, string Direction)? named, IReadOnlyList<string>? caches, StateRecord? stored, IReadOnlyDictionary<string, string>[] found)
     {
@@ -152,6 +168,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             if (ReadRecoveryEvidence(found) is not { } evidence)
             {
                 return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagreeOnDirection));
+            }
+
+            if (records is InstanceRecordReader && ConflictingInstanceEvidence(found, evidence.Highest, evidence.CommittedEp))
+            {
+                return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagree));
             }
 
             if (stored is not null && evidence.Highest < stored.Ep)

@@ -8,6 +8,24 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
 {
+    [Fact]
+    public async Task A_warm_poll_compares_both_records_before_accepting_a_changed_state()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var monitor = new GroupStateMonitor(Reader(kit, kit.RawSrc, kit.RawDst), kit.Options, kit.Time);
+        monitor.Register([new GroupRegistration(kit.Group, false, true, InstanceMove: true)]);
+        var ct = TestContext.Current.CancellationToken;
+        await monitor.StepAsync(kit.Group, ct);
+
+        await kit.RawDst.HashSetAsync(kit.StateKey, Record(state.Ep + 1, "other", "S1", "1", "0"));
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, Record(state.Ep + 1, "survivor", "S1", "1", "0"));
+        await monitor.StepAsync(kit.Group, ct);
+
+        monitor.RulesFor(kit.Group).Writes.Should().Be(WriteRule.FailClosed);
+        monitor.RulesFor(kit.Group).Alerts.Should().Contain("identity_conflict");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

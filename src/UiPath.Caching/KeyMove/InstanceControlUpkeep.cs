@@ -13,16 +13,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
 
         var verdict = UpkeepVerdict.Healthy;
         var all = await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false);
-        var srcMissing = !all.Any(r => r.Side == RecordSide.Src);
-        if (srcMissing)
-        {
-            verdict = UpkeepVerdict.Rebuild;
-        }
-
-        if (!all.Any(r => r.Side == RecordSide.Dst))
-        {
-            verdict = UpkeepVerdict.Rebuild;
-        }
+        var srcMissing = !all.Any(r => r.Side == RecordSide.Src && r.Fields.Count > 0);
 
         foreach (var (_, _, fields) in all)
         {
@@ -34,7 +25,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
             {
                 return (UpkeepVerdict.IdentityConflict, srcMissing);
             }
-            else if (state.CacheIds.Any(cid => !fields.ContainsKey("c:" + cid)))
+            else if (fields.GetValueOrDefault(StateFields.Durable) != "1" || state.CacheIds.Any(cid => !fields.ContainsKey("c:" + cid)))
             {
                 verdict = UpkeepVerdict.Rebuild;
             }
@@ -82,10 +73,15 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
             {
                 case UpkeepVerdict.IdentityConflict:
                     report?.Invoke("identity_conflict", group);
-                    break;
+                    return;
                 case UpkeepVerdict.Rebuild:
                     report?.Invoke(srcMissing ? "src_records_missing" : "rebuild", group);
-                    await RebuildAsync(group, state, lease is null ? null : new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence), cancellationToken).ConfigureAwait(false);
+                    var result = await RebuildAsync(group, state, lease is null ? null : new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence), cancellationToken).ConfigureAwait(false);
+                    if (result.Outcome != TransitionOutcome.Completed)
+                    {
+                        return;
+                    }
+
                     break;
             }
 
