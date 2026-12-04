@@ -13,6 +13,8 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> ExceptionOperations = KeyMoveMeter.CreateCounter<long>("cache.keymove.exception_operations");
     private static readonly Counter<long> GateOverrides = KeyMoveMeter.CreateCounter<long>("cache.keymove.gate_overrides");
     private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
+    private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.checked_busy");
+    private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.witness_busy");
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
@@ -37,6 +39,15 @@ internal static class KeyMoveTelemetry
         if (GateOverrides.Enabled)
         {
             GateOverrides.Add(1, new TagList { { "group", group }, { "gate", gate } });
+        }
+    }
+
+    public static void CountCheckedBusy(string group, RecordSide side, string reason)
+    {
+        var counter = reason == CheckedMoveResult.TokenCapacity ? WitnessBusy : CheckedBusy;
+        if (counter.Enabled)
+        {
+            counter.Add(1, new TagList { { "group", group }, { "side", SideCapabilities.Label(side) }, { "reason", reason } });
         }
     }
 

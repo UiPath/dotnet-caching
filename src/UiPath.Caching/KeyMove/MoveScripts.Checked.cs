@@ -8,7 +8,7 @@ internal sealed partial class MoveScripts
     internal const int CheckedWatchAttempts = 32;
     internal const long DefaultCheckedTokenLifetime = 60_000;
 
-    private const string CheckedEffectScript = """
+    private const string CheckedEffectScript = WitnessDigestLua + """
         local function check(command, ...)
           local reply = redis.pcall(command, ...)
           if type(reply) == 'table' and reply.err then
@@ -20,19 +20,23 @@ internal sealed partial class MoveScripts
           if ARGV[index] == '0' then return false end
           return ARGV[index + 1]
         end
+        local indexed = ARGV[15] ~= ''
+        local journaled = #KEYS > 5 and not indexed
         local function preconditions()
           if check('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
-          if #KEYS > 5 and check('HEXISTS', KEYS[6], ARGV[13]) ~= 0 then return 3 end
+          if journaled and check('HEXISTS', KEYS[6], ARGV[13]) ~= 0 then return 3 end
           if check('SISMEMBER', KEYS[5], ARGV[11]) ~= 0 then return 2 end
           if check('GET', KEYS[2]) ~= value(2)
             or check('GET', KEYS[3]) ~= value(4)
             or check('GET', KEYS[4]) ~= value(6) then return 0 end
+          if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
           return 1
         end
         local read_ok, decision = pcall(preconditions)
         if not read_ok then return {-2, decision} end
         if decision ~= 1 then return decision end
-        if #KEYS > 5 then check('HSET', KEYS[6], ARGV[13], ARGV[14]) end
+        if journaled then check('HSET', KEYS[6], ARGV[13], ARGV[14]) end
+        if indexed then check('SADD', KEYS[6], ARGV[15]) end
         local next = value(8)
         if not next then
           check('DEL', KEYS[3])
@@ -42,7 +46,8 @@ internal sealed partial class MoveScripts
           check('SET', KEYS[3], next, 'PX', ARGV[10])
         end
         check('SADD', KEYS[5], ARGV[11])
-        if #KEYS > 5 then
+        if indexed and KEYS[7] then track_added(check, KEYS[5], KEYS[7], ARGV[11]) end
+        if journaled or indexed then
           check('PERSIST', KEYS[5])
         elseif check('PEXPIRE', KEYS[5], ARGV[12]) ~= 1 then
           error("checked move command 'PEXPIRE': could not retain the token set")
@@ -93,7 +98,7 @@ internal sealed partial class MoveScripts
         exception is OperationCanceledException or RedisCommandException ||
         (exception is RedisTimeoutException or RedisConnectionException && !WriteMayHaveBeenSent(exception));
 
-    internal async Task<CheckedMoveResult> CheckedEffectAsync(
+    internal Task<CheckedMoveResult> CheckedEffectAsync(
         CheckedMoveKeys keys,
         CheckedMoveExpectation expected,
         RedisValue value,
@@ -105,28 +110,17 @@ internal sealed partial class MoveScripts
         CancellationToken cancellationToken = default)
     {
         ValidateCheckedEffect(expected, lifetime, token, tokenLifetime);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (UsesScripts)
-        {
-            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal).ConfigureAwait(false);
-        }
+        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, tokenLifetime, journal, null, cancellationToken);
+    }
 
-        var clock = timeProvider ?? TimeProvider.System;
-        for (var attempt = 0; attempt < CheckedWatchAttempts; attempt++)
-        {
-            if (await TryCheckedEffectAsync(keys, expected, value, lifetime, token, tokenLifetime, journal).ConfigureAwait(false) is { } result)
-            {
-                return result;
-            }
-
-            if (attempt + 1 < CheckedWatchAttempts)
-            {
-                var delay = TimeSpan.FromMilliseconds(1 << Math.Min(attempt, 5));
-                await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        return new CheckedMoveResult(CheckedMoveOutcome.Busy);
+    internal Task<CheckedMoveResult> PersistentCheckedEffectAsync(
+        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, WitnessIndex index, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        CheckLife(lifetime, nameof(lifetime));
+        ArgumentException.ThrowIfNullOrEmpty(expected.Id);
+        ArgumentException.ThrowIfNullOrEmpty(token);
+        RequireIndexName(index);
+        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken);
     }
 
     internal async Task DeleteCheckedTokenSetsAsync(IEnumerable<RedisKey> tokenSets, CancellationToken cancellationToken)
@@ -233,7 +227,8 @@ internal sealed partial class MoveScripts
         {
             1 => new CheckedMoveResult(CheckedMoveOutcome.Applied),
             2 => new CheckedMoveResult(CheckedMoveOutcome.AlreadyApplied),
-            3 => new CheckedMoveResult(CheckedMoveOutcome.Busy),
+            3 => new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.JournalPending),
+            4 => new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.TokenCapacity),
             _ => new CheckedMoveResult(CheckedMoveOutcome.Refused),
         };
     }
@@ -249,8 +244,74 @@ internal sealed partial class MoveScripts
         return transaction.StringSetAsync(key, value, expiry, When.Always, Master);
     }
 
+    private static RedisKey[] CheckedMetadataKeys(CheckedJournalWrite? journal, WitnessIndex? index)
+    {
+        if (journal is { } intent)
+        {
+            return [intent.Key];
+        }
+
+        return index switch
+        {
+            { Digest: { } digest } digested => [digested.Key, digest],
+            { } inventory => [inventory.Key],
+            _ => [],
+        };
+    }
+
+    private static Task QueueCheckedMetadata(ITransaction transaction, CheckedJournalWrite? journal, WitnessIndex? index)
+    {
+        if (journal is { } intent)
+        {
+            return transaction.HashSetAsync(intent.Key, intent.Field, intent.Payload, flags: Master);
+        }
+
+        return index switch
+        {
+            { Digest: { } digest } digested => Task.WhenAll(transaction.SetAddAsync(digested.Key, digested.Member, Master), transaction.KeyDeleteAsync(digest, Master)),
+            { } inventory => transaction.SetAddAsync(inventory.Key, inventory.Member, Master),
+            _ => Task.CompletedTask,
+        };
+    }
+
+    private async Task<CheckedMoveResult> CheckedEffectCoreAsync(
+        CheckedMoveKeys keys,
+        CheckedMoveExpectation expected,
+        RedisValue value,
+        long lifetime,
+        string token,
+        TimeProvider? timeProvider,
+        long? tokenLifetime,
+        CheckedJournalWrite? journal,
+        WitnessIndex? index,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (UsesScripts)
+        {
+            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false);
+        }
+
+        var clock = timeProvider ?? TimeProvider.System;
+        for (var attempt = 0; attempt < CheckedWatchAttempts; attempt++)
+        {
+            if (await TryCheckedEffectAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false) is { } result)
+            {
+                return result;
+            }
+
+            if (attempt + 1 < CheckedWatchAttempts)
+            {
+                var delay = TimeSpan.FromMilliseconds(1 << Math.Min(attempt, 5));
+                await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.WatchContention);
+    }
+
     private async Task<CheckedMoveResult> CheckedScriptAsync(
-        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long tokenLifetime, CheckedJournalWrite? journal)
+        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long? tokenLifetime, CheckedJournalWrite? journal, WitnessIndex? index)
     {
         static RedisValue Present(RedisValue value) => value.IsNull ? "0" : "1";
         static RedisValue Argument(RedisValue value) => value.IsNull ? RedisValue.EmptyString : value;
@@ -258,11 +319,13 @@ internal sealed partial class MoveScripts
         {
             var reply = await _db.ScriptEvaluateAsync(
                 CheckedEffectScript,
-                [keys.Control, keys.Fence, keys.Data, keys.Marker, keys.Tokens, .. journal is { } intent ? new[] { intent.Key } : []],
+                [keys.Control, keys.Fence, keys.Data, keys.Marker, keys.Tokens, .. CheckedMetadataKeys(journal, index)],
                 [
                     expected.Id, Present(expected.Fence), Argument(expected.Fence), Present(expected.Data), Argument(expected.Data),
-                    Present(expected.Marker), Argument(expected.Marker), Present(value), Argument(value), Ttl(lifetime), token, tokenLifetime,
+                    Present(expected.Marker), Argument(expected.Marker), Present(value), Argument(value), Ttl(lifetime), token,
+                    tokenLifetime is { } ttl ? ttl : RedisValue.EmptyString,
                     journal?.Field ?? RedisValue.EmptyString, journal?.Payload ?? RedisValue.EmptyString,
+                    index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit,
                 ],
                 Master).ConfigureAwait(false);
             return ReadCheckedReply(reply);
@@ -282,7 +345,7 @@ internal sealed partial class MoveScripts
     }
 
     private async Task<CheckedMoveResult?> TryCheckedEffectAsync(
-        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long tokenLifetime, CheckedJournalWrite? journal)
+        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long? tokenLifetime, CheckedJournalWrite? journal, WitnessIndex? index)
     {
         var transaction = _db.CreateTransaction();
         var checks = new[]
@@ -294,14 +357,13 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(Condition.SetNotContains(keys.Tokens, token)),
         };
         var journalClear = journal is { } entry ? transaction.AddCondition(Condition.HashNotExists(entry.Key, entry.Field)) : null;
-        var writeIntent = journal is { } intent
-            ? transaction.HashSetAsync(intent.Key, intent.Field, intent.Payload, flags: Master)
-            : Task.FromResult(true);
+        var hasRoom = index.HasValue ? transaction.AddCondition(Condition.SetLengthLessThan(keys.Tokens, WitnessTokenLimit)) : null;
+        var metadata = QueueCheckedMetadata(transaction, journal, index);
         var effect = QueueCheckedDataEffect(transaction, keys.Data, value, lifetime);
         var add = transaction.SetAddAsync(keys.Tokens, token, Master);
-        var expire = journal.HasValue
-            ? transaction.ExecuteAsync("PERSIST", [keys.Tokens], Master)
-            : transaction.ExecuteAsync("PEXPIRE", [keys.Tokens, tokenLifetime], Master);
+        var expires = !journal.HasValue && tokenLifetime.HasValue;
+        var expiry = expires ? transaction.ExecuteAsync("PEXPIRE", [keys.Tokens, tokenLifetime.GetValueOrDefault()], Master) : null;
+        Task retain = expiry ?? (Task)transaction.KeyExpireAsync(keys.Tokens, (TimeSpan?)null, flags: Master);
         bool executed;
         try
         {
@@ -312,8 +374,8 @@ internal sealed partial class MoveScripts
             // The client also faults the queued tasks when the transaction itself fails.
             _ = effect.Exception;
             _ = add.Exception;
-            _ = expire.Exception;
-            _ = writeIntent.Exception;
+            _ = retain.Exception;
+            _ = metadata.Exception;
 
             var outcome = ex is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server))
                 ? CheckedMoveOutcome.Refused
@@ -323,13 +385,13 @@ internal sealed partial class MoveScripts
 
         if (!executed)
         {
-            return await RefusedCheckedEffectAsync(keys, expected.Id, token, checks, journal, journalClear).ConfigureAwait(false);
+            return await RefusedCheckedEffectAsync(keys, expected.Id, token, checks, journal, journalClear, hasRoom).ConfigureAwait(false);
         }
 
         try
         {
-            await Task.WhenAll(writeIntent, effect, add, expire).ConfigureAwait(false);
-            if (!journal.HasValue && (long)await expire.ConfigureAwait(false) != 1)
+            await Task.WhenAll(metadata, effect, add, retain).ConfigureAwait(false);
+            if (expiry is not null && (long)await expiry.ConfigureAwait(false) != 1)
             {
                 return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "PEXPIRE did not retain the checked move token set.");
             }
@@ -343,16 +405,17 @@ internal sealed partial class MoveScripts
     }
 
     private async Task<CheckedMoveResult?> RefusedCheckedEffectAsync(
-        CheckedMoveKeys keys, string id, string token, ConditionResult[] checks, CheckedJournalWrite? journal, ConditionResult? journalClear)
+        CheckedMoveKeys keys, string id, string token, ConditionResult[] checks, CheckedJournalWrite? journal, ConditionResult? journalClear, ConditionResult? hasRoom)
     {
-        if (journalClear?.WasSatisfied != false && checks.All(static check => check.WasSatisfied))
+        var matches = checks.All(static check => check.WasSatisfied);
+        if (journalClear?.WasSatisfied != false && hasRoom?.WasSatisfied != false && matches)
         {
             return null;
         }
 
         if (journal is { } intent && await _db.HashExistsAsync(intent.Key, intent.Field, Master).ConfigureAwait(false))
         {
-            return new CheckedMoveResult(CheckedMoveOutcome.Busy);
+            return new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.JournalPending);
         }
 
         if (await _db.HashGetAsync(keys.Control, StateFields.Id, Master).ConfigureAwait(false) == id &&
@@ -361,6 +424,8 @@ internal sealed partial class MoveScripts
             return new CheckedMoveResult(CheckedMoveOutcome.AlreadyApplied);
         }
 
-        return new CheckedMoveResult(CheckedMoveOutcome.Refused);
+        return matches && hasRoom?.WasSatisfied == false
+            ? new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.TokenCapacity)
+            : new CheckedMoveResult(CheckedMoveOutcome.Refused);
     }
 }

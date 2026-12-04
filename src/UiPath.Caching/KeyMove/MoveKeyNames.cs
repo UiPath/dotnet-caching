@@ -288,6 +288,28 @@ internal sealed class MoveKeyNames
         return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
     }
 
+    internal InstanceKeyRecords WitnessRecords(RecordSide side, string group, string dataKey)
+    {
+        var records = InstanceRecords(side, group, dataKey);
+        return new InstanceKeyRecords(
+            records.Effect with { Tokens = InSlotOf(dataKey, "witness-key:tokens:" + dataKey) },
+            InSlotOf(dataKey, "witness-key:peer:" + dataKey),
+            InSlotOf(dataKey, "witness-key:tokens-digest:" + dataKey),
+            InSlotOf(dataKey, "witness-key:peer-digest:" + dataKey));
+    }
+
+    internal RedisKey WitnessKeyReceipt(string dataKey, bool peer) =>
+        InSlotOf(dataKey, (peer ? "witness-key:peer-repair:" : "witness-key:token-repair:") + dataKey);
+
+    internal RedisKey WitnessIndex(string group, int slot) => WitnessShardKey(group, slot, "index");
+
+    internal RedisKey WitnessShardKey(string group, int slot, string kind)
+    {
+        ValidateName(group, nameof(group));
+        var tag = Cluster ? $"{{{SlotTags.For(_prefixSlot ?? slot)}}}:" : string.Empty;
+        return $"{LibraryPrefix}{Keyspace}:{tag}witness:{kind}:{group}";
+    }
+
     // True for a prefix that tags every key; false for one with no braces; throws for one whose braces would take part of the key into the tag.
     private static bool PrefixTag(string prefix)
     {

@@ -44,6 +44,9 @@ internal sealed class WatchAbortHarness : IAsyncDisposable
     public static async Task<WatchAbortHarness> CreateAsync(MoveTestEnvironment env, string connectionString, long toForce, string field = "dur", int skip = 0, RedisKey? watched = null, bool absent = false, Func<IDatabase, Task>? touch = null) =>
         new(env.Db, await ConnectionMultiplexer.ConnectAsync(connectionString), watched ?? env.Ctl, field, toForce, skip, absent, touch);
 
+    public static async Task<WatchAbortHarness> CreateAsync(IDatabase database, string connectionString, RedisKey watched, long toForce) =>
+        new(database, await ConnectionMultiplexer.ConnectAsync(connectionString), watched, "dur", toForce, 0, false, null);
+
     public async ValueTask DisposeAsync() => await _otherMux.DisposeAsync();
 
     private object? InterceptDatabase(System.Reflection.MethodInfo method, object?[] args)

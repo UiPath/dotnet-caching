@@ -1,0 +1,162 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class InstanceWitness
+{
+    internal const int DefaultDedupeLimit = 100_000;
+
+    private const int WitnessBatchSize = 32;
+
+    internal static async Task<bool> EveryShardAsync(IReadOnlyList<int> slots, Func<int, Task<bool>> operation, CancellationToken cancellationToken)
+    {
+        foreach (var batch in slots.Chunk(WitnessBatchSize))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var results = await Task.WhenAll(batch.Select(operation)).ConfigureAwait(false);
+            if (Array.IndexOf(results, false) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return slots.Count > 0;
+    }
+
+    /// <summary>Settles both directions for every witnessed key, under the leader's current identity.</summary>
+    internal Task<bool> SettleAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
+        PassAsync(group, id, holdsLease, retire: false, cancellationToken);
+
+    /// <summary>Settles every witnessed key, then deletes its evidence and index entries; a rerun resumes with the keys left. Call it once effects are fenced.</summary>
+    internal Task<bool> CompleteAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
+        PassAsync(group, id, holdsLease, retire: true, cancellationToken);
+
+    private static async Task<bool> VisitWitnessIndexAsync(
+        MoveScripts scripts, RedisKey index, Func<string, Task<bool>> visit, VisitedKeys visited, CancellationToken cancellationToken)
+    {
+        var batch = new List<string>(WitnessBatchSize);
+        await foreach (var member in scripts.ScanWitnessKeysAsync(index, cancellationToken).ConfigureAwait(false))
+        {
+            var logical = member.ToString();
+            if (!visited.TryVisit(logical))
+            {
+                continue;
+            }
+
+            batch.Add(logical);
+            if (batch.Count == WitnessBatchSize)
+            {
+                if (!await VisitBatchAsync(batch, visit).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                batch.Clear();
+            }
+        }
+
+        return await VisitBatchAsync(batch, visit).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> VisitBatchAsync(List<string> batch, Func<string, Task<bool>> visit) =>
+        Array.IndexOf(await Task.WhenAll(batch.Select(visit)).ConfigureAwait(false), false) < 0;
+
+    private async Task<bool> PassAsync(string group, string id, Func<bool> holdsLease, bool retire, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        try
+        {
+            // A failover during the pass can restore evidence that an earlier visit already accepted, so the pass must end on the generations it began with.
+            return holdsLease() &&
+                await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
+                await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false) &&
+                await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } after && after == before &&
+                holdsLease();
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            return false;
+        }
+
+        async Task<bool> VisitAsync(string logical) =>
+            await SettleKeyAsync(group, logical, id, holdsLease, cancellationToken).ConfigureAwait(false) &&
+            (!retire || await RetireKeyAsync(group, logical, id, holdsLease, cancellationToken).ConfigureAwait(false));
+    }
+
+    private async Task<bool> RetireKeyAsync(string group, string logical, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var names = placement.Names(side);
+            var records = names.WitnessRecords(side, group, logical);
+            RedisKey[] remove =
+            [
+                records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest,
+                names.WitnessKeyReceipt(logical, peer: false), names.WitnessKeyReceipt(logical, peer: true),
+            ];
+            if (!holdsLease() ||
+                !await scripts(side).RetireWitnessAsync(records.Effect.Control, Index(group, logical, side, default), id, remove).WaitAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken)
+    {
+        // Slot scans run concurrently, with one shared limit on the key operations they dispatch.
+        using var inFlight = new SemaphoreSlim(WitnessBatchSize);
+        var visited = new VisitedKeys(dedupeLimit);
+        return await VisitSideAsync(RecordSide.Src).ConfigureAwait(false) && await VisitSideAsync(RecordSide.Dst).ConfigureAwait(false);
+
+        Task<bool> VisitSideAsync(RecordSide side)
+        {
+            var names = placement.Names(side);
+            var database = scripts(side);
+            return EveryShardAsync(
+                names.SlotSet(),
+                slot => VisitWitnessIndexAsync(database, names.WitnessIndex(group, slot), VisitAsync, visited, cancellationToken),
+                cancellationToken);
+        }
+
+        async Task<bool> VisitAsync(string logical)
+        {
+            await inFlight.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await visit(logical).ConfigureAwait(false);
+            }
+            finally
+            {
+                inFlight.Release();
+            }
+        }
+    }
+
+    // Remembers up to a limit of keys so each is visited once; past it a key may be visited again, which is harmless because a visit is idempotent.
+    private sealed class VisitedKeys(int limit)
+    {
+        private readonly HashSet<string> _keys = new(StringComparer.Ordinal);
+        private readonly Lock _gate = new();
+
+        public bool TryVisit(string key)
+        {
+            lock (_gate)
+            {
+                if (_keys.Contains(key))
+                {
+                    return false;
+                }
+
+                if (_keys.Count < limit)
+                {
+                    _keys.Add(key);
+                }
+
+                return true;
+            }
+        }
+    }
+}

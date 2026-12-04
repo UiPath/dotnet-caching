@@ -41,6 +41,7 @@ internal sealed class CheckedMove(
             writeIntent = await journal.PrepareAsync(group, side, intent).ConfigureAwait(false);
             if (writeIntent is null)
             {
+                KeyMoveTelemetry.CountCheckedBusy(group, side, CheckedMoveResult.JournalPending);
                 return CheckedMoveOutcome.Busy;
             }
         }
@@ -55,6 +56,8 @@ internal sealed class CheckedMove(
             await HoldAndAlertAsync(group, token, keys.Data, ex.Message, intent).ConfigureAwait(false);
             throw;
         }
+
+        CountBusy(group, result.BusyReason);
 
         if (result.ContractError is { } error)
         {
@@ -86,6 +89,14 @@ internal sealed class CheckedMove(
     /// <summary>Removes the completed group's token sets after the exit gate has fenced its writes.</summary>
     public Task CompleteAsync(IEnumerable<RedisKey> tokenSets, CancellationToken cancellationToken) =>
         scripts.DeleteCheckedTokenSetsAsync(tokenSets, cancellationToken);
+
+    private void CountBusy(string group, string? reason)
+    {
+        if (reason is not null)
+        {
+            KeyMoveTelemetry.CountCheckedBusy(group, side, reason);
+        }
+    }
 
     private async Task HoldAndAlertAsync(string group, string token, RedisKey? pending, string error, ContractEvidence? intent)
     {
