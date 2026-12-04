@@ -147,12 +147,12 @@ internal sealed class FrameHarness : IAsyncDisposable
     /// <summary>A frame with a TTL of 61 seconds and a window of 60, whose frame expiration is far ahead: one second of logical life.</summary>
     public Task StoreWindowedAsync(RedisKey raw, string value) => StoreFrameAsync(raw, value, TimeSpan.FromHours(1), TimeSpan.FromSeconds(61));
 
-    /// <summary>As <see cref="StoreWindowedAsync"/>, for a command hook that cannot await.</summary>
-    public void StoreWindowed(RedisKey raw, string value)
+    /// <summary>Stores a raw frame from a command hook that cannot await.</summary>
+    public void StoreFrame(RedisKey raw, string value, TimeSpan life, TimeSpan keyTtl)
     {
-        var bytes = EntryFrame.Write(((IByteCodecCache)Redis).Encode(value, null), Time.GetUtcNow() + TimeSpan.FromHours(1), Window, null);
+        var bytes = EntryFrame.Write(((IByteCodecCache)Redis).Encode(value, null), Time.GetUtcNow() + life, Window, null);
         Db.StringSet(raw, bytes).Should().BeTrue();
-        Db.KeyExpire(raw, TimeSpan.FromSeconds(61)).Should().BeTrue();
+        Db.KeyExpire(raw, keyTtl).Should().BeTrue();
     }
 
     public async Task StoreFrameAsync(RedisKey raw, string value, TimeSpan life, TimeSpan keyTtl)

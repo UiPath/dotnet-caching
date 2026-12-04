@@ -8,13 +8,14 @@ using Got = UiPath.Caching.Tests.Redis.FrameHarness.Got;
 namespace UiPath.Caching.Tests.Redis;
 
 // Frames are written raw. The UTC clock moves back before any time passes, so a wall-clock eviction cannot hide the
-// defect. The key has a TTL of 61 seconds and a window of 60, so its logical life is one second; Redis counts the TTL
-// on real time, so the seconds that only the fake clock saw are set on the key by hand.
+// defect. Some cases give the key a TTL of 61 seconds and a window of 60, so its logical life is about one second.
+// Redis counts the TTL on real time, so the seconds that only the fake clock saw are set on the key by hand.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixture)
 {
     private static readonly TimeSpan HalfSecond = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan FreshLife = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Passed = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Left = TimeSpan.FromSeconds(56);
     private static readonly TimeSpan SoonDue = TimeSpan.FromSeconds(1.9);
@@ -151,7 +152,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         await using var h = await FrameHarness.StartAsync(fixture, scripts);
         var cache = h.Layered;
         var (key, raw) = await h.KeyAsync();
-        await h.StoreWindowedAsync(raw, "A");
+        await StoreFreshFrameAsync(h, raw, "A");
         (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
 
         h.StepBackThenAdvance(HalfSecond);
@@ -159,8 +160,10 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         var ttl = await cache.TimeToLiveAsync<string>(key, Ct);
         var expires = await cache.ExpireTimeAsync<string>(key, Ct);
 
-        ttl.Should().NotBeNull().And.Subject.Should().BeLessThanOrEqualTo(HalfSecond);
-        expires.Should().BeCloseTo(h.Time.GetUtcNow() + ttl!.Value, TimeSpan.FromMilliseconds(50));
+        var now = h.Time.GetUtcNow();
+        var expectedExpiration = DateTimeOffset.FromUnixTimeMilliseconds((now + HalfSecond).ToUnixTimeMilliseconds());
+        ttl.Should().Be(expectedExpiration - now);
+        expires.Should().Be(expectedExpiration);
         h.TakeLog().Should().BeEmpty("both answer from the local entry");
 
         h.Time.Advance(Passed - HalfSecond);
@@ -180,7 +183,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
     {
         await using var h = await FrameHarness.StartAsync(fixture, scripts);
         var (key, raw) = await h.KeyAsync();
-        await h.StoreWindowedAsync(raw, "A");
+        await StoreFreshFrameAsync(h, raw, "A");
         MultilayerCache cache;
         switch (road)
         {
@@ -196,7 +199,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
                 var node = h.Build(h.Redis, broadcast: true);
                 cache = node.Cache;
                 (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
-                await h.StoreWindowedAsync(raw, "B");
+                await StoreFreshFrameAsync(h, raw, "B");
                 node.Deliver(node.PeerEvents.Create(KnownCacheProviderNames.InMemoryRedis, KnownEventTypes.CacheSet, new CacheEventData(key.Name)));
                 await CachePeers.Reported(node.Cache, node.Telemetry, 1);
                 break;
@@ -207,8 +210,8 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
                 var shortLife = RehydratePolicy(TimeSpan.FromSeconds(2), 0.9);
                 (await cache.GetOrAddAsync<string>(key, (Func<CancellationToken, Task<string?>>)(_ => Task.FromResult<string?>("G")), shortLife, Ct)).Should().Be("G");
                 // The copy is due for a rehydrate and the key now holds the windowed frame, so the adoption read finds it.
-                await h.StoreWindowedAsync(raw, "A");
                 h.Time.Advance(SoonDue);
+                await StoreFreshFrameAsync(h, raw, "A");
                 var generatedAgain = 0;
                 Task<string?> Generate(CancellationToken _)
                 {
@@ -250,7 +253,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         DateTimeOffset? answered = null;
         if (answer is Answer.TryFill or Answer.SetIfChanged)
         {
-            await h.StoreWindowedAsync(raw, "A");
+            await StoreFreshFrameAsync(h, raw, "A");
         }
         else
         {
@@ -288,7 +291,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
                 {
                     if (command == "MULTI" && Volatile.Read(ref unreadable) && Interlocked.Increment(ref transactions) == fillTransactions + 1)
                     {
-                        h.StoreWindowed(raw, "A");
+                        h.StoreFrame(raw, "A", FreshLife, FrameHarness.Long);
                         Interlocked.Increment(ref healed);
                     }
                 };
@@ -318,7 +321,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
 
         caller.Should().Be("A");
 
-        answered?.Should().BeCloseTo(h.Time.GetUtcNow() + TimeSpan.FromSeconds(1), FrameHarness.Slack, "the answer of the Redis tier still holds the logical expiration");
+        answered?.Should().BeCloseTo(h.Time.GetUtcNow() + FreshLife, FrameHarness.Slack, "the answer of the Redis tier still holds the logical expiration");
         node.Holds(key).Should().BeFalse();
 
         h.ClearLog();
@@ -546,9 +549,13 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         return handler;
     }
 
+    // The frame deadline follows the fake clock and sets the freshness bound during adoption.
+    private static Task StoreFreshFrameAsync(FrameHarness h, RedisKey raw, string value) =>
+        h.StoreFrameAsync(raw, value, FreshLife, FrameHarness.Long);
+
     private static async Task<string> GenerateOverAsync(FrameHarness h, RedisKey raw)
     {
-        await h.StoreWindowedAsync(raw, "A");
+        await StoreFreshFrameAsync(h, raw, "A");
         return "generated";
     }
 
