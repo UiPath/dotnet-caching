@@ -146,8 +146,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **Breaking: `LockProfile.LocalLockEnabled` and `LocalLockTimeout`** are removed; use `LocalSingleFlightEnabled` and `LocalSingleFlightTimeout`.
 - **Breaking: `IMultilayerCacheOptions`, `InMemoryCacheOptions` and `InMemoryRedisCacheOptions` lose `LocalLockEnabled` and `LocalLockTimeout`**; use `LocalSingleFlightEnabled` and `LocalSingleFlightTimeout`.
+- **Breaking: `RedisCacheOptions.Timeout` and `ICacheOptions.Timeout`** are removed. Only the router read the Redis one, for its settle bound; it now assumes the 1 second default. `InMemoryCacheOptions.Timeout` and `InMemoryRedisCacheOptions.Timeout` stay as properties of those classes. Configure client timeouts with `RedisConnectionOptions.ConnectTimeout`, `SyncTimeout` and `AsyncTimeout`.
 - **Breaking: `RedisConnectionOptions.ProfilerFeatureFlagKey`** is removed. The library never read it; each app owns its profiler flag.
-- The old configuration keys `LocalLockEnabled`, `LocalLockTimeout` and `ProfilerFeatureFlagKey` are now ignored by binding, without an error.
+- The old configuration keys `LocalLockEnabled`, `LocalLockTimeout`, `ProfilerFeatureFlagKey` and `Timeout` (on the Redis cache) are now ignored by binding, without an error.
 
 ### Fixed
 

@@ -202,3 +202,9 @@ const UiPath.Caching.Redis.RedisKeyspaces.Maintenance = "pm" -> string!
 *REMOVED*UiPath.Caching.InMemoryRedisCacheOptions.LocalLockTimeout.set -> void
 *REMOVED*UiPath.Caching.Redis.RedisConnectionOptions.ProfilerFeatureFlagKey.get -> string!
 *REMOVED*UiPath.Caching.Redis.RedisConnectionOptions.ProfilerFeatureFlagKey.set -> void
+*REMOVED*UiPath.Caching.ICacheOptions.Timeout.get -> System.TimeSpan
+*REMOVED*UiPath.Caching.ICacheOptions.Timeout.set -> void
+*REMOVED*UiPath.Caching.Redis.RedisCacheOptions.Timeout.get -> System.TimeSpan
+*REMOVED*UiPath.Caching.Redis.RedisCacheOptions.Timeout.set -> void
+UiPath.Caching.IMultilayerCacheOptions.Timeout.get -> System.TimeSpan
+UiPath.Caching.IMultilayerCacheOptions.Timeout.set -> void

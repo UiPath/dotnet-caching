@@ -6,8 +6,6 @@ public interface ICacheOptions
 
     TimeSpan? DefaultExpiration { get; }
 
-    TimeSpan Timeout { get; set; }
-
     ICacheEntryFactory? EntryFactory { get; set; }
 
     ICacheKeyStrategy? CacheKeyStrategy { get; set; }

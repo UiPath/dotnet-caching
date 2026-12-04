@@ -4,6 +4,8 @@ namespace UiPath.Caching;
 
 public interface IMultilayerCacheOptions : ICacheOptions
 {
+    TimeSpan Timeout { get; set; }
+
     string? Topic { get; set; }
 
     ITopicKeyStrategy? TopicKeyStrategy { get; set; }

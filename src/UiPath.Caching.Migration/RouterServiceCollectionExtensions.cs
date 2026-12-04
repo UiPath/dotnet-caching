@@ -90,14 +90,11 @@ public static class RouterServiceCollectionExtensions
             return () => bound;
         }
 
-        var options = root.GetRequiredKeyedService<IOptions<RedisCacheOptions>>(StackName).Value;
         var connector = root.GetRequiredService<IRedisConnector>();
         ThrowIfSettleBeyondHorizon(root);
 
         // A primary is listed only for a finished connection, so this never waits for one; once seen, the configuration is kept.
-#pragma warning disable CS0618 // Preserve the router's legacy settle setting until 4.0.
-        return new LibrarySettleSnapshot(() => options.Timeout, () => connector.GetPrimaries().FirstOrDefault()?.Multiplexer.Configuration).Current;
-#pragma warning restore CS0618
+        return new LibrarySettleSnapshot(() => LibrarySettleBound.Pipeline, () => connector.GetPrimaries().FirstOrDefault()?.Multiplexer.Configuration).Current;
     }
 
     internal static void ThrowIfSettleBeyondHorizon(IServiceProvider root)
