@@ -176,6 +176,7 @@ internal sealed partial class InstanceTransitionSequence(
         if (state.Durable)
         {
             episode.PastMarker = true;
+            episode.AlreadyDurable = true;
             return await RepeatDurableAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
@@ -210,7 +211,7 @@ internal sealed partial class InstanceTransitionSequence(
                 return blocked;
             }
 
-            if (episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
+            if (!episode.AlreadyDurable && episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
             {
                 return halted;
             }
@@ -268,7 +269,7 @@ internal sealed partial class InstanceTransitionSequence(
             return beforeCommit;
         }
 
-        if (episode.Sequence.BeforeCommit is { } hook && await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
+        if (!episode.AlreadyDurable && episode.Sequence.BeforeCommit is { } hook && await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
         {
             return stopped;
         }
@@ -315,7 +316,7 @@ internal sealed partial class InstanceTransitionSequence(
         episode.PastMarker = write.Code == MoveScripts.Written || episode.PastMarker;
 
         // The guard of the caller sees the generation the marker was written in; the marker stays, so the stop is resumable and the next attempt repairs and writes it again.
-        return episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
+        return !episode.AlreadyDurable && episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
     }
 
     private async Task<TransitionResult> DurableStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -479,6 +480,9 @@ internal sealed partial class InstanceTransitionSequence(
 
         /// <summary>The commit marker is confirmed or this is a completion: from here on nothing aborts.</summary>
         public bool PastMarker { get; set; }
+
+        /// <summary>The stored state is already durable: its hooks passed before DURABLE, so a repair rewrites the records without them.</summary>
+        public bool AlreadyDurable { get; set; }
 
         public bool WayBack => Sequence.WayBack || Sequence.SkipAtOnce;
     }

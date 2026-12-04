@@ -97,6 +97,27 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         kit.Trace[^1].Should().Be("dst:durable");
     }
 
+    [Fact]
+    public async Task Resuming_a_durable_state_repairs_its_records_without_running_the_commit_hooks_again()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var target = TwoServerKit.Target(state);
+        (await kit.RunAsync(state, target)).Outcome.Should().Be(TransitionOutcome.Completed);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        var hooks = new List<string>();
+        var refusing = new SequenceOptions(
+            BeforeCommit: _ => Refuse(hooks, "before-commit", TransitionOutcome.StateChanged),
+            BeforeDurable: _ => Refuse(hooks, "before-durable", TransitionOutcome.BarrierStuck),
+            AfterMarker: (_, _) => Refuse(hooks, "after-marker", TransitionOutcome.BarrierStuck));
+
+        var result = await kit.Sequence.ResumeAsync(kit.Group, refusing, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        hooks.Should().BeEmpty("the hooks guarded the commit of a state that is already durable");
+        (await kit.RecordAsync(RecordSide.Src)).Should().Contain(StateFields.Id, target.Id).And.Contain(StateFields.Durable, "1");
+    }
+
     [Theory]
     [InlineData("Src")]
     [InlineData("Dst")]
@@ -584,5 +605,11 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         result.WaitSkipped.Should().BeFalse();
+    }
+
+    private static Task<TransitionResult?> Refuse(List<string> calls, string hook, TransitionOutcome outcome)
+    {
+        calls.Add(hook);
+        return Task.FromResult<TransitionResult?>(new TransitionResult(outcome, Detail: $"{hook} refused"));
     }
 }
