@@ -524,6 +524,37 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         Volatile.Read(ref calls).Should().BeGreaterThanOrEqualTo(2);
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData("replica", true)]
+    [InlineData("master", false)]
+    [InlineData("readonly", false)]
+    [InlineData("timeout", false)]
+    public async Task A_doorbell_refused_on_a_replica_asks_for_the_subscription_to_move(string kind, bool moves)
+    {
+        ArrangeDoorbell();
+        Exception error = kind switch
+        {
+            "replica" => new RedisCommandException("Command cannot be issued to a replica: PUBLISH channel"),
+            "master" => new RedisCommandException("Command cannot be issued to a master: PUBLISH channel"),
+            "readonly" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "READONLY You can't write against a read only replica."),
+            _ => new RedisTimeoutException(CommandFlags.None, "Timeout performing PUBLISH", CommandStatus.Sent),
+        };
+        _database.PublishAsync(Arg.Any<RedisChannel>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .ReturnsForAnyArgs(_ => Task.FromException<long>(error));
+        var topic = Sut;
+        var notifyChannel = typeof(RedisStreamsTopic<ICacheEvent>).GetField("_notifyChannel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(topic)!;
+        var requested = typeof(RedisStreamNotifyChannel).GetField("_resubscribeRequested", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var failures = typeof(RedisStreamsTopic<ICacheEvent>).GetField("_doorbellFailures", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), testContextAccessor.Current.CancellationToken)).Should().BeTrue();
+        while ((int)failures.GetValue(topic)! == 0)
+        {
+            await Task.Yield();
+        }
+
+        ((int)requested.GetValue(notifyChannel)!).Should().Be(moves ? 1 : 0);
+    }
+
     [Theory]
     [InlineData(1, 3)]
     [InlineData(int.MaxValue, 4)]

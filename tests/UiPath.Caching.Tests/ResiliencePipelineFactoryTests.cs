@@ -39,14 +39,14 @@ public class ResiliencePipelineFactoryTest(ITestContextAccessor testContextAcces
     public void ExceptionsAllowedBeforeBreaking()
     {
         _resiliencePoliciesOptions.ExceptionsAllowedBeforeBreaking = 1;
-        AssertStrategies(3);
+        AssertStrategies(2);
     }
 
     [Fact]
     public void DurationOfBreak()
     {
         _resiliencePoliciesOptions.DurationOfBreak = TimeSpan.Zero;
-        AssertStrategies(3);
+        AssertStrategies(2);
     }
 
     [Theory]
@@ -207,6 +207,7 @@ public class ResiliencePipelineFactoryTest(ITestContextAccessor testContextAcces
 
     public ValueTask DisposeAsync()
     {
+        GC.SuppressFinalize(this);
         return ValueTask.CompletedTask;
     }
 

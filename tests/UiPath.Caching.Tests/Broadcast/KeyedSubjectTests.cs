@@ -269,6 +269,33 @@ public class KeyedSubjectTests
     }
 
     [Fact]
+    public void A_key_s_observers_shrink_to_one_and_to_none()
+    {
+        var first = new TestKeyedObserver("key1");
+        var second = new TestKeyedObserver("key1");
+        var third = new TestKeyedObserver("key1");
+        var sub1 = _sut.Subscribe(first);
+        var sub2 = _sut.Subscribe(second);
+        var sub3 = _sut.Subscribe(third);
+
+        sub2.Dispose();
+        sub1.Dispose();
+        _sut.OnNext(CreateEvent("key1"));
+        _sut.Invalidate(MissedEventsReason.Lost);
+        sub3.Dispose();
+        _sut.OnNext(CreateEvent("key1"));
+        var again = new TestKeyedObserver("key1");
+        _sut.Subscribe(again);
+        _sut.OnNext(CreateEvent("key1"));
+
+        first.Events.Should().BeEmpty();
+        second.Events.Should().BeEmpty();
+        third.Events.Should().ContainSingle();
+        third.Invalidations.Should().Be(1);
+        again.Events.Should().ContainSingle();
+    }
+
+    [Fact]
     public void Dispose_is_idempotent()
     {
         var observer = new TestKeyedObserver("key1");
@@ -367,9 +394,9 @@ public class KeyedSubjectTests
         var evt = CreateEvent(key);
         _sut.OnNext(evt);
 
-        foreach (var survivor in survivors)
+        foreach (var (observer, subscription) in survivors)
         {
-            survivor.observer.Events.Should().ContainSingle("every surviving observer must receive the event");
+            observer.Events.Should().ContainSingle("every surviving observer must receive the event");
         }
     }
 
@@ -598,7 +625,7 @@ public class KeyedSubjectTests
         first.Completions.Should().Be(0);
     }
 
-    private static ICacheEvent CreateEvent(string? key)
+    private static TestCacheEvent CreateEvent(string? key)
     {
         return new TestCacheEvent
         {

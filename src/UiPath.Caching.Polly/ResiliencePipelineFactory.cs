@@ -39,7 +39,9 @@ public class ResiliencePipelineFactory(
             return builder;
         }
 
-        if (!resilienceOptions.RethrowCircuitBreakerExceptions)
+        // The fallback answers only a broken circuit.
+        var breaker = resilienceOptions.DurationOfBreak > TimeSpan.Zero && resilienceOptions.ExceptionsAllowedBeforeBreaking > 1;
+        if (breaker && !resilienceOptions.RethrowCircuitBreakerExceptions)
         {
             builder.AddFallback(new FallbackStrategyOptions<TResult>
             {
@@ -57,7 +59,7 @@ public class ResiliencePipelineFactory(
             });
         }
 
-        if (resilienceOptions.DurationOfBreak > TimeSpan.Zero && resilienceOptions.ExceptionsAllowedBeforeBreaking > 1)
+        if (breaker)
         {
             builder.AddCircuitBreaker(new CircuitBreakerStrategyOptions<TResult>
             {
