@@ -19,7 +19,7 @@ public sealed class InstanceSideTests
         var random = new Random(621);
         for (var i = 0; i < 256; i++)
         {
-            var tail = string.Concat(Enumerable.Range(0, 8).Select(_ => new Rune(random.Next(0x20, 0xD800)).ToString()));
+            var tail = string.Concat(Enumerable.Range(0, 8).Select(_ => new Rune(random.Next(4) == 0 ? random.Next(0x10000, 0x110000) : random.Next(0x20, 0xD800)).ToString()));
             var logical = $"{(i % 2 == 0 ? Library : "second:")}s:{{shard{i}}}:{tail}";
             RedisKey physical = Encoding.UTF8.GetBytes(Prefix + logical);
 
@@ -324,6 +324,8 @@ public sealed class InstanceSideTests
         RedisKey[] keys = [first.Effect.Fence, first.Effect.Marker, first.Effect.Tokens, first.PeerWitnesses, second.Effect.Fence, second.Effect.Marker, second.Effect.Tokens, second.PeerWitnesses];
         keys.Should().OnlyHaveUniqueItems();
         first.Effect.Data.Should().Be((RedisKey)tagged);
+        var names = new MoveKeyNames(source ? Prefix : string.Empty, Library, slotEnforced);
+        first.Effect.Fence.Should().Be(source ? names.ReverseFence(tagged) : names.ForwardFence(tagged));
         if (source)
         {
             foreach (var key in keys.Append(first.Effect.Control).Append(side.Staging(tagged, Nonce)))
