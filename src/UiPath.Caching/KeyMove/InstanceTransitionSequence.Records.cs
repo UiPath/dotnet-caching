@@ -9,6 +9,27 @@ internal sealed partial class InstanceTransitionSequence
 {
     private const int ReadBatch = 512;
 
+    /// <summary>Checks every Dst master the topology lists: each must be connected and, when replicas are expected, show them.</summary>
+    internal static async Task CheckMastersAsync(IReadOnlyList<IServer> masters, List<PreflightFailure> failures, int? expected, CancellationToken cancellationToken)
+    {
+        if (masters.Count == 0)
+        {
+            failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, "the Dst topology lists no master"));
+        }
+
+        foreach (var server in masters)
+        {
+            if (server.IsConnected)
+            {
+                await CheckMasterAsync(server, failures, expected, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, $"Dst master {server.EndPoint} is not connected. Transitions wait until it reconnects or leaves the Dst topology"));
+            }
+        }
+    }
+
     internal async Task<PreflightResult> DstPreflightAsync(string group, CancellationToken cancellationToken)
     {
         var failures = new List<PreflightFailure>();
@@ -31,22 +52,7 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var masters = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToArray();
-            if (masters.Length == 0)
-            {
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, "the Dst topology lists no master"));
-            }
-
-            foreach (var server in masters)
-            {
-                if (server.IsConnected)
-                {
-                    await CheckMasterAsync(server, failures, options.ExpectedReplicasPerMaster, bound.Token).ConfigureAwait(false);
-                }
-                else
-                {
-                    failures.Add(new PreflightFailure(KeyMoveGateIds.DstUnreachable, $"Dst master {server.EndPoint} is unreachable"));
-                }
-            }
+            await CheckMastersAsync(masters, failures, options.ExpectedReplicasPerMaster, bound.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -74,11 +80,13 @@ internal sealed partial class InstanceTransitionSequence
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"{server.EndPoint} has {master.Replicas.Count} of {wanted} replicas"));
             }
         }
-        catch (RedisServerException ex) when (RedisUtils.IsServerRefusal(ex))
+        catch (RedisServerException ex)
         {
+            // ROLE serves the replica count: without an expected count, a server that cannot answer it does not block the preflight.
             if (expected is { } wanted)
             {
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE was refused at {server.EndPoint}, so {wanted} expected replicas could not be verified"));
+                var what = RedisUtils.IsServerRefusal(ex) ? "was refused" : "failed";
+                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE {what} at {server.EndPoint}, so {wanted} expected replicas could not be verified"));
             }
         }
     }
