@@ -46,7 +46,7 @@ public class RedisPlannedMaintenanceRegistrationTests
 
         typeof(RedisPlannedMaintenance).GetConstructors()
             .Select(constructor => Shape(constructor.GetParameters().Select(parameter => parameter.ParameterType)))
-            .Should().BeEquivalentTo(Shape(legacy), Shape([.. legacy, typeof(IOptions<CacheOptions>)]));
+            .Should().BeEquivalentTo(Shape(legacy), Shape([.. legacy, typeof(IOptions<CacheOptions>)]), Shape([.. legacy, typeof(IOptions<CacheOptions>), typeof(IOptions<RedisCacheOptions>)]));
     }
 
     [Fact]
@@ -92,6 +92,24 @@ public class RedisPlannedMaintenanceRegistrationTests
         var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
 
         (await WrittenProbeKeyAsync(sut, connector)).Should().Be(prefix + "probeRedis_" + Environment.MachineName);
+    }
+
+    [Fact]
+    public async Task The_probe_key_comes_from_the_configured_key_strategy_factory()
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        var factory = Substitute.For<IRedisKeyStrategyFactory>();
+        var strategy = Substitute.For<IRedisKeyStrategy>();
+        strategy.GetRedisKey(Arg.Any<CacheKey>()).Returns(call => (RedisKey)("custom:" + call.Arg<CacheKey>().ToString()));
+        factory.Create(Arg.Any<CacheOptions>(), RedisKeyspaces.Maintenance).Returns(strategy);
+        var sut = new RedisPlannedMaintenance(
+            Substitute.For<ICachingTelemetryProvider>(),
+            connector,
+            new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new RedisCacheOptions { RedisKeyStrategyFactory = factory }));
+
+        (await WrittenProbeKeyAsync(sut, connector)).Should().StartWith("custom:").And.EndWith("probeRedis_" + Environment.MachineName);
     }
 
     [Fact]

@@ -97,7 +97,8 @@ public static class RedisCollectionExtensions
                 sp.GetRequiredService<ICachingTelemetryProvider>(),
                 sp.GetRequiredService<IRedisConnector>(),
                 sp.GetRequiredService<TimeProvider>(),
-                sp.GetRequiredService<IOptions<CacheOptions>>()));
+                sp.GetRequiredService<IOptions<CacheOptions>>(),
+                sp.GetRequiredService<IOptions<RedisCacheOptions>>()));
             builder.Services.TryAddSingleton<IRedisPlannedMaintenance>(sp => sp.GetRequiredService<RedisPlannedMaintenance>());
             builder.Services.TryAddSingleton<UiPath.Caching.Policies.IDisruptionState>(sp => sp.GetRequiredService<RedisPlannedMaintenance>());
             if (builder.Enabled)
