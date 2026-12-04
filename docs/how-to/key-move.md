@@ -96,6 +96,8 @@ Set timing overrides under `KeyMove` in the section passed to `AddCachingRouter`
 | `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. | `reverse although a node does not meet the reverse gates` |
 | `abandon` | Starts a closed group cold when every managed cache accepts a refill. | `abandon the move and start every cache of the group cold` |
 
+Instance-move enrollment is an internal registration seam. The first-enable event must be persisted as a one-shot event outside both move instances before the application can drive it. Enable writes and spends the enrollment pair under the destination lease. Init can finish an interrupted first enable or refresh an existing Off identity. It refuses to create Off from absence after enrollment is spent.
+
 ## Holds
 
 `HoldAsync(group, reason)` keeps the group at its stage until `ResumeAsync`. A step back still runs while a group is held. The move also holds itself, for example when a node without key move support joins or canary keys are counted. `AutomaticHold` shows that reason. `ResumeAsync` clears both kinds after pending contract keys are reconciled. Its result gives the refusal reason and any keys still pending.
@@ -113,6 +115,12 @@ Common codes:
 - `held`: an operator or automatic hold.
 - `gate_override`: a forced reverse went past a node gate.
 - `abandon_started`: the leader began an approved cold start.
+
+### Lost instance witness repair state
+
+Resume a repair whose state hash survives. If the hash is absent and the controls still name the lost repair, contact support with the exact surviving repair identity. Under the destination lease, support can quarantine that identity. Quarantine fences both sets of controls at a fresh epoch and keeps the controls and state pending. The leader can resume interrupted fencing.
+
+Support releases the exact quarantined identity under the destination lease. If the witness evidence shows one side rolled back, support needs a complete inventory of move-owned keys in the affected slots. Release repairs the affected data and verifies a fresh checkpoint before publishing the recovered stage. Missing or conflicting evidence keeps the group pending, and its operator hold stays in place until publication.
 
 ## Rolling back
 
@@ -172,5 +180,13 @@ The meter `UiPath.Caching.KeyMove` has these counters:
 - `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
 - `cache.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
 - `cache.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
+- `cache.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
+- `cache.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
 
 `UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. Match the IDs shown in `BlockingGates` to the checks in the stage and controls tables. A stalled replication barrier reports `transition.barrier`.
+
+Instance recovery also emits these alerts.
+
+- `witness_exit_recovery_unproven` means the available evidence cannot establish adoption of the terminal state.
+- `witness_repair_quarantined` means both controls were fenced after losing a repair state. The group stays unpublished.
+- `witness_quarantine_released` means the new checkpoint was verified and the recovered state is durable.

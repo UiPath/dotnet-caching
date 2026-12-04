@@ -277,6 +277,9 @@ internal sealed class MoveKeyNames
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
 
+    internal RedisKey InstanceEnrollment(string group, RecordSide side) =>
+        (side == RecordSide.Dst ? State(group) : Control(group, 0)).Append(":enrollment");
+
     /// <summary>The fence an instance move guards a data key with, on the given side.</summary>
     internal RedisKey InstanceFence(RecordSide side, string dataKey)
     {

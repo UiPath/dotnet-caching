@@ -1,0 +1,418 @@
+using System.Globalization;
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+public sealed partial class InstanceWitnessTests
+{
+    private const long FencedThroughEpoch = 8_000_000_000_000_000;
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Enrollment_requires_each_eligible_replica_to_hold_the_write(bool scripts, bool lagging)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts, ExpectedReplicas: 2));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        kit.ReplicaRole = side => side == RecordSide.Dst ? FakeRoles.Master(100, (6380, 100), (6381, 100)) : SourceRole();
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().StartWith("fresh:");
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Should().StartWith("fresh:");
+        if (!lagging)
+        {
+            var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+            (await lease.TryHoldAsync()).Should().BeTrue();
+            var resumed = await kit.Sequence.ResumeAsync(kit.Group, new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease), Ct);
+            resumed.Detail.Should().Contain("Src pending bootstrap promotion roster");
+        }
+
+        Role SourceRole() => lagging ? FakeRoles.Master(100, (6380, 100), (6381, 99)) : FakeRoles.Master(100, (6380, 100), (6382, 100));
+    }
+
+    [Fact]
+    public async Task Enrollment_can_confirm_different_promotion_rosters_on_each_instance_without_a_global_count()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcEnrollmentReplicas: 1, DstEnrollmentReplicas: 2));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        kit.ReplicaRole = side => FakeRoles.Master(side == RecordSide.Src ? 1 : 2);
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().StartWith($"used:{result.Id}:");
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Should().StartWith($"used:{result.Id}:");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ordinary_init_refuses_after_total_loss_of_an_active_group(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+
+        var result = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        (await kit.RecordAsync(RecordSide.Src)).Should().BeEmpty();
+        (await kit.RecordAsync(RecordSide.Dst)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Force_initialize_after_total_loss_records_the_operator_reason_and_time(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+        kit.Time.Advance(TimeSpan.FromMinutes(2));
+        var commands = Commands(recovery);
+        const string reason = "The backup was lost. The owners approved a cold refill.";
+
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", reason, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        var state = (await kit.ReadStateAsync())!;
+        state.State.Should().Be(KeyMoveStates.Off);
+        state.Durable.Should().BeTrue();
+        state.Id.Should().Be(result.Id);
+        state.Ep.Should().Be(FencedThroughEpoch + 1);
+        state.Field(StateFields.ForceInitIdentity).Should().Be(state.Id);
+        state.Field(StateFields.ForceInitOperator).Should().Be("on-call");
+        state.Field(StateFields.ForceInitReason).Should().Be(reason);
+        state.Field(StateFields.ForceInitAt).Should().Be(kit.Time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var control = await kit.RecordAsync(side);
+            control[StateFields.Id].Should().Be(state.Id);
+            control[StateFields.Durable].Should().Be("1");
+        }
+
+        kit.Reports.Should().ContainSingle(entry => entry.Kind == ApprovalKinds.ForceInit && entry.Detail.Contains(state.Id, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Force_initialize_refuses_total_loss_without_a_surviving_epoch_floor()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        kit.Reports.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, StateFields.Ep)]
+    [InlineData(false, StateFields.Ep)]
+    [InlineData(true, InstanceWitness.RepairIdentity)]
+    [InlineData(false, InstanceWitness.RepairIdentity)]
+    [InlineData(true, InstanceWitness.QuarantineIdentity)]
+    [InlineData(false, InstanceWitness.QuarantineIdentity)]
+    public async Task Force_initialize_refuses_any_surviving_control_or_marker(bool source, string field)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var database = source ? kit.RawSrc : kit.RawDst;
+        var control = source ? kit.SrcRecord : kit.DstRecord;
+        await database.HashSetAsync(control, field, "4");
+
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        (await database.HashGetAsync(control, field)).Should().Be((RedisValue)"4");
+        kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit);
+    }
+
+    [Fact]
+    public async Task Force_initialize_refuses_a_surviving_quarantine_state_marker()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await kit.RawDst.HashSetAsync(kit.StateKey, InstanceWitness.QuarantineIdentity, "q");
+
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.RawDst.HashGetAsync(kit.StateKey, InstanceWitness.QuarantineIdentity)).Should().Be((RedisValue)"q");
+        (await kit.RecordAsync(RecordSide.Src)).Should().BeEmpty();
+        (await kit.RecordAsync(RecordSide.Dst)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Force_initialize_cannot_publish_if_a_marker_reappears_after_its_preflight()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        kit.BeforeExecAsync = step => step == "dst:transit"
+            ? kit.RawSrc.HashSetAsync(kit.SrcRecord, InstanceWitness.RepairIdentity, "survives")
+            : Task.CompletedTask;
+
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, InstanceWitness.RepairIdentity)).Should().Be((RedisValue)"survives");
+    }
+
+    [Theory]
+    [InlineData("accept", "reason")]
+    [InlineData(ApprovalKinds.ForceInitConfirmation, " ")]
+    public async Task Force_initialize_requires_confirmation_and_a_reason(string confirmation, string reason)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+
+        Func<Task> command = () => commands.ForceInitializeAsync(kit.Group, ["c1"], confirmation, "on-call", reason, Ct);
+
+        await command.Should().ThrowAsync<ArgumentException>();
+        (await kit.ReadStateAsync()).Should().BeNull();
+        kit.Reports.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Ordinary_init_refuses_after_total_loss_following_enrollment(bool scripts, bool loseEnrollmentRecords)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var created = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+        created.Code.Should().Be(MoveScripts.StateCreated);
+        await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        if (loseEnrollmentRecords)
+        {
+            await kit.RawDst.KeyDeleteAsync(EnrollmentKey(kit, RecordSide.Dst));
+            await kit.RawSrc.KeyDeleteAsync(EnrollmentKey(kit, RecordSide.Src));
+        }
+
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        if (!loseEnrollmentRecords)
+        {
+            (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+            (await kit.ReadStateAsync()).Should().BeNull();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Enable_after_total_loss_alerts_that_it_created_another_enrollment_pair(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var first = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+        first.Code.Should().Be(MoveScripts.StateCreated);
+        await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord, EnrollmentKey(kit, RecordSide.Dst)]);
+        await kit.RawSrc.KeyDeleteAsync([kit.SrcRecord, EnrollmentKey(kit, RecordSide.Src)]);
+        kit.Reports.Clear();
+
+        var redelivered = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        redelivered.Code.Should().Be(MoveScripts.StateCreated);
+        redelivered.Id.Should().NotBe(first.Id);
+        kit.Reports.Should().ContainSingle(entry => entry.Kind == "enrollment_created" && entry.Detail.Contains(redelivered.Id, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Enrollment_is_spent_on_all_promotion_targets_before_off_is_published(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts, ExpectedReplicas: 2));
+        var kit = recovery.Kit;
+        var id = MoveScripts.NewNonce();
+        var cacheSet = StateRecord.HashOfCaches(StateRecord.EncodeCaches(["c1"]));
+        var fresh = $"fresh:{id}:{cacheSet}";
+        await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, fresh);
+        await kit.RawSrc.HashSetAsync(EnrollmentKey(kit, RecordSide.Src), MoveScripts.EnrollmentField, fresh);
+        var srcRequests = new List<int>();
+        kit.WaitAcknowledgments = (side, requested) =>
+        {
+            if (side == RecordSide.Dst)
+            {
+                return requested;
+            }
+
+            srcRequests.Add(requested);
+            return Math.Min(requested, 1);
+        };
+
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())?.Durable.Should().BeFalse();
+        srcRequests.Should().Contain(2);
+
+        // A lagging promotion target restores the tickets. The same pending bootstrap can retry its spend.
+        await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, fresh);
+        await kit.RawSrc.HashSetAsync(EnrollmentKey(kit, RecordSide.Src), MoveScripts.EnrollmentField, fresh);
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        var result = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+
+        result.Code.Should().Be(
+            MoveScripts.StateCreated,
+            "the restored ticket can resume. Steps {0}. Alerts {1}",
+            string.Join(", ", kit.Trace),
+            string.Join(", ", kit.Reports));
+        result.Id.Should().Be(id);
+        var spentDst = await ReadEnrollmentAsync(kit, RecordSide.Dst);
+        var spentSrc = await ReadEnrollmentAsync(kit, RecordSide.Src);
+        spentDst.Should().Be((RedisValue)$"used:{id}:{cacheSet}");
+        spentSrc.Should().Be(spentDst);
+
+        // The promoted replicas after confirmation can lose the state and controls, but both retain the spend.
+        await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, spentDst);
+        await kit.RawSrc.HashSetAsync(EnrollmentKey(kit, RecordSide.Src), MoveScripts.EnrollmentField, spentSrc);
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false, "ENROLLMENT", true, 1)]
+    [InlineData(true, "ENROLLMENT", true, 1)]
+    [InlineData(false, "TRANSIT", false, 0)]
+    public async Task Init_resumes_the_exact_bootstrap_after_an_interrupted_first_enable(bool source, string operation, bool loseReply, int skip)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var cut = new TwoServerKit.Cut(source ? RecordSide.Src : RecordSide.Dst, operation, loseReply ? TwoServerKit.CutMode.Lost : TwoServerKit.CutMode.Down, skip: skip);
+        kit.Cuts.Add(cut);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        kit.Cuts.Clear();
+        var id = (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Split(':')[1];
+
+        var created = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+
+        created.Code.Should().Be(MoveScripts.StateCreated);
+        created.Id.Should().Be(id);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task An_unregistered_group_cannot_enroll_or_initialize()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(RegisteredForInstanceMove: false));
+        var kit = recovery.Kit;
+
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+
+        (await kit.ReadStateAsync()).Should().BeNull();
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be(RedisValue.Null);
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be(RedisValue.Null);
+    }
+
+    [Fact]
+    public async Task Ordinary_init_consumes_a_complete_enrollment_left_by_interrupted_first_enable()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        // Allow Dst to write the ticket, but stop its first attempt to consume it.
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "ENROLLMENT", TwoServerKit.CutMode.Down, skip: 1));
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        var ticket = await ReadEnrollmentAsync(kit, RecordSide.Dst);
+        ticket.ToString().Should().StartWith("fresh:");
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be(ticket);
+        kit.Cuts.Clear();
+
+        var created = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+
+        created.Code.Should().Be(MoveScripts.StateCreated);
+        ticket.ToString().Should().StartWith($"fresh:{created.Id}:");
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("fresh:{1}:{2}")]
+    [InlineData("fresh:{0}:different-cache-set")]
+    [InlineData("used:{0}:{2}")]
+    public async Task Ordinary_init_refuses_a_torn_mismatched_or_partly_consumed_enrollment(string? source)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var id = MoveScripts.NewNonce();
+        var cacheSet = StateRecord.HashOfCaches(StateRecord.EncodeCaches(["c1"]));
+        var dstValue = $"fresh:{id}:{cacheSet}";
+        await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, dstValue);
+        RedisValue srcValue = RedisValue.Null;
+        if (source is not null)
+        {
+            srcValue = string.Format(CultureInfo.InvariantCulture, source, id, MoveScripts.NewNonce(), cacheSet);
+            await kit.RawSrc.HashSetAsync(EnrollmentKey(kit, RecordSide.Src), MoveScripts.EnrollmentField, srcValue);
+        }
+
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+
+        (await kit.ReadStateAsync()).Should().BeNull();
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be((RedisValue)dstValue);
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be(srcValue);
+    }
+
+    [Fact]
+    public async Task Force_initialize_retires_any_enrollment_that_could_outlive_its_state()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var cacheSet = StateRecord.HashOfCaches(StateRecord.EncodeCaches(["c1"]));
+        var unspent = $"fresh:{MoveScripts.NewNonce()}:{cacheSet}";
+        await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, unspent);
+        await kit.RawSrc.HashSetAsync(EnrollmentKey(kit, RecordSide.Src), MoveScripts.EnrollmentField, unspent);
+
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be((RedisValue)$"used:{result.Id}:{cacheSet}");
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be((RedisValue)$"used:{result.Id}:{cacheSet}");
+        await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+    }
+
+    private static RedisKey EnrollmentKey(TwoServerKit kit, RecordSide side) =>
+        kit.Placement.Names(side).InstanceEnrollment(kit.Group, side);
+
+    private static Task<RedisValue> ReadEnrollmentAsync(TwoServerKit kit, RecordSide side) =>
+        (side == RecordSide.Src ? kit.RawSrc : kit.RawDst).HashGetAsync(EnrollmentKey(kit, side), MoveScripts.EnrollmentField);
+
+    private static StageCommands Commands(InstanceRecoveryKit recovery) =>
+        new(recovery.Store, recovery.Kit.DstCapabilities.MoveScriptsOn(recovery.Kit.RawDst, "dst"), recovery.Kit.Placement.Names(RecordSide.Dst));
+
+    private static async Task LoseActiveGroupAsync(TwoServerKit kit)
+    {
+        var preparing = await PrepareAsync(kit);
+        (await kit.RunAsync(preparing, TwoServerKit.Target(preparing, KeyMoveStates.Copying) with { NPop = 1 }))
+            .Outcome.Should().Be(TransitionOutcome.Completed);
+        await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+    }
+}

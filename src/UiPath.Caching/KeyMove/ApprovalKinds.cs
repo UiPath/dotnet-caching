@@ -4,6 +4,8 @@ internal static class ApprovalKinds
 {
     public const string ForceReverse = "force_reverse";
     public const string Abandon = "abandon";
+    public const string ForceInit = "force_init";
+    public const string ForceInitConfirmation = "start the group off and accept possible data loss";
 
     public static readonly IReadOnlyDictionary<string, string> ConfirmTexts = new Dictionary<string, string>(StringComparer.Ordinal)
     {

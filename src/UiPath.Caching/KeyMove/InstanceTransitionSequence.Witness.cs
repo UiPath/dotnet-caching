@@ -47,9 +47,23 @@ internal sealed partial class InstanceTransitionSequence
             target = target with { Set = [.. target.Set ?? [], (StateFields.OffPredecessorProof, stored.Id)] };
         }
 
-        if (target.Recovery)
+        if (target.Recovery || target.QuarantineWitnessRepair ||
+            target.Set?.Contains((InstanceWitness.RepairIdentity, target.Id)) == true)
         {
             target = target with { Set = [.. target.Set ?? [], (StateFields.RecoveryHoldIdentity, target.Id)] };
+        }
+
+        if (target.QuarantineWitnessRepair)
+        {
+            return target with { Set = [.. target.Set ?? [], (InstanceWitness.QuarantineIdentity, target.Id)] };
+        }
+
+        if (target.ReleaseWitnessQuarantine is not null)
+        {
+            return target with
+            {
+                Set = [.. target.Set ?? [], (InstanceWitness.QuarantineRelease, target.Id), (RecoveryExitProven, target.Id)],
+            };
         }
 
         if (target.State is KeyMoveStates.Done or KeyMoveStates.Off)
@@ -74,8 +88,59 @@ internal sealed partial class InstanceTransitionSequence
         return target with { Set = [.. (target.Set ?? []).Where(field => field.Field != InstanceWitness.EntryCheckpoint), (InstanceWitness.EntryCheckpoint, checkpoint)] };
     }
 
+    private static bool ApprovedQuarantineRequest(StateTarget target, StateRecord? stored)
+    {
+        if (stored is null)
+        {
+            return target.QuarantineWitnessRepair && target.UnprovenWitnessRepair;
+        }
+
+        return InstanceWitness.IsQuarantined(stored) && target.ReleaseWitnessQuarantine == stored.Id &&
+            target.State == stored.State && target.Direction == stored.Direction && target.NPop == stored.NPop;
+    }
+
+    private TransitionResult? WitnessRepairBlocked(StateTarget target, StateRecord? stored)
+    {
+        if (stored is not null && InstanceWitness.IsQuarantined(stored))
+        {
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the group is quarantined after its witness repair state was lost");
+        }
+
+        if (target.ReleaseWitnessQuarantine is not null)
+        {
+            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the quarantine identity changed before release");
+        }
+
+        if (stored is { Durable: false } && stored.Field(InstanceWitness.QuarantineRelease) == stored.Id)
+        {
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "resume the checkpoint for the quarantined recovery before replacing its identity");
+        }
+
+        if (target.UnprovenWitnessRepair ||
+            target.Recovery && stored is { Durable: false } && stored.Field(InstanceWitness.RepairIdentity) == stored.Id)
+        {
+            var detail = stored is null
+                ? "the witness repair state was lost and publication cannot be proven; an operator can quarantine the surviving repair identity"
+                : "the pending witness repair must be resumed before replacing its identity";
+            report?.Invoke(BarrierStuckAlert, detail);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
+        }
+
+        return null;
+    }
+
     private TransitionResult? WitnessTransitionBlocked(StateTarget target, StateRecord? stored, bool reselect)
     {
+        if (ApprovedQuarantineRequest(target, stored))
+        {
+            return null;
+        }
+
+        if (WitnessRepairBlocked(target, stored) is { } repairBlocked)
+        {
+            return repairBlocked;
+        }
+
         if (target.Recovery && stored is { Durable: false } && !reselect)
         {
             const string detail = "the pending transition must be resumed before replacing its identity";
@@ -125,16 +190,21 @@ internal sealed partial class InstanceTransitionSequence
         ? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "a group checkpoint requires a single Src control slot")
         : null;
 
+    private TransitionResult? WitnessCompletionGate(Episode episode, bool checkpoint, bool repair) =>
+        (checkpoint ? CheckpointTopologyFailure() : null) ?? (repair && episode.Sequence.Fence is null ? DestinationLeaseLost() : null);
+
     private async Task<TransitionResult?> CompleteWitnessWorkAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
-        if (!InstanceWitness.NeedsCheckpoint(state))
+        var repair = state.Field(InstanceWitness.RepairIdentity) == state.Id || state.Field(InstanceWitness.QuarantineRelease) == state.Id;
+        var checkpoint = InstanceWitness.NeedsCheckpoint(state);
+        if (!repair && !checkpoint)
         {
             return null;
         }
 
-        if (CheckpointTopologyFailure() is { } topology)
+        if (WitnessCompletionGate(episode, checkpoint, repair) is { } gateFailure)
         {
-            return topology;
+            return gateFailure;
         }
 
         TransitionResult? lost = null;
@@ -157,7 +227,12 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var witness = placement.Witnesses(generations, time);
-            if (!await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))
+            if (repair && await CompleteRepairAsync(group, state, episode, witness, CheckLease, cancellationToken).ConfigureAwait(false) is { } blocked)
+            {
+                return lost ?? blocked;
+            }
+
+            if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))
             {
                 return lost ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the checkpoint is unproven; the state remains unadoptable");
             }
@@ -168,5 +243,18 @@ internal sealed partial class InstanceTransitionSequence
         {
             return lost ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: ex.Message);
         }
+    }
+
+    private async Task<TransitionResult?> CompleteRepairAsync(
+        string group, StateRecord state, Episode episode, InstanceWitness witness, Func<Task<bool>> holdsLease, CancellationToken cancellationToken)
+    {
+        if (state.Field(InstanceWitness.QuarantineRelease) == state.Id)
+        {
+            return await RepairQuarantineSideAsync(group, state, witness, episode, holdsLease, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await witness.FinishRepairAsync(group, state, episode.Sequence, holdsLease, cancellationToken).ConfigureAwait(false)
+            ? null
+            : new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the witness repair is incomplete; the state remains unadoptable");
     }
 }

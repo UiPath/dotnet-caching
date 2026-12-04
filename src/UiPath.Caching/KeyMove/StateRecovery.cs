@@ -4,6 +4,8 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null)
 {
+    private const string ReleaseConfirmation = "release witness quarantine ";
+
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
 
     /// <param name="registeredCaches">The caches the nodes registered (<c>ca</c>), used only for off; preparing to done take the set from the surviving records.</param>
@@ -80,24 +82,108 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return new RecoveryResult(RecoveryOutcome.StateChanged, Detail: "the state changed while the records were read");
         }
 
-        var (evidence, failure) = await SelectReassertEvidenceAsync(group, named, caches, stored, found).ConfigureAwait(false);
+        var releasing = records is InstanceRecordReader && confirm.StartsWith(ReleaseConfirmation, StringComparison.Ordinal);
+        var (evidence, failure) = releasing
+            ? SelectQuarantineEvidence(confirm, stored)
+            : await SelectReassertEvidenceAsync(group, named, caches, stored, found).ConfigureAwait(false);
         if (failure is not null)
         {
             return failure;
+        }
+
+        var (repairId, repairConflict) = ReadRepairIdentity(read.Select(record => record.Fields), Math.Max(evidence.Highest, stored?.Ep ?? 0));
+        if (records is InstanceRecordReader && repairConflict)
+        {
+            return new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: "the controls have conflicting or older witness repair marks");
         }
 
         claim ??= await ClaimAsync(group, cancellationToken).ConfigureAwait(false);
         var target = ReassertedTarget(evidence, stored, claim);
         if (records is InstanceRecordReader)
         {
-            target = RecordWitnessEvidence(target with { Recovery = true, NamedRecovery = named is not null }, stored, evidence.CommittedId, found);
+            var (configured, refusal) = ConfigureInstanceReassert(confirm, named is not null, stored, found, evidence, target, releasing, repairId);
+            if (refusal is not null)
+            {
+                return refusal;
+            }
+
+            target = admission?.Apply(configured) ?? configured;
         }
 
-        target = admission?.Apply(target) ?? target;
         var expected = ExpectationOf(stored);
         var result = await sequence.RunAsync(group, expected, target, sequenceOptions, cancellationToken).ConfigureAwait(false);
         await RepairMirrorAsync(group, result, cancellationToken).ConfigureAwait(false);
-        return new RecoveryResult(RecoveryOutcome.Done, result);
+        return new RecoveryResult(result.Outcome == TransitionOutcome.WitnessRepairQuarantined ? RecoveryOutcome.Quarantined : RecoveryOutcome.Done, result);
+    }
+
+    private static (StateTarget Target, RecoveryResult? Refusal) ConfigureInstanceReassert(
+        string confirm, bool named, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, RecoveryEvidence evidence, StateTarget target, bool releasing, string? repairId)
+    {
+        target = target with { Recovery = true, NamedRecovery = named };
+        if (releasing)
+        {
+            return (target with { ReleaseWitnessQuarantine = evidence.CommittedId }, null);
+        }
+
+        target = RecordWitnessEvidence(target, stored, evidence.CommittedId, found) with
+        {
+            UnprovenWitnessRepair = repairId is not null && (stored is not { Durable: true } || stored.Id != repairId),
+        };
+        return ConfigureQuarantineRequest(confirm, target, stored, repairId);
+    }
+
+    private static (RecoveryEvidence Evidence, RecoveryResult? Failure) SelectQuarantineEvidence(string confirm, StateRecord? stored)
+    {
+        if (stored is null || !InstanceWitness.IsQuarantined(stored) || confirm != ReleaseConfirmation + stored.Id)
+        {
+            return (default, new RecoveryResult(RecoveryOutcome.StateChanged, Detail: "release requires the exact quarantined state identity"));
+        }
+
+        return (new RecoveryEvidence(stored.State, stored.Direction, stored.NPop, stored.Caches, stored.Ep, stored.Ep, stored.Id, stored.Field(StateFields.Fg), stored.Field(StateFields.Rg)), null);
+    }
+
+    private static (StateTarget Target, RecoveryResult? Refusal) ConfigureQuarantineRequest(string confirm, StateTarget target, StateRecord? stored, string? repairId)
+    {
+        const string quarantine = "quarantine witness repair ";
+        if (!confirm.StartsWith(quarantine, StringComparison.Ordinal))
+        {
+            return (target, null);
+        }
+
+        if (stored is not null || target.NamedRecovery || repairId is null || confirm != quarantine + repairId)
+        {
+            return (target, new RecoveryResult(RecoveryOutcome.StateChanged, Detail: "quarantine requires the exact surviving repair identity and an absent state hash, with no named stage"));
+        }
+
+        return (target with
+        {
+            QuarantineWitnessRepair = true,
+            HoldOp = "witness-repair-quarantined",
+            Set = [.. target.Set ?? [], (InstanceWitness.QuarantinedRepair, repairId)],
+        }, null);
+    }
+
+    private static (string? Identity, bool Conflict) ReadRepairIdentity(IEnumerable<IReadOnlyDictionary<string, string>> records, long highest)
+    {
+        var atHighest = highest.ToString(CultureInfo.InvariantCulture);
+        string? identity = null;
+        foreach (var record in records)
+        {
+            if (record.GetValueOrDefault(InstanceWitness.RepairIdentity) is not { Length: > 0 } repair)
+            {
+                continue;
+            }
+
+            if (record.GetValueOrDefault(StateFields.Ep) != atHighest || record.GetValueOrDefault(StateFields.Id) != repair ||
+                identity is not null && identity != repair)
+            {
+                return (null, true);
+            }
+
+            identity = repair;
+        }
+
+        return (identity, false);
     }
 
     private static StateTarget RecordWitnessEvidence(
@@ -109,9 +195,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return target;
         }
 
-        // A surviving control record can describe an exit that DURABLE never adopted.
+        // A surviving control record can describe a repair or exit that DURABLE never adopted.
         return target with
         {
+            UnprovenWitnessRepair = records.Any(record => record.GetValueOrDefault(StateFields.Id) == id &&
+                record.GetValueOrDefault(InstanceWitness.RepairIdentity) == id),
             UnprovenWitnessExit = target.State == KeyMoveStates.Done ||
                 target.State == KeyMoveStates.Off && !ProvesOneCopyOff(target, id, records),
         };
@@ -340,7 +428,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
 
         if (read.Any(record => HasRecoveryMarker(record.Fields)))
         {
-            return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: "a witness repair or quarantine marker survives"));
+            return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: "a repair or quarantine marker survives on a control"));
         }
 
         var evidence = read.Select(record => record.Fields).Where(fields => fields.ContainsKey(StateFields.Ep)).ToArray();

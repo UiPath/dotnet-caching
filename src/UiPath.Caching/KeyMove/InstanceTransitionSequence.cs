@@ -4,7 +4,9 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Rechecking both generations narrows the race before DURABLE. The two servers cannot perform the recheck and write atomically.
-/// <param name="report">Receives barrier and witness recovery alerts, including <c>witness_exit_recovery_unproven</c>.</param>
+/// <param name="report">Receives barrier and witness recovery alerts, including <c>witness_exit_recovery_unproven</c>, <c>witness_repair_quarantined</c> and <c>witness_quarantine_released</c>.</param>
+/// <param name="registrations">The application's instance move group registrations for first enable and ordinary Init.</param>
+/// <param name="readFencedEpochFloor">Internal recovery authority for force initialization. It supplies the highest epoch of any old actor or in-flight write that could affect the group, or null when that fence cannot be proved.</param>
 internal sealed partial class InstanceTransitionSequence(
     MovePlacement placement,
     SideConnections conns,
@@ -16,7 +18,9 @@ internal sealed partial class InstanceTransitionSequence(
     KeyMoveStateOptions options,
     TimeProvider time,
     Action<string, string>? report = null,
-    ContractJournal? contracts = null) : ITransitionSequence
+    ContractJournal? contracts = null,
+    IReadOnlyList<GroupRegistration>? registrations = null,
+    Func<string, CancellationToken, Task<long?>>? readFencedEpochFloor = null) : ITransitionSequence
 {
     private const string BarrierStuckAlert = "barrier_stuck";
     private const CommandFlags Master = CommandFlags.DemandMaster;
@@ -27,6 +31,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
+        if (!PrepareQuarantineOptions(target, sequence, out sequence))
+        {
+            return DestinationLeaseLost();
+        }
+
         var episode = StartEpisode(group, sequence);
         if (await HeldByContractAsync(group, episode, cancellationToken).ConfigureAwait(false))
         {
@@ -57,6 +66,17 @@ internal sealed partial class InstanceTransitionSequence(
             return blocked;
         }
 
+        if (target.ReleaseWitnessQuarantine is not null && stored is { } quarantine)
+        {
+            var (prepared, refused) = await PrepareQuarantineReleaseAsync(group, quarantine, target, episode, cancellationToken).ConfigureAwait(false);
+            if (refused is not null)
+            {
+                return refused;
+            }
+
+            target = prepared;
+        }
+
         target = RecordWitnessRequirements(target, stored);
         return await TransitAndCompleteAsync(group, expected, target, episode, cancellationToken).ConfigureAwait(false);
     }
@@ -67,7 +87,8 @@ internal sealed partial class InstanceTransitionSequence(
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id ||
             state.Field(StateFields.FreshInstance) == state.Id || state.Field(StateFields.RecoveryHoldIdentity) == state.Id ||
-            state.Field(InstanceWitness.RepairIdentity) == state.Id)
+            state.Field(InstanceWitness.RepairIdentity) == state.Id ||
+            InstanceWitness.IsQuarantined(state) || state.Field(InstanceWitness.QuarantineRelease) == state.Id)
         {
             return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged, absent or requires recovery");
         }
@@ -200,6 +221,11 @@ internal sealed partial class InstanceTransitionSequence(
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the one being completed");
         }
 
+        if (InstanceWitness.IsQuarantined(state))
+        {
+            return await FenceWitnessQuarantineAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+        }
+
         // A surviving commit record proves the transition crossed the no-abandon boundary even if the state lost its marker.
         if (state.Field(StateFields.CommitBegun) == state.Id ||
             (readCommitEvidence && !state.Durable && await AnyCommittedAsync(group, state.Ep, cancellationToken, state.Id).ConfigureAwait(false) == true))
@@ -280,6 +306,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     private async Task<TransitionResult?> CommitRecordsAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
+        if (await ConfirmBootstrapEnrollmentAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } enrollmentBlocked)
+        {
+            return enrollmentBlocked;
+        }
+
         for (var attempt = 0; attempt < options.BarrierRetries; attempt++)
         {
             episode.Blocked = null;
@@ -443,6 +474,11 @@ internal sealed partial class InstanceTransitionSequence(
             {
                 report?.Invoke("move_contract_hold_unconfirmed", "The token inventory could not be cleaned during group completion.");
             }
+        }
+
+        if (state.Field(InstanceWitness.QuarantineRelease) == state.Id)
+        {
+            report?.Invoke("witness_quarantine_released", "the checkpointed recovery is durable");
         }
 
         return new TransitionResult(TransitionOutcome.Completed, episode.WaitSkipped);

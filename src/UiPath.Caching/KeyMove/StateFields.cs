@@ -5,10 +5,15 @@ internal static class StateFields
     public const string OffPredecessorProof = "wr:off-prior";
 
     public const string FreshInstance = "wr:fresh";
+    public const string BootstrapEnrollment = "wr:enrollment";
     public const string RecoveryAdmissionId = "wr:admitted-id";
     public const string RecoveryAdmission = "wr:admitted";
     public const string WitnessQuarantine = "wr:quarantine";
     public const string WitnessQuarantineRelease = "wr:quarantine-release";
+    public const string ForceInitIdentity = "forceInitId";
+    public const string ForceInitOperator = "forceInitBy";
+    public const string ForceInitReason = "forceInitReason";
+    public const string ForceInitAt = "forceInitAt";
 
     public const string RecoveryHoldIdentity = "wr:recovery";
 

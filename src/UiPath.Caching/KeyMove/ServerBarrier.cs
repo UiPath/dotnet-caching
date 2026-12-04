@@ -86,12 +86,14 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
     /// failed after some of its commands applied (a lost reply, a failed proof) is sent again whole.
     /// </param>
     /// <param name="wayBack">A way-back transition (X6, X7 to X10, an abandon).</param>
+    /// <param name="roster">The fixed promotion targets for writes that must survive promotion to any eligible replica.</param>
     /// <remarks>
     /// A batch whose transactions span masters goes through <see cref="WriteManyByKeyAndWaitAsync"/>, which splits it by master.
     /// An error of the writes themselves (a refused command, a lost connection, a redirect, an EXECABORT, a queued command that failed at run time) makes the
     /// attempt not confirmed and is never thrown. A run-time failure of a queued command after EXEC succeeded is not repeated, and is in <see cref="LastError"/>.
     /// </remarks>
-    public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack) => RunAsync([queueWrites], owner, wayBack, new Tally());
+    public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionRoster? roster = null) =>
+        RunAsync([queueWrites], owner, wayBack, new Tally(), roster);
 
     /// <summary>Runs several transactions on the owner's master, each carrying keys of one slot, and returns once one WAIT proves all of them on a replica, or the retries are spent.</summary>
     /// <param name="writes">
@@ -207,7 +209,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
     }
 
     // INFO proves the master role when ROLE is denied.
-    private static async Task<bool> StillBoundAsync(Target target, Proven sent)
+    private static async Task<bool> StillBoundAsync(Target target, Proven sent, Func<Role.Master, bool>? checkRole = null)
     {
         var server = target.Server;
         if (await ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false) is not { } now || now.Proof != sent.Proof)
@@ -215,7 +217,15 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
             return false;
         }
 
-        return target.Replicas is null ? now.IsMaster : await server.RoleAsync().ConfigureAwait(false) is Role.Master;
+        return target.MasterRole is null ? now.IsMaster : await server.RoleAsync().ConfigureAwait(false) is Role.Master master &&
+            (checkRole is null || checkRole(master));
+    }
+
+    private static bool CoversTargets(Role.Master master, IReadOnlyList<System.Net.DnsEndPoint> targets, long offset = 0)
+    {
+        var acknowledged = master.Replicas.Where(replica => replica.ReplicationOffset >= offset)
+            .Select(replica => new System.Net.DnsEndPoint(replica.Ip, replica.Port)).ToHashSet();
+        return targets.Distinct().Count() == targets.Count && targets.All(acknowledged.Contains);
     }
 
     private static async Task<Proven?> ReadWriteProofAsync(List<Sent> sent)
@@ -302,7 +312,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
             : null;
     }
 
-    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally)
+    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, PromotionRoster? roster = null)
     {
         SetProof(null);
         var failedAt = Interlocked.Read(ref _failedAt);
@@ -322,7 +332,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         var attempt = 0;
         while (true)
         {
-            if (await AttemptAsync(writes, at, tally).ConfigureAwait(false) is { } outcome)
+            if (await AttemptAsync(writes, at, tally, roster).ConfigureAwait(false) is { } outcome)
             {
                 if (outcome == BarrierOutcome.NotConfirmed)
                 {
@@ -396,13 +406,18 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         }
     }
 
-    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally)
+    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, PromotionRoster? roster)
     {
         try
         {
             if (await ResolveAsync(at).ConfigureAwait(false) is not { } target)
             {
                 return null;
+            }
+
+            if (roster is { } registered && !MatchesRoster(target.MasterRole, registered))
+            {
+                return BarrierOutcome.ReplicaRosterMismatch;
             }
 
             var (sent, error) = await WriteAsync(writes, tally).ConfigureAwait(false);
@@ -419,7 +434,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
             }
 
             var endpoint = await database.IdentifyEndpointAsync(at, Master).ConfigureAwait(false);
-            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(target, proven).ConfigureAwait(false) : null;
+            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(target, proven, roster).ConfigureAwait(false) : null;
             if (confirmed is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica)
             {
                 SetProof(proven.Proof);
@@ -445,7 +460,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         var server = database.Multiplexer.GetServer(endpoint);
         try
         {
-            return await server.RoleAsync().ConfigureAwait(false) is Role.Master master ? new Target(server, master.Replicas.Count) : null;
+            return await server.RoleAsync().ConfigureAwait(false) is Role.Master master ? new Target(server, master) : null;
         }
         catch (Exception ex) when (Denies(ex))
         {
@@ -571,20 +586,26 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         return (sent, failure);
     }
 
-    private async Task<BarrierOutcome?> ConfirmAsync(Target target, Proven sent)
+    private async Task<BarrierOutcome?> ConfirmAsync(Target target, Proven sent, PromotionRoster? roster)
     {
+        if (roster is { } fixedRoster)
+        {
+            return await ConfirmRosterAsync(target, sent, fixedRoster).ConfigureAwait(false);
+        }
+
+        var replicas = target.MasterRole?.Replicas.Count;
         // A denied ROLE leaves INFO to say master, before the WAIT as after it.
-        if (target.Replicas is null && !sent.IsMaster)
+        if (replicas is null && !sent.IsMaster)
         {
             return null;
         }
 
-        if (target.Replicas == 0)
+        if (replicas == 0)
         {
             return replicaFree && Volatile.Read(ref _sawReplicas) == 0 && await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
         }
 
-        if (target.Replicas > 0)
+        if (replicas > 0)
         {
             Volatile.Write(ref _sawReplicas, 1);
         }
@@ -598,9 +619,43 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         return await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.Confirmed : null;
     }
 
+    private bool MatchesRoster(Role.Master? master, PromotionRoster roster) => master is not null &&
+        (roster.Targets is { Count: > 0 } targets
+            ? CoversTargets(master, targets)
+            : replicaFree && master.Replicas.Count == 0 && Volatile.Read(ref _sawReplicas) == 0);
+
+    private async Task<BarrierOutcome?> ConfirmRosterAsync(Target target, Proven sent, PromotionRoster roster)
+    {
+        // Take the primary offset after EXEC. WAIT can count ineligible replicas, so ROLE must confirm the offset for each eligible address.
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master written || !MatchesRoster(written, roster))
+        {
+            return BarrierOutcome.ReplicaRosterMismatch;
+        }
+
+        if (roster.Targets is not { Count: > 0 } targets)
+        {
+            return await StillBoundAsync(target, sent, master => MatchesRoster(master, roster)).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
+        }
+
+        Volatile.Write(ref _sawReplicas, 1);
+        if ((long)await target.Server.ExecuteAsync("WAIT", targets.Count, (long)Timeout.TotalMilliseconds).ConfigureAwait(false) < targets.Count)
+        {
+            return null;
+        }
+
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master acknowledged || !MatchesRoster(acknowledged, roster))
+        {
+            return BarrierOutcome.ReplicaRosterMismatch;
+        }
+
+        return CoversTargets(acknowledged, targets, written.ReplicationOffset) &&
+            await StillBoundAsync(target, sent, master => CoversTargets(master, targets, written.ReplicationOffset)).ConfigureAwait(false)
+            ? BarrierOutcome.Confirmed : null;
+    }
+
     private readonly record struct Proven(ConnectionProof Proof, bool IsMaster);
 
-    private readonly record struct Target(IServer Server, int? Replicas);
+    private readonly record struct Target(IServer Server, Role.Master? MasterRole);
 
     private sealed record Sent(Task<RedisResult> ClientId, Task<RedisResult> Info, TransactionRecorder Recorder, Task<bool> Exec);
 

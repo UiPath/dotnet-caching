@@ -39,7 +39,19 @@ internal sealed class TwoServerKit : IAsyncDisposable
         DstState = Writer(DstDb, state, DstCapabilities, "dst", kit.DstReplicaFree, Lease);
         SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCapabilities, "src", kit.SrcReplicaFree, null);
         DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCapabilities, "dst", kit.DstReplicaFree, null);
-        Sequence = new InstanceTransitionSequence(Placement, Conns, DstState, SrcWriter, _ => DstMaster, Views, Generations, Options, Time, (kind, detail) => Reports.Add((kind, detail)));
+        Sequence = new InstanceTransitionSequence(
+            Placement,
+            Conns,
+            DstState,
+            SrcWriter,
+            _ => DstMaster,
+            Views,
+            Generations,
+            Options,
+            Time,
+            (kind, detail) => Reports.Add((kind, detail)),
+            registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group)] : [],
+            readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor));
     }
 
     internal enum CutMode
@@ -99,6 +111,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public List<(string Kind, string Detail)> Reports { get; } = [];
 
+    public long? ForceInitEpochFloor { get; set; }
+
     /// <summary>The EXEC of every transaction that carried a known script, in order, as <c>side:kind</c>.</summary>
     public List<string> Trace { get; } = [];
 
@@ -109,6 +123,10 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
+
+    public Func<RecordSide, int, long>? WaitAcknowledgments { get; set; }
+
+    public Func<RecordSide, Role>? ReplicaRole { get; set; }
 
     /// <summary>Called with the count of three-field record reads so far, before each one goes through.</summary>
     public Action<int>? OnVerify { get; set; }
@@ -197,6 +215,19 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return new SideCapabilities([master], ScanMode.PerShard, false, [], []);
     }
 
+    private static GroupRegistration TestRegistration(KitOptions kit, string group) => new(
+        group,
+        true,
+        true,
+        ["c1"],
+        InstanceMove: true,
+        SrcPromotionTargets: TestRoster(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas),
+        DstPromotionTargets: TestRoster(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas));
+
+    private static System.Net.DnsEndPoint[]? TestRoster(int? count) => count is { } replicas
+        ? Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port)).ToArray()
+        : null;
+
     private static string KindOf(string script) => script switch
     {
         _ when script.Contains("ARGV[14]", StringComparison.Ordinal) => "TRANSIT",
@@ -204,6 +235,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         _ when script.Contains("'rel'", StringComparison.Ordinal) => "DURABLE",
         _ when script.Contains("'cmt'", StringComparison.Ordinal) => "CMT",
         _ when script.Contains("'dur', '1'", StringComparison.Ordinal) => "CTLCOMMIT",
+        _ when script.StartsWith("-- instance enrollment", StringComparison.Ordinal) => "ENROLLMENT",
         _ => "claim",
     };
 
@@ -240,12 +272,35 @@ internal sealed class TwoServerKit : IAsyncDisposable
         InterceptingProxy.Wrap(real, (method, args) =>
         {
             ObserveRead(method.Name, args, side);
+            if (method.Name == "get_Multiplexer" && WaitAcknowledgments is not null)
+            {
+                return WithReplicaProof(real.Multiplexer, side, Kit.ExpectedReplicas ?? 0);
+            }
+
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
             {
                 return InterceptPend(real, args, side);
             }
 
             return method.Name == nameof(IDatabase.CreateTransaction) ? Transaction(real.CreateTransaction(), side) : InterceptingProxy.Proceed;
+        });
+
+    private IConnectionMultiplexer WithReplicaProof(IConnectionMultiplexer real, RecordSide side, int replicas) =>
+        InterceptingProxy.Wrap(real, (method, args) =>
+            WaitAcknowledgments is null ? InterceptingProxy.Proceed : method.Name switch
+            {
+                nameof(IConnectionMultiplexer.GetServer) when args[0] is System.Net.EndPoint endpoint => WithServerProof(real.GetServer(endpoint), side, replicas),
+                nameof(IConnectionMultiplexer.GetServers) => real.GetServers().Select(server => WithServerProof(server, side, replicas)).ToArray(),
+                _ => InterceptingProxy.Proceed,
+            });
+
+    private IServer WithServerProof(IServer real, RecordSide side, int replicas) =>
+        InterceptingProxy.Wrap(real, (method, args) => method.Name switch
+        {
+            nameof(IServer.RoleAsync) => Task.FromResult(ReplicaRole?.Invoke(side) ?? FakeRoles.Master(replicas)),
+            nameof(IServer.ExecuteAsync) when args is ["WAIT", object[] wait] && WaitAcknowledgments is { } acknowledge =>
+                Task.FromResult(RedisResult.Create(acknowledge(side, (int)wait[0]))),
+            _ => InterceptingProxy.Proceed,
         });
 
     private object InterceptPend(IDatabase real, object?[] args, RecordSide side)
@@ -378,5 +433,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool DstReplicaFree = true,
         int BarrierRetries = 1,
         int? ExpectedReplicas = null,
-        bool UseReplicaSrc = false);
+        bool UseReplicaSrc = false,
+        bool RegisteredForInstanceMove = true,
+        int? SrcEnrollmentReplicas = null,
+        int? DstEnrollmentReplicas = null);
 }

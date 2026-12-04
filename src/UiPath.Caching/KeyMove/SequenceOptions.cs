@@ -10,6 +10,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="BeforeCommit">Runs after barrier 1 and its verification and before the commit begins; a result other than null ends the sequence with it (the claim open of an X1).</param>
 /// <param name="AfterMarker">Checks the Dst connection proof after the commit marker and can pause the transition for retry.</param>
 /// <param name="BeforeDurable">Runs after barrier 2 and before DURABLE; a result other than null ends the sequence with it (the claim certificate of a transition into off).</param>
+/// <param name="ReadWitnessRepairInventory">Returns owned keys and inventory completeness after fencing. Dst slots can run concurrently in bounded batches. The Src inventory covers the whole group.</param>
 internal sealed record SequenceOptions(
     bool SkipBarriers = false,
     string Release = "",
@@ -21,4 +22,5 @@ internal sealed record SequenceOptions(
     Func<CancellationToken, Task<TransitionResult?>>? BeforeCommit = null,
     Func<CancellationToken, Task<TransitionResult?>>? BeforeDurable = null,
     Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? AfterMarker = null,
-    bool? ContractJournalAvailable = null);
+    bool? ContractJournalAvailable = null,
+    Func<RecordSide, int, CancellationToken, Task<WitnessRepairInventory>>? ReadWitnessRepairInventory = null);
