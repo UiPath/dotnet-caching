@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Hosting;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Config;
 
@@ -90,7 +91,11 @@ public static class RedisCollectionExtensions
         if (enabled)
         {
             builder.Services.TryAddTimeProvider();
-            builder.Services.TryAddSingleton<RedisPlannedMaintenance>();
+            builder.Services.TryAddSingleton(sp => new RedisPlannedMaintenance(
+                sp.GetRequiredService<ICachingTelemetryProvider>(),
+                sp.GetRequiredService<IRedisConnector>(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<CacheOptions>>()));
             builder.Services.TryAddSingleton<IRedisPlannedMaintenance>(sp => sp.GetRequiredService<RedisPlannedMaintenance>());
             builder.Services.TryAddSingleton<UiPath.Caching.Policies.IDisruptionState>(sp => sp.GetRequiredService<RedisPlannedMaintenance>());
             if (builder.Enabled)

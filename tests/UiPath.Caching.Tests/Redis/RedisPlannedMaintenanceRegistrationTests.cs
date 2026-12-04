@@ -1,4 +1,3 @@
-using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -41,10 +40,11 @@ public class RedisPlannedMaintenanceRegistrationTests
     [Fact]
     public void Planned_maintenance_depends_on_nothing_it_could_open_a_connection_with()
     {
-        Type[] allowed = [typeof(ICachingTelemetryProvider), typeof(IRedisConnector), typeof(TimeProvider), typeof(IOptions<CacheOptions>)];
+        Type[] legacy = [typeof(ICachingTelemetryProvider), typeof(IRedisConnector), typeof(TimeProvider)];
 
-        typeof(RedisPlannedMaintenance).GetConstructors().Should().AllSatisfy(constructor =>
-            constructor.GetParameters().Select(parameter => parameter.ParameterType).Should().BeSubsetOf(allowed));
+        typeof(RedisPlannedMaintenance).GetConstructors()
+            .Select(constructor => constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray())
+            .Should().BeEquivalentTo([legacy, [.. legacy, typeof(IOptions<CacheOptions>)]], options => options.WithStrictOrdering());
     }
 
     [Fact]
@@ -93,6 +93,17 @@ public class RedisPlannedMaintenanceRegistrationTests
     }
 
     [Fact]
+    public async Task Options_without_an_app_short_name_fail_at_start_instead_of_falling_back_to_the_bare_key()
+    {
+        var options = Options.Create(new CacheOptions { AppShortName = " " });
+        var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options);
+
+        var start = () => sut.StartAsync(TestContext.Current.CancellationToken);
+
+        await start.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
     public void Resolving_planned_maintenance_does_not_read_the_cache_options()
     {
         var options = Substitute.For<IOptions<CacheOptions>>();
@@ -105,8 +116,9 @@ public class RedisPlannedMaintenanceRegistrationTests
     /// <summary>Runs one probe and returns the key it wrote.</summary>
     private static async Task<string?> WrittenProbeKeyAsync(RedisPlannedMaintenance sut, IRedisConnector connector)
     {
+        await sut.StartAsync(TestContext.Current.CancellationToken);
         using var cancel = new CancellationTokenSource();
-        var probe = (Task)typeof(RedisPlannedMaintenance).GetMethod("ProbeOnceAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(sut, [cancel.Token])!;
+        var probe = sut.ProbeOnceForTestsAsync(cancel.Token);
         await cancel.CancelAsync();
         await probe;
         return connector.Database.ReceivedCalls()
