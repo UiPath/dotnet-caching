@@ -43,6 +43,7 @@ internal sealed class NamedCachingContainer : IDisposable
 
         var applicationCasing = root.GetRequiredService<IOptions<CacheOptions>>().Value.KeyCasing;
         ThrowIfConfiguredKeyCasingDiffers(name, applicationCasing, section);
+        KeyNamespaceConfiguration.ThrowIfKeysDiffer(section);
 
         var services = new ServiceCollection();
 

@@ -71,7 +71,7 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 
 ### Claim and timing options
 
-`UseKeyMove` wires the claim automatically. With a library key prefix of `orders:` and an application `AppShortName` of `Orders`, the claim lives at `orders:mx:{orders}` under the connector's key prefix. The claim stays held while the move is active, including across leader changes. The leader uses its 30-second lease, renewed every 10 seconds, and waits 60 seconds before releasing a pending claim with no matching state token.
+`UseKeyMove` wires the claim automatically. With a library key prefix of `orders:` and an application `KeyNamespace` of `Orders`, the claim lives at `orders:mx:{orders}` under the connector's key prefix. The claim stays held while the move is active, including across leader changes. The leader uses its 30-second lease, renewed every 10 seconds, and waits 60 seconds before releasing a pending claim with no matching state token.
 
 If a Redis failover loses the claim and another move acquires it first, the leader sets an operator hold with reason `claim_conflict`.
 

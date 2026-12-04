@@ -28,7 +28,7 @@ builder.Services.AddCaching(
     b => b.AddRedisConnection().AddBroadcast()
           .AddRedis().AddInMemoryRedis().AddMemory()
           .AddResilienceStrategies().AddCloudEvents(),
-    o => { section.Bind(o); o.AppShortName = "my-service"; });
+    o => { section.Bind(o); o.KeyNamespace = "my-service"; });
 ```
 
 Inject and call:
@@ -49,7 +49,7 @@ Minimum `appsettings.json`:
 ```json
 {
   "Caching": {
-    "AppShortName": "my-service",
+    "KeyNamespace": "my-service",
     "Connections": {
       "Redis": { "ConnectionString": "localhost:6379" }
     }
@@ -77,7 +77,7 @@ builder.Services.AddCaching(
           .AddBroadcast().AddRedis().AddInMemoryRedis().AddMemory()
           .AddQueueInMemoryRedis()                             // ISetCache / ISetCache<T>
           .AddResilienceStrategies().AddCloudEvents(),
-    o => { section.Bind(o); o.AppShortName = "my-service"; });
+    o => { section.Bind(o); o.KeyNamespace = "my-service"; });
 ```
 
 With Entra the connection string is the endpoint alone, no access key: `"myamr.region.redis.azure.net:10000"`. An empty `Caching:AzureEntra` section uses `DefaultAzureCredential`; set `ManagedIdentityClientId` for a user-assigned identity. Set caches are injected like any other cache:

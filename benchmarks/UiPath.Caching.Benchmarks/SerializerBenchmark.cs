@@ -61,7 +61,7 @@ public class SerializerBenchmark
             EmptyResiliencePipelineProvider.Instance,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions(),
-            new CacheOptions { AppShortName = "bench" },
+            new CacheOptions { KeyNamespace = "bench" },
             new DefaultCachePolicyFactory(null, defaultPolicy, valueSerializers: registry),
             TimeProvider.System,
             NullLogger<RedisCache>.Instance)
@@ -158,7 +158,7 @@ public class MessagePackSerializerBenchmark
             _ => CustomObject.RandomMedium(),
         };
         _services = new ServiceCollection()
-            .AddCaching(b => b.AddMessagePackSerializer(), o => o.AppShortName = "bench")
+            .AddCaching(b => b.AddMessagePackSerializer(), o => o.KeyNamespace = "bench")
             .BuildServiceProvider();
         var registry = ValueSerializerRegistration.BuildRegistry(_services);
         _policy = new CachePolicy { Serializer = new SerializerPolicy { Write = Format } };
@@ -169,7 +169,7 @@ public class MessagePackSerializerBenchmark
             EmptyResiliencePipelineProvider.Instance,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions(),
-            new CacheOptions { AppShortName = "bench" },
+            new CacheOptions { KeyNamespace = "bench" },
             new DefaultCachePolicyFactory(null, null, valueSerializers: registry),
             TimeProvider.System,
             NullLogger<RedisCache>.Instance)
@@ -246,7 +246,7 @@ public class MigrateOnReadBenchmark
             EmptyResiliencePipelineProvider.Instance,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions(),
-            new CacheOptions { AppShortName = "bench" },
+            new CacheOptions { KeyNamespace = "bench" },
             new DefaultCachePolicyFactory(null, null, valueSerializers: registry),
             TimeProvider.System,
             NullLogger<RedisCache>.Instance)
@@ -336,7 +336,7 @@ public class MigrateOnReadHashBenchmark
             EmptyResiliencePipelineProvider.Instance,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions(),
-            new CacheOptions { AppShortName = "bench" },
+            new CacheOptions { KeyNamespace = "bench" },
             new DefaultCachePolicyFactory(null, null, valueSerializers: registry),
             TimeProvider.System,
             NullLogger<RedisHashCache>.Instance)

@@ -16,6 +16,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddCaching(this IServiceCollection services, IConfigurationSection configuration)
     {
         RemovedConfigurationKeys.ThrowIfPresent(configuration, RemovedConfigurationKeys.Caching);
+        KeyNamespaceConfiguration.ThrowIfKeysDiffer(configuration);
         return services.AddCaching(configuration, configure: null, configureOptions: opt => configuration.Bind(opt));
     }
 
@@ -26,6 +27,7 @@ public static class ServiceCollectionExtensions
     {
         IConfigurationSection section = configuration.GetSection(sectionName);
         RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Caching);
+        KeyNamespaceConfiguration.ThrowIfKeysDiffer(section);
         return services.AddCaching(section, configure, opt => section.Bind(opt));
     }
 

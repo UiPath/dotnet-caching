@@ -161,7 +161,7 @@ public class RedisStreamSubjectWriterIntegrationTests(RedisContainerFixture fixt
         using var connector = NewConnector();
         await connector.ConnectAsync(TestContext.Current.CancellationToken);
         var db = connector.Database;
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
         var options = new RedisStreamsTopicOptions { Enabled = true };
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var stream = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("orders");

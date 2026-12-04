@@ -119,7 +119,7 @@ public sealed class RedisKeyFormat
     {
         if (app.AsSpan().IndexOfAny('{', '}') >= 0)
         {
-            throw new ArgumentException($"The app short name '{app}' cannot contain braces.", nameof(app));
+            throw new ArgumentException($"The key namespace '{app}' cannot contain braces.", nameof(app));
         }
 
         var joined = string.Join(

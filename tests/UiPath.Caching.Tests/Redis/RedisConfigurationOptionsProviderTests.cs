@@ -69,7 +69,7 @@ public class RedisConfigurationOptionsProviderTests
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "test",
+            ["Caching:KeyNamespace"] = "test",
             ["Caching:Connections:Redis:ConnectionString"] = Endpoint + ",asyncTimeout=1307",
             ["Caching:Connections:Redis:AsyncTimeout"] = "0:00:02.519",
         }).Build();

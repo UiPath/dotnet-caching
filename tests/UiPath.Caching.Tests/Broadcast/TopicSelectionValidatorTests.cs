@@ -143,7 +143,7 @@ public class TopicSelectionValidatorTests
                     b.AddRedis();
                     b.AddInMemoryRedis();
                 },
-                o => { o.AppShortName = "tsv"; o.DefaultTopic = defaultTopic; })
+                o => { o.KeyNamespace = "tsv"; o.DefaultTopic = defaultTopic; })
             .BuildServiceProvider();
 
     private static Task StartValidator(ServiceProvider host) =>

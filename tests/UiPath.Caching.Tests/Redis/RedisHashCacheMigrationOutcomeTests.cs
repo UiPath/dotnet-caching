@@ -449,7 +449,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
             pipelines,
             new RecordingTelemetryProvider(),
             options,
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, null),
             _time,
             NullLogger<RedisHashCache>.Instance);

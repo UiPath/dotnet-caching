@@ -12,7 +12,7 @@
 ```json
 {
   "Caching": {
-    "AppShortName": "app",
+    "KeyNamespace": "app",
     "Connections": {
       "Redis":          { "ConnectionString": "redis-a:6379,abortConnect=false", "WarmUpOnStart": true },
       "SecondaryRedis": { "ConnectionString": "redis-b:6379,abortConnect=false" }
@@ -71,7 +71,7 @@ services.AddNamedCaching("SecondaryRedis", configuration, chain,
 | Concern | Behaviour |
 |---|---|
 | Redis connection, caches, L1 memory caches, set caches, locks, topics, planned maintenance, warm-up | Separate per stack. |
-| Cache options, policies, `AppShortName`, provider and queue options | Shared: the same `Caching` section. Keys look identical on both servers; the server is what separates them. |
+| Cache options, policies, `KeyNamespace`, provider and queue options | Shared: the same `Caching` section. Keys look identical on both servers; the server is what separates them. |
 | `Connections:Redis` | Replaced, key by key, by `Connections:{name}`. |
 | Logging, telemetry, clock, key masking, `JsonSerializerOptions` | Forwarded from the application container. One meter and one activity source report both stacks; everything the stack sends through `ICachingTelemetryProvider` carries a `CachingStack` property with its name. |
 | Redis profiler | Per stack, so each connection's dependencies name its own server. A session the application opens on its `IRedisProfiler` is opened on the stack's too. |

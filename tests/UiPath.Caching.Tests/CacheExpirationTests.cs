@@ -190,7 +190,7 @@ public class CacheExpirationGuardTests
     private static MultilayerCache CreateSut()
     {
         var options = new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test" };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test" };
         return new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             NullCache.Instance,

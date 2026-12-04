@@ -68,7 +68,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         _redisConnector = redisConnector;
     }
 
-    /// <summary>Writes the probe key under the app's <see cref="CacheOptions.AppShortName"/>.</summary>
+    /// <summary>Writes the probe key under the app's <see cref="CacheOptions.KeyNamespace"/>.</summary>
     public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions> cacheOptions, IOptions<RedisCacheOptions> redisOptions)
         : this(telemetryProvider, redisConnector, clock)
     {

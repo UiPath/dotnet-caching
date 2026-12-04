@@ -94,7 +94,7 @@ public static class MemcachedCachingBuilderExtensions
 Consumers wire it like any other provider:
 
 ```csharp
-services.AddCaching(section, b => b.AddRedisConnection().AddMemcached().AddInMemoryRedis(), o => { section.Bind(o); o.AppShortName = "my-service"; });
+services.AddCaching(section, b => b.AddRedisConnection().AddMemcached().AddInMemoryRedis(), o => { section.Bind(o); o.KeyNamespace = "my-service"; });
 ```
 
 And select it by name in `appsettings.json`:
@@ -234,7 +234,7 @@ format that is not JSON belongs in a [value serializer](#value-serializers), whi
 You can register `RawByteSerializerProxy` app-wide to get raw byte storage everywhere, but that *is*
 a wire-format change: it returns stored bytes as-is rather than base64-decoding them, so a 1.x
 `byte[]` entry would come back as the base64 ASCII, and without throwing — nothing degrades it to a
-cache miss. Relocate the keyspace (a version segment in `AppShortName` or in the cache-key strategy)
+cache miss. Relocate the keyspace (a version segment in `KeyNamespace` or in the cache-key strategy)
 so reads cannot land on entries written the other way.
 
 ### Lending memory: `IMemorySerializerProxy`
@@ -475,7 +475,7 @@ o.RedisKeyStrategyFactory = new MyRedisKeyStrategyFactory();   // gets "dh" (or 
 ```
 
 Left null it inherits the application's own `RedisCacheOptions.RedisKeyStrategyFactory`, so
-`AppShortName`, the separator and sharding behave as they do everywhere else.
+`KeyNamespace`, the separator and sharding behave as they do everywhere else.
 
 ### Value serializers
 

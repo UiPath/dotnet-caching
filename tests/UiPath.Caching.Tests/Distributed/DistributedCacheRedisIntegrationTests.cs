@@ -18,7 +18,7 @@ namespace UiPath.Caching.Tests.Distributed;
 [Trait("Category", "Integration")]
 public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture)
 {
-    private const string AppShortName = "dcit";
+    private const string KeyNamespace = "dcit";
 
     [Fact]
     public async Task Round_trips_a_payload_through_redis()
@@ -65,7 +65,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         },
             token);
 
-        var redisKey = $"{AppShortName}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
+        var redisKey = $"{KeyNamespace}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
         (await database.KeyTypeAsync(redisKey)).Should().Be(RedisType.Hash);
         (await database.HashGetAsync(redisKey, "data")).Should().Be((RedisValue)new byte[] { 7, 8 });
         ((long?)await database.HashGetAsync(redisKey, "sldexp")).Should().Be(TimeSpan.FromMinutes(20).Ticks);
@@ -73,7 +73,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         (await database.KeyTimeToLiveAsync(redisKey)).Should().NotBeNull();
 
         // Nothing lands in the application's own hash keyspace.
-        var applicationKey = $"{AppShortName}:{RedisKeyspaces.Hash}:{key}";
+        var applicationKey = $"{KeyNamespace}:{RedisKeyspaces.Hash}:{key}";
         (await database.KeyExistsAsync(applicationKey)).Should().BeFalse();
 
         await cache.RemoveAsync(key, token);
@@ -114,7 +114,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         var cache = provider.GetRequiredService<IDistributedCache>();
         await using var multiplexer = await ConnectAsync();
         var database = multiplexer.GetDatabase();
-        var redisKey = $"{AppShortName}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
+        var redisKey = $"{KeyNamespace}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
 
         await cache.SetAsync(key,
             [1],
@@ -154,7 +154,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         var cacheKey = new CacheKey($"{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}", CacheKeyCasing.Sensitive);
         await using var multiplexer = await ConnectAsync();
         var database = multiplexer.GetDatabase();
-        var redisKey = $"{AppShortName}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{cacheKey.Name}";
+        var redisKey = $"{KeyNamespace}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{cacheKey.Name}";
 
         await hash.SetAsync(cacheKey, new Dictionary<string, byte[]?> { ["data"] = [1] }, TimeSpan.FromMinutes(5), null, token);
 
@@ -182,7 +182,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         var buffered = cache.Should().BeAssignableTo<IBufferDistributedCache>().Subject;
         await using var multiplexer = await ConnectAsync();
         var database = multiplexer.GetDatabase();
-        var redisKey = $"{AppShortName}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
+        var redisKey = $"{KeyNamespace}:{UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator}:{UiPathDistributedCacheOptions.DefaultKeyPrefix}:{key}";
 
         var payload = new byte[] { 1, 2, 3, 4, 5 };
         var first = new BufferSegment(payload.AsMemory(0, 2), runningIndex: 0);
@@ -218,7 +218,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
                     b.AddRedis(_ => { });
                     b.AddDistributedCache(KnownCacheProviderNames.Redis);
                 },
-                o => o.AppShortName = AppShortName)
+                o => o.KeyNamespace = KeyNamespace)
             .BuildServiceProvider();
     }
 

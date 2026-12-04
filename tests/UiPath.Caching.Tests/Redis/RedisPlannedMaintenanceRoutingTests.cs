@@ -241,7 +241,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
     [Fact]
     public async Task A_probe_writes_the_probe_key()
     {
-        await StartedAsync(options: Options.Create(new CacheOptions { AppShortName = "app" }));
+        await StartedAsync(options: Options.Create(new CacheOptions { KeyNamespace = "app" }));
 
         RaiseOnCommandConnection(AzureEvent());
         await AdvanceProbeAsync(TimeSpan.FromSeconds(1.5));

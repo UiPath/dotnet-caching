@@ -304,7 +304,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "oftest",
+            ["Caching:KeyNamespace"] = "oftest",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

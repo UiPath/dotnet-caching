@@ -144,7 +144,7 @@ public sealed class StreamsFallbackOffIntegrationTests(RedisContainerFixture fix
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                     o.DefaultTopic = KnownTopicNames.RedisStreams;
                 })

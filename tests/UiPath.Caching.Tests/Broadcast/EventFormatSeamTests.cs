@@ -295,8 +295,8 @@ public class EventFormatSeamTests
 
                 b.AddEventFormat("a", 0x11, _ => formatA, write: false);
             },
-            o => o.AppShortName = "seam");
-        services.AddCaching(b => b.AddEventFormat("b", 0x12, _ => formatB, write: false), o => o.AppShortName = "seam");
+            o => o.KeyNamespace = "seam");
+        services.AddCaching(b => b.AddEventFormat("b", 0x12, _ => formatB, write: false), o => o.KeyNamespace = "seam");
 
         using var provider = services.BuildServiceProvider();
         var composite = provider.GetRequiredService<IEventFormatterProxy<ICacheEvent>>();
@@ -417,7 +417,7 @@ public class EventFormatSeamTests
                 },
                 o =>
                 {
-                    o.AppShortName = "seam";
+                    o.KeyNamespace = "seam";
                     o.SourceUri = Source;
                 })
             .BuildServiceProvider();

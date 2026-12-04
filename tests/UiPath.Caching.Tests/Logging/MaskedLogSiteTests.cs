@@ -70,7 +70,7 @@ public class MaskedLogSiteTests
                 },
                 o =>
                 {
-                    o.AppShortName = "app";
+                    o.KeyNamespace = "app";
                     o.DefaultCache = KnownCacheProviderNames.InMemory;
                 })
             .BuildServiceProvider();

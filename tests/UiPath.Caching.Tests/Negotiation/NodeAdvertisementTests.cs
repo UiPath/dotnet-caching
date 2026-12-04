@@ -127,7 +127,7 @@ public class NodeAdvertisementTests
     {
         var cacheOptions = new CacheOptions
         {
-            AppShortName = "app",
+            KeyNamespace = "app",
 #pragma warning disable CS0618 // The shard strategy is the one a cluster app sets.
             ShardKeyEnabled = shardKeys,
 #pragma warning restore CS0618

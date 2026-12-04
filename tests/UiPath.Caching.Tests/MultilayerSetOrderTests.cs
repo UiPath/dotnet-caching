@@ -219,7 +219,7 @@ public class MultilayerSetOrderTests
             var locks = Substitute.For<IDistributedLock>();
             locks.TryAcquireAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).Returns(Substitute.For<IAsyncDisposable>());
             IMemoryCacheFactory memory = failingMemory ? new ThrowingMemoryCacheFactory() : new MemoryCacheFactory(new ManualTimeProvider(), NullLoggerFactory.Instance);
-            var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = false };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = false };
 
             InnerCache = Substitute.For<ICache>();
             ValueTaskStubs.Returns(

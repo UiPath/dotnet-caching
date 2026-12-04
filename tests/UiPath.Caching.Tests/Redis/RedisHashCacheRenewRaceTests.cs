@@ -117,7 +117,7 @@ public sealed class RedisHashCacheRenewRaceTests(RedisContainerFixture fixture)
             pipelines,
             new RecordingTelemetryProvider(),
             new RedisCacheOptions { RedisKeyStrategyFactory = strategies, ReadScriptsEnabled = false },
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, null),
             _time,
             NullLogger<RedisHashCache>.Instance);

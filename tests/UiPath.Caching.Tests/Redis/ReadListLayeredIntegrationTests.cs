@@ -149,7 +149,7 @@ public class ReadListLayeredIntegrationTests(RedisContainerFixture fixture)
             },
             o =>
             {
-                o.AppShortName = app;
+                o.KeyNamespace = app;
                 o.Policies["fastonly"] = new CachePolicy { DistributedExpiration = TimeSpan.FromMinutes(5), Serializer = new SerializerPolicy { Write = "fast", Read = ["fast"] } };
                 o.Policies["fastonly-locked"] = new CachePolicy { DistributedExpiration = TimeSpan.FromMinutes(5), Serializer = new SerializerPolicy { Write = "fast", Read = ["fast"] }, Lock = new LockProfile { DistributedLockEnabled = true } };
             });

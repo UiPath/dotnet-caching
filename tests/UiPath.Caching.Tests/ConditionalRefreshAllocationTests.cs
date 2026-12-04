@@ -40,7 +40,7 @@ public sealed class ConditionalRefreshAllocationTests
         await AssertHitAllocationsAsync(rehydrate: true);
         var clock = new ManualTimeProvider();
         using var services = new ServiceCollection().AddSingleton<TimeProvider>(clock)
-            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.AppShortName = "alloc")
+            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.KeyNamespace = "alloc")
             .BuildServiceProvider();
         var cache = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
         var policy = new CachePolicy
@@ -73,7 +73,7 @@ public sealed class ConditionalRefreshAllocationTests
     {
         var clock = new ManualTimeProvider();
         using var services = new ServiceCollection().AddSingleton<TimeProvider>(clock)
-            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.AppShortName = "alloc")
+            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.KeyNamespace = "alloc")
             .BuildServiceProvider();
         var cache = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
         var policy = new CachePolicy
@@ -142,7 +142,7 @@ public sealed class ConditionalRefreshAllocationTests
     {
         var clock = new ManualTimeProvider();
         using var services = new ServiceCollection().AddSingleton<TimeProvider>(clock)
-            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.AppShortName = "alloc")
+            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.KeyNamespace = "alloc")
             .BuildServiceProvider();
         var cache = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
         var policy = new CachePolicy

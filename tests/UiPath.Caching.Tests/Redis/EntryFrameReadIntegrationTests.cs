@@ -207,7 +207,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
                     });
                     b.AddInMemoryRedis(o => o.LocalMaxExpiration = TimeSpan.FromHours(2));
                 },
-                o => o.AppShortName = "fr" + _run)
+                o => o.KeyNamespace = "fr" + _run)
             .BuildServiceProvider();
         var node = new Node(provider, mux, log, aclUser, _admin);
         _nodes.Add(node);

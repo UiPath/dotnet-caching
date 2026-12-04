@@ -605,7 +605,7 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
     private static FormatInventory Inventory(IRedisConnector connector, Action? onPage = null)
     {
         var factory = new DefaultRedisKeyStrategyFactory();
-        var options = new CacheOptions { AppShortName = "inventory" };
+        var options = new CacheOptions { KeyNamespace = "inventory" };
         return new FormatInventory(
             connector,
             string.Empty,
@@ -637,7 +637,7 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
         var options = new RedisCacheOptions { KeyPrefix = keyPrefix, RedisKeyStrategyFactory = strategies };
         return new RedisCacheProvider(
             Options.Create(options),
-            Options.Create(new CacheOptions { AppShortName = app }),
+            Options.Create(new CacheOptions { KeyNamespace = app }),
             connector,
             new SystemJsonByteSerializerProxy(),
             EmptyResiliencePipelineProvider.Instance,

@@ -890,7 +890,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.DefaultTopic = KnownTopicNames.RedisPubSub;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                 })

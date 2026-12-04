@@ -106,7 +106,7 @@ public class MessagePackOutOfMemoryTests(ITestContextAccessor testContextAccesso
             pipelines,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions { RedisKeyStrategyFactory = strategies, ReadScriptsEnabled = false },
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, null, valueSerializers: registry),
             Clock,
             NullLogger<RedisCache>.Instance)

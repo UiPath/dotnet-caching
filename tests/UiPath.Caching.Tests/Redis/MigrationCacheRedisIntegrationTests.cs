@@ -134,7 +134,7 @@ public sealed class MigrationCacheRedisIntegrationTests(RedisContainerFixture fi
                     b.AddRedis(o => o.RemoveUnreadable = removeUnreadable);
 
                 },
-                o => o.AppShortName = _app)
+                o => o.KeyNamespace = _app)
             .BuildServiceProvider();
         _providers.Add(provider);
         return provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);

@@ -19,7 +19,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 {
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(250);
-    private readonly CacheOptions _cacheOptions = new() { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+    private readonly CacheOptions _cacheOptions = new() { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
     private readonly IConnectionState _state = Substitute.For<IConnectionState>();
     private readonly CancellationTokenSource _stop = new();
     private readonly List<IDisposable> _disposables = [];
@@ -593,7 +593,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 
     private (RedisStreamsTopic<ICacheEvent> Topic, Received Observer) Topic(string source, TimeSpan pollInterval, long? maxLength = 32_768, IRedisConnector? connector = null, ILogger<RedisStreamsTopic<ICacheEvent>>? logger = null, Action<RedisStreamsTopicOptions>? configure = null, IResiliencePipelineProvider? pipelines = null, ICachingTelemetryProvider? telemetry = null)
     {
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = _cacheOptions.AppShortName, SourceUri = new Uri(source) };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = _cacheOptions.KeyNamespace, SourceUri = new Uri(source) };
         var options = new RedisStreamsTopicOptions { Enabled = true, PollInterval = pollInterval, MaxLength = maxLength, NotifySubscriberDueTime = TimeSpan.FromMilliseconds(10) };
         configure?.Invoke(options);
         var clock = new ManualTimeProvider(_now);

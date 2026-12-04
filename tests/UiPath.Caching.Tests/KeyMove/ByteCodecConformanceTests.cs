@@ -223,7 +223,7 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     if (defaultIsMessagePack)
                     {
                         o.DefaultCachePolicy = MessagePackPolicy();

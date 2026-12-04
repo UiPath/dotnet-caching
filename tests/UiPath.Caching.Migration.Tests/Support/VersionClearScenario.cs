@@ -72,7 +72,7 @@ internal sealed class VersionClearScenario(string connection, string connectorPr
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = _name,
+            ["Caching:KeyNamespace"] = _name,
             ["Caching:SourceUri"] = $"urn:version-clear-{_name}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = connection,

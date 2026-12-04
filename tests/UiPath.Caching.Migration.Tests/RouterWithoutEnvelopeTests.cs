@@ -55,7 +55,7 @@ public sealed class RouterWithoutEnvelopeTests
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "noenv",
+            ["Caching:KeyNamespace"] = "noenv",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false,connectTimeout=100",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

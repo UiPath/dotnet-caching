@@ -370,7 +370,7 @@ public class MultilayerCacheTryAddTests(ITestContextAccessor testContextAccessor
     private static MultilayerCache CreateInMemorySut()
     {
         var options = new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test" };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test" };
         return new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             NullCache.Instance,
@@ -545,7 +545,7 @@ public class InMemoryCacheTryAddTests
         ManualTimeProvider? clock = null)
     {
         options ??= new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test" };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test" };
         return new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             NullCache.Instance,

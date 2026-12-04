@@ -210,7 +210,7 @@ public sealed class StreamsFallbackPubSubRefusedTests : IDisposable
     [Fact]
     public async Task A_Pub_Sub_topic_the_app_chose_keeps_its_logging_and_retry_when_its_publish_is_refused()
     {
-        var factory = new TopicFactory(Options.Create(new CacheOptions { AppShortName = "app" }), [_pubSub]);
+        var factory = new TopicFactory(Options.Create(new CacheOptions { KeyNamespace = "app" }), [_pubSub]);
         var native = factory.Get(KnownTopicNames.RedisPubSub).Create(Key);
         PublishFails(StreamsFakes.UnknownCommand());
 
@@ -311,7 +311,7 @@ public sealed class StreamsFallbackPubSubRefusedTests : IDisposable
         loggers.CreateLogger(Arg.Any<string>()).Returns(_pubSubLog);
         return new RedisPubSubTopicProvider(
             Options.Create(new RedisPubSubTopicOptions { Enabled = true, SubscriberTimeout = TimeSpan.FromMilliseconds(50), SubscriberDueTime = TimeSpan.Zero, ConnectionMonitorEnabled = false }),
-            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new CacheOptions { KeyNamespace = "app" }),
             new PerTopicOptionsRegistry<RedisPubSubTopicOptions>(new ConfigurationBuilder().Build().GetSection("Topics")),
             _connector,
             new TestCacheEventFormatterProxy(),

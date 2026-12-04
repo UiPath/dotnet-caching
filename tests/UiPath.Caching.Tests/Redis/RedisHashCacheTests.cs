@@ -2877,7 +2877,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
             .ToArray();
 
     private void AuditLargeValues(bool enabled = true, int threshold = 1000) =>
-        _fixture.Inject(new CacheOptions { AppShortName = "test", AuditEnabled = enabled, LargeValueThreshold = threshold });
+        _fixture.Inject(new CacheOptions { KeyNamespace = "test", AuditEnabled = enabled, LargeValueThreshold = threshold });
 
     private sealed class RecordingRawSerializer : RawByteSerializerProxy
     {

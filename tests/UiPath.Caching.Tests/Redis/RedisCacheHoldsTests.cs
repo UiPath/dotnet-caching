@@ -103,7 +103,7 @@ public sealed class RedisCacheHoldsTests(RedisContainerFixture fixture)
                     b.AddValueSerializer("registered", [0x10], _ => new PassthroughValueSerializer(0x10));
                     b.AddValueSerializer("throwing", [0x11], _ => new ThrowingValueSerializer(0x11));
                 },
-                o => o.AppShortName = "holds")
+                o => o.KeyNamespace = "holds")
             .BuildServiceProvider();
     }
 }

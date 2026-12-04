@@ -33,7 +33,7 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var redisOptions = new RedisCacheOptions { KeyPrefix = "a:" };
-        var key = NodeListStore.KeyFor(new CacheOptions { AppShortName = $"fn{Guid.NewGuid():N}"[..12] }, redisOptions);
+        var key = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = $"fn{Guid.NewGuid():N}"[..12] }, redisOptions);
         var store = new NodeListStore(new PrefixingConnector(mux, redisOptions.KeyPrefix), key);
         var ad = new NodeAdvertisement("3.2.0", "i", ["json", "10"], new Dictionary<string, IReadOnlyList<string>> { ["p"] = ["json"] });
         var db = mux.GetDatabase();
@@ -148,8 +148,8 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
         var hashes = node.GetRequiredService<ICacheFactory>().CreateHashCache(KnownCacheProviderNames.Redis);
         var oldCache = oldNode.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var oldHashes = oldNode.GetRequiredService<ICacheFactory>().CreateHashCache(KnownCacheProviderNames.Redis);
-        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { AppShortName = app }).GetRedisKey(topic);
-        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = app }).GetRedisKey(topic);
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = app }, new RedisCacheOptions());
         var writer = negotiation.Negotiator!;
         var serializer = node.GetRequiredService<ValueSerializerRegistry>().Resolve("fast")!;
         try
@@ -237,8 +237,8 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
         var writes = node.GetRequiredService<IEntryFrameWrites>();
         var cache = (RedisCache)node.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         cache.FrameWrites.Should().BeSameAs(writes);
-        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { AppShortName = app }).GetRedisKey(topic);
-        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = app }).GetRedisKey(topic);
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = app }, new RedisCacheOptions());
 
         try
         {
@@ -282,8 +282,8 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
         var leavesService = leaves.GetServices<IHostedService>().OfType<FormatNegotiationService>().Single();
         var writer = stays.GetRequiredService<FormatNegotiation>().Negotiator!;
         var serializer = stays.GetRequiredService<ValueSerializerRegistry>().Resolve("fast")!;
-        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { AppShortName = app }).GetRedisKey(topic);
-        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = app }).GetRedisKey(topic);
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = app }, new RedisCacheOptions());
         try
         {
             var stayingTopic = stays.GetRequiredService<ITopicFactory>().Get(KnownTopicNames.RedisStreams).Create(topic);
@@ -365,7 +365,7 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
                 },
                 o =>
                 {
-                    o.AppShortName = app;
+                    o.KeyNamespace = app;
                     o.SourceUri = new Uri($"urn:{source}");
                     if (registerSerializer)
                     {

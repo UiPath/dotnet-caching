@@ -63,7 +63,7 @@ there is no L1, cross-node invalidation via topics is also unnecessary for a
 if you want it for other purposes.
 
 Every Redis key the lib writes carries a short *Redis keyspace* segment between
-`AppShortName` and the logical key — `s` for `ICache` STRING values, `h` for
+`KeyNamespace` and the logical key — `s` for `ICache` STRING values, `h` for
 `IHashCache` HASH values, `st` for Stream keys, `ps` for Pub/Sub channels (the
 constants live on `RedisKeyspaces`). The keyspace prevents type-collision
 errors when the same logical key is used by caches of different types: an

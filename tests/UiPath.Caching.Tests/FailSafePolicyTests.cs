@@ -351,7 +351,7 @@ public class FailSafePolicyTests
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Caching:AppShortName"] = "app",
+                ["Caching:KeyNamespace"] = "app",
                 ["Caching:Policies:routing:FailSafeEnabled"] = "true",
                 ["Caching:Policies:routing:FailSafeMaxStaleAge"] = "1.00:00:00",
                 ["Caching:Policies:routing:FailSafeCooldown"] = "00:00:30",

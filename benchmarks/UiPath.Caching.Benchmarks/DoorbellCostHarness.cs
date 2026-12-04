@@ -6,7 +6,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>What the Streams doorbell adds per broadcast write: 8 concurrent sets on an InMemoryRedis cache per op, as Metadata_Miss writes its 8 hashes, with NotifyEnabled false against true, ABAB in one process. Counts thread-pool items, lock contentions and process CPU per op. Keys live under a fresh AppShortName and are deleted afterwards; nothing is flushed.</summary>
+/// <summary>What the Streams doorbell adds per broadcast write: 8 concurrent sets on an InMemoryRedis cache per op, as Metadata_Miss writes its 8 hashes, with NotifyEnabled false against true, ABAB in one process. Counts thread-pool items, lock contentions and process CPU per op. Keys live under a fresh KeyNamespace and are deleted afterwards; nothing is flushed.</summary>
 internal static class DoorbellCostHarness
 {
     private const int Writes = 8;
@@ -69,7 +69,7 @@ internal static class DoorbellCostHarness
         var spacing = cell.StartsWith("notify:", StringComparison.Ordinal) ? TimeSpan.FromMilliseconds(int.Parse(cell["notify:".Length..], CultureInfo.InvariantCulture)).ToString() : null;
         var extra = new Dictionary<string, string?>
         {
-            { "Caching:AppShortName", app },
+            { "Caching:KeyNamespace", app },
             { "Caching:Connections:Redis:ConnectionString", connection },
             { "Caching:Broadcast:RedisStreams:NotifyEnabled", notify },
             { "Caching:Broadcast:RedisStreams:Enabled", "true" },

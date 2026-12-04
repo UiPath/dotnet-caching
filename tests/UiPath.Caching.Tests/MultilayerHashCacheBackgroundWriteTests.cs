@@ -666,7 +666,7 @@ public class MultilayerHashCacheBackgroundWriteTests
                 Telemetry,
                 options,
                 options,
-                new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = false },
+                new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = false },
                 distributedLock ?? NullDistributedLock.Instance,
                 NullCachePolicyFactory.Instance,
                 Clock,

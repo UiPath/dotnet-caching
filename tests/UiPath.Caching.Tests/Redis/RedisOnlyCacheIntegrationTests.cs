@@ -143,7 +143,7 @@ public class RedisOnlyCacheIntegrationTests(RedisContainerFixture fixture)
                     });
                     b.AddRedis(_ => { });
                 },
-                o => o.AppShortName = "redisonly")
+                o => o.KeyNamespace = "redisonly")
             .BuildServiceProvider();
 
     private sealed class CommandCountingProfiler : IRedisProfiler

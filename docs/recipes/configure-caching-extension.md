@@ -31,7 +31,7 @@ public static class CachingExtensions
             options =>
             {
                 section.Bind(options);
-                options.AppShortName = "my-service";  // REQUIRED in practice
+                options.KeyNamespace = "my-service";  // REQUIRED in practice
             });
 
         return services;
@@ -50,7 +50,7 @@ public static class CachingExtensions
 
 ## Notes
 
-The `AddCaching(IConfigurationSection?, Action<ICachingBuilder>?, Action<CacheOptions>?)` overload binds every options class from the section automatically — `CacheOptions` from the root, `RedisConnectionOptions` from `Connections:Redis`, etc. The `Action<CacheOptions>` delegate is your hook to stamp values from code, typically `AppShortName` derived from a service name constant.
+The `AddCaching(IConfigurationSection?, Action<ICachingBuilder>?, Action<CacheOptions>?)` overload binds every options class from the section automatically — `CacheOptions` from the root, `RedisConnectionOptions` from `Connections:Redis`, etc. The `Action<CacheOptions>` delegate is your hook to stamp values from code, typically `KeyNamespace` derived from a service name constant.
 
 The local `static void Configure` function captures nothing from the enclosing scope, so the builder chain can be tested in isolation and refactored without touching `ConfigureCaching`'s signature.
 

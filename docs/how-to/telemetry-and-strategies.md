@@ -273,7 +273,7 @@ and the private tiers it configures always mask, whatever the application regist
 Three segments are stitched together by the default `IRedisKeyStrategyFactory` before a key hits Redis:
 
 ```
-<AppShortName>:<RedisKeyspace>:<your key after ICacheKeyStrategy>
+<KeyNamespace>:<RedisKeyspace>:<your key after ICacheKeyStrategy>
 ```
 
 `<RedisKeyspace>` is a short literal from `UiPath.Caching.Redis.RedisKeyspaces` that identifies the Redis data type the key holds:
@@ -285,7 +285,7 @@ Three segments are stitched together by the default `IRedisKeyStrategyFactory` b
 | `RedisKeyspaces.Streams` | `st` | Redis Streams topic keys (`XADD` / `XREADGROUP`) |
 | `RedisKeyspaces.PubSub` | `ps` | Pub/Sub channel names |
 
-Worked example. With `AppShortName: "my-service"`, separator `:`, and an `ICacheFactory` extension that wraps `ICache<User>` in a `PrefixCacheKeyStrategy("user")`, the call `cache.SetAsync("42", user, ...)` produces the Redis key `my-service:s:user:42`. The corresponding `IHashCache<UserField>` extension produces `my-service:h:user:42`. **They cannot collide**: the same logical key in code resolves to a different Redis key per cache type, so an `ICache<T>` write (STRING) and an `IHashCache<T>` write (HASH) never produce a `WRONGTYPE` error against the same Redis key. Stream keys (`my-service:st:<topic>`) and Pub/Sub channels (`my-service:ps:<channel>`) live in their own segments for the same reason.
+Worked example. With `KeyNamespace: "my-service"`, separator `:`, and an `ICacheFactory` extension that wraps `ICache<User>` in a `PrefixCacheKeyStrategy("user")`, the call `cache.SetAsync("42", user, ...)` produces the Redis key `my-service:s:user:42`. The corresponding `IHashCache<UserField>` extension produces `my-service:h:user:42`. **They cannot collide**: the same logical key in code resolves to a different Redis key per cache type, so an `ICache<T>` write (STRING) and an `IHashCache<T>` write (HASH) never produce a `WRONGTYPE` error against the same Redis key. Stream keys (`my-service:st:<topic>`) and Pub/Sub channels (`my-service:ps:<channel>`) live in their own segments for the same reason.
 
 The keyspace segment is inserted by `DefaultRedisKeyStrategyFactory` based on whether the registered cache implements `ICache` or `IHashCache`. Overriding `RedisCacheOptions.RedisKeyStrategyFactory` lets you replace this behavior wholesale, but the default is the right call for almost every consumer — opt out only when you have a legacy Redis layout you must match.
 
@@ -293,7 +293,7 @@ The keyspace segment is inserted by `DefaultRedisKeyStrategyFactory` based on wh
 
 `ICacheKeyStrategy` rewrites the *logical* key (the third segment above) before the Redis key factory adds the keyspace and app-prefix segments. Two built-ins are provided:
 
-- `DefaultCacheKeyStrategy` — pass-through; the key reaches the store unmodified (apart from any `AppShortName` / `KeyPrefix` prepended by the provider).
+- `DefaultCacheKeyStrategy` — pass-through; the key reaches the store unmodified (apart from any `KeyNamespace` / `KeyPrefix` prepended by the provider).
 - `PrefixCacheKeyStrategy(prefix, separator)` — prepends `prefix + separator` to every key. Used as the default for typed caches constructed via `Cache<T>(provider, strategy)`.
 
 Register a custom strategy per-cache-provider, e.g.:
@@ -367,7 +367,7 @@ Four code-only seams shape how the library names things on Redis. None bind from
 
 | Seam | Interface | Purpose | Set on |
 |---|---|---|---|
-| Redis key factory | `IRedisKeyStrategyFactory` | Builds the function combining `AppShortName + differentiator + cache key` into the final Redis key string. Default handles `ICache` (the string keyspace) and `IHashCache` (the hash keyspace), with optional shard-key support. | `RedisCacheOptions.RedisKeyStrategyFactory` |
+| Redis key factory | `IRedisKeyStrategyFactory` | Builds the function combining `KeyNamespace + differentiator + cache key` into the final Redis key string. Default handles `ICache` (the string keyspace) and `IHashCache` (the hash keyspace), with optional shard-key support. | `RedisCacheOptions.RedisKeyStrategyFactory` |
 | Streams key | `IRedisStreamKeyStrategy` | Builds the Redis key for a Streams topic (the key of the stream itself). | `RedisStreamsTopicOptions.RedisStreamKeyStrategy` |
 | Pub/Sub channel | `IRedisChannelStrategy` | Builds the channel name for a Pub/Sub topic or the streams notify doorbell. | `RedisPubSubTopicOptions.RedisChannelStrategy` / `RedisStreamsTopicOptions.NotifyChannelStrategy` |
 | Distributed lock key | `IDistributedLockKeyStrategy` | Builds the lock key for `RedisDistributedLock`. Default appends `":lck"` (separator + `"lck"`) to `CacheKey.Name`. | `IMultilayerCacheOptions.LockKeyStrategy` |
