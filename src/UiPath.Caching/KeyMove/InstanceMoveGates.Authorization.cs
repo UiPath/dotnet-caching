@@ -17,7 +17,7 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, string group, StateRecord pending, CancellationToken cancellationToken)
     {
         if (group != input.Start.Group || pending is not { Durable: false, HoldAuto.Length: 0, HoldOp.Length: 0 } ||
-            InstanceGateApproval.PreviousState(pending) is not { } prior || prior.Ep != pending.Ep - 1)
+            InstanceGateApproval.PreviousState(pending) is not { } prior || !InstanceGateApproval.PreviousEpochMatches(pending, prior))
         {
             return Task.FromResult(InvalidTransition());
         }

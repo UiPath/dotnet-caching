@@ -128,6 +128,8 @@ Meter `UiPath.Caching.KeyMove` includes these counters.
 - `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a completed forced reverse bypassed.
 - `cache.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and completed forced reverse operations.
 - `cache.keymove.canary_keys`, tagged `group`, counts keys each inventory pass finds were written after all nodes stopped writing to the source side.
+- `cache.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
+- `cache.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
 
 ## Key move stage checks
 

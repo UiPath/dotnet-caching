@@ -7,23 +7,34 @@ internal sealed partial class MoveScripts
     public const long LeaseRenewed = 1;
     public const long LeaseAcquired = 2;
     public const long LeaseHeldByAnother = 0;
+    private const long PendingRecoveryHold = -16;
 
-    private const string HoldSetScript = """
+    private const string ProtectPendingRecovery = """
+        local function pendingRecovery(key)
+          local state = redis.call('HMGET', key, 'dur', 'id', 'wr:recovery', 'wr:id')
+          return state[1] ~= '1' and state[2] and (state[2] == state[3] or state[2] == state[4])
+        end
+        """;
+
+    private const string HoldSetScript = ProtectPendingRecovery + "\n" + """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        local field = ARGV[1]
+        if field == 'hold:op' and pendingRecovery(KEYS[1]) then return -16 end
         if ARGV[4] ~= '' then
           local current = redis.call('HGET', KEYS[1], ARGV[1])
           if current and string.sub(current, 1, #ARGV[4]) == ARGV[4] then return 0 end
         end
-        redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+        redis.call('HSET', KEYS[1], field, ARGV[2])
         return 1
         """;
 
-    private const string HoldClearScript = """
+    private const string HoldClearScript = ProtectPendingRecovery + "\n" + """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        if ARGV[4] == '1' and pendingRecovery(KEYS[1]) then return -16 end
         if ARGV[2] ~= '' then
-          local current = redis.call('HGET', KEYS[1], ARGV[4])
+          local current = redis.call('HGET', KEYS[1], ARGV[5])
           if current and string.sub(current, 1, #ARGV[2]) == ARGV[2] then return 0 end
         end
         if ARGV[3] ~= '' then
@@ -34,7 +45,7 @@ internal sealed partial class MoveScripts
           end
           if #pending > 0 then return pending end
         end
-        for i = 4, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
+        for i = 5, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
         return 1
         """;
 
@@ -89,30 +100,7 @@ internal sealed partial class MoveScripts
             return (long)reply;
         }
 
-        return await WatchedAsync(async () =>
-        {
-            if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
-            {
-                return LeaseNotHeld;
-            }
-
-            if (!await _db.KeyExistsAsync(state, Master).ConfigureAwait(false))
-            {
-                return ExpectationFailed;
-            }
-
-            var transaction = _db.CreateTransaction();
-            var queued = new List<Task>();
-            AddFence(transaction, fence);
-            transaction.AddCondition(Condition.KeyExists(state));
-            if (protect && !await ProtectContractHoldAsync(transaction, state).ConfigureAwait(false))
-            {
-                return ExpectationFailed;
-            }
-
-            queued.Add(transaction.HashSetAsync(state, field, reason, When.Always, Master));
-            return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
-        }).ConfigureAwait(false);
+        return await WatchedAsync(() => TrySetHoldAsync(state, field, reason, fence, protect)).ConfigureAwait(false);
     }
 
     /// <summary>Deletes hold fields from an existing state hash; with a fence, only for the holder of the lease.</summary>
@@ -208,6 +196,11 @@ internal sealed partial class MoveScripts
             return new ContractResumeResult(true, pending);
         }
 
+        if (code == PendingRecoveryHold)
+        {
+            return new ContractResumeResult(false, [], "The operator hold must stay until recovery is published.");
+        }
+
         return new ContractResumeResult(false, pending, pending.Length > 0 ? ContractResumeResult.PendingDetail : "The move group has no state.");
     }
 
@@ -247,12 +240,43 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false);
     }
 
+    private async Task<long?> TrySetHoldAsync(RedisKey state, string field, string reason, LeaseFence? fence, bool protect)
+    {
+        if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
+        {
+            return LeaseNotHeld;
+        }
+
+        if (!await _db.KeyExistsAsync(state, Master).ConfigureAwait(false))
+        {
+            return ExpectationFailed;
+        }
+
+        var transaction = _db.CreateTransaction();
+        AddFence(transaction, fence);
+        transaction.AddCondition(Condition.KeyExists(state));
+        if (field == StateFields.HoldOp && !await WatchOperatorHoldAsync(transaction, state).ConfigureAwait(false))
+        {
+            return PendingRecoveryHold;
+        }
+
+        if (protect && !await ProtectContractHoldAsync(transaction, state).ConfigureAwait(false))
+        {
+            return ExpectationFailed;
+        }
+
+        var write = transaction.HashSetAsync(state, field, reason, When.Always, Master);
+        return await ExecuteAllAsync(transaction, [write]).ConfigureAwait(false) ? Written : null;
+    }
+
     private async Task<(long Code, string[] Pending)> HoldClearAsync(RedisKey state, LeaseFence? fence, bool protect, string[] fields)
     {
         var prefix = protect ? StateFields.ContractHoldPrefix : string.Empty;
         var inspectPending = !protect && fields.Contains(StateFields.HoldAuto, StringComparer.Ordinal);
         var pendingPrefix = inspectPending ? StateFields.ContractPendingPrefix : string.Empty;
-        var reply = await EvaluateAsync(HoldClearScript, KeysOf(state, fence), [fence?.Token ?? string.Empty, prefix, pendingPrefix, .. fields.Select(f => (RedisValue)f)]).ConfigureAwait(false);
+        var clearingOperator = fields.Contains(StateFields.HoldOp, StringComparer.Ordinal);
+        RedisValue[] arguments = [fence?.Token ?? string.Empty, prefix, pendingPrefix, clearingOperator ? "1" : "0", .. fields.Select(f => (RedisValue)f)];
+        var reply = await EvaluateAsync(HoldClearScript, KeysOf(state, fence), arguments).ConfigureAwait(false);
         if (reply is not null)
         {
             if (reply.Resp2Type == ResultType.Array)
@@ -283,6 +307,12 @@ internal sealed partial class MoveScripts
         var queued = new List<Task>();
         AddFence(transaction, fence);
         transaction.AddCondition(Condition.KeyExists(state));
+        if (fields.Contains(StateFields.HoldOp, StringComparer.Ordinal) &&
+            !await WatchOperatorHoldAsync(transaction, state).ConfigureAwait(false))
+        {
+            return (PendingRecoveryHold, []);
+        }
+
         if (protect && !await ProtectContractHoldAsync(transaction, state).ConfigureAwait(false))
         {
             return (ExpectationFailed, []);
@@ -295,6 +325,23 @@ internal sealed partial class MoveScripts
 
         queued.Add(transaction.HashDeleteAsync(state, [.. fields.Select(f => (RedisValue)f)], Master));
         return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? (Written, []) : null;
+    }
+
+    private async Task<bool> WatchOperatorHoldAsync(ITransaction transaction, RedisKey state)
+    {
+        RedisValue[] fields = [StateFields.Durable, StateFields.Id, StateFields.RecoveryHoldIdentity, InstanceWitness.RepairIdentity];
+        var held = await _db.HashGetAsync(state, fields, Master).ConfigureAwait(false);
+        if (held[0] != "1" && !held[1].IsNull && (held[1] == held[2] || held[1] == held[3]))
+        {
+            return false;
+        }
+
+        for (var index = 0; index < fields.Length; index++)
+        {
+            transaction.AddCondition(Condition.HashEqual(state, fields[index], held[index]));
+        }
+
+        return true;
     }
 
     private async Task<string[]> WatchStateWithoutPendingAsync(ITransaction transaction, RedisKey state)

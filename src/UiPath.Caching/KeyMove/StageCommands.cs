@@ -49,6 +49,19 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     public Task<ApproveResult> AbandonAsync(string group, string confirm, string operatorId, CancellationToken cancellationToken) =>
         ApproveAsync(group, ApprovalKinds.Abandon, confirm, operatorId, cancellationToken);
 
+    internal Task<InitResult> ForceInitializeAsync(
+        string group, IEnumerable<string> cacheIds, string confirm, string operatorId, string reason, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        if (confirm != ApprovalKinds.ForceInitConfirmation)
+        {
+            throw new ArgumentException($"Force initialization needs exactly this text: \"{ApprovalKinds.ForceInitConfirmation}\".", nameof(confirm));
+        }
+
+        return store.ForceInitializeAsync(group, cacheIds, new ForcedInitialization(operatorId, reason), cancellationToken);
+    }
+
     private static bool Applies(string kind, StateRecord state) => kind switch
     {
         ApprovalKinds.ForceReverse => state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "fwd" },

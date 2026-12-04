@@ -134,6 +134,7 @@ internal sealed record StateRecord(
             RetiringGeneration = RetiringGeneration,
             OffPredecessorProof = Field(StateFields.OffPredecessorProof) == prev[4] ? prev[4] : string.Empty,
             RequireFreshSlot = Field(StateFields.FreshInstance) == Id,
+            WitnessRepairId = Field(InstanceWitness.RepairIdentity) == Id || InstanceWitness.IsQuarantined(this) || Field(InstanceWitness.QuarantineRelease) == Id ? Id : string.Empty,
         };
     }
 

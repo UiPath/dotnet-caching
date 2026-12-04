@@ -141,6 +141,7 @@ internal sealed partial class InstanceTransitionSequence
             admission.SourceDigest == state.Field(StateFields.RecoverySourceAdmission) &&
             live.Any(control => control.Side == RecordSide.Dst && IsRecoveryTarget(state, control.Fields));
         var destinationProofs = RecoveryAdmission.ReadDestinationProofs(state.Field(StateFields.RecoveryDestinationAdmission));
+        var quarantine = state.Field(InstanceWitness.QuarantineRelease) == state.Id ? InstanceGateApproval.PreviousState(state) : null;
         return live.All(control => RecoveryTargetOrAbsent(state, control.Fields) || CanReinstall(control.Side, control.Slot));
 
         bool CanReinstall(RecordSide side, int slot)
@@ -151,9 +152,13 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var predecessor = admission.Dst[slot];
-            return predecessor.CanReinstall && destinationProofs.Contains(RecoveryAdmission.DestinationProof(slot, predecessor));
+            return (predecessor.CanReinstall || IsReleasedQuarantinePredecessor(predecessor, quarantine)) &&
+                destinationProofs.Contains(RecoveryAdmission.DestinationProof(slot, predecessor));
         }
     }
+
+    private static bool IsReleasedQuarantinePredecessor(RecoveryControlIdentity control, StateRecord? predecessor) =>
+        predecessor is not null && control.IsQuarantinePredecessor(predecessor.Id, predecessor.Ep.ToString(CultureInfo.InvariantCulture));
 
     private async Task<RecoveryAdmission?> CaptureEmptyBootstrapAdmissionAsync(string group, CancellationToken cancellationToken)
     {
@@ -220,10 +225,9 @@ internal sealed partial class InstanceTransitionSequence
         CancellationToken cancellationToken,
         Func<RecoveryAdmission, bool>? allowInterruptedRecovery = null)
     {
-        var reader = new InstanceRecordReader(Reader(RecordSide.Src), Reader(RecordSide.Dst), views.Changes);
         try
         {
-            var live = await reader.ReadAllAsync(group, cancellationToken).ConfigureAwait(false);
+            var live = await ReadAdmissionControlsAsync(group, cancellationToken).ConfigureAwait(false);
             if (await CaptureRecoveryAdmissionAsync(group, before, live, cancellationToken).ConfigureAwait(false) is not { } admission)
             {
                 return null;
@@ -238,6 +242,12 @@ internal sealed partial class InstanceTransitionSequence
         {
             return null;
         }
+    }
+
+    private Task<IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)>> ReadAdmissionControlsAsync(string group, CancellationToken cancellationToken)
+    {
+        var reader = new InstanceRecordReader(Reader(RecordSide.Src), Reader(RecordSide.Dst), views.Changes);
+        return reader.ReadAllAsync(group, cancellationToken);
 
         ControlRecordReader Reader(RecordSide side) => new(conns.Barrier(side), placement.Names(side));
     }

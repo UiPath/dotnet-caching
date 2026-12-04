@@ -16,5 +16,8 @@ internal sealed record RecoveryControlIdentity(bool Present, string? Epoch, stri
             fields.GetValueOrDefault(StateFields.WitnessQuarantine),
             fields.GetValueOrDefault(StateFields.WitnessQuarantineRelease));
 
+    public bool IsQuarantinePredecessor(string id, string epoch) =>
+        this is { Present: true, Durable: "0", Quarantine: null, Release: null } && Id == id && Repair == id && Epoch == epoch;
+
     public string?[] Fields() => [Epoch, Id, Durable, Repair, Quarantine, Release];
 }

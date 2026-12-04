@@ -9,30 +9,30 @@ internal sealed partial class MoveScripts
     public const long AlreadyWrittenOrOlder = 0;
     public const long ExpectationFailed = 0;
     public const long ControlGenerationChanged = -6;
-    internal const int ControlGenerationArgument = 25;
+    internal const int ControlGenerationArgument = 26;
 
     // ARGV 1 ep, 2 id, 3 state, 4 direction, 5 np, 6 to 10 the previous state, 11 cl (the sorted cache ids joined by '+', which no cache id holds), 12 lim (empty leaves the record's own),
-    // 13 require a fresh slot, 14 bf, 15 fg, 16 rg, 17 wr:off-prior (set as given, removed when empty),
-    // 18 admission mode, 19 to 24 exact admitted fields, 25 control receipt, 26 admitted generations, then pairs of cache id and nonce.
+    // 13 require a fresh slot, 14 bf, 15 fg, 16 rg, 17 wr:off-prior, 18 wr:id (set as given, removed when empty),
+    // 19 admission mode, 20 to 25 exact admitted fields, 26 control receipt, 27 admitted generation, then pairs of cache id and nonce.
     // The gates of the previous transition are the ids in cl, so the cost does not grow with the markers of the record; a record that has no cl is scanned.
     private const string CtlSyncScript = """
-        if ARGV[26] ~= '' then
+        if ARGV[27] ~= '' then
           local info = redis.call('INFO')
           local run_id = string.match(info, '[\r\n]run_id:([^\r\n]+)')
           local repl_id = string.match(info, '[\r\n]master_replid:([^\r\n]+)')
           local role = string.match(info, '[\r\n]role:([^\r\n]+)')
           if role ~= 'master' or not run_id or not repl_id or
-            not string.find(ARGV[26], '|' .. run_id .. ':' .. repl_id .. '|', 1, true) then return -6 end
+            not string.find(ARGV[27], '|' .. run_id .. ':' .. repl_id .. '|', 1, true) then return -6 end
         end
         local cur = redis.call('HGET', KEYS[1], 'ep')
         local id = redis.call('HGET', KEYS[1], 'id')
         if cur ~= ARGV[1] or id ~= ARGV[2] then
-          if (ARGV[13] == '1' or ARGV[18] == 'absent') and redis.call('EXISTS', KEYS[1]) == 1 then return -5 end
-          if ARGV[18] == 'held' then
+          if (ARGV[13] == '1' or ARGV[19] == 'absent') and redis.call('EXISTS', KEYS[1]) == 1 then return -5 end
+          if ARGV[19] == 'held' then
             local guard = redis.call('HMGET', KEYS[1], 'ep', 'id', 'dur', 'wr:id', 'wr:quarantine', 'wr:quarantine-release')
             for i, held in ipairs(guard) do
               local encoded = held and '+' .. held or '-'
-              if encoded ~= ARGV[18 + i] then return -5 end
+              if encoded ~= ARGV[19 + i] then return -5 end
             end
           end
         end
@@ -61,12 +61,12 @@ internal sealed partial class MoveScripts
           'pst', ARGV[6], 'pdir', ARGV[7], 'pnp', ARGV[8], 'pep', ARGV[9], 'pid', ARGV[10], 'cl', ARGV[11])
         for _, f in ipairs(old) do redis.call('HDEL', KEYS[1], f) end
         if ARGV[12] ~= '' then redis.call('HSET', KEYS[1], 'lim', ARGV[12]) end
-        for k, f in ipairs({'bf', 'fg', 'rg', 'wr:off-prior'}) do
+        for k, f in ipairs({'bf', 'fg', 'rg', 'wr:off-prior', 'wr:id'}) do
           if ARGV[13 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[13 + k]) else redis.call('HDEL', KEYS[1], f) end
         end
-        if ARGV[25] ~= '' then redis.call('HSET', KEYS[1], 'wr:admitted-control', ARGV[25])
+        if ARGV[26] ~= '' then redis.call('HSET', KEYS[1], 'wr:admitted-control', ARGV[26])
         else redis.call('HDEL', KEYS[1], 'wr:admitted-control') end
-        for i = 27, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
+        for i = 28, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
         return 1
         """;
 
@@ -193,13 +193,13 @@ internal sealed partial class MoveScripts
         }
 
         var admission = record.RecoveryExpectation;
-        var args = new List<RedisValue>(26 + (record.Gates.Count * 2))
+        var args = new List<RedisValue>(27 + (record.Gates.Count * 2))
         {
             record.Ep, record.Id, record.State, record.Direction, record.NPop,
             record.PreviousState, record.PreviousDirection, record.PreviousNPop, record.PreviousEp, record.PreviousId, GateList(record),
             record.Limit?.ToString(CultureInfo.InvariantCulture) ?? string.Empty, record.RequireFreshSlot ? "1" : "0",
             record.BindingField, record.ForwardGeneration, record.RetiringGeneration,
-            record.OffPredecessorProof,
+            record.OffPredecessorProof, record.WitnessRepairId,
             AdmissionMode(admission),
         };
         args.AddRange((admission ?? RecoveryControlIdentity.Absent).Fields().Select(static field => (RedisValue)(field is null ? "-" : "+" + field)));
@@ -294,6 +294,7 @@ internal sealed partial class MoveScripts
             (MarkerBinding.BindingFieldName, record.BindingField), ("fg", record.ForwardGeneration),
             (MarkerBinding.RetiringField, record.RetiringGeneration), (StateFields.OffPredecessorProof, record.OffPredecessorProof),
             (StateFields.RecoveryControlReceipt, record.RecoveryReceipt),
+            (InstanceWitness.RepairIdentity, record.WitnessRepairId),
         })
         {
             if (value.Length > 0)
@@ -308,7 +309,6 @@ internal sealed partial class MoveScripts
 
         return ([.. set], [.. cleared.Select(static field => (RedisValue)field)]);
     }
-
 
     private async Task<FallbackPlan> PlanControlSyncAsync(RedisKey control, ControlRecord record)
     {

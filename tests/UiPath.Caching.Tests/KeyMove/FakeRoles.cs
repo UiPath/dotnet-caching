@@ -6,10 +6,12 @@ namespace UiPath.Caching.Tests.KeyMove;
 /// <summary>ROLE replies built through the client's internal constructors, for fake servers.</summary>
 internal static class FakeRoles
 {
-    public static Role Master(int replicas)
+    public static Role Master(int replicas) => Master(0, Enumerable.Range(6380, replicas).Select(port => (port, 0L)).ToArray());
+
+    public static Role Master(long offset, params (int Port, long Offset)[] replicas)
     {
-        var list = Enumerable.Range(0, replicas).Select(i => (Role.Master.Replica)Create(typeof(Role.Master.Replica), "r", 6380 + i, 0L)).ToList();
-        return (Role)Create(typeof(Role.Master), 0L, (ICollection<Role.Master.Replica>)list);
+        var list = replicas.Select(replica => (Role.Master.Replica)Create(typeof(Role.Master.Replica), "r", replica.Port, replica.Offset)).ToList();
+        return (Role)Create(typeof(Role.Master), offset, (ICollection<Role.Master.Replica>)list);
     }
 
     public static Role Unknown() => (Role)Create(typeof(Role.Unknown), "slave");

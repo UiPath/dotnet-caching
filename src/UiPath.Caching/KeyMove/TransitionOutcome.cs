@@ -23,4 +23,7 @@ internal enum TransitionOutcome
     AbandonRefused,
 
     LeaseLost,
+
+    /// <summary>Both controls were fenced and the quarantine state stays unpublished.</summary>
+    WitnessRepairQuarantined,
 }

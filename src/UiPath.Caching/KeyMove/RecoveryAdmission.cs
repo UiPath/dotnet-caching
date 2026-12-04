@@ -74,7 +74,11 @@ internal sealed record RecoveryAdmission(
             (StateFields.RecoveryAdmission, Digest()),
             (StateFields.RecoverySourceAdmission, SourceDigest),
         };
-        if (target.Recovery && InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
+        if (target.ReleaseWitnessQuarantine is { Length: > 0 } quarantineId && target.Prev.Split(':') is [_, _, _, var epoch, var id] && id == quarantineId)
+        {
+            fields.Add((StateFields.RecoveryDestinationAdmission, EncodeDestinationProofs(control => control.IsQuarantinePredecessor(id, epoch))));
+        }
+        else if (target.Recovery && InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
         {
             fields.Add((StateFields.RecoveryDestinationAdmission, EncodeDestinationProofs(static control => control.CanReinstall)));
         }
