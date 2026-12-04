@@ -42,9 +42,11 @@ public class RedisPlannedMaintenanceRegistrationTests
     {
         Type[] legacy = [typeof(ICachingTelemetryProvider), typeof(IRedisConnector), typeof(TimeProvider)];
 
+        static string Shape(IEnumerable<Type> types) => string.Join(", ", types.Select(type => type.FullName));
+
         typeof(RedisPlannedMaintenance).GetConstructors()
-            .Select(constructor => constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray())
-            .Should().BeEquivalentTo([legacy, [.. legacy, typeof(IOptions<CacheOptions>)]], options => options.WithStrictOrdering());
+            .Select(constructor => Shape(constructor.GetParameters().Select(parameter => parameter.ParameterType)))
+            .Should().BeEquivalentTo(Shape(legacy), Shape([.. legacy, typeof(IOptions<CacheOptions>)]));
     }
 
     [Fact]
