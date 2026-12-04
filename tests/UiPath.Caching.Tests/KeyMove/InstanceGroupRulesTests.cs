@@ -216,6 +216,40 @@ public sealed class InstanceGroupRulesTests
         monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Alerts.Count == 0 && r.Acting!.Ep == 6);
     }
 
+    [Fact]
+    public async Task A_dst_that_answers_but_cannot_be_sampled_keeps_the_npop_zero_rules_and_probes_the_src()
+    {
+        var monitor = await MonitorAtAsync(State("S1", 5, nPop: 0));
+        await FailDstSampleAfterOutageAsync(monitor);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Should().Match<GroupRules>(r => r.Reads == ReadRule.Follow && r.Writes == WriteRule.Follow && r.Ready && !r.WithdrawAcks);
+        rules.Alerts.Should().Equal("dst_unreachable");
+        _reader.SrcProbes.Should().Be(2, "the failed Dst read and the failed Dst sample each probe the Src");
+    }
+
+    [Fact]
+    public async Task A_dst_that_answers_but_cannot_be_sampled_still_fails_closed_once_it_holds_data()
+    {
+        var monitor = await MonitorAtAsync(State("S3", 5, nPop: 1));
+        await FailDstSampleAfterOutageAsync(monitor);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.UnionStandardFirst && r.Writes == WriteRule.FailClosed && r.WithdrawAcks);
+    }
+
+    [Fact]
+    public async Task Startup_with_a_dst_that_cannot_be_sampled_adopts_a_durable_src_record_like_a_dst_outage()
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State("S1", 6, nPop: 0, id: "n");
+        _reader.DstSampleDown = true;
+        _reader.SampledRecord = Sample(6, "n", "S1", durable: true, np: 0);
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Acting!.Ep == 6 && r.Alerts.Contains("dst_unreachable"));
+    }
+
     private static StateRecord State(string state, long ep, int nPop, string id = "id", string direction = "fwd") =>
         FakeStateReader.Record(state, ep, id, direction: direction, nPop: nPop);
 
@@ -228,6 +262,16 @@ public sealed class InstanceGroupRulesTests
         _reader.StoredState = state;
         await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
         return monitor;
+    }
+
+    // A full Dst outage, then a Dst that answers its state read but fails the control sample.
+    private async Task FailDstSampleAfterOutageAsync(GroupStateMonitor monitor)
+    {
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+        _reader.DstDown = false;
+        _reader.DstSampleDown = true;
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
     }
 
     private GroupStateMonitor Monitor(bool instance)
@@ -248,16 +292,27 @@ public sealed class InstanceGroupRulesTests
 
         public bool SrcDown { get; set; }
 
+        public bool DstSampleDown { get; set; }
+
+        public int SrcProbes { get; private set; }
+
         public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) =>
             DstDown ? Task.FromException<StateRecord?>(new TimeoutException("the Dst is down")) : Task.FromResult(StoredState);
 
-        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Answer();
+        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => DstSample();
 
-        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Answer();
+        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => DstSample();
 
-        public Task<ControlSample?> ProbeSourceAsync(string group, CancellationToken cancellationToken) => Answer();
+        public Task<ControlSample?> ProbeSourceAsync(string group, CancellationToken cancellationToken)
+        {
+            SrcProbes++;
+            return Answer();
+        }
 
         public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => Answer();
+
+        private Task<ControlSample?> DstSample() =>
+            DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Answer();
 
         private Task<ControlSample?> Answer() =>
             SrcDown ? Task.FromException<ControlSample?>(new TimeoutException("the Src is down")) : Task.FromResult(SampledRecord);

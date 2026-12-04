@@ -239,7 +239,13 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // A Dst that answers but cannot be sampled is handled like one that cannot be read: the Src record decides while nPop is 0.
             tracker.ReadFailed(sampling: true);
+            if (!srcRetired)
+            {
+                await TryProbeAsync(tracker, cancellationToken).ConfigureAwait(false);
+            }
+
             return null;
         }
     }

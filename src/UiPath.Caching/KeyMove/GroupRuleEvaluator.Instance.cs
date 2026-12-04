@@ -30,11 +30,6 @@ internal static partial class GroupRuleEvaluator
             return GroupRules.Unaffected;
         }
 
-        if (view.DstSampleFailed)
-        {
-            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, view.LastKnown, null, true, true, [KeyMoveGateIds.DstUnreachable]);
-        }
-
         var staleAfter = options.StaleAfter(PollInterval(view, options));
         var unreachable = view.Answer == StateAnswer.Unknown || view.DstReadFailed || view.SinceRead > staleAfter;
         return unreachable ? WhileDstUnreachable(view, staleAfter, options) : EvaluateRules(view, options);

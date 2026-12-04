@@ -108,9 +108,9 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         (await monitor.StepAsync(kit.Group, ct)).Should().Be(kit.Options.RetryInterval);
         tracker.View().DstReadFailed.Should().BeTrue();
         tracker.View().DstSampleFailed.Should().BeTrue();
-        tracker.View().SampleKnown.Should().BeFalse();
+        tracker.View().SampleKnown.Should().BeTrue("a failed Dst sample probes the Src, as a failed Dst read does");
         monitor.CurrentState(kit.Group).Should().BeNull();
-        monitor.RulesFor(kit.Group).Writes.Should().Be(WriteRule.FailClosed);
+        monitor.RulesFor(kit.Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Acting!.Id == seeded.Id, "with nPop 0 the durable Src record decides");
 
         await kit.RawDst.HashSetAsync(kit.StateKey,
             [new(StateFields.Ep, seeded.Ep), new(StateFields.Id, seeded.Id), new(StateFields.State, seeded.State), new(StateFields.Durable, "1")]);
