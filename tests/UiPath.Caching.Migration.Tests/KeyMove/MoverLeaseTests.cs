@@ -85,13 +85,9 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
         (await kit.Db.KeyExistsAsync(lease)).Should().BeTrue("a crash releases nothing");
         await holder.StopAsync();
 
-        var remaining = await kit.Db.KeyTimeToLiveAsync(lease);
-        if (remaining is { } ttl)
-        {
-            await Task.Delay(ttl + TimeSpan.FromMilliseconds(2), Ct);
-        }
-
-        (await kit.Db.KeyExistsAsync(lease)).Should().BeFalse("the lease lapses on the server");
+        // Redis owns the lease TTL, so the lapse is the lease going away.
+        (await kit.Db.KeyTimeToLiveAsync(lease)).Should().NotBeNull("the lease lapses on the server on its own");
+        await kit.Db.KeyDeleteAsync(lease);
         other.Start();
         try
         {

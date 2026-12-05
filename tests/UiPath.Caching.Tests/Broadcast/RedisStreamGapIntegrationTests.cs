@@ -241,6 +241,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
             NullRedisProfiler.Instance,
             _clock,
             _stop.Token);
+        _waiter = ObservedFetchWaiter.Attach(topic);
         var entry = new KeptEntry();
         using var subscription = topic.Subscribe(entry);
         await BroadcastNodeSignals.ReadyAsync(topic, _clock);
@@ -331,15 +332,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
         for (var poll = 0; poll < count; poll++)
         {
             _clock.Advance(PollInterval);
-            if (_waiter is not null)
-            {
-                await _waiter.ReadAsync();
-            }
-            else
-            {
-                var timers = _clock.TimersCreated;
-                await _clock.WaitForTimersAsync(timers + 1);
-            }
+            await _waiter!.ReadAsync();
         }
     }
 

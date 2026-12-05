@@ -900,8 +900,9 @@ public sealed partial class RedisConnector : IRedisConnector
 
     private async ValueTask<IConnectionMultiplexer> CreateConnectionMultiplexerAsync(CancellationToken cancellationToken)
     {
-        var multiplexer = await CreateMultiplexerAsync(cancellationToken).ConfigureAwait(false);
-        return ConfigureMultiplexerEvents(multiplexer);
+        var multiplexer = ConfigureMultiplexerEvents(await CreateMultiplexerAsync(cancellationToken).ConfigureAwait(false));
+        await WaitForHandshakeEndAsync(multiplexer, cancellationToken).ConfigureAwait(false);
+        return multiplexer;
     }
 
     [ExcludeFromCodeCoverage(Justification = "Timer callback driven by hang-detection on live multiplexer metrics — depends on GetMasterPhysicalConnectionMetrics reflection output that only exists on a real Redis connection.")]

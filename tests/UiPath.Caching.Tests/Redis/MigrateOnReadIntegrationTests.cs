@@ -273,6 +273,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread? completer = null;
         WeakReference? watched = null;
         RedisKey? watching = null;
         using var harness = Build(
@@ -283,14 +284,26 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
                 {
                     if (watching is { } wanted && args[0] is RedisKey asked && asked == wanted && method.Name == nameof(IDatabase.StringGetAsync) && result is Task<RedisValue> read)
                     {
-                        return read.ContinueWith(
-                            done =>
+                        // The read ends on a thread of the test's own, with an array the client never saw: once that thread is gone, no stack holds the array, so only what the library kept can.
+                        var handed = new TaskCompletionSource<RedisValue>();
+                        completer = new Thread(() =>
+                        {
+                            ((IAsyncResult)read).AsyncWaitHandle.WaitOne();
+                            if (!read.IsCompletedSuccessfully)
                             {
-                                var returned = (byte[])done.Result!;
-                                watched = new WeakReference(returned);
-                                return (RedisValue)returned;
-                            },
-                            TaskScheduler.Default);
+                                handed.SetException(read.Exception?.GetBaseException() ?? new OperationCanceledException());
+                                return;
+                            }
+
+                            byte[] returned = [.. (byte[])read.Result!];
+                            watched = new WeakReference(returned);
+                            handed.SetResult(returned);
+                        })
+                        {
+                            IsBackground = true,
+                        };
+                        completer.Start();
+                        return handed.Task;
                     }
 
                     return result;
@@ -304,10 +317,13 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
         await cache.GetAsync<string>(first, policy, Ct);
         await entered.Task.WaitAsync(Ct);
         watching = secondKey;
-        await cache.GetAsync<string>(second, policy, Ct);
+        var pending = cache.GetAsync<string>(second, policy, Ct).AsTask();
+        completer.Should().NotBeNull("the read is sent before the call returns, so the caller's stack no longer holds what the read was handed");
+        completer!.Join();
+        pending.IsCompleted.Should().BeTrue("the read ended on the thread that is now gone");
+        await pending;
 
         // The first rewrite is running, so the second sits in the queue with what it holds.
-        await Task.Yield();
 #pragma warning disable S1215 // The test needs the collector to clear the queued rewrite weak reference.
         GC.Collect();
 #pragma warning restore S1215
