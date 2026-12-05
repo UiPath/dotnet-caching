@@ -512,6 +512,9 @@ A handoff surfaces as a `ConnectionFailed` event with
 than `Redis.ConnectionFailed`, so planned maintenance does not raise a failure alert, but it is
 still raised to subscribers of `OnConnectionFailed` — the connection did drop.
 
+A connection recycled by `ReauthenticateAsync` to pick up new credentials is treated the same way: it is
+tracked as `Redis.Reauthentication` and still raised to subscribers.
+
 ### Don't roll your own
 
 If you're reaching for `IRedisConnector.Database` directly — manual `StringSet` + JSON,

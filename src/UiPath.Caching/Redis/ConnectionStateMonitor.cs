@@ -6,8 +6,6 @@ namespace UiPath.Caching.Redis;
 public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
 {
     private const string EventConnectionRestored = "Redis.ConnectionRestored";
-    private const string EventConnectionFailed = "Redis.ConnectionFailed";
-    private const string EventMaintenanceHandoff = "Redis.MaintenanceHandoff";
     private const string EventReconnected = "Redis.Reconnected";
     private const string EventEvaluateConnected = "Redis.EvaluateConnected";
     private const string PropNow = "Now";
@@ -18,13 +16,13 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private readonly IConnectionState[] _connectionStates;
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _monitorInterval;
     // Guards the outage mark, the observed flag and the timer, so failures, restores and polling change them one at a time.
     // Never held while reading _isConnected: a Lazy holds its own lock while it evaluates, and its factory marks outages.
     private readonly Lock _gate = new();
     private Lazy<bool> _isConnected = default!;
     private ITimer? _timer;
     private bool _disposed;
-    private TimeSpan _monitorInterval;
     private bool _down;
     private bool _observed;
     private EventHandler? _recovered;
@@ -123,9 +121,9 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private void InternalOnConnectionFailed(object? sender, EventArgs e)
     {
         // Classified again here: the monitor sees the same args on the way to subscribers.
-        TrackEvent(e is ConnectionFailedEventArgs { FailureType: ConnectionFailureType.MaintenanceHandoff }
-            ? EventMaintenanceHandoff
-            : EventConnectionFailed);
+        TrackEvent(e is ConnectionFailedEventArgs failed
+            ? ConnectionFailedEvent.NameFor(failed.FailureType)
+            : ConnectionFailedEvent.Failed);
         lock (_gate)
         {
             Accept(false);
