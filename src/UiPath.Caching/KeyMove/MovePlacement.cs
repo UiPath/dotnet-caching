@@ -29,6 +29,9 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public RedisKey ReverseFence(string inPlaceKey) => _src.ReverseFence(inPlaceKey);
 
+    public InstanceWitness Witnesses(IGenerationSource generations, TimeProvider time, Action<string, string, RecordSide>? reportRolled = null) =>
+        new(this, side => (side == RecordSide.Src ? src : dst).MoveScriptsOn(Database(side), SideCapabilities.Label(side)), generations, time, reportRolled);
+
     public ContractJournal Contracts(SideCapabilities source, SideCapabilities destination, TimeProvider? time = null)
     {
         var scriptsOnSource = source.UseScripts("src");

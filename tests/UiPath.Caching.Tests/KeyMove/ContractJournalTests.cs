@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
+using StackExchange.Redis.Profiling;
+using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Redis;
@@ -326,6 +329,71 @@ public sealed class ContractJournalTests(RedisContainerFixture fixture)
         {
             await node.StopAsync();
             await CleanupAsync(env, names);
+        }
+    }
+
+    [Fact]
+    public async Task The_native_cache_baseline_sends_one_get_while_a_key_move_node_runs()
+    {
+        await using var env = await MoveTestEnvironment.CreateAsync(fixture, useScripts: true);
+        var clock = new ManualTimeProvider(fixture.TimeOrigin);
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(env.Db);
+        connector.Version.Returns(env.ServerVersion);
+        connector.IsConnected.Returns(true);
+        var group = env.KeyPrefix;
+        var stages = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0));
+        var setup = new KeyMoveSetup(
+            [new GroupRegistration(group, true, true, InstanceMove: true)],
+            stages,
+            new FakeGroupFacts(),
+            new FakeKeySpace(env.KeyPrefix, env.KeyPrefix),
+            new FakeMoveClaim(),
+            env.KeyPrefix);
+        var node = new KeyMoveNode(setup, clock);
+        var ct = TestContext.Current.CancellationToken;
+        var profile = new ProfilingSession();
+        var background = new ProfilingSession();
+        var active = new AsyncLocal<ProfilingSession?>();
+        env.Mux.RegisterProfiler(() => active.Value ?? background);
+        using var provider = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddSingleton<IRedisConnector>(connector)
+            .AddCaching(
+                b =>
+                {
+                    b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
+                    b.AddRedis(o =>
+                    {
+                        o.InstanceMove = new InstanceMoveOptions(group, [group], connector, stages);
+                        o.FormatNegotiation.Mode = FormatNegotiationMode.Force;
+                    });
+                },
+                o => o.KeyNamespace = "keymove")
+            .BuildServiceProvider();
+        var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+        var key = env.KeyPrefix + "single-get";
+        var stateKey = Names(env).State(group);
+        var caches = StateRecord.EncodeCaches(["cache"]);
+        await env.Scripts.InitAsync(stateKey, caches, StateRecord.HashOfCaches(caches), 0, 1);
+        try
+        {
+            await node.StartAsync(connector, string.Empty, null, null, ct);
+            (await node.Runtime!.Store.ReadAsync(group, ct))!.State.Should().Be(KeyMoveStates.Off);
+            (await cache.SetAsync(key, "value", TimeSpan.FromMinutes(1), token: ct)).Should().BeTrue();
+
+            active.Value = profile;
+            (await cache.GetAsync<string>(key, token: ct)).Should().Be("value");
+            active.Value = null;
+
+            profile.FinishProfiling().Select(command => command.Command).Should().Equal("GET");
+        }
+        finally
+        {
+            active.Value = null;
+            await node.StopAsync();
+            await cache.RemoveAsync<string>(key, token: ct);
+            await env.Db.KeyDeleteAsync(stateKey);
         }
     }
 
