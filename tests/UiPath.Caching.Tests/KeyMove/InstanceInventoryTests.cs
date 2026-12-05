@@ -6,7 +6,14 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-[Collection("RedisIntegration")]
+// Whole-server inventories need a stable set of populated databases during the read.
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class InstanceInventoryCollection : ICollectionFixture<RedisContainerFixture>
+{
+    public const string Name = "InstanceInventory";
+}
+
+[Collection(InstanceInventoryCollection.Name)]
 [Trait("Category", "Integration")]
 public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 {
@@ -94,11 +101,11 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             report.Clients.Should().Contain(client => client.InventoryConnection);
             var dependent = report.Clients.First(client => client.Client.Name == clientName && client.ConsumesSource);
             report.Blocking([], []).Should().Contain(dependent.Identity);
-            // The inventory's own sockets, its subscription one included, never block. The consumer's sockets do.
+            // This injected inspector uses the existing interactive connection. Its subscription is a separate client.
             report.Clients.Should().Contain(client => client.Client.ClientType == ClientType.PubSub && client.Client.Name == ownName);
             var named = report.Clients.Where(client => client.Client.Name == ownName || client.Client.Name == clientName).ToArray();
             report.Blocking([], []).Where(blocker => named.Any(client => client.Identity == blocker))
-                .Should().BeEquivalentTo(named.Where(client => client.Client.Name == clientName).Select(client => client.Identity));
+                .Should().BeEquivalentTo(named.Where(client => !client.InventoryConnection && client.ConsumesSource).Select(client => client.Identity));
             report.Blocking([], [dependent.Identity]).Should().NotContain(dependent.Identity);
             report.Blocking([], []).Should().Contain(entry.ToString());
             report.Blocking([entry], []).Should().NotContain(entry.ToString());
@@ -111,7 +118,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task Dependency_inventory_exempts_only_its_own_subscription_connection()
+    public async Task Dependency_inventory_does_not_exempt_subscriptions_with_the_same_client_name()
     {
         var sharedName = $"instance-inventory-twin-{Guid.NewGuid():N}";
         await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true, clientName: sharedName);
@@ -127,8 +134,8 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 
         var subscriptions = clients.Where(client => client.Client.ClientType == ClientType.PubSub && client.Client.Name == sharedName).ToArray();
         subscriptions.Should().HaveCount(2);
-        subscriptions.Count(client => client.InventoryConnection).Should().Be(1);
-        subscriptions.Count(client => client.ConsumesSource).Should().Be(1, "another app with the same name, library and host is still a dependent");
+        subscriptions.Should().OnlyContain(client => !client.InventoryConnection);
+        subscriptions.Should().OnlyContain(client => client.ConsumesSource);
     }
 
     [Fact]
@@ -151,8 +158,17 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var missing = () => InstanceDependencyClients.ReadAsync([primary], emptyNodeList, [primary], Ct);
         await missing.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("replica_uninspectable:*");
 
-        var clients = await InstanceDependencyClients.ReadAsync([primary], layout, [primary, replica], Ct);
+        var scanner = new MasterScanner(environment.Mux.GetServers, topology, environment.Db.Database, string.Empty, TestTime(), TimeSpan.Zero, attempts: 1);
+        using var views = MoveViews.Create(environment.Db, environment.Db, string.Empty);
+        var names = new MoveKeyNames(string.Empty, environment.KeyPrefix, cluster: false);
+        var side = new InstanceSide(views, RecordSide.Src, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var reader = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime());
 
+        var clients = (await reader.ReadDependenciesAsync(DefaultBudget, Ct)).Clients;
+
+        var inspectors = clients.Where(client => client.InventoryConnection).ToArray();
+        inspectors.Should().HaveCount(2).And.OnlyContain(client => client.Client.ClientType != ClientType.PubSub);
+        inspectors.Select(client => client.Client.Name).Distinct().Should().ContainSingle().Which.Should().StartWith("instance-inventory-");
         clients.Should().Contain(client => client.Endpoint.Equals(replica.EndPoint) && client.InventoryConnection);
         clients.Should().Contain(client => client.Endpoint.Equals(replica.EndPoint) && client.Client.Name == consumerName && client.ConsumesSource);
         var upstream = clients.Where(client => client.Endpoint.Equals(replica.EndPoint) && client.Client.Flags.HasFlag(ClientFlags.Master)).ToArray();
@@ -170,6 +186,12 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var noReplicas = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
         var hooked = InterceptingProxy.Wrap(server, (method, args) =>
         {
+            // This test changes the process evidence while other tests may populate the Redis databases.
+            if (method.Name == nameof(IServer.InfoRawAsync) && args[0] is RedisValue section && section == (RedisValue)"keyspace")
+            {
+                return Task.FromResult("# Keyspace\n");
+            }
+
             if (method.Name != nameof(IServer.ExecuteAsync))
             {
                 return InterceptingProxy.Proceed;
@@ -731,32 +753,9 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
                     return Task.FromResult(primaryRole);
                 }
 
-                if (method.Name != nameof(IServer.ExecuteAsync) || args.Length != 4 || args[1] is not ("SCAN" or "TYPE"))
-                {
-                    return InterceptingProxy.Proceed;
-                }
-
-                commands?.Enqueue((string)args[1]!);
-                if (args[1] is "TYPE")
-                {
-                    typeFlags?.Enqueue((CommandFlags)args[3]!);
-                    if (typeFailure is not null)
-                    {
-                        return Task.FromException<RedisResult>(typeFailure);
-                    }
-
-                    var key = (RedisKey)((object[])args[2]!)[0];
-                    return Task.FromResult(RedisResult.Create((RedisValue)(types?.GetValueOrDefault(key) ?? "string")));
-                }
-
-                if (args[2] is not object[] scan || scan is not [string cursor, _, _, _, _])
-                {
-                    throw new InvalidOperationException("The inventory must use one untyped SCAN.");
-                }
-
-                var index = int.Parse(cursor, System.Globalization.CultureInfo.InvariantCulture);
-                var next = index + 1 == pages.Count ? "0" : (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)next), RedisResult.Create([.. pages[index].Select(RedisResult.Create)])]));
+                return method.Name == nameof(IServer.ExecuteAsync)
+                    ? InventoryReply(args, pages, types, commands, typeFlags, typeFailure)
+                    : InterceptingProxy.Proceed;
             }),];
         }
 
@@ -769,6 +768,44 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             TestTime(),
             TimeSpan.Zero,
             attempts: 1);
+    }
+
+    private static object InventoryReply(
+        object?[] args,
+        IReadOnlyList<RedisKey[]> pages,
+        IReadOnlyDictionary<RedisKey, string>? types,
+        ConcurrentQueue<string>? commands,
+        ConcurrentQueue<CommandFlags>? typeFlags,
+        Exception? typeFailure)
+    {
+        if (args is not [_, ("SCAN" or "TYPE") and string command, _, CommandFlags flags])
+        {
+            return InterceptingProxy.Proceed;
+        }
+
+        commands?.Enqueue(command);
+        if (command == "SCAN")
+        {
+            return ScanReply(args[2], pages);
+        }
+
+        typeFlags?.Enqueue(flags);
+        var key = (RedisKey)((object[])args[2]!)[0];
+        return typeFailure is null
+            ? Task.FromResult(RedisResult.Create((RedisValue)(types?.GetValueOrDefault(key) ?? "string")))
+            : Task.FromException<RedisResult>(typeFailure);
+    }
+
+    private static Task<RedisResult> ScanReply(object? arguments, IReadOnlyList<RedisKey[]> pages)
+    {
+        if (arguments is not object[] scan || scan is not [string cursor, _, _, _, _])
+        {
+            throw new InvalidOperationException("The inventory must use one untyped SCAN.");
+        }
+
+        var index = int.Parse(cursor, System.Globalization.CultureInfo.InvariantCulture);
+        var next = index + 1 == pages.Count ? "0" : (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)next), RedisResult.Create([.. pages[index].Select(RedisResult.Create)])]));
     }
 
     private static bool InRange(string key, SlotRange range)

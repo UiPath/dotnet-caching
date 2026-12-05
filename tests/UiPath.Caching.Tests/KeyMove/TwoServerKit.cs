@@ -15,8 +15,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private readonly string _id = Guid.NewGuid().ToString("N")[..10];
     private int _verifyReads;
 
-    private TwoServerKit(ConnectionMultiplexer srcMux, ConnectionMultiplexer dstMux, KitOptions kit)
+    private TwoServerKit(ConnectionMultiplexer srcMux, ConnectionMultiplexer dstMux, KitOptions kit, DateTimeOffset start)
     {
+        Time = new ManualTimeProvider(start);
         _srcMux = srcMux;
         _dstMux = dstMux;
         Kit = kit;
@@ -48,7 +49,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         Lost,
     }
 
-    public ManualTimeProvider Time { get; } = new(DateTimeOffset.UnixEpoch);
+    /// <summary>Starts at the time of the Dst server, so a deadline sent to a server script is on the server's timeline.</summary>
+    public ManualTimeProvider Time { get; }
 
     public KitOptions Kit { get; }
 
@@ -138,8 +140,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
         var srcText = kit.UseReplicaSrc ? TwoServerFixture.SrcWithReplica : TwoServerFixture.Src;
         Assert.SkipUnless(srcText is not null, "Set MOVE_SIDES_MASTER to run.");
         var src = await ConnectionMultiplexer.ConnectAsync($"{srcText},allowAdmin=true,syncTimeout=10000,asyncTimeout=10000");
-        var dst = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true,syncTimeout=10000,asyncTimeout=10000");
-        return new TwoServerKit(src, dst, kit);
+        var dst = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin={kit.DstAllowsAdmin},syncTimeout=10000,asyncTimeout=10000");
+        var serverTime = await dst.GetServer(dst.GetEndPoints()[0]).TimeAsync();
+        return new TwoServerKit(src, dst, kit, new DateTimeOffset(DateTime.SpecifyKind(serverTime, DateTimeKind.Utc)));
     }
 
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
@@ -157,8 +160,34 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public async Task<StateRecord?> ReadStateAsync() => StateRecord.Parse(await RawDst.HashGetAllAsync(StateKey, CommandFlags.DemandMaster));
 
-    public Task<TransitionResult> RunAsync(StateRecord from, StateTarget target, SequenceOptions? options = null) =>
-        Sequence.RunAsync(Group, StateExpectation.Holding(from.Ep, from.Id, 1), target, options, CancellationToken.None);
+    public async Task<TransitionResult> RunAsync(StateRecord from, StateTarget target, SequenceOptions? options = null)
+    {
+        var sequence = await ApproveAsync(from, target, options);
+        return await Sequence.RunAsync(Group, StateExpectation.Holding(from.Ep, from.Id, 1), target, sequence, CancellationToken.None);
+    }
+
+    public async Task<SequenceOptions> ApproveAsync(StateRecord from, StateTarget target, SequenceOptions? options = null)
+    {
+        options ??= new SequenceOptions();
+        if (options.GateApproval is not null || InstanceGateApproval.Transition(target.Prev, target.State, target.Direction, target.NPop) is null)
+        {
+            return options;
+        }
+
+        var generations = await ((IGenerationSource)Generations).ReadPairAsync(TestContext.Current.CancellationToken);
+        return generations is { } pair
+            ? options with { GateApproval = InstanceGateApproval.ForTarget(Group, from, target, pair, Time.GetUtcNow().AddMinutes(1), Time) with { ReadOpenClaims = _ => Task.FromResult(true) } }
+            : options;
+    }
+
+    public Task<TransitionResult> ResumeAsync(string group, SequenceOptions? options, CancellationToken cancellationToken) =>
+        Sequence.ResumeAsync(group, WithGateRecovery(options), cancellationToken);
+
+    public SequenceOptions WithGateRecovery(SequenceOptions? options)
+    {
+        options ??= new SequenceOptions();
+        return options.RecheckInstanceGate is null ? options with { RecheckInstanceGate = RecheckGateAsync } : options;
+    }
 
     public async Task<Dictionary<string, string>> RecordAsync(RecordSide side)
     {
@@ -232,6 +261,14 @@ internal sealed class TwoServerKit : IAsyncDisposable
             side,
             key => db.HashGetAllAsync(key, CommandFlags.DemandMaster),
             holdsFence);
+
+    private async Task<InstanceGateDecision> RecheckGateAsync(string group, StateRecord pending, CancellationToken cancellationToken)
+    {
+        var generations = await ((IGenerationSource)Generations).ReadPairAsync(cancellationToken);
+        return generations is { } pair
+            ? new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, Time.GetUtcNow().AddMinutes(1), Time) with { ReadOpenClaims = _ => Task.FromResult(true) })
+            : new InstanceGateDecision([new GateFailure("test.generation", "unavailable")]);
+    }
 
     private async Task<bool> Lease(LeaseFence fence) => await RawDst.StringGetAsync(fence.Key, CommandFlags.DemandMaster) == fence.Token;
 
@@ -372,5 +409,6 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool DstReplicaFree = true,
         int BarrierRetries = 1,
         int? ExpectedReplicas = null,
-        bool UseReplicaSrc = false);
+        bool UseReplicaSrc = false,
+        bool DstAllowsAdmin = true);
 }

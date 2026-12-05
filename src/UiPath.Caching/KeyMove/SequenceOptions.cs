@@ -21,4 +21,10 @@ internal sealed record SequenceOptions(
     Func<CancellationToken, Task<TransitionResult?>>? BeforeCommit = null,
     Func<CancellationToken, Task<TransitionResult?>>? BeforeDurable = null,
     Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? AfterMarker = null,
-    bool? ContractJournalAvailable = null);
+    bool? ContractJournalAvailable = null)
+{
+    public InstanceGateApproval? GateApproval { get; init; }
+
+    /// <summary>Re-evaluates the gates against the stored pending state when taking over a transition.</summary>
+    public Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>>? RecheckInstanceGate { get; init; }
+}

@@ -12,6 +12,9 @@ internal sealed partial class MoveScripts
     public const long LeaseNotHeld = -7;
     public const long GroupStarted = -8;
 
+    internal const long DurableOwnerChanged = -10;
+    internal const long DurableExpired = -11;
+
     private const string TransitScript = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
         local ep = redis.call('HGET', KEYS[1], 'ep')
@@ -34,7 +37,28 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    private const string BoundTransitScript = """
+        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
+        local state = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep', 'id', 'dur', 'prev')
+        if state[4] == ARGV[9] and state[5] == ARGV[10] then
+          if state[6] == '0' and state[7] ~= ARGV[11] then return 0 end
+        elseif not state[1] or not state[2] or not state[3] or not state[4] or not state[5] or
+               state[1] .. ':' .. state[2] .. ':' .. state[3] .. ':' .. state[4] .. ':' .. state[5] ~= ARGV[11] then
+          return 0
+        end
+        """ + "\n" + TransitScript;
+
     private const string DurableScript = """
+        if ARGV[4] then
+          local info = redis.call('INFO')
+          if string.match(info, '\nrun_id:([^\r\n]+)') ~= ARGV[4] or
+             string.match(info, '\nmaster_replid:([^\r\n]+)') ~= ARGV[5] or
+             string.match(info, '\nrole:([^\r\n]+)') ~= 'master' then return -10 end
+        end
+        if ARGV[6] and ARGV[6] ~= '0' then
+          local t = redis.call('TIME')
+          if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[6]) then return -11 end
+        end
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         local v = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep')
