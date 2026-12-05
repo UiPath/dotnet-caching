@@ -60,12 +60,12 @@ public class NamedCachingKeyCasingTests
     {
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:KeyCasing"] = nameof(CacheKeyCasing.Insensitive),
             ["Caching:Connections:Redis:ConnectionString"] = "primary:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["CachingCold:AppShortName"] = "app",
+            ["CachingCold:KeyNamespace"] = "app",
             ["CachingCold:Connections:cold:ConnectionString"] = "cold:6381",
         };
         foreach (var (path, value) in settings)

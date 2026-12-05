@@ -122,12 +122,12 @@ public sealed class KeyMoveStartupTests
     {
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "kmstart",
+            ["Caching:KeyNamespace"] = "kmstart",
             ["Caching:DefaultCache"] = UsesMemoryDefault(app) ? KnownCacheProviderNames.InMemory : KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["RouterCaching:AppShortName"] = "kmstartrouter",
+            ["RouterCaching:KeyNamespace"] = "kmstartrouter",
             ["RouterCaching:Separator"] = "$",
             ["RouterCaching:SourceUri"] = "urn:km-start",
         };

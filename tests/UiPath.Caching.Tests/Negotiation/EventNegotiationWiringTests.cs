@@ -209,7 +209,7 @@ public class EventNegotiationWiringTests
                 o.FormatNegotiation.AssumeAllNodesCanRead = assume;
                 o.FormatNegotiation.UpgradeHold = TimeSpan.Zero;
             })
-            .AddCaching(configure, o => o.AppShortName = "wiring")
+            .AddCaching(configure, o => o.KeyNamespace = "wiring")
             .BuildServiceProvider();
 
     private static ServiceProvider Provider(Action<ICachingBuilder> configure, bool force = false) =>
@@ -230,7 +230,7 @@ public class EventNegotiationWiringTests
                 },
                 o =>
                 {
-                    o.AppShortName = "wiring";
+                    o.KeyNamespace = "wiring";
                     o.SourceUri = Source;
                 })
             .BuildServiceProvider();

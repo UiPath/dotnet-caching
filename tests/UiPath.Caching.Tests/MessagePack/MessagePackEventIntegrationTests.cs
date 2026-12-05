@@ -241,7 +241,7 @@ public sealed class MessagePackEventIntegrationTests(RedisContainerFixture fixtu
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                     if (pubSub)
                     {

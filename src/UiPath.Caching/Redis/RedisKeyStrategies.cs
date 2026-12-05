@@ -38,7 +38,7 @@ internal static class RedisKeyStrategies
         }
 
         return format.CreateStrategy(
-            Guard.NotNullOrWhiteSpace(options.AppShortName, nameof(options.AppShortName)),
+            Guard.NotNullOrWhiteSpace(options.KeyNamespace, nameof(options.KeyNamespace)),
             Guard.NotNullOrWhiteSpace(keyspace, nameof(keyspace)));
     }
 }

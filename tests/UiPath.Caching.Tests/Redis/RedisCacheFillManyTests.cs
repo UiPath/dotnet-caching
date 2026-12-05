@@ -101,7 +101,7 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         _fixture.Inject(Options.Create(options));
         _fixture.Inject(options);
         _fixture.Inject<ICachingTelemetryProvider>(_telemetry);
-        _fixture.Inject(new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true });
+        _fixture.Inject(new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true });
         var connector = _fixture.Freeze<IRedisConnector>();
         connector.Database.Returns(_ => _database);
         connector.Version.Returns(_ => new Version(6, 0));

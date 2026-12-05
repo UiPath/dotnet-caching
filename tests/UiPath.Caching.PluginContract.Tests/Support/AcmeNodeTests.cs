@@ -230,7 +230,7 @@ public abstract class AcmeNodeTests(RedisFixture fixture) : IDisposable
                 },
                 o =>
                 {
-                    o.AppShortName = App;
+                    o.KeyNamespace = App;
                     o.SourceUri = new Uri($"urn:{spec.Source}-{App}");
                     if (!spec.Acme)
                     {

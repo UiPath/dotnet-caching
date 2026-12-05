@@ -193,3 +193,9 @@ UiPath.Caching.IConditionalRefreshCache<T>
 UiPath.Caching.IConditionalRefreshCache<T>.GetOrAddAsync<TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<T?>
 UiPath.Caching.CacheOptions.DisabledProviderFallback.get -> string?
 UiPath.Caching.CacheOptions.DisabledProviderFallback.set -> void
+UiPath.Caching.CacheOptions.KeyNamespace.get -> string!
+UiPath.Caching.CacheOptions.KeyNamespace.set -> void
+*REMOVED*UiPath.Caching.LockProfile.LocalLockEnabled.get -> bool?
+*REMOVED*UiPath.Caching.LockProfile.LocalLockEnabled.init -> void
+*REMOVED*UiPath.Caching.LockProfile.LocalLockTimeout.get -> System.TimeSpan?
+*REMOVED*UiPath.Caching.LockProfile.LocalLockTimeout.init -> void

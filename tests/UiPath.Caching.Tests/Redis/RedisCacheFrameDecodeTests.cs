@@ -100,7 +100,7 @@ public sealed class RedisCacheFrameDecodeTests(RedisContainerFixture fixture)
                         b.AddValueSerializer("registered", [0x10], _ => new PassthroughValueSerializer(0x10));
                     }
                 },
-                o => o.AppShortName = "framedecode")
+                o => o.KeyNamespace = "framedecode")
             .BuildServiceProvider();
     }
 

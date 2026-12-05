@@ -80,7 +80,7 @@ public class InMemoryRedisMissIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedis();
                     b.AddInMemoryRedis(_ => { });
                 },
-                o => o.AppShortName = "inmemoryredis")
+                o => o.KeyNamespace = "inmemoryredis")
             .BuildServiceProvider();
 
     private sealed class CommandCountingProfiler : IRedisProfiler

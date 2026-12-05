@@ -224,7 +224,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
         var options = new RedisStreamsTopicOptions { Enabled = true, PollInterval = PollInterval, NotifyEnabled = false };
         var stream = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("orders");
         using var topic = new RedisStreamsTopic<ICacheEvent>(
@@ -241,6 +241,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
             NullRedisProfiler.Instance,
             _clock,
             _stop.Token);
+        _waiter = ObservedFetchWaiter.Attach(topic);
         var entry = new KeptEntry();
         using var subscription = topic.Subscribe(entry);
         await BroadcastNodeSignals.ReadyAsync(topic, _clock);
@@ -331,15 +332,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
         for (var poll = 0; poll < count; poll++)
         {
             _clock.Advance(PollInterval);
-            if (_waiter is not null)
-            {
-                await _waiter.ReadAsync();
-            }
-            else
-            {
-                var timers = _clock.TimersCreated;
-                await _clock.WaitForTimersAsync(timers + 1);
-            }
+            await _waiter!.ReadAsync();
         }
     }
 

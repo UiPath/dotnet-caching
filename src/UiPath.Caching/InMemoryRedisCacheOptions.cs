@@ -102,15 +102,6 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
     /// <summary>The most bytes the names and serialized values of a write's fields may add up to for the write to be carried to the other nodes.</summary>
     public int PeerFieldUpdateMaxBytes { get; set; } = DefaultPeerFieldUpdateMaxBytes;
 
-    // Declared before the new pair: the configuration binder sets properties in declaration order, so the new key wins when both are set.
-#pragma warning disable S1133 // removing an [Obsolete] public member is a breaking change for consumers
-    [Obsolete("Use LocalSingleFlightEnabled; the in-process lock it named is gone.")]
-    public bool? LocalLockEnabled { get => LocalSingleFlightEnabled; set => LocalSingleFlightEnabled = value; }
-
-    [Obsolete("Use LocalSingleFlightTimeout; the in-process lock it named is gone.")]
-    public TimeSpan? LocalLockTimeout { get => LocalSingleFlightTimeout; set => LocalSingleFlightTimeout = value; }
-#pragma warning restore S1133
-
     public bool? LocalSingleFlightEnabled { get; set; } = true;
 
     public TimeSpan? LocalSingleFlightTimeout { get; set; } = TimeSpan.FromMilliseconds(500);

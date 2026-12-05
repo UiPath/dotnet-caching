@@ -427,7 +427,7 @@ public class InnerTierOutageTests
         broadcast.Create(Arg.Any<TopicKey>()).Returns(topic);
         ((IConnectionState)broadcast).IsConnected.Returns(true);
         var tokens = new ChangeTokenFactory<byte[]>(
-            Options.Create(new CacheOptions { AppShortName = "test", SourceUri = new Uri("urn:node") }),
+            Options.Create(new CacheOptions { KeyNamespace = "test", SourceUri = new Uri("urn:node") }),
             Substitute.For<ISerializerProxy<byte[]>>(),
             NullLoggerFactory.Instance,
             NullTelemetryProvider.Instance);
@@ -539,7 +539,7 @@ public class InnerTierOutageTests
 
     private static RedisStreamsTopicProvider StreamsProvider(IRedisConnector connector) => new(
         Options.Create(new RedisStreamsTopicOptions { Enabled = true, ConnectionMonitorEnabled = true }),
-        Options.Create(new CacheOptions { AppShortName = "test" }),
+        Options.Create(new CacheOptions { KeyNamespace = "test" }),
         new PerTopicOptionsRegistry<RedisStreamsTopicOptions>(new ConfigurationBuilder().Build().GetSection("Topics")),
         connector,
         Substitute.For<IEventFormatterProxy<ICacheEvent>>(),

@@ -63,7 +63,7 @@ public class RedisFirstConnectIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(_ => { });
                 },
-                o => o.AppShortName = "redisonly")
+                o => o.KeyNamespace = "redisonly")
             .BuildServiceProvider();
 
     private sealed class GatedFactory(IConnectionMultiplexerFactory inner) : IConnectionMultiplexerFactory

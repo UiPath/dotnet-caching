@@ -147,15 +147,12 @@ jobs:
 
   # The fault tests (failover, restart, pause) run on main and nightly only: a failure there goes to the flaky list and blocks no pull request.
   test-chaos:
-    name: test-chaos (.NET ${{ matrix.dotnet }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - tfm: net10.0
-            dotnet: '10'
           - tfm: net11.0
-            dotnet: '11'
     if: github.event_name != 'pull_request'
     runs-on: uipath-ubuntu-latest
     timeout-minutes: 30

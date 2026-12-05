@@ -176,7 +176,7 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
                         o.FormatNegotiation.Mode = FormatNegotiationMode.Force;
                     });
                 },
-                o => o.AppShortName = _app)
+                o => o.KeyNamespace = _app)
             .BuildServiceProvider();
         _nodes.Add(node);
         return node.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);

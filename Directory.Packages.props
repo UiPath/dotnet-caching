@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- Shared Package Versions -->
-    <xUnit>4.0.2</xUnit>
+    <xUnit>4.0.3</xUnit>
     <AutoFixture>4.18.1</AutoFixture>
     <CloudEvents>2.9.0</CloudEvents>
     <!-- Each dependency floor in one place: the family ships in lockstep, and a bump has a single line to change. -->
@@ -55,7 +55,7 @@
          The sample app host references this 3.1.x pin directly, so it wins over Aspire's 2.5.x. -->
     <PackageVersion Include="MessagePack" Version="3.1.12" />
     <PackageVersion Include="System.Net.Http" Version="4.3.4" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.4.35" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
     <PackageVersion Include="StyleCop.Analyzers" Version="1.3.180" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <PackageVersion Include="Microsoft.Azure.StackExchangeRedis" Version="3.3.1" />

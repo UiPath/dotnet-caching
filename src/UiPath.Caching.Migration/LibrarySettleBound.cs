@@ -11,6 +11,9 @@ internal static class LibrarySettleBound
     /// <summary>The longest bound the router supports; a pending window is a timer.</summary>
     internal static readonly TimeSpan Horizon = TimeSpan.FromDays(1);
 
+    /// <summary>The pipeline timeout of one library call.</summary>
+    internal static readonly TimeSpan Pipeline = TimeSpan.FromSeconds(1);
+
     /// <summary>The library never relaxes a timeout past this.</summary>
     internal static readonly TimeSpan Ceiling = TimeSpan.FromSeconds(600);
 

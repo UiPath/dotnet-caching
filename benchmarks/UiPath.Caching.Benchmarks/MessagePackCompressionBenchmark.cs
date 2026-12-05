@@ -69,7 +69,7 @@ public class MessagePackCompressionBenchmark
 
     private static ServiceProvider Build(Action<MessagePackValueSerializerOptions> configure) =>
         new ServiceCollection()
-            .AddCaching(b => b.AddMessagePackSerializer(configure: configure), o => o.AppShortName = "bench")
+            .AddCaching(b => b.AddMessagePackSerializer(configure: configure), o => o.KeyNamespace = "bench")
             .BuildServiceProvider();
 
     private byte[] Write(ICacheValueSerializer serializer, out int id)

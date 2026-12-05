@@ -484,7 +484,7 @@ public class FormatSweepIntegrationTests(RedisContainerFixture fixture)
                 },
                 o =>
                 {
-                    o.AppShortName = app;
+                    o.KeyNamespace = app;
                     o.DefaultCachePolicy = new CachePolicy
                     {
                         DistributedExpiration = TimeSpan.FromMinutes(5),

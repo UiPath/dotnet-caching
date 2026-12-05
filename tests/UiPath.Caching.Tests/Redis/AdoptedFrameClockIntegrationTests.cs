@@ -15,8 +15,8 @@ namespace UiPath.Caching.Tests.Redis;
 public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixture)
 {
     private static readonly TimeSpan HalfSecond = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan Passed = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan Left = TimeSpan.FromSeconds(56);
+    private static readonly TimeSpan Passed = FrameHarness.Passed;
+    private static readonly TimeSpan Left = FrameHarness.Left;
     private static readonly TimeSpan SoonDue = TimeSpan.FromSeconds(1.9);
 
     public enum Reading
@@ -97,7 +97,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         adopted.Value.Should().Be("A");
         if (adopted.Expiration is { } expiration)
         {
-            expiration.Should().BeCloseTo(h.Time.GetUtcNow() + TimeSpan.FromSeconds(1), FrameHarness.Slack);
+            expiration.Should().BeCloseTo(h.Time.GetUtcNow() + FrameHarness.Life, FrameHarness.Slack);
         }
 
         h.StepBackThenAdvance(HalfSecond);
@@ -159,7 +159,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         var ttl = await cache.TimeToLiveAsync<string>(key, Ct);
         var expires = await cache.ExpireTimeAsync<string>(key, Ct);
 
-        ttl.Should().NotBeNull().And.Subject.Should().BeLessThanOrEqualTo(HalfSecond);
+        ttl.Should().NotBeNull().And.Subject.Should().BeLessThanOrEqualTo(FrameHarness.Life - HalfSecond);
         expires.Should().BeCloseTo(h.Time.GetUtcNow() + ttl!.Value, TimeSpan.FromMilliseconds(50));
         h.TakeLog().Should().BeEmpty("both answer from the local entry");
 
@@ -318,7 +318,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
 
         caller.Should().Be("A");
 
-        answered?.Should().BeCloseTo(h.Time.GetUtcNow() + TimeSpan.FromSeconds(1), FrameHarness.Slack, "the answer of the Redis tier still holds the logical expiration");
+        answered?.Should().BeCloseTo(h.Time.GetUtcNow() + FrameHarness.Life, FrameHarness.Slack, "the answer of the Redis tier still holds the logical expiration");
         node.Holds(key).Should().BeFalse();
 
         h.ClearLog();
@@ -398,7 +398,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         (await h.Db.KeyExpireAsync(raw, TimeSpan.FromSeconds(61))).Should().BeTrue();
         (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
 
-        h.StepBackThenAdvance(Passed);
+        h.StepBackThenAdvance(TimeSpan.FromSeconds(5));
         h.Time.Advance(TimeSpan.FromSeconds(55));
         h.ClearLog();
 
@@ -416,7 +416,8 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         var (key, raw) = await h.KeyAsync();
         await h.StoreWindowedAsync(raw, "A");
         var frame = (byte[])(await h.Db.StringGetAsync(raw))!;
-        var policy = RehydratePolicy(TimeSpan.FromSeconds(60), 0.5);
+        // The adopted copy has about Life left, so a duration of four lives puts it well past the threshold.
+        var policy = RehydratePolicy(FrameHarness.Life * 4, 0.5);
         var ran = 0;
         Task<string?> Generate(CancellationToken _)
         {

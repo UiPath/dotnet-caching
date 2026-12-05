@@ -267,7 +267,7 @@ public sealed class MultilayerCacheConditionalRefreshTests : IDisposable
             _telemetry,
             options,
             options,
-            new CacheOptions { AppShortName = "test" },
+            new CacheOptions { KeyNamespace = "test" },
             distributedLock: NullDistributedLock.Instance,
             policyFactory: NullCachePolicyFactory.Instance,
             clock: _clock,

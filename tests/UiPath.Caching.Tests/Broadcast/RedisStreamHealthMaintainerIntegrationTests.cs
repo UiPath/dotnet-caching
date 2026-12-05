@@ -24,7 +24,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
 
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
         var telemetry = new RecordingTelemetryProvider();
 
@@ -67,13 +67,13 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
 
         // decorated hides the StackExchange.Redis wrapper from the reflection read, leaving only the probe.
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
         var telemetry = new RecordingTelemetryProvider();
 
         using var inner = NewConnector();
         await inner.ConnectAsync(TestContext.Current.CancellationToken);
-        using var connector = new PrefixingConnector(inner, string.Format(CultureInfo.InvariantCulture, prefixFormat, cacheOptions.AppShortName), decorated);
+        using var connector = new PrefixingConnector(inner, string.Format(CultureInfo.InvariantCulture, prefixFormat, cacheOptions.KeyNamespace), decorated);
         await connector.Database.StreamAddAsync(streamKey, "field", "value");
 
         try
@@ -109,14 +109,14 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
 
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var keyStrategy = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions);
         var streamKeys = Enumerable.Range(0, 12).Select(i => keyStrategy.GetRedisKey($"topic{i}")).ToArray();
         var telemetry = new RecordingTelemetryProvider();
 
         using var inner = NewConnector();
         await inner.ConnectAsync(TestContext.Current.CancellationToken);
-        using var connector = new PrefixingConnector(inner, $"{cacheOptions.AppShortName}:", decorated, exposePrimaries: false);
+        using var connector = new PrefixingConnector(inner, $"{cacheOptions.KeyNamespace}:", decorated, exposePrimaries: false);
         foreach (var streamKey in streamKeys)
         {
             await connector.Database.StreamAddAsync(streamKey, "field", "value");
@@ -159,7 +159,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
 
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
         var telemetry = new RecordingTelemetryProvider();
 
@@ -168,7 +168,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipWhen(
             inner.Database.Multiplexer.GetServers().Any(server => server.ServerType == ServerType.Cluster),
             "A cluster has only database 0.");
-        using var connector = new PrefixingConnector(inner, $"{cacheOptions.AppShortName}:", decorated: false, exposePrimaries: false, database: 3);
+        using var connector = new PrefixingConnector(inner, $"{cacheOptions.KeyNamespace}:", decorated: false, exposePrimaries: false, database: 3);
         await connector.Database.StreamAddAsync(streamKey, "field", "value");
 
         try
@@ -201,7 +201,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
 
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
         var streamOptions = new RedisStreamsTopicOptions { MaintainerEnabled = true };
         var quiet = Clock.GetUtcNow().Subtract(streamOptions.MaintainerTrimInterval).Subtract(TimeSpan.FromMinutes(5));

@@ -340,7 +340,7 @@ Example — a service using `PrefixStrategy` can derive the scan pattern at star
 void Configure(ICachingBuilder builder) => builder
     .AddRedisStreams(opt =>
     {
-        var cacheOptions = new CacheOptions { AppShortName = appShortName };
+        var cacheOptions = new CacheOptions { KeyNamespace = appShortName };
         var keyFactory = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions);
         opt.MaintainerSearchPattern = keyFactory.GetRedisKey("*").ToString();
     });
@@ -362,7 +362,7 @@ A service that uses Redis Streams with the notify doorbell enabled on a high-tra
 ```jsonc
 // appsettings.json
 "Caching": {
-  "AppShortName": "orders-svc",
+  "KeyNamespace": "orders-svc",
   "BroadcastEnabled": true,
   "Broadcast": {
     "RedisStreams": {
@@ -406,7 +406,7 @@ With this configuration:
 
 **L1 entries are stale after a write from another node.**
 
-Check that `BroadcastEnabled` is `true` and that `RedisStreams:Enabled` is `true` (the default). Confirm that all nodes share the same `AppShortName` — stream keys are prefixed with it, so nodes with different `AppShortName` values write to different streams and never receive each other's invalidations.
+Check that `BroadcastEnabled` is `true` and that `RedisStreams:Enabled` is `true` (the default). Confirm that all nodes share the same `KeyNamespace` — stream keys are prefixed with it, so nodes with different `KeyNamespace` values write to different streams and never receive each other's invalidations.
 
 Also confirm that the consumer group for each node is active: run `XINFO GROUPS <stream-key>` and verify `consumers` > 0 and `lag` is not growing.
 

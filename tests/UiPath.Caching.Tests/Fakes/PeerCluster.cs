@@ -311,7 +311,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 options.Timeout = bound;
             }
 
-            var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = monitorsConnection, SourceUri = new Uri($"urn:node:{name}") };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = monitorsConnection, SourceUri = new Uri($"urn:node:{name}") };
             var inner = DispatchProxy.Create<IHashCache, PeerInner>();
             Inner = (PeerInner)(object)inner;
             Inner.Store = cluster.Redis;

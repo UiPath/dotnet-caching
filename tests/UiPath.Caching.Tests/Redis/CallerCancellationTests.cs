@@ -58,7 +58,7 @@ public class CallerCancellationTests(ITestContextAccessor testContextAccessor) :
         _fixture.Inject(Options.Create(cacheOptions));
         _fixture.Inject(cacheOptions);
         _fixture.Inject<ICachingTelemetryProvider>(_telemetry);
-        _fixture.Inject(new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true });
+        _fixture.Inject(new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true });
         var connector = _fixture.Freeze<IRedisConnector>();
         connector.Database.Returns(_ => _database);
         connector.Version.Returns(_ => new Version(6, 0));

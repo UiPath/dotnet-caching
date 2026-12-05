@@ -85,7 +85,7 @@ public class RedisConnectionDedicatedThreadsTests
     {
         var values = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
         };

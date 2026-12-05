@@ -58,7 +58,7 @@ public class ReadListWarningTests
                 },
                 o =>
                 {
-                    o.AppShortName = "readlistwarn";
+                    o.KeyNamespace = "readlistwarn";
                     o.Policies["orders"] = new CachePolicy { Serializer = new SerializerPolicy { Write = "fast", Read = orders } };
                     o.Policies["sessions"] = new CachePolicy { Serializer = new SerializerPolicy { Write = "fast", Read = sessions } };
                 })

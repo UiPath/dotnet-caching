@@ -740,7 +740,7 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
             NullTelemetryProvider.Instance,
             options,
             options,
-            new CacheOptions { AppShortName = "test" },
+            new CacheOptions { KeyNamespace = "test" },
             distributedLock: NullDistributedLock.Instance,
             policyFactory: NullCachePolicyFactory.Instance,
             clock: clock ?? Clock,

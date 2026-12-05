@@ -90,14 +90,11 @@ public static class RouterServiceCollectionExtensions
             return () => bound;
         }
 
-        var options = root.GetRequiredKeyedService<IOptions<RedisCacheOptions>>(StackName).Value;
         var connector = root.GetRequiredService<IRedisConnector>();
         ThrowIfSettleBeyondHorizon(root);
 
         // A primary is listed only for a finished connection, so this never waits for one; once seen, the configuration is kept.
-#pragma warning disable CS0618 // Preserve the router's legacy settle setting until 4.0.
-        return new LibrarySettleSnapshot(() => options.Timeout, () => connector.GetPrimaries().FirstOrDefault()?.Multiplexer.Configuration).Current;
-#pragma warning restore CS0618
+        return new LibrarySettleSnapshot(() => LibrarySettleBound.Pipeline, () => connector.GetPrimaries().FirstOrDefault()?.Multiplexer.Configuration).Current;
     }
 
     internal static void ThrowIfSettleBeyondHorizon(IServiceProvider root)
@@ -388,10 +385,10 @@ public static class RouterServiceCollectionExtensions
         var claimKey = setup.RouterClaimKey;
         if (setup.Claim is null && claimKey is null)
         {
-            var app = root.GetService<IOptions<CacheOptions>>()?.Value.AppShortName;
+            var app = root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace;
             if (string.IsNullOrWhiteSpace(app))
             {
-                throw new InvalidOperationException("UseKeyMove needs the application's AppShortName for its Redis claim.");
+                throw new InvalidOperationException("UseKeyMove needs the application's KeyNamespace for its Redis claim.");
             }
 
             claimKey = new MoveKeyNames(string.Empty, setup.LibraryPrefix, false).Claim(app);
@@ -461,7 +458,7 @@ public static class RouterServiceCollectionExtensions
 
         if (setup.Scope is null)
         {
-            logger.LogWarning("UseCutoverWhen is set but the application has no AppShortName, so the cutover gate cannot attribute nodes to this application and stays closed.");
+            logger.LogWarning("UseCutoverWhen is set but the application has no KeyNamespace, so the cutover gate cannot attribute nodes to this application and stays closed.");
         }
     }
     private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, ILogger logger)

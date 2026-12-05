@@ -268,12 +268,12 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         var section = ownSection ? "RouterCaching" : "Caching";
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "advtest",
+            ["Caching:KeyNamespace"] = "advtest",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["RouterCaching:AppShortName"] = "advrouter",
+            ["RouterCaching:KeyNamespace"] = "advrouter",
             ["RouterCaching:Separator"] = "$",
             ["RouterCaching:SourceUri"] = "urn:router-section",
             ["RouterCaching:Redis:FormatNegotiation:LivenessWindow"] = "00:00:30",

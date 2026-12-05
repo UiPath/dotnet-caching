@@ -175,7 +175,7 @@ public sealed class RouterHostTests
         var app = $"id{Guid.NewGuid():N}"[..10];
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = app,
+            ["Caching:KeyNamespace"] = app,
             ["Caching:SourceUri"] = "urn:identity-test-host",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",

@@ -227,7 +227,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         var pubSub = transport == KnownTopicNames.RedisPubSub;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = _app,
+            ["Caching:KeyNamespace"] = _app,
             ["Caching:SourceUri"] = $"urn:router-{name}-{_app}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = $"{fixture.ConnectionString},name=rt{name}",

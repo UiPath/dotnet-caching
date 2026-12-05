@@ -17,7 +17,7 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 {
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.";
-    private const string RouterAppShortName = "kmhostrouter";
+    private const string RouterKeyNamespace = "kmhostrouter";
     private const char SharedRouterSeparator = '$';
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
@@ -182,7 +182,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         await runtime.Driver!.StopAsync();
         await clock.ReadyAsync();
         var adverts = AdvertisementStore(leader);
-        _startedGroupCutovers = new RedisCutoverStore(adverts, string.Empty, ScopeTokens.For(RouterAppShortName));
+        _startedGroupCutovers = new RedisCutoverStore(adverts, string.Empty, ScopeTokens.For(RouterKeyNamespace));
         await runtime.Commands.InitAsync(Group, ["advc"], Ct);
 
         (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
@@ -381,13 +381,13 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     {
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "kmhost",
+            ["Caching:KeyNamespace"] = "kmhost",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             // The preflight of a start reads the eviction policy, which needs an admin connection.
             ["Caching:Connections:Redis:ConnectionString"] = startable ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["RouterCaching:AppShortName"] = RouterAppShortName,
+            ["RouterCaching:KeyNamespace"] = RouterKeyNamespace,
             ["RouterCaching:Separator"] = separator.ToString(),
             ["RouterCaching:SourceUri"] = "urn:km-host",
             ["RouterCaching:Redis:FormatNegotiation:LivenessWindow"] = "00:00:30",

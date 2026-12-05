@@ -251,7 +251,7 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(o => o.CacheNullValues = cacheNulls);
                 },
-                o => o.AppShortName = $"khc{_unique}"[..8])
+                o => o.KeyNamespace = $"khc{_unique}"[..8])
             .BuildServiceProvider();
         _providers.Add(provider);
         return provider;

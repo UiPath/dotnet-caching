@@ -56,7 +56,7 @@ builder.Services.AddCaching(
          .AddCloudEvents();
         // .AddOpenTelemetry() (cache-semantic signals) is independent; this factory adds Redis command spans.
     },
-    options => section.Bind(options));   // bind root CacheOptions (AppShortName, DefaultCache, …)
+    options => section.Bind(options));   // bind root CacheOptions (KeyNamespace, DefaultCache, …)
 ```
 
 Or via appsettings (the lib resolves the type via `Type.GetType(string)` and replaces the default factory):

@@ -678,7 +678,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _cacheOptions = new CacheOptions
         {
             Enabled = true,
-            AppShortName = "tst",
+            KeyNamespace = "tst",
         };
         _logger = _fixture.Freeze<ILogger<RedisStreamHealthMaintainer>>();
         _lastGeneratedId = $"{Clock.GetUtcNow().ToUnixTimeMilliseconds()}-0";

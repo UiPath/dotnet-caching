@@ -255,7 +255,7 @@ public sealed class CutoverHostTests
     {
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = $"cutover{Guid.NewGuid():N}"[..10],
+            ["Caching:KeyNamespace"] = $"cutover{Guid.NewGuid():N}"[..10],
             ["Caching:SourceUri"] = "urn:cutover-test-host",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",

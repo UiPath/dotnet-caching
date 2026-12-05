@@ -38,7 +38,7 @@ public sealed class HeaderFreeNegotiationModeTests
                 },
                 o =>
                 {
-                    o.AppShortName = "headerfreemode";
+                    o.KeyNamespace = "headerfreemode";
                     o.Policies["orders"] = new CachePolicy { Serializer = new SerializerPolicy { Write = "fast", Read = ["fast"] } };
                 })
             .BuildServiceProvider();

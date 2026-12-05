@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -69,7 +68,7 @@ public class RedisConfigurationOptionsProviderTests
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "test",
+            ["Caching:KeyNamespace"] = "test",
             ["Caching:Connections:Redis:ConnectionString"] = Endpoint + ",asyncTimeout=1307",
             ["Caching:Connections:Redis:AsyncTimeout"] = "0:00:02.519",
         }).Build();
@@ -168,22 +167,6 @@ public class RedisConfigurationOptionsProviderTests
         provider.ReapplyDerivedBounds(config);
 
         config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=6");
-    }
-
-    [Fact]
-    public void Redis_cache_timeout_stays_public_and_is_obsolete()
-    {
-        var property = typeof(RedisCacheOptions).GetProperty("Timeout")!;
-        property.PropertyType.Should().Be<TimeSpan>();
-        property.GetMethod!.IsPublic.Should().BeTrue();
-        property.SetMethod!.IsPublic.Should().BeTrue();
-
-        var obsolete = property.GetCustomAttribute<ObsoleteAttribute>();
-        obsolete.Should().NotBeNull();
-        obsolete!.IsError.Should().BeFalse();
-        obsolete.Message.Should().Contain("RedisConnectionOptions.ConnectTimeout")
-            .And.Contain("SyncTimeout").And.Contain("AsyncTimeout")
-            .And.Contain("router").And.Contain("until 4.0");
     }
 
     private static RedisConfigurationOptionsProvider Provider(RedisConnectionOptions options) =>

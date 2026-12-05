@@ -137,7 +137,7 @@ internal sealed class FrameWriteRig : IAsyncDisposable
                 },
                 o =>
                 {
-                    o.AppShortName = "fw" + _run;
+                    o.KeyNamespace = "fw" + _run;
                     o.DefaultCachePolicy = defaultPolicy;
                 })
             .BuildServiceProvider();

@@ -10,12 +10,6 @@ public class RedisCacheOptions : ICacheOptions
 
     public string KeyPrefix { get; set; } = string.Empty;
 
-#pragma warning disable S1133 // Keep the public property for 3.x compatibility until its removal in 4.0.
-    /// <summary>Legacy timeout used only in the router's settle bound for writes with an unknown outcome.</summary>
-    [Obsolete("The router honors this settle setting until 4.0. Configure client timeouts with RedisConnectionOptions.ConnectTimeout, SyncTimeout and AsyncTimeout.")]
-    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(1);
-#pragma warning restore S1133
-
     public ICacheEntryFactory? EntryFactory { get; set; }
 
     public ICacheKeyStrategy? CacheKeyStrategy { get; set; }

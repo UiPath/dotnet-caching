@@ -172,7 +172,7 @@ public class EntryFrameSendTests
             pipelines,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions { EntryMetadataEnabled = true },
-            new CacheOptions { AppShortName = "test" },
+            new CacheOptions { KeyNamespace = "test" },
             new DefaultCachePolicyFactory(null, null),
             _clock,
             NullLogger<RedisCache>.Instance)

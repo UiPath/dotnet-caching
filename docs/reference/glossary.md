@@ -4,7 +4,7 @@ Alphabetical lookup for terms used across the docs.
 
 **App-wide-only field** — A field on `RedisStreamsTopicOptions` or `RedisPubSubTopicOptions` whose per-topic override is silently ignored because the value is read at provider construction. See [how-to/broadcast.md](../how-to/broadcast.md#app-wide-only-fields).
 
-**AppShortName** — Required-in-practice cache key prefix scoping all keys an app writes. Prevents collisions when multiple services share a Redis instance.
+**KeyNamespace** — Required-in-practice cache key prefix scoping all keys an app writes. Prevents collisions when multiple services share a Redis instance.
 
 **Background distributed write** — `BackgroundDistributedWrite`: a single-key set returns once the value is in the local tier, and the distributed write follows detached. Writes to one key keep their order. See [concepts.md](../concepts.md#background-distributed-writes).
 
@@ -54,7 +54,7 @@ Alphabetical lookup for terms used across the docs.
 
 **Primary / replica** — The write node of Redis and its read copies. The docs say primary and replica; shipped names keep `Master` (`RedisReadFrom.Master`, `MasterReadWindow`). Reads go to the primary unless `ReadFrom` is `Replica`.
 
-**Redis keyspace** — A short literal segment inserted between `AppShortName` and the rest of the key. `DefaultRedisKeyStrategyFactory` inserts `s` and `h` for the caches; the broadcast paths insert `st` and `ps` through their own `PrefixStrategy`. Packages layered on the library reserve their own through `ReserveRedisKeyspace`. Identifies the Redis data type the key holds (STRING / HASH / Stream / Pub-Sub channel) so caches of different types cannot collide on the same Redis key. Constants live on `UiPath.Caching.Redis.RedisKeyspaces`. See [how-to/telemetry-and-strategies.md](../how-to/telemetry-and-strategies.md#final-key-shape-on-redis).
+**Redis keyspace** — A short literal segment inserted between `KeyNamespace` and the rest of the key. `DefaultRedisKeyStrategyFactory` inserts `s` and `h` for the caches; the broadcast paths insert `st` and `ps` through their own `PrefixStrategy`. Packages layered on the library reserve their own through `ReserveRedisKeyspace`. Identifies the Redis data type the key holds (STRING / HASH / Stream / Pub-Sub channel) so caches of different types cannot collide on the same Redis key. Constants live on `UiPath.Caching.Redis.RedisKeyspaces`. See [how-to/telemetry-and-strategies.md](../how-to/telemetry-and-strategies.md#final-key-shape-on-redis).
 
 **Rehydration** — Proactive background refresh of an entry before it expires, by `CachePolicy.RehydrateEnabled` + `RehydrateOptions`. It never returns stale data. The resilience guide's section is titled "Hydrating cache". See [how-to/resilience.md](../how-to/resilience.md#hydrating-cache).
 

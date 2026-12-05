@@ -19,7 +19,7 @@ public class UiPathDistributedCacheOptions
     public ICacheKeyStrategy? CacheKeyStrategy { get; set; }
 
     /// <summary>
-    /// Value placed after <c>AppShortName</c>, in the slot the application's caches fill with a
+    /// Value placed after <c>KeyNamespace</c>, in the slot the application's caches fill with a
     /// <see cref="RedisKeyspaces"/> value. Null uses <c>"dh"</c>; inert on the InMemory tier. One segment of
     /// letters and digits, like every reserved keyspace. A value any package reserved is rejected at
     /// registration, in either order and even when caching is disabled.
@@ -30,7 +30,7 @@ public class UiPathDistributedCacheOptions
     /// Builds the Redis key from the composed <see cref="CacheKey"/>, receiving
     /// <see cref="RedisKeyDifferentiator"/>. Null uses the one the application configured on
     /// <see cref="RedisCacheOptions.RedisKeyStrategyFactory"/>, so the distributed cache inherits its
-    /// <c>AppShortName</c>, separator and sharding conventions. Set this to take over the layout entirely.
+    /// <c>KeyNamespace</c>, separator and sharding conventions. Set this to take over the layout entirely.
     /// A layout that lands on the application's own keys, or on a reserved keyspace, is rejected when
     /// <c>IDistributedCache</c> is first resolved, which is startup only if something resolves it there.
     /// Ignoring the differentiator is fine as long as the keys stay disjoint. The check is a probe rather

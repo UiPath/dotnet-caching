@@ -393,7 +393,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(o => o.KeyFormat = RedisKeyFormat.Dollar);
                 b.AddDistributedCache(KnownCacheProviderNames.Redis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -413,7 +413,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(o => o.RedisKeyStrategyFactory = new PickyRedisKeyStrategyFactory("zz"));
                 b.AddDistributedCache(KnownCacheProviderNames.Redis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -433,7 +433,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(o => o.RedisKeyStrategyFactory = new UnrenderableRedisKeyStrategyFactory("zz"));
                 b.AddDistributedCache(KnownCacheProviderNames.Redis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -453,7 +453,7 @@ public class DistributedCacheRegistrationTests
             },
             o =>
             {
-                o.AppShortName = "app";
+                o.KeyNamespace = "app";
                 o.Separator = 'x';
                 o.Enabled = false;
             });
@@ -477,7 +477,7 @@ public class DistributedCacheRegistrationTests
             },
             o =>
             {
-                o.AppShortName = "app";
+                o.KeyNamespace = "app";
                 o.Separator = 'x';
             });
         using var provider = services.BuildServiceProvider();
@@ -502,7 +502,7 @@ public class DistributedCacheRegistrationTests
             },
             o =>
             {
-                o.AppShortName = "app";
+                o.KeyNamespace = "app";
                 o.Separator = 'x';
             });
         using var provider = services.BuildServiceProvider();
@@ -555,7 +555,7 @@ public class DistributedCacheRegistrationTests
                 b.Services.ReserveRedisKeyspace("zz", "IListCache (Some.Package)");
                 b.AddDistributedCache(KnownCacheProviderNames.Redis, o => o.RedisKeyStrategyFactory = new FixedDifferentiatorRedisKeyStrategyFactory("zz"));
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -575,7 +575,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(_ => { });
                 b.AddDistributedCache(KnownCacheProviderNames.Redis, o => o.RedisKeyStrategyFactory = factory);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         _ = provider.GetRequiredService<IDistributedCache>();
@@ -600,7 +600,7 @@ public class DistributedCacheRegistrationTests
                 b.AddDistributedCache(KnownCacheProviderNames.Redis,
                     o => o.RedisKeyStrategyFactory = new ApplicationHashImpersonatingFactory());
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -623,7 +623,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(o => o.RedisKeyStrategyFactory = new FixedRedisKeyStrategyFactory());
                 b.AddDistributedCache(KnownCacheProviderNames.Redis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -647,7 +647,7 @@ public class DistributedCacheRegistrationTests
                 b.AddDistributedCache(KnownCacheProviderNames.Redis,
                     o => o.RedisKeyStrategyFactory = new FixedRedisKeyStrategyFactory());
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IDistributedCache>().Should().NotBeNull();
@@ -678,7 +678,7 @@ public class DistributedCacheRegistrationTests
                     b.AddDistributedCache(KnownCacheProviderNames.InMemoryRedis);
                 }
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IDistributedCache>().Should().NotBeNull();
@@ -704,7 +704,7 @@ public class DistributedCacheRegistrationTests
             },
             o =>
             {
-                o.AppShortName = "app";
+                o.KeyNamespace = "app";
                 o.BroadcastEnabled = appBroadcast;
             });
         using var provider = services.BuildServiceProvider();
@@ -725,7 +725,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedisConnection(o => o.ConnectionString = "localhost:6379,abortConnect=false,connectTimeout=1000,syncTimeout=1000");
                 b.AddDistributedCache(KnownCacheProviderNames.InMemoryRedis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var act = () => provider.GetRequiredService<IDistributedCache>();
@@ -748,7 +748,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedis(_ => { });
                 b.AddDistributedCache(KnownCacheProviderNames.Redis);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var distributed = (RedisCacheBase)provider.GetRequiredKeyedService<IHashCache>(
@@ -778,7 +778,7 @@ public class DistributedCacheRegistrationTests
                 b.AddRedisConnection(o => o.ConnectionString = "localhost:6379,abortConnect=false,connectTimeout=1000,syncTimeout=1000");
                 b.AddRedis(o => o.AwaitRefresh = awaitRefresh);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
         var factory = provider.GetRequiredService<ICacheFactory>();
 
@@ -905,7 +905,7 @@ public class DistributedCacheRegistrationTests
                 b.AddMemory(o => o.CacheKeyStrategy = new LowercasingCacheKeyStrategy());
                 b.AddDistributedCache(providerName);
             },
-            o => o.AppShortName = "app");
+            o => o.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
         var cache = provider.GetRequiredService<IDistributedCache>();
 

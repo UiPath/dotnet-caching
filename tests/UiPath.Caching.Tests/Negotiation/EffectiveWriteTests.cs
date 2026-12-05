@@ -372,7 +372,7 @@ public class EffectiveWriteTests(ITestContextAccessor testContextAccessor)
     private static ServiceProvider Build(RedisCacheOptions options, ValueSerializerRegistry registry, CachePolicy? defaultPolicy) =>
         new ServiceCollection()
             .AddSingleton(Options.Create(options))
-            .AddSingleton(Options.Create(new CacheOptions { AppShortName = "t" }))
+            .AddSingleton(Options.Create(new CacheOptions { KeyNamespace = "t" }))
             .AddSingleton(Substitute.For<IRedisConnector>())
             .AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance)
             .AddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance)
@@ -442,7 +442,7 @@ public class EffectiveWriteTests(ITestContextAccessor testContextAccessor)
             pipelines,
             new RecordingTelemetryProvider(),
             new RedisCacheOptions { RedisKeyStrategyFactory = strategies, ReadScriptsEnabled = false },
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, null, valueSerializers: registry),
             Clock,
             NullLogger<RedisCache>.Instance)
@@ -462,7 +462,7 @@ public class EffectiveWriteTests(ITestContextAccessor testContextAccessor)
             pipelines,
             new RecordingTelemetryProvider(),
             new RedisCacheOptions { RedisKeyStrategyFactory = strategies, ReadScriptsEnabled = false },
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, defaultPolicy, valueSerializers: registry),
             Clock,
             NullLogger<RedisHashCache>.Instance)

@@ -29,7 +29,7 @@ public sealed class RedisHashNamedReadAllocationTests(RedisContainerFixture fixt
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(o => o.ReadScriptsEnabled = false);
                 },
-                o => o.AppShortName = $"hn{Guid.NewGuid():N}"[..10])
+                o => o.KeyNamespace = $"hn{Guid.NewGuid():N}"[..10])
             .BuildServiceProvider();
         var cache = provider.GetRequiredService<ICacheFactory>().CreateHashCache(KnownCacheProviderNames.Redis);
         var token = TestContext.Current.CancellationToken;

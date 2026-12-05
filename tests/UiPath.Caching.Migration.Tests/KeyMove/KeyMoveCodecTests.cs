@@ -531,7 +531,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
         var (provider, _, _) = await HostAsync(InPlace.Envelope, configureServices: services =>
-            services.PostConfigure<CacheOptions>(options => options.AppShortName = "KMK-CLAIM-TEST"));
+            services.PostConfigure<CacheOptions>(options => options.KeyNamespace = "KMK-CLAIM-TEST"));
         var router = (Router)provider.GetRequiredService<IRouter>();
         var node = router.KeyMove!;
         var driver = node.Runtime!.Driver!;
@@ -666,12 +666,12 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     {
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "kmk",
+            ["Caching:KeyNamespace"] = "kmk",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["RouterCaching:AppShortName"] = "kcrouter",
+            ["RouterCaching:KeyNamespace"] = "kcrouter",
             ["RouterCaching:Separator"] = "$",
             ["RouterCaching:SourceUri"] = "urn:km-codec",
             ["RouterCaching:Redis:FormatNegotiation:LivenessWindow"] = "00:00:30",

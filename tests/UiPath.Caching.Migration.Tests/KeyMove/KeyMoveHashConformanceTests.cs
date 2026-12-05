@@ -581,7 +581,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
                         o.AwaitRefresh = true;
                     });
                 },
-                o => o.AppShortName = $"khf{_unique}"[..8])
+                o => o.KeyNamespace = $"khf{_unique}"[..8])
             .BuildServiceProvider();
         _providers.Add(provider);
         return provider;

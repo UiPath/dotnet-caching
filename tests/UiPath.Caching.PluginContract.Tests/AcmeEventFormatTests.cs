@@ -185,7 +185,7 @@ public class AcmeEventFormatTests
                 },
                 o =>
                 {
-                    o.AppShortName = "contract";
+                    o.KeyNamespace = "contract";
                     o.SourceUri = new Uri("urn:node-a");
                 })
             .BuildServiceProvider();

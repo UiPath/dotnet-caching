@@ -131,7 +131,7 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                 })
             .ObserveRedisSignals(_signals)
