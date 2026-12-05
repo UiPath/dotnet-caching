@@ -340,6 +340,57 @@ public sealed class InstanceSideTests
         }
     }
 
+    [Theory]
+    [InlineData(Prefix)]
+    [InlineData("")]
+    public void A_raw_state_key_of_the_source_names_its_group_whatever_the_connection_prefix(string prefix)
+    {
+        using var views = Views(out _, out _, sourcePrefix: prefix);
+        var side = Side(views, RecordSide.Src);
+
+        side.RawStateGroup("app:mg:{grp}:state").Should().Be("grp");
+    }
+
+    [Theory]
+    [InlineData("app:mg:{grp}:lead")]
+    [InlineData("app:mg:{grp}")]
+    [InlineData("app:mg:{}:state")]
+    [InlineData("other:mg:{grp}:state")]
+    [InlineData("app:s:{grp}:state")]
+    public void A_key_that_is_not_a_raw_state_names_no_group(string key)
+    {
+        using var views = Views(out _, out _);
+
+        Side(views, RecordSide.Src).RawStateGroup(key).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_raw_state_key_is_only_recognized_on_the_source()
+    {
+        using var views = Views(out _, out _);
+
+        Side(views, RecordSide.Dst).RawStateGroup("app:mg:{grp}:state").Should().BeNull();
+    }
+
+    [Fact]
+    public void A_raw_state_key_that_is_not_valid_utf8_names_no_group()
+    {
+        using var views = Views(out _, out _);
+        RedisKey key = (byte[])[.. Encoding.UTF8.GetBytes("app:mg:{grp"), 0xFF, .. Encoding.UTF8.GetBytes("}:state")];
+
+        Side(views, RecordSide.Src).RawStateGroup(key).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_raw_state_key_with_an_invalid_group_name_is_refused()
+    {
+        using var views = Views(out _, out _);
+
+        var read = () => Side(views, RecordSide.Src).RawStateGroup("app:mg:{bad group}:state");
+
+        read.Should().Throw<FormatException>();
+    }
+
     private static InstanceSide Side(MoveViews views, RecordSide role, bool slotEnforced = false, bool typed = false, string[]? ownedPrefixes = null, string? namesPrefix = null, bool? namesCluster = null)
     {
         var caps = new SideCapabilities([], ScanMode.PerShard, slotEnforced, [], []) { TypedScan = typed };

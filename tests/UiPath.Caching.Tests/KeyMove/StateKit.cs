@@ -75,7 +75,7 @@ internal sealed class StateKit : IAsyncDisposable
     public static async Task<StateKit> StandaloneAsync(RedisContainerFixture fixture, bool useScripts, KeyMoveStateOptions? options = null, string prefix = "", string? connectionString = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var mux = await ConnectionMultiplexer.ConnectAsync(connectionString ?? fixture.ConnectionString);
+        var mux = await SettledConnections.ConnectAsync(connectionString ?? fixture.ConnectionString);
         return new StateKit(mux, new MoveKeyNames(prefix, Library, cluster: false), options ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0 }, useScripts, fixture.ServerVersion, prefix);
     }
 
@@ -83,7 +83,7 @@ internal sealed class StateKit : IAsyncDisposable
     {
         var connectionString = Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING");
         Assert.SkipUnless(!string.IsNullOrWhiteSpace(connectionString), "Set REDIS_CLUSTER_CONNECTION_STRING to a Redis Cluster to run.");
-        var mux = await ConnectionMultiplexer.ConnectAsync(connectionString!);
+        var mux = await SettledConnections.ConnectAsync(connectionString!);
         var version = mux.GetServers().Min(s => s.Version)!;
         return new StateKit(mux, new MoveKeyNames(prefix, Library, cluster: true), options ?? new KeyMoveStateOptions(), useScripts, version, prefix);
     }

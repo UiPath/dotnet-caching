@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -8,6 +9,132 @@ namespace UiPath.Caching.Tests.KeyMove;
 public class PreflightTests(RedisContainerFixture fixture)
 {
     private static readonly KeyMoveStateOptions Attested = new() { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true };
+
+    [Theory]
+    [InlineData("1", "ok", "ok", "0", "0", true)]
+    [InlineData("1", "err", "ok", "0", "0", false)]
+    [InlineData("1", "ok", "err", "0", "0", false)]
+    [InlineData("1", "ok", "ok", "1", "0", false)]
+    [InlineData("1", "ok", "ok", "0", "1", false)]
+    [InlineData("0", "ok", "ok", "0", "0", false)]
+    public void Instance_preflight_requires_a_completed_healthy_append_only_file(string enabled, string write, string rewrite, string running, string scheduled, bool healthy)
+    {
+        var info = $"aof_enabled:{enabled}\naof_last_write_status:{write}\naof_last_bgrewrite_status:{rewrite}\naof_rewrite_in_progress:{running}\naof_rewrite_scheduled:{scheduled}\n";
+
+        PreflightChecker.AppendOnlyHealthy(info).Should().Be(healthy);
+    }
+
+    [Theory]
+    [InlineData("aof_enabled")]
+    [InlineData("aof_last_write_status")]
+    [InlineData("aof_last_bgrewrite_status")]
+    [InlineData("aof_rewrite_in_progress")]
+    [InlineData("aof_rewrite_scheduled")]
+    public void An_append_only_report_without_a_field_is_not_healthy(string missing)
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["aof_enabled"] = "1",
+            ["aof_last_write_status"] = "ok",
+            ["aof_last_bgrewrite_status"] = "ok",
+            ["aof_rewrite_in_progress"] = "0",
+            ["aof_rewrite_scheduled"] = "0",
+        };
+        fields.Remove(missing);
+
+        PreflightChecker.AppendOnlyHealthy(string.Concat(fields.Select(field => $"{field.Key}:{field.Value}\n"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("used_memory_dataset:40", null)]
+    [InlineData("used_memory:100\r\nused_memory_startup:20\r\nused_memory_overhead:40\r\nused_memory_dataset:40", 80L)]
+    [InlineData("used_memory:100\r\nused_memory_overhead:40", 100L)]
+    [InlineData("used_memory:100\r\nused_memory_startup:120", 100L)]
+    [InlineData("used_memory:100", 100L)]
+    [InlineData("used_memory_rss:100", null)]
+    public void The_source_dataset_uses_only_available_info_memory_fields(string info, long? expected) =>
+        PrimaryMemory.DatasetBytesFromInfo(info + "\r\n").Should().Be(expected);
+
+    [Fact]
+    public async Task Instance_preflight_labels_memory_at_read_time_and_checks_replica_and_layout_evidence()
+    {
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicyAttested = true };
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
+        var preflight = new PreflightChecker(kit.Topology, options, kit.Time);
+        kit.Time.Advance(TimeSpan.FromMinutes(3));
+        kit.Topology.Probe = _ => new MasterProbe(0, "noeviction");
+        var result = await preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("replica_unhealthy");
+        var sample = result.Memory.Should().ContainSingle().Subject;
+        sample.Side.Should().Be(RecordSide.Src);
+        sample.At.Should().Be(kit.Time.GetUtcNow());
+        sample.Memory.UsedBytes.Should().BePositive();
+        sample.DatasetBytes.Should().BePositive();
+        sample.DatasetKeys.Should().NotBeNull();
+        sample.AppendOnly.Should().NotBeNull();
+
+        kit.Topology.Layout = (layout, _) => layout.WithUnsettled([1]);
+        var unsettled = await preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
+        unsettled.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
+        unsettled.Memory.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(11)]
+    public async Task Instance_preflight_rejects_a_gap_or_overlap_in_complete_layout(int secondStart)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, Attested);
+        kit.Topology.Layout = (layout, _) => new ClusterLayout([layout.Masters[0] with { Slots = [new SlotRange(0, 9), new SlotRange(secondStart, HashSlot.Count - 1)] }]);
+
+        var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
+        result.Memory.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_generation_read_is_refused_without_an_admin_connection_as_the_client_inventory_is()
+    {
+        Assert.SkipUnless(fixture.Enabled && !fixture.IsCluster, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        await using var plain = await SettledConnections.ConnectAsync(fixture.ConnectionString);
+        await using var admin = await SettledConnections.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
+
+        var refused = () => RedisGenerationInfo.ReadAsync(plain.GetServers().Single(), TestContext.Current.CancellationToken);
+        var clients = () => plain.GetServers().Single().ClientListAsync();
+
+        await refused.Should().ThrowAsync<RedisCommandException>();
+        await clients.Should().ThrowAsync<RedisCommandException>();
+        RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(admin.GetServers().Single(), TestContext.Current.CancellationToken)).Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData("endpoint")]
+    [InlineData("replicas")]
+    [InlineData("node_id")]
+    [InlineData("epoch")]
+    public async Task Instance_preflight_rejects_a_changed_layout_after_reading_the_evidence(string change)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, Attested);
+        kit.Topology.Layout = (layout, read) =>
+        {
+            var master = layout.Masters[0];
+            var changed = change switch
+            {
+                "endpoint" => master with { Endpoint = new System.Net.DnsEndPoint("127.0.0.1", 1) },
+                "replicas" => master with { ConfiguredReplicas = 2 },
+                "node_id" => master with { NodeId = "other" },
+                _ => master with { ConfigEpoch = 9 },
+            };
+            return read == 1 ? layout : new ClusterLayout([changed]);
+        };
+
+        var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Memory.Should().ContainSingle();
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_changed");
+    }
 
     [Theory]
     [InlineData(true)]

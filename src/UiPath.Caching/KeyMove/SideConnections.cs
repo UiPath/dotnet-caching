@@ -75,7 +75,9 @@ internal sealed class SideConnections : IAsyncDisposable
     {
         try
         {
-            return await connect.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var multiplexer = await connect.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await ConnectionHandshake.WaitAsync(multiplexer, null, cancellationToken).ConfigureAwait(false);
+            return multiplexer;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

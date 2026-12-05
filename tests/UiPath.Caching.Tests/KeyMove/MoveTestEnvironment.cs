@@ -49,7 +49,7 @@ internal sealed class MoveTestEnvironment : IAsyncDisposable
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var connection = allowAdmin ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString;
-        var mux = await ConnectionMultiplexer.ConnectAsync(clientName is null ? connection : connection + ",name=" + clientName);
+        var mux = await SettledConnections.ConnectAsync(clientName is null ? connection : connection + ",name=" + clientName);
         var env = new MoveTestEnvironment(mux, mux.GetDatabase(), new MoveScripts(mux.GetDatabase(), useScripts, fixture.ServerVersion), fixture.ServerVersion);
         if (openControl)
         {

@@ -93,6 +93,9 @@ internal sealed class MultiplexerTopology(
         return role.Length > 2 && (string?)role[0] == "master" ? ((RedisResult[]?)role[2])?.Length ?? 0 : 0;
     }
 
+    private static bool Agrees(MasterLayout[] expected, ClusterConfiguration configuration) =>
+        ObservedPrimary.Agrees(expected, [.. configuration.Nodes.Where(node => !node.IsReplica && node.EndPoint is not null).Select(ObservedPrimary.Of)]);
+
     private async Task<ClusterLayout> ReadLayoutCoreAsync(bool requireFresh, bool includeReplicaNodeList, CancellationToken cancellationToken)
     {
         var servers = application.GetServers().Where(s => s.IsConnected).ToArray();
@@ -116,27 +119,39 @@ internal sealed class MultiplexerTopology(
         // A settled layout also covers masters without slots: a reshard leaves imported keys and clients on them.
         var masters = nodes
             .Where(n => !n.IsReplica && (n.Slots.Count > 0 || requireFresh && n.EndPoint is not null))
-            .Select(n => new MasterLayout(n.EndPoint!, [.. n.Slots], expectedReplicasPerMaster ?? nodes.Count(r => r.ParentNodeId == n.NodeId)))
+            .Select(n => LayoutOf(n, nodes, requireFresh))
             .ToArray();
         var replicas = includeReplicaNodeList ? nodes.Where(n => n.IsReplica).Select(n => n.EndPoint).ToArray() : null;
         var endpoints = replicas is not null && Array.TrueForAll(replicas, endpoint => endpoint is not null) ? Array.ConvertAll(replicas, endpoint => endpoint!) : null;
         var transitions = nodes.SelectMany(n => ClusterLayout.ParseTransitions(n.Raw ?? string.Empty)).ToHashSet();
         if (requireFresh)
         {
-            transitions.UnionWith(await TransitionsOfMastersAsync(masters, servers, configuration, cancellationToken).ConfigureAwait(false));
+            transitions.UnionWith(await CheckPrimaryViewsAsync(masters, servers, configuration, cancellationToken).ConfigureAwait(false));
         }
 
         return new ClusterLayout(masters, transitions, endpoints);
     }
 
-    // Redis marks a migrating or importing slot only on the line of the node it concerns, so every master is asked for its own line.
-    private async Task<IEnumerable<int>> TransitionsOfMastersAsync(MasterLayout[] masters, IServer[] servers, ClusterConfiguration read, CancellationToken cancellationToken)
+    private MasterLayout LayoutOf(ClusterNode node, ICollection<ClusterNode> nodes, bool requireFresh) =>
+        new(node.EndPoint!, [.. node.Slots], expectedReplicasPerMaster ?? nodes.Count(replica => replica.ParentNodeId == node.NodeId))
+        {
+            NodeId = requireFresh ? node.NodeId : null,
+            ConfigEpoch = requireFresh ? ObservedPrimary.ReadEpoch(node.Raw) : null,
+        };
+
+    // Each primary shows its own slots in transit, and its view has to agree on ownership.
+    private async Task<IEnumerable<int>> CheckPrimaryViewsAsync(MasterLayout[] masters, IServer[] servers, ClusterConfiguration read, CancellationToken cancellationToken)
     {
         var transitions = new List<int>();
         foreach (var endpoint in masters.Select(master => master.Endpoint))
         {
             var server = servers.FirstOrDefault(s => EndPointMatch.Same(s.EndPoint, endpoint)) ?? throw new RedisException($"The master {endpoint} is not connected, so its slot transitions cannot be read.");
             var configuration = read.Nodes.Any(n => n.IsMyself && EndPointMatch.Same(n.EndPoint!, endpoint)) ? read : await FreshClusterConfigurationAsync(server, cancellationToken).ConfigureAwait(false);
+            if (!ReferenceEquals(read, configuration) && !Agrees(masters, configuration))
+            {
+                throw new RedisException($"The primary at {endpoint} disagrees with the fresh slot layout.");
+            }
+
             transitions.AddRange(configuration.Nodes.SelectMany(n => ClusterLayout.ParseTransitions(n.Raw ?? string.Empty)));
         }
 

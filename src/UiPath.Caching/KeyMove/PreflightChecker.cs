@@ -31,10 +31,141 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 memory.Add(PrimaryMemory.FromInfo(master.Endpoint, info, limit));
             }
 
-            await CheckClockAsync(failures, master.Endpoint, cancellationToken).ConfigureAwait(false);
+            await CheckClockAsync(failures, master.Endpoint, time ?? TimeProvider.System, cancellationToken).ConfigureAwait(false);
         }
 
         return new PreflightResult(failures, memory);
+    }
+
+    /// <summary>Reads one instance without probing WAIT, which is verified separately when a cache opts in to it.</summary>
+    public async Task<InstanceMovePreflight> CheckInstanceAsync(RecordSide side, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var failures = new List<PreflightFailure>();
+        if (await TryReadLayoutAsync(failures, cancellationToken).ConfigureAwait(false) is not { } layout)
+        {
+            return new InstanceMovePreflight(failures, []);
+        }
+
+        if (!layout.IsSettledAndComplete())
+        {
+            return new InstanceMovePreflight([new PreflightFailure("cluster_layout_incomplete", "the primary slot layout is incomplete or moving")], []);
+        }
+
+        var memory = new List<InstanceMemoryReading>();
+        var channels = new List<IMasterChannel>();
+        var identities = new List<(EndPoint Master, IServer Server, ServerGeneration? Before)>();
+        try
+        {
+            foreach (var master in layout.Masters)
+            {
+                try
+                {
+                    var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
+                    CheckReplicas(failures, master, probe);
+                    CheckEviction(failures, master.Endpoint, probe, replicasOnly: false);
+                    var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
+                    channels.Add(channel);
+                    var server = channel.StateDatabase.Multiplexer.GetServer(master.Endpoint);
+                    identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
+                    memory.Add(await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false));
+                    await CheckClockAsync(failures, master.Endpoint, clock, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsUnreadable(ex))
+                {
+                    failures.Add(new PreflightFailure("evidence_unreadable", $"{master.Endpoint}: {ex.Message}"));
+                }
+            }
+
+            if (await TryReadLayoutAsync(failures, cancellationToken).ConfigureAwait(false) is { } after && !IsSameLayout(layout, after))
+            {
+                failures.Add(new PreflightFailure("cluster_layout_changed", "the primary slot layout changed during preflight"));
+            }
+
+            foreach (var (master, server, before) in identities)
+            {
+                await CheckIdentityAsync(failures, master, server, before, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            foreach (var channel in channels)
+            {
+                await channel.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        return new InstanceMovePreflight(failures, memory);
+    }
+
+    /// <summary>An enabled append-only file counts once its first rewrite is done and its last write and rewrite succeeded.</summary>
+    internal static bool AppendOnlyHealthy(string? info) =>
+        ConnectionProof.InfoField(info, "aof_enabled:") == "1" &&
+        ConnectionProof.InfoField(info, "aof_last_write_status:") == "ok" &&
+        ConnectionProof.InfoField(info, "aof_last_bgrewrite_status:") == "ok" &&
+        ConnectionProof.InfoField(info, "aof_rewrite_in_progress:") == "0" &&
+        ConnectionProof.InfoField(info, "aof_rewrite_scheduled:") == "0";
+
+    private static bool IsUnreadable(Exception ex) => ex is RedisException or RedisCommandException or TimeoutException or FormatException;
+
+    private static bool IsSameLayout(ClusterLayout before, ClusterLayout after) =>
+        after.IsSettledAndComplete() && after.HasSamePrimaryIdentities(before) && after.SamePrimaries(before) &&
+        before.Masters.All(master => after.MasterAt(master.Endpoint).ConfiguredReplicas == master.ConfiguredReplicas);
+
+    private static async Task<ServerGeneration?> ReadIdentityAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    private static async Task CheckIdentityAsync(List<PreflightFailure> failures, EndPoint master, IServer server, ServerGeneration? before, CancellationToken cancellationToken)
+    {
+        var after = await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false);
+        if (before is null || after is null)
+        {
+            failures.Add(new PreflightFailure("primary_identity_unreadable", $"{master}: the process and replication identity could not be read"));
+        }
+        else if (before != after)
+        {
+            failures.Add(new PreflightFailure("primary_identity_changed", $"{master}: the process or replication identity changed during preflight"));
+        }
+    }
+
+    private static async Task<InstanceMemoryReading> ReadPrimaryAsync(
+        List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
+        var info = await server.InfoRawAsync("memory", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var at = clock.GetUtcNow();
+        var memory = PrimaryMemory.FromInfo(server.EndPoint, info, limit);
+        if (memory.UsedBytes is null || memory.MaxBytes is null)
+        {
+            failures.Add(new PreflightFailure("memory_unreadable", $"{server.EndPoint}: the used memory or the memory limit could not be read"));
+        }
+
+        var appendOnly = await ReadAppendOnlyAsync(server, cancellationToken).ConfigureAwait(false);
+        if (appendOnly is null)
+        {
+            failures.Add(new PreflightFailure("persistence_unreadable", $"{server.EndPoint}: the persistence state could not be read"));
+        }
+
+        var reading = new InstanceMemoryReading(side, at, memory, probe.ConnectedReplicas, appendOnly);
+        if (side != RecordSide.Src)
+        {
+            return reading;
+        }
+
+        var keyspace = await server.InfoRawAsync("keyspace", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return reading with
+        {
+            DatasetBytes = PrimaryMemory.DatasetBytesFromInfo(info),
+            DatasetKeys = InstanceKeyspace.Parse(keyspace).Values.Sum(),
+        };
     }
 
     private static void CheckReplicas(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe)
@@ -52,6 +183,20 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     private static bool IsSafePolicy(string policy) =>
         policy.Equals("noeviction", StringComparison.OrdinalIgnoreCase) || policy.StartsWith("volatile-", StringComparison.OrdinalIgnoreCase);
 
+    // Null when the persistence section could not be read or does not say whether the append-only file is on.
+    private static async Task<bool?> ReadAppendOnlyAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var info = await server.InfoRawAsync("persistence", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return ConnectionProof.InfoField(info, "aof_enabled:") is null ? null : AppendOnlyHealthy(info);
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<long?> ReadMemoryLimitAsync(IServer server, CancellationToken cancellationToken)
     {
         try
@@ -61,6 +206,19 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
+            return null;
+        }
+    }
+
+    private async Task<ClusterLayout?> TryReadLayoutAsync(List<PreflightFailure> failures, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await topology.ReadInstanceLayoutAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            failures.Add(new PreflightFailure("cluster_layout_unreadable", ex.Message));
             return null;
         }
     }
@@ -85,7 +243,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
-    private async Task CheckClockAsync(List<PreflightFailure> failures, EndPoint master, CancellationToken cancellationToken)
+    private async Task CheckClockAsync(List<PreflightFailure> failures, EndPoint master, TimeProvider clock, CancellationToken cancellationToken)
     {
         if (!options.ClockSkewChecked)
         {
@@ -93,7 +251,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
 
         // A read that is still out is joined, so this wait has its own bound.
-        using var timeout = new CancellationTokenSource(options.ClockSkewReadTimeout, time ?? TimeProvider.System);
+        using var timeout = new CancellationTokenSource(options.ClockSkewReadTimeout, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
@@ -110,7 +268,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock was not read within {options.ClockSkewReadTimeout.TotalSeconds:0.###}s"));
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock could not be read: {ex.Message}"));
         }

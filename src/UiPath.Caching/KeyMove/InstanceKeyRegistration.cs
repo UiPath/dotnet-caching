@@ -43,19 +43,9 @@ internal sealed record InstanceKeyRegistration(
         return owner;
     }
 
-    public static string? StateGroup(string library, string logical)
-    {
-        var prefix = library + MoveKeyNames.Keyspace + ":{";
-        const string suffix = "}:state";
-        if (!logical.StartsWith(prefix, StringComparison.Ordinal) || !logical.EndsWith(suffix, StringComparison.Ordinal) ||
-            logical.Length <= prefix.Length + suffix.Length)
-        {
-            return null;
-        }
+    public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
-        var group = logical[prefix.Length..^suffix.Length];
-        return ClaimGrammar.ValidGroup(group) ? group : throw new FormatException("Invalid group name in a move state key.");
-    }
+    public static string? LeaderGroup(string library, string logical) => TaggedGroup(library, logical, "}:lead");
 
     public static string? SlotControlGroup(string library, string logical)
     {
@@ -69,14 +59,9 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
-    public InstanceKeyClass Classify(InstanceSide side, RedisKey physical, RedisType type, out string? owner)
+    public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
     {
         owner = null;
-        if (!side.TryGetLogicalKey(physical, out var logical))
-        {
-            return InstanceKeyClass.ForeignSource;
-        }
-
         var library = ClassifyLibrary(side, logical, type);
         if (library is { } known)
         {
@@ -90,6 +75,19 @@ internal sealed record InstanceKeyRegistration(
 
         owner = FinalOwner(logical, type);
         return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
+    }
+
+    private static string? TaggedGroup(string library, string logical, string suffix)
+    {
+        var prefix = library + MoveKeyNames.Keyspace + ":{";
+        if (!logical.StartsWith(prefix, StringComparison.Ordinal) || !logical.EndsWith(suffix, StringComparison.Ordinal) ||
+            logical.Length <= prefix.Length + suffix.Length)
+        {
+            return null;
+        }
+
+        var group = logical[prefix.Length..^suffix.Length];
+        return ClaimGrammar.ValidGroup(group) ? group : throw new FormatException("Invalid group name in a move state key.");
     }
 
     private static bool IsTransferRecord(InstanceSide side, string key)
