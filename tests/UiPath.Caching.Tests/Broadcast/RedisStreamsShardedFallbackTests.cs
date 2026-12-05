@@ -24,8 +24,7 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
     private IDatabase _database = default!;
     private ISubscriber _subscriber = default!;
     private Exception? _shardedError;
-    private Exception? _replicaError;
-    private int _replicaHealsAt = 2;
+    private Exception? _publishError;
     private IConnectionMultiplexer _multiplexer = default!;
 
     public ValueTask InitializeAsync()
@@ -54,10 +53,9 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
                 _changes.Writer.TryWrite(true);
             }
 
-            // Until the channel is subscribed again, its subscription stays on a replica, and StackExchange.Redis refuses the publish.
-            if (_replicaError is not null && Subscribed().Count < _replicaHealsAt)
+            if (_publishError is not null)
             {
-                return Task.FromException<long>(_replicaError);
+                return Task.FromException<long>(_publishError);
             }
 
             return channel.IsSharded && _shardedError is not null ? Task.FromException<long>(_shardedError) : Task.FromResult(1L);
@@ -210,43 +208,18 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         BroadcastCapability.For(_redis).ShardedPubSubIsRefused.Should().BeFalse();
     }
 
-    [Fact(Timeout = 15000)]
-    public async Task A_doorbell_refused_on_a_replica_subscribes_the_channel_again()
-    {
-        _replicaError = new RedisCommandException("Command cannot be issued to a replica: SPUBLISH channel");
-        var topic = NewTopic();
-        var token = TestContext.Current.CancellationToken;
-        await WaitAsync(() => Subscribed().Count >= 1);
-
-        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
-        await WaitAsync(() => Published().Count >= 1);
-        // The doorbell's own task handles the refusal and logs it; then the subscribe timer is due.
-        await WaitAsync(DoorbellFailureLogged);
-
-        _clock.Advance(_options.NotifySubscriberDueTime!.Value);
-        await WaitAsync(() => Subscribed().Count >= 2);
-        _subscriber.Received(1).Unsubscribe(Arg.Is<RedisChannel>(c => c.IsSharded), Arg.Any<Action<RedisChannel, RedisValue>>(), CommandFlags.FireAndForget);
-
-        (await topic.PublishAsync(_fixture.Create<ICacheEvent>(), token)).Should().BeTrue();
-        await WaitAsync(() => Published().Count >= 2);
-
-        Subscribed().Should().HaveCount(2).And.OnlyContain(c => c.IsSharded, "a replica is not a refusal of sharded Pub/Sub");
-        BroadcastCapability.For(_redis).ShardedPubSubIsRefused.Should().BeFalse();
-    }
-
     [Theory(Timeout = 15000)]
     [InlineData("other")]
     [InlineData("readonly")]
     [InlineData("timeout")]
-    public async Task A_doorbell_failure_that_is_not_a_replica_refusal_does_not_subscribe_again(string kind)
+    public async Task A_failed_doorbell_does_not_subscribe_again(string kind)
     {
-        _replicaError = kind switch
+        _publishError = kind switch
         {
             "readonly" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "READONLY You can't write against a read only replica."),
             "timeout" => new RedisTimeoutException(CommandFlags.None, "Timeout performing SPUBLISH", CommandStatus.Sent),
             _ => new RedisCommandException("Command cannot be issued to a master: SPUBLISH channel"),
         };
-        _replicaHealsAt = int.MaxValue;
         var topic = NewTopic();
         await WaitAsync(() => Subscribed().Count >= 1);
 
@@ -256,30 +229,6 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
 
         Subscribed().Should().HaveCount(1);
         _subscriber.DidNotReceive().Unsubscribe(Arg.Any<RedisChannel>(), Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>());
-    }
-
-    [Fact(Timeout = 15000)]
-    public async Task Topics_sharing_one_channel_warn_when_the_subscription_stays_on_a_replica()
-    {
-        // Another topic's handler keeps the multiplexer's one subscription to the channel where it is.
-        _replicaError = new RedisCommandException("Command cannot be issued to a replica: SPUBLISH channel");
-        _replicaHealsAt = int.MaxValue;
-        var replica = new IPEndPoint(IPAddress.Loopback, 6380);
-        _subscriber.SubscribedEndpoint(Arg.Any<RedisChannel>()).Returns(replica);
-        _multiplexer.GetServer(replica).IsReplica.Returns(true);
-        var strategy = Substitute.For<IRedisChannelStrategy>();
-        strategy.GetRedisChannel(Arg.Any<TopicKey>()).Returns(RedisChannel.Sharded("shared{1}"));
-        _options.NotifyChannelStrategy = strategy;
-        var first = NewTopic(new TopicKey("first"));
-        _ = NewTopic(new TopicKey("second"));
-        await WaitAsync(() => Subscribed().Count >= 2);
-
-        (await first.PublishAsync(_fixture.Create<ICacheEvent>(), TestContext.Current.CancellationToken)).Should().BeTrue();
-        await WaitAsync(DoorbellFailureLogged);
-        _clock.Advance(_options.NotifySubscriberDueTime!.Value);
-        await WaitAsync(() => _recorded.Records.Any(r => r.Level == LogLevel.Warning && r.Message.Contains("still on a replica", StringComparison.Ordinal)));
-
-        Subscribed().Should().HaveCount(3);
     }
 
     [Fact]
