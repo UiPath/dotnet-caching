@@ -1,0 +1,281 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>Reads physical keys from every primary and preserves foreign source keys as raw bytes for the listing.</summary>
+internal sealed class InstanceInventoryReader(
+    MasterScanner scanner, InstanceSide side, IDatabase raw, InstanceKeyRegistration registration, TimeProvider time, Func<IEnumerable<IServer>>? dependencyServers = null)
+{
+    private const int PageSize = 256;
+    private readonly InstanceInventoryCache _cache = new(time);
+
+    public TimeProvider TimeProvider { get; } = time;
+
+    public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
+        scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
+
+    public async Task<(InstanceInventory Inventory, bool Reused)> ReadForGateAsync(
+        IGenerationSource generations, RecordSide role, long? foreignSourceKeyListingMaxBytes, bool refresh, CancellationToken cancellationToken)
+    {
+        var generation = await ReadGenerationAsync(generations, role, cancellationToken).ConfigureAwait(false);
+        var (inventory, reused) = await scanner.RunWithLayoutAsync(
+            (primaries, layout) => _cache.ReadAsync(generation, layout, foreignSourceKeyListingMaxBytes, refresh, () => ReadCurrentAsync(primaries, layout), cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+
+        await CheckGenerationAsync().ConfigureAwait(false);
+        return (inventory with { Generation = generation }, reused);
+
+        async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout)
+        {
+            long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, cancellationToken).ConfigureAwait(false);
+            // Publish a cache entry only after the actual scan has a closing layout and generation.
+            await scanner.VerifyInstanceLayoutAsync(layout, cancellationToken).ConfigureAwait(false);
+            await CheckGenerationAsync().ConfigureAwait(false);
+            return scanned;
+        }
+
+        async Task CheckGenerationAsync()
+        {
+            if (await ReadGenerationAsync(generations, role, cancellationToken).ConfigureAwait(false) != generation)
+            {
+                throw new InstanceEvidenceException("inventory_generation_changed");
+            }
+        }
+    }
+
+    public Task<InstanceDependencyInventory> ReadDependenciesAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
+        scanner.RunWithLayoutAsync((primaries, layout) => ReadServerAsync(primaries, layout, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken, checkReplicaNodeList: true);
+
+    private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
+        await source.ReadAsync(role, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException("inventory_generation_unavailable");
+
+    private static (string Cursor, RedisKey[] Keys) ParsePage(RedisResult[] page)
+    {
+        if (page is not [var cursor, var keys] || !ulong.TryParse((string?)cursor, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            || (RedisKey[]?)keys is not { } parsed)
+        {
+            throw new FormatException("Redis returned an invalid SCAN page.");
+        }
+
+        return (cursor.ToString(), parsed);
+    }
+
+    private static RedisType? ParseType(string? name) => name switch
+    {
+        "none" => null,
+        "string" => RedisType.String,
+        "list" => RedisType.List,
+        "set" => RedisType.Set,
+        "zset" => RedisType.SortedSet,
+        "hash" => RedisType.Hash,
+        "stream" => RedisType.Stream,
+        "vectorset" => RedisType.VectorSet,
+        "array" => RedisType.Array,
+        "bitmap" => RedisType.Bitmap,
+        _ => RedisType.Unknown,
+    };
+
+    private static async Task<RedisType?> ReadTypeAsync(IServer primary, int database, RedisKey key)
+    {
+        try
+        {
+            return ParseType((string?)await primary.ExecuteAsync(database, "TYPE", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false));
+        }
+        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        {
+            // A redirect means the key is not on the scanned primary, where a missing key would read as none and be dropped.
+            throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
+        }
+    }
+
+    private async Task CheckNativeTypesAsync(IServer primary, CancellationToken cancellationToken)
+    {
+        var info = await scanner.ReadPrimaryInfoAsync(primary, "modules", cancellationToken).ConfigureAwait(false);
+        var lines = info?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        // Loaded modules can introduce types with names Redis does not enumerate. A typed inventory cannot prove coverage there.
+        if (lines is not [("# Modules" or "txt:# Modules")])
+        {
+            throw new InstanceEvidenceException("inventory_native_types_unverified");
+        }
+    }
+
+    private async Task<HashSet<int>> DatabasesAsync(IServer primary, CancellationToken cancellationToken)
+    {
+        var text = await scanner.ReadPrimaryInfoAsync(primary, "keyspace", cancellationToken).ConfigureAwait(false);
+        return InstanceKeyspace.Parse(text).Keys.ToHashSet();
+    }
+
+    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
+    {
+        var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
+        var inventory = new InventoryTotals(raw.Database, listing);
+        foreach (var primary in primaries)
+        {
+            await foreach (var entry in ReadKeysAsync(primary, raw.Database, cancellationToken).ConfigureAwait(false))
+            {
+                inventory.Add(entry);
+                if ((entry.Class is InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) && side.TryGetLogicalKey(entry.Key, out var logical))
+                {
+                    inventory.AddSlot(HashSlot.Of(logical));
+                }
+            }
+        }
+
+        var foreignSourceKeys = listing?.Keys.Select(entry => entry.PhysicalKey).Order(StringComparer.Ordinal) ?? Enumerable.Empty<string>();
+        return new InstanceInventory(inventory.Movable, inventory.Invalid, [.. foreignSourceKeys], inventory.SlotKeys, [.. inventory.Groups.Order(StringComparer.Ordinal)])
+        {
+            Sets = inventory.Sets,
+            Streams = inventory.Streams,
+            ForeignSourceKeysCollected = listing is not null,
+            TransferRecords = inventory.TransferRecords,
+            Residue = inventory.Residue,
+            Classes = inventory.Counts,
+            SlotControlsByGroup = inventory.SlotControlsByGroup,
+            RedisTypes = inventory.Types,
+        };
+    }
+
+    private async Task<InstanceDependencyInventory> ReadServerAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
+    {
+        var listing = new InstanceForeignSourceKeyListing(foreignSourceKeyListingMaxBytes);
+        var totals = new DependencyTotals(listing);
+        foreach (var primary in primaries)
+        {
+            var databases = await DatabasesAsync(primary, cancellationToken).ConfigureAwait(false);
+            foreach (var database in databases)
+            {
+                await foreach (var entry in ReadKeysAsync(primary, database, cancellationToken).ConfigureAwait(false))
+                {
+                    totals.Add(database, entry);
+                }
+            }
+
+            if (!databases.SetEquals(await DatabasesAsync(primary, cancellationToken).ConfigureAwait(false)))
+            {
+                throw new RedisException("The populated source databases changed during the dependency inventory.");
+            }
+        }
+
+        var clients = await InstanceDependencyClients.ReadAsync(primaries, layout, dependencyServers?.Invoke() ?? raw.Multiplexer.GetServers(), cancellationToken).ConfigureAwait(false);
+        return new InstanceDependencyInventory(totals.Counts, totals.Types, listing.Keys, clients);
+    }
+
+    private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await CheckNativeTypesAsync(primary, cancellationToken).ConfigureAwait(false);
+        var cursor = "0";
+        do
+        {
+            var response = await SideScan.ReadAsync(primary, database, cursor, "*", PageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
+            (cursor, var keys) = ParsePage(response);
+            // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.
+            var types = await Task.WhenAll(keys.Select(key => ReadTypeAsync(primary, database, key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (types[i] is { } type)
+                {
+                    yield return Classify(database, keys[i], type);
+                }
+            }
+        }
+        while (cursor != "0");
+
+        await CheckNativeTypesAsync(primary, cancellationToken).ConfigureAwait(false);
+    }
+
+    private InventoryEntry Classify(int database, RedisKey key, RedisType type)
+    {
+        if (database != raw.Database)
+        {
+            return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
+        }
+
+        var category = registration.Classify(side, key, type, out var owner);
+        string? group = null;
+        if (side.TryGetLogicalKey(key, out var logical))
+        {
+            group = category switch
+            {
+                InstanceKeyClass.Control => InstanceKeyRegistration.StateGroup(side.LibraryPrefix, logical),
+                InstanceKeyClass.SlotControl when type == RedisType.Hash => InstanceKeyRegistration.SlotControlGroup(side.LibraryPrefix, logical),
+                _ => null,
+            };
+        }
+        return new InventoryEntry(key, type, category, owner, group);
+    }
+
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup);
+
+    private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
+    {
+        public Dictionary<InstanceKeyClass, long> Counts { get; } = [];
+
+        public Dictionary<RedisType, long> Types { get; } = [];
+
+        public void Add(int database, InventoryEntry entry)
+        {
+            Counts[entry.Class] = Counts.GetValueOrDefault(entry.Class) + 1;
+            Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
+            if (entry.Class == InstanceKeyClass.ForeignSource)
+            {
+                listing.Add(database, entry.Key);
+            }
+        }
+    }
+
+    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing)
+    {
+        public Dictionary<InstanceKeyClass, long> Counts { get; } = [];
+
+        public Dictionary<RedisType, long> Types { get; } = [];
+
+        public long Movable => Counts.GetValueOrDefault(InstanceKeyClass.Data);
+
+        public long Invalid => Counts.GetValueOrDefault(InstanceKeyClass.Invalid);
+
+        public long Sets => Counts.GetValueOrDefault(InstanceKeyClass.Set);
+
+        public long Streams => Counts.GetValueOrDefault(InstanceKeyClass.Stream);
+
+        public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
+
+        public Dictionary<int, long> SlotKeys { get; } = [];
+
+        public Dictionary<string, long> Residue { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, long> SlotControlsByGroup { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<string> Groups { get; } = new(StringComparer.Ordinal);
+
+        public void Add(InventoryEntry entry)
+        {
+            Counts[entry.Class] = Counts.GetValueOrDefault(entry.Class) + 1;
+            Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
+            if (entry.Class == InstanceKeyClass.Data)
+            {
+                Residue[entry.Owner!] = 1 + Residue.GetValueOrDefault(entry.Owner!);
+            }
+            else if (entry.Class == InstanceKeyClass.ForeignSource)
+            {
+                listing?.Add(database, entry.Key);
+            }
+
+            if (entry.RecordGroup is { } group)
+            {
+                if (entry.Class == InstanceKeyClass.SlotControl)
+                {
+                    SlotControlsByGroup[group] = SlotControlsByGroup.GetValueOrDefault(group) + 1;
+                }
+                else
+                {
+                    Groups.Add(group);
+                }
+            }
+        }
+
+        public void AddSlot(int slot) => SlotKeys[slot] = SlotKeys.GetValueOrDefault(slot) + 1;
+    }
+}

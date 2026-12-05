@@ -367,6 +367,8 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
             return ++Reads == 1 ? layout.WithUnsettled([5]) : layout;
         }
 
+        public Task<ClusterLayout> ReadInstanceLayoutAsync(CancellationToken cancellationToken, bool includeReplicaNodeList = false) => throw new NotSupportedException();
+
         public Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken) => throw new NotSupportedException();

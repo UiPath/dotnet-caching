@@ -1,0 +1,46 @@
+using System.Security.Cryptography;
+using System.Text;
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>A primary inventory of one move database. Counts include SCAN repeats. Only the foreign source key listing is distinct.</summary>
+internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyList<string> ForeignSourceKeys, IReadOnlyDictionary<int, long> SlotKeys, IReadOnlyList<string> StateGroups)
+{
+    public ServerGeneration? Generation { get; init; }
+
+    public long Sets { get; init; }
+
+    public long Streams { get; init; }
+
+    public long TransferRecords { get; init; }
+
+    public long DrainKeys => Sets + Streams;
+
+    public IReadOnlyDictionary<string, long> SlotControlsByGroup { get; init; } = new Dictionary<string, long>();
+
+    public long SlotControls => Classes.GetValueOrDefault(InstanceKeyClass.SlotControl);
+
+    public IReadOnlyDictionary<string, long> Residue { get; init; } = new Dictionary<string, long>();
+
+    public IReadOnlyDictionary<InstanceKeyClass, long> Classes { get; init; } = new Dictionary<InstanceKeyClass, long>();
+
+    public IReadOnlyDictionary<RedisType, long> RedisTypes { get; init; } = new Dictionary<RedisType, long>();
+
+    /// <summary>False when no listing was read, so an empty <see cref="ForeignSourceKeys"/> says nothing.</summary>
+    public bool ForeignSourceKeysCollected { get; init; }
+
+    public string? ForeignSourceKeyListingSha256 => ForeignSourceKeysCollected ? HashForeignSourceKeyListing(ForeignSourceKeys) : null;
+
+    public static string HashForeignSourceKeyListing(IEnumerable<string> physicalHexKeys)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var key in physicalHexKeys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            hash.AppendData(Encoding.ASCII.GetBytes(key));
+            hash.AppendData("\n"u8);
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+}

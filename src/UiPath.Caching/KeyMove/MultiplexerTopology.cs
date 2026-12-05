@@ -12,32 +12,16 @@ internal sealed class MultiplexerTopology(
     Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connect = null,
     TimeSpan? barrierWait = null,
     TimeProvider? time = null,
-    Func<CancellationToken, ValueTask<ConfigurationOptions>>? configurationFactory = null) : IStateTopology
+    Func<CancellationToken, ValueTask<ConfigurationOptions>>? configurationFactory = null,
+    IReadOnlyList<EndPoint>? standaloneReplicaEndpoints = null) : IStateTopology
 {
     private readonly PendingReads _clockReads = new();
 
-    public async Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken)
-    {
-        var servers = application.GetServers().Where(s => s.IsConnected).ToArray();
-        if (servers.Length == 0)
-        {
-            throw new RedisException("No server of the connection is connected.");
-        }
+    public Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken) =>
+        ReadLayoutCoreAsync(requireFresh: false, includeReplicaNodeList: false, cancellationToken);
 
-        if (servers[0].ServerType != ServerType.Cluster)
-        {
-            var master = servers.FirstOrDefault(s => !s.IsReplica) ?? servers[0];
-            // The connected count is not the configured one: a replica that dropped would read as none. Only the operator's number counts.
-            return new ClusterLayout([new MasterLayout(master.EndPoint, [new SlotRange(0, HashSlot.Count - 1)], expectedReplicasPerMaster ?? MasterLayout.UnknownReplicas)]);
-        }
-
-        var nodes = (await ClusterConfigurationAsync(servers, cancellationToken).ConfigureAwait(false)).Nodes;
-        var masters = nodes
-            .Where(n => !n.IsReplica && n.Slots.Count > 0)
-            .Select(n => new MasterLayout(n.EndPoint!, [.. n.Slots], expectedReplicasPerMaster ?? nodes.Count(r => r.ParentNodeId == n.NodeId)))
-            .ToArray();
-        return new ClusterLayout(masters, nodes.SelectMany(n => ClusterLayout.ParseTransitions(n.Raw ?? string.Empty)).ToHashSet());
-    }
+    public Task<ClusterLayout> ReadInstanceLayoutAsync(CancellationToken cancellationToken, bool includeReplicaNodeList = false) =>
+        ReadLayoutCoreAsync(requireFresh: true, includeReplicaNodeList, cancellationToken);
 
     public async Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken)
     {
@@ -87,14 +71,19 @@ internal sealed class MultiplexerTopology(
     {
         try
         {
-            return (await servers[0].ClusterNodesAsync().WaitAsync(cancellationToken).ConfigureAwait(false))!;
+            return await ReadClusterNodesAsync(servers[0], cancellationToken).ConfigureAwait(false);
         }
         catch (RedisCommandException)
         {
-            return servers.Select(s => s.ClusterConfiguration).FirstOrDefault(c => c is not null)
+            var cached = servers.Select(s => s.ClusterConfiguration).FirstOrDefault(c => c is not null)
                 ?? throw new RedisException("The connection holds no cluster configuration.");
+            return cached;
         }
     }
+
+    private static async Task<ClusterConfiguration> ReadClusterNodesAsync(IServer server, CancellationToken cancellationToken) =>
+        await server.ClusterNodesAsync().WaitAsync(cancellationToken).ConfigureAwait(false)
+        ?? throw new RedisException("Redis did not return a fresh cluster configuration.");
 
     // ROLE, unlike INFO, needs no admin connection: [master, offset, [[host, port, offset], ...]].
     private static async Task<int> ConnectedReplicasAsync(IServer master)
@@ -102,6 +91,69 @@ internal sealed class MultiplexerTopology(
         var response = await master.ExecuteAsync("ROLE").ConfigureAwait(false);
         var role = (RedisResult[]?)response ?? [];
         return role.Length > 2 && (string?)role[0] == "master" ? ((RedisResult[]?)role[2])?.Length ?? 0 : 0;
+    }
+
+    private async Task<ClusterLayout> ReadLayoutCoreAsync(bool requireFresh, bool includeReplicaNodeList, CancellationToken cancellationToken)
+    {
+        var servers = application.GetServers().Where(s => s.IsConnected).ToArray();
+        if (servers.Length == 0)
+        {
+            throw new RedisException("No server of the connection is connected.");
+        }
+
+        if (servers[0].ServerType != ServerType.Cluster)
+        {
+            var master = servers.FirstOrDefault(s => !s.IsReplica) ?? servers[0];
+            // The connected count is not the configured one: a replica that dropped would read as none. Only the operator's number counts.
+            var nodeList = standaloneReplicaEndpoints ?? (expectedReplicasPerMaster == 0 ? [] : null);
+            return new ClusterLayout([new MasterLayout(master.EndPoint, [new SlotRange(0, HashSlot.Count - 1)], expectedReplicasPerMaster ?? nodeList?.Count ?? MasterLayout.UnknownReplicas)], replicaEndpoints: includeReplicaNodeList ? nodeList : null);
+        }
+
+        var configuration = requireFresh
+            ? await FreshClusterConfigurationAsync(servers.FirstOrDefault(server => !server.IsReplica) ?? servers[0], cancellationToken).ConfigureAwait(false)
+            : await ClusterConfigurationAsync(servers, cancellationToken).ConfigureAwait(false);
+        var nodes = configuration.Nodes;
+        // A settled layout also covers masters without slots: a reshard leaves imported keys and clients on them.
+        var masters = nodes
+            .Where(n => !n.IsReplica && (n.Slots.Count > 0 || requireFresh && n.EndPoint is not null))
+            .Select(n => new MasterLayout(n.EndPoint!, [.. n.Slots], expectedReplicasPerMaster ?? nodes.Count(r => r.ParentNodeId == n.NodeId)))
+            .ToArray();
+        var replicas = includeReplicaNodeList ? nodes.Where(n => n.IsReplica).Select(n => n.EndPoint).ToArray() : null;
+        var endpoints = replicas is not null && Array.TrueForAll(replicas, endpoint => endpoint is not null) ? Array.ConvertAll(replicas, endpoint => endpoint!) : null;
+        var transitions = nodes.SelectMany(n => ClusterLayout.ParseTransitions(n.Raw ?? string.Empty)).ToHashSet();
+        if (requireFresh)
+        {
+            transitions.UnionWith(await TransitionsOfMastersAsync(masters, servers, configuration, cancellationToken).ConfigureAwait(false));
+        }
+
+        return new ClusterLayout(masters, transitions, endpoints);
+    }
+
+    // Redis marks a migrating or importing slot only on the line of the node it concerns, so every master is asked for its own line.
+    private async Task<IEnumerable<int>> TransitionsOfMastersAsync(MasterLayout[] masters, IServer[] servers, ClusterConfiguration read, CancellationToken cancellationToken)
+    {
+        var transitions = new List<int>();
+        foreach (var endpoint in masters.Select(master => master.Endpoint))
+        {
+            var server = servers.FirstOrDefault(s => EndPointMatch.Same(s.EndPoint, endpoint)) ?? throw new RedisException($"The master {endpoint} is not connected, so its slot transitions cannot be read.");
+            var configuration = read.Nodes.Any(n => n.IsMyself && EndPointMatch.Same(n.EndPoint!, endpoint)) ? read : await FreshClusterConfigurationAsync(server, cancellationToken).ConfigureAwait(false);
+            transitions.AddRange(configuration.Nodes.SelectMany(n => ClusterLayout.ParseTransitions(n.Raw ?? string.Empty)));
+        }
+
+        return transitions;
+    }
+
+    private async Task<ClusterConfiguration> FreshClusterConfigurationAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadClusterNodesAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisCommandException || ex is RedisServerException serverError && serverError.Message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase))
+        {
+            await using var channel = await OpenAsync(server.EndPoint, cancellationToken).ConfigureAwait(false);
+            return await ReadClusterNodesAsync(channel.StateDatabase.Multiplexer.GetServer(server.EndPoint), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<ClockReading?> MeasureClockAsync(EndPoint master)

@@ -1,0 +1,180 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>Final-format ownership and exact infrastructure names from the instance registrations.</summary>
+internal sealed record InstanceKeyRegistration(
+    Func<string, RedisType, string?> FinalOwner,
+    IReadOnlyList<string>? SetPatterns = null,
+    IReadOnlyList<string>? StreamPatterns = null,
+    string? NodeListKey = null,
+    IReadOnlyList<string>? LockPatterns = null,
+    IReadOnlyList<string>? PinnedPatterns = null)
+{
+    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
+    {
+        if (KeyInventory.KindOf(type) is null)
+        {
+            return null;
+        }
+
+        string? owner = null;
+        foreach (var group in groups)
+        {
+            var inspection = KeyInventory.InspectKey(space, group, MoveSide.Standard, key, type, includeUnversioned: true, out _)!.Value;
+            if (inspection.Blockers.Count != 0 || inspection.ObsoleteStandardOf is not null || inspection.DeadVersionOf is not null)
+            {
+                return null;
+            }
+
+            if (inspection.Owners.Count == 0)
+            {
+                continue;
+            }
+
+            if (owner is not null || inspection.Owners.Count != 1)
+            {
+                return null;
+            }
+
+            owner = inspection.Owners[0];
+        }
+
+        return owner;
+    }
+
+    public static string? StateGroup(string library, string logical)
+    {
+        var prefix = library + MoveKeyNames.Keyspace + ":{";
+        const string suffix = "}:state";
+        if (!logical.StartsWith(prefix, StringComparison.Ordinal) || !logical.EndsWith(suffix, StringComparison.Ordinal) ||
+            logical.Length <= prefix.Length + suffix.Length)
+        {
+            return null;
+        }
+
+        var group = logical[prefix.Length..^suffix.Length];
+        return ClaimGrammar.ValidGroup(group) ? group : throw new FormatException("Invalid group name in a move state key.");
+    }
+
+    public static string? SlotControlGroup(string library, string logical)
+    {
+        var suffix = MoveRecordSuffix(library, logical);
+        if (!suffix.StartsWith("ctl:", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var group = suffix[4..].ToString();
+        return ClaimGrammar.ValidGroup(group) ? group : null;
+    }
+
+    public InstanceKeyClass Classify(InstanceSide side, RedisKey physical, RedisType type, out string? owner)
+    {
+        owner = null;
+        if (!side.TryGetLogicalKey(physical, out var logical))
+        {
+            return InstanceKeyClass.ForeignSource;
+        }
+
+        var library = ClassifyLibrary(side, logical, type);
+        if (library is { } known)
+        {
+            return known;
+        }
+
+        if (!side.IsOwnedLogicalKey(logical) || Matches(PinnedPatterns, logical))
+        {
+            return InstanceKeyClass.ForeignSource;
+        }
+
+        owner = FinalOwner(logical, type);
+        return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
+    }
+
+    private static bool IsTransferRecord(InstanceSide side, string key)
+    {
+        const string move = MoveKeyNames.Keyspace + ":";
+        if (key.StartsWith(move, StringComparison.Ordinal) && side.IsOwnedLogicalKey(key[move.Length..]))
+        {
+            return true;
+        }
+
+        if (ReservedKeys.TryStagedKey(key, out var dataKey) && side.IsOwnedLogicalKey(dataKey))
+        {
+            return true;
+        }
+
+        var suffix = MoveRecordSuffix(side.LibraryPrefix, key);
+        return suffix.StartsWith("g:", StringComparison.Ordinal) || suffix.StartsWith("l:", StringComparison.Ordinal) ||
+            suffix.StartsWith("s:", StringComparison.Ordinal) || suffix.StartsWith("key:", StringComparison.Ordinal) ||
+            suffix.EndsWith(":tokens", StringComparison.Ordinal) || suffix.EndsWith(":contract", StringComparison.Ordinal);
+    }
+
+    private static ReadOnlySpan<char> MoveRecordSuffix(string libraryPrefix, string key)
+    {
+        var prefix = libraryPrefix + MoveKeyNames.Keyspace + ":";
+        if (!key.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return default;
+        }
+
+        var suffix = key.AsSpan(prefix.Length);
+        if (suffix.StartsWith("{", StringComparison.Ordinal))
+        {
+            var end = suffix.IndexOf("}:", StringComparison.Ordinal);
+            if (end < 0)
+            {
+                return default;
+            }
+
+            suffix = suffix[(end + 2)..];
+        }
+
+        return suffix;
+    }
+
+    private static bool Matches(IReadOnlyList<string>? patterns, string key) =>
+        patterns is not null && patterns.Any(pattern => GlobPatterns.Matches(pattern, key));
+
+    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
+    {
+        var prefix = side.LibraryPrefix;
+        if (IsTransferRecord(side, key))
+        {
+            return InstanceKeyClass.TransferRecord;
+        }
+
+        if (key == NodeListKey)
+        {
+            return InstanceKeyClass.NodeList;
+        }
+
+        if (Matches(LockPatterns, key))
+        {
+            return InstanceKeyClass.Lock;
+        }
+
+        if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
+        {
+            return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
+        }
+
+        if (key.StartsWith(prefix + MoveKeyNames.ClaimKeyspace + ":", StringComparison.Ordinal))
+        {
+            return InstanceKeyClass.Claim;
+        }
+
+        if (Matches(StreamPatterns, key))
+        {
+            return type == RedisType.Stream ? InstanceKeyClass.Stream : InstanceKeyClass.Invalid;
+        }
+
+        if (Matches(SetPatterns, key))
+        {
+            return type == RedisType.Set ? InstanceKeyClass.Set : InstanceKeyClass.Invalid;
+        }
+
+        return null;
+    }
+}

@@ -7,6 +7,9 @@ internal interface IStateTopology
 {
     Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken);
 
+    /// <summary>Reads the instance slot map from Redis, with an authoritative replica node list when requested.</summary>
+    Task<ClusterLayout> ReadInstanceLayoutAsync(CancellationToken cancellationToken, bool includeReplicaNodeList = false);
+
     /// <summary>The replicas connected to the master now, and its eviction policy where the connection can read it.</summary>
     Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken);
 
