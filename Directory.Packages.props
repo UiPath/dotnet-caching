@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- Shared Package Versions -->
-    <xUnit>4.0.2</xUnit>
+    <xUnit>4.0.3</xUnit>
     <AutoFixture>4.18.1</AutoFixture>
     <CloudEvents>2.9.0</CloudEvents>
     <!-- Each dependency floor in one place: the family ships in lockstep, and a bump has a single line to change. -->
