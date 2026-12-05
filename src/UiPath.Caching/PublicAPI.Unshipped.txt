@@ -188,3 +188,23 @@ static UiPath.Caching.CacheFactoryExtensions.CreateCache<T>(this UiPath.Caching.
 static UiPath.Caching.CacheFactoryExtensions.CreateHashCache<T>(this UiPath.Caching.ICacheFactory! factory, string! providerName, UiPath.Caching.ICacheKeyStrategy? keyStrategy = null) -> UiPath.Caching.IHashCache<T>!
 UiPath.Caching.Redis.RedisPlannedMaintenance.RedisPlannedMaintenance(UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, UiPath.Caching.Redis.IRedisConnector! redisConnector, System.TimeProvider! clock, Microsoft.Extensions.Options.IOptions<UiPath.Caching.CacheOptions!>! cacheOptions, Microsoft.Extensions.Options.IOptions<UiPath.Caching.Redis.RedisCacheOptions!>! redisOptions) -> void
 const UiPath.Caching.Redis.RedisKeyspaces.Maintenance = "pm" -> string!
+*REMOVED*UiPath.Caching.IMultilayerCacheOptions.LocalLockEnabled.get -> bool?
+*REMOVED*UiPath.Caching.IMultilayerCacheOptions.LocalLockEnabled.set -> void
+*REMOVED*UiPath.Caching.IMultilayerCacheOptions.LocalLockTimeout.get -> System.TimeSpan?
+*REMOVED*UiPath.Caching.IMultilayerCacheOptions.LocalLockTimeout.set -> void
+*REMOVED*UiPath.Caching.InMemoryCacheOptions.LocalLockEnabled.get -> bool?
+*REMOVED*UiPath.Caching.InMemoryCacheOptions.LocalLockEnabled.set -> void
+*REMOVED*UiPath.Caching.InMemoryCacheOptions.LocalLockTimeout.get -> System.TimeSpan?
+*REMOVED*UiPath.Caching.InMemoryCacheOptions.LocalLockTimeout.set -> void
+*REMOVED*UiPath.Caching.InMemoryRedisCacheOptions.LocalLockEnabled.get -> bool?
+*REMOVED*UiPath.Caching.InMemoryRedisCacheOptions.LocalLockEnabled.set -> void
+*REMOVED*UiPath.Caching.InMemoryRedisCacheOptions.LocalLockTimeout.get -> System.TimeSpan?
+*REMOVED*UiPath.Caching.InMemoryRedisCacheOptions.LocalLockTimeout.set -> void
+*REMOVED*UiPath.Caching.Redis.RedisConnectionOptions.ProfilerFeatureFlagKey.get -> string!
+*REMOVED*UiPath.Caching.Redis.RedisConnectionOptions.ProfilerFeatureFlagKey.set -> void
+*REMOVED*UiPath.Caching.ICacheOptions.Timeout.get -> System.TimeSpan
+*REMOVED*UiPath.Caching.ICacheOptions.Timeout.set -> void
+*REMOVED*UiPath.Caching.Redis.RedisCacheOptions.Timeout.get -> System.TimeSpan
+*REMOVED*UiPath.Caching.Redis.RedisCacheOptions.Timeout.set -> void
+UiPath.Caching.IMultilayerCacheOptions.Timeout.get -> System.TimeSpan
+UiPath.Caching.IMultilayerCacheOptions.Timeout.set -> void
