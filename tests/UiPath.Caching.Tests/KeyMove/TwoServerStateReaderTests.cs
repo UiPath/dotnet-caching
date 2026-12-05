@@ -351,7 +351,7 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         // Recovery: the Dst returns, the leader finishes the transition, and the node follows the new durable state.
         down = false;
         cut.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
         await monitor.StepAsync(kit.Group, TestContext.Current.CancellationToken);
         monitor.RulesFor(kit.Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Acting!.Ep == run.Ep && r.Alerts.Count == 0);
     }

@@ -174,7 +174,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         kit.Cuts.Add(mirror);
         var commitsBefore = kit.Trace.Count(t => t == "dst:ctlcommit");
 
-        var blocked = await kit.Sequence.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken);
+        var blocked = await kit.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken);
 
         blocked.Outcome.Should().Be(TransitionOutcome.BarrierStuck, "past the marker the mirror OPEN is the one step that is never skipped");
         kit.Trace.Count(t => t == "dst:ctlcommit").Should().Be(commitsBefore, "no commit step ran while the mirror was open-unconfirmed");
@@ -182,7 +182,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         alerts.Should().Contain(a => a.Code == "mirror_open_unavailable");
 
         mirror.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
@@ -290,12 +290,12 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         kit.Cuts.Add(down);
         cmt.Lift();
 
-        (await kit.Sequence.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
 
         kit.Trace.Count(t => t == "dst:cmt").Should().Be(cmtBefore, "CMT waits for the repair");
         alerts.Should().Contain(a => a.Code == "mirror_repair_pending");
         down.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
         kit.Trace.Count(t => t == "dst:cmt").Should().Be(cmtBefore + 1);
     }
 
@@ -541,7 +541,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
             },
             AfterMarker: (proof, ct) => claim.CommitGuardAsync(kit.Group, Token, proof is { } p ? kit.Generations.Shifted(RecordSide.Dst, p) : null, ct));
 
-        var stopped = await kit.RunAsync(seeded, TwoServerKit.Target(seeded), options);
+        var stopped = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching), options);
 
         stopped.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
         alerts.Should().ContainSingle(a => a.Code == "mirror_repair_pending");
@@ -549,7 +549,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         (await kit.RawDst.HashExistsAsync(mirrorKey, "imd:" + kit.Group)).Should().BeFalse();
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
 
-        (await kit.Sequence.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, options, TestContext.Current.CancellationToken)).Outcome.Should().Be(TransitionOutcome.Completed);
 
         (await kit.RawDst.HashGetAsync(mirrorKey, "imd:" + kit.Group)).ToString().Should().Be($"open|{Token}|inst|", "the repair is a confirmed write");
         alerts.Should().ContainSingle(a => a.Code == "mirror_repair_pending", "the repair raised nothing further");

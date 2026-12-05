@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-/// <summary>The generation reader: run id and replication id of a master from a plain INFO, and unknown, never unchanged, for anything it cannot show.</summary>
+/// <summary>The generation reader: run id and replication id of a master from INFO, and unknown, never unchanged, for anything it cannot show.</summary>
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
 public sealed class GenerationReaderTests(TwoServerFixture fixture)
@@ -21,6 +21,49 @@ public sealed class GenerationReaderTests(TwoServerFixture fixture)
 
         first.Should().Be(new ServerGeneration(ConnectionProof.InfoField(info, "run_id:")!, ConnectionProof.InfoField(info, "master_replid:")!));
         second.Should().Be(first);
+    }
+
+    [Fact]
+    public async Task Modern_primaries_receive_one_info_for_the_required_sections()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
+        await using var mux = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true");
+        var server = mux.GetServers().Single();
+        var calls = new List<object[]>();
+        var inspected = InterceptingProxy.Wrap(server, (method, args) =>
+        {
+            if (method.Name == nameof(IServer.ExecuteAsync) && args is ["INFO", object[] arguments])
+            {
+                calls.Add(arguments);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+        var connection = InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, _) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServer) ? inspected : InterceptingProxy.Proceed);
+        var generation = await new GenerationReader(_ => connection).ReadAsync(RecordSide.Dst, TestContext.Current.CancellationToken);
+
+        generation.Should().NotBeNull();
+        calls.Should().ContainSingle().Which.Should().Equal(server.Version.Major >= 7 ? ["server", "replication"] : []);
+    }
+
+    [Fact]
+    public async Task A_section_command_error_falls_back_to_plain_info()
+    {
+        var endpoint = new System.Net.DnsEndPoint("test", 1);
+        var server = Substitute.For<IServer>();
+        server.Version.Returns(new Version(7, 4));
+        server.IsConnected.Returns(true);
+        server.ExecuteAsync("INFO", "server", "replication").Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "ERR unsupported INFO sections")));
+        server.ExecuteAsync("INFO").Returns(Task.FromResult(RedisResult.Create((RedisValue)"role:master\nrun_id:run\nmaster_replid:repl\n")));
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        mux.GetEndPoints().Returns([endpoint]);
+        mux.GetServer(endpoint).Returns(server);
+
+        var observed = await new GenerationReader(_ => mux).ReadAsync(RecordSide.Dst, TestContext.Current.CancellationToken);
+
+        observed.Should().Be(new ServerGeneration("run", "repl"));
+        _ = server.Received(1).ExecuteAsync("INFO");
     }
 
     [Fact]

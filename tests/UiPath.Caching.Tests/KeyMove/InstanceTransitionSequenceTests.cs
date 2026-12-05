@@ -46,7 +46,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
         kit.OnExec = null;
         (await next.TryHoldAsync()).Should().BeTrue();
-        (await kit.Sequence.ResumeAsync(kit.Group, new SequenceOptions(HoldsLease: () => next.HoldsLease, Fence: next.Fence), ct))
+        (await kit.ResumeAsync(kit.Group, new SequenceOptions(HoldsLease: () => next.HoldsLease, Fence: next.Fence), ct))
             .Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RecordAsync(RecordSide.Src))["id"].Should().Be(target.Id);
         (await kit.RawDst.StringGetAsync(next.Fence.Key)).Should().Be((RedisValue)next.Token);
@@ -90,7 +90,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         await db.KeyDeleteAsync(key);
         kit.Trace.Clear();
 
-        var result = await kit.Sequence.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken);
+        var result = await kit.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RecordAsync(source ? RecordSide.Src : RecordSide.Dst))["id"].Should().Be(target.Id);
@@ -111,7 +111,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
             BeforeDurable: _ => Refuse(hooks, "before-durable", TransitionOutcome.BarrierStuck),
             AfterMarker: (_, _) => Refuse(hooks, "after-marker", TransitionOutcome.BarrierStuck));
 
-        var result = await kit.Sequence.ResumeAsync(kit.Group, refusing, TestContext.Current.CancellationToken);
+        var result = await kit.ResumeAsync(kit.Group, refusing, TestContext.Current.CancellationToken);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         hooks.Should().BeEmpty("the hooks guarded the commit of a state that is already durable");
@@ -126,7 +126,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         var failed = Enum.Parse<RecordSide>(side);
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var state = await kit.SeedAsync();
-        var target = TwoServerKit.Target(state);
+        var target = TwoServerKit.Target(state, KeyMoveStates.Switching);
         kit.OnExec = kind =>
         {
             if (kind != "src:ctlcommit")
@@ -359,7 +359,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.RawSrc.KeyExistsAsync(kit.SrcRecord)).Should().BeFalse();
 
         cut.Lift();
-        var resumed = await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None);
+        var resumed = await kit.ResumeAsync(kit.Group, null, CancellationToken.None);
 
         resumed.Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
@@ -386,7 +386,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.Sequence.AbandonAsync(kit.Group, false, 3, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.AbandonRefused);
 
         cut.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
     }
 
@@ -421,7 +421,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         var target = TwoServerKit.Target(seeded);
         (await kit.RunAsync(seeded, target)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
         cut.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, new SequenceOptions(BeforeCommit: _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck))), CancellationToken.None))
+        (await kit.ResumeAsync(kit.Group, new SequenceOptions(BeforeCommit: _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck))), CancellationToken.None))
             .Outcome.Should().Be(TransitionOutcome.BarrierStuck);
 
         // Both servers hold the target at dur=0 and there is no marker; one record is committed by hand.
@@ -441,7 +441,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.RunAsync(seeded, TwoServerKit.Target(seeded))).Outcome.Should().Be(TransitionOutcome.Completed);
         kit.Trace.Clear();
 
-        var result = await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None);
+        var result = await kit.ResumeAsync(kit.Group, null, CancellationToken.None);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         kit.Trace.Should().Equal("dst:durable");
@@ -553,7 +553,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, (kind, _) => reports.Add(kind));
         (await sequence.DstPreflightAsync(kit.Group, CancellationToken.None)).Ok.Should().BeFalse("the Dst has no replica");
 
-        (await sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await sequence.ResumeAsync(kit.Group, kit.WithGateRecovery(null), CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
 
         reports.Should().NotContain("dst_preflight");
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");

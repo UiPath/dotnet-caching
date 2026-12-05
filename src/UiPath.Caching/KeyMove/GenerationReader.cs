@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-// Use plain INFO because Redis 6 refuses multiple section arguments.
+// A generation covers the process and replication history of each primary.
 internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> multiplexer, Func<ConnectionChanges?>? restores = null) : IGenerationSource
 {
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken)
@@ -30,21 +30,19 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
                     await changes.SampleClientIdAsync(side, server, cancellationToken).ConfigureAwait(false);
                 }
 
-                var text = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (ConnectionProof.InfoField(text, "role:") != "master"
-                    || ConnectionProof.InfoField(text, "run_id:") is not { Length: > 0 } runId
-                    || ConnectionProof.InfoField(text, "master_replid:") is not { Length: > 0 } replicationId)
+                var text = await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false);
+                if (ConnectionProof.InfoField(text, "role:") != "master" || RedisGenerationInfo.Parse(text) is not { } generation)
                 {
                     return null;
                 }
 
-                runIds.Add(runId);
-                replicationIds.Add(replicationId);
+                runIds.Add(generation.RunId);
+                replicationIds.Add(generation.ReplicationId);
             }
 
             return new ServerGeneration(string.Join(',', runIds), string.Join(',', replicationIds));
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             return null;
         }

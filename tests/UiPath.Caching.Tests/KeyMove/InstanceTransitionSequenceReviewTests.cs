@@ -88,7 +88,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
             await kit.RawDst.KeyDeleteAsync(old.Fence.Key);
             (await successor.TryHoldAsync()).Should().BeTrue();
             await kit.RawDst.KeyExpireAsync(successor.Fence.Key, (TimeSpan?)null);
-            (await kit.Sequence.ResumeAsync(kit.Group, Leased(successor), ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+            (await kit.ResumeAsync(kit.Group, Leased(successor), ct)).Outcome.Should().Be(TransitionOutcome.Completed);
             var committed = (await kit.ReadStateAsync())!;
             advanced = TwoServerKit.Target(committed, KeyMoveStates.Switching);
             var stop = Leased(successor) with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)) };
@@ -125,8 +125,8 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time);
 
         var result = repeat
-            ? await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, null, ct)
-            : await sequence.ResumeAsync(kit.Group, null, ct);
+            ? await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, await kit.ApproveAsync(seeded, target), ct)
+            : await sequence.ResumeAsync(kit.Group, kit.WithGateRecovery(null), ct);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         var state = (await kit.ReadStateAsync())!;
@@ -155,7 +155,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         var result = entry switch
         {
             "run" => kit.RunAsync(state, TwoServerKit.Target(state), options),
-            "resume" => kit.Sequence.ResumeAsync(kit.Group, options, ct),
+            "resume" => kit.ResumeAsync(kit.Group, options, ct),
             _ => kit.Sequence.AbandonAsync(kit.Group, false, 0, options, ct),
         };
 
@@ -207,7 +207,8 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
         var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
 
-        var result = await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), TwoServerKit.Target(seeded), null, TestContext.Current.CancellationToken);
+        var target = TwoServerKit.Target(seeded);
+        var result = await sequence.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, await kit.ApproveAsync(seeded, target), TestContext.Current.CancellationToken);
 
         result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
         result.Detail.Should().Contain("dst_preflight").And.Contain("unreachable");
@@ -285,7 +286,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse("nothing was written");
 
         cut.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
@@ -315,7 +316,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         (await kit.RunAsync(seeded, target, stop)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.CommitBegun, target.Id);
 
-        var result = await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None);
+        var result = await kit.ResumeAsync(kit.Group, null, CancellationToken.None);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed, "the identity crossed the no-abandon boundary, so completion never waits for a replica");
         result.WaitSkipped.Should().BeTrue();

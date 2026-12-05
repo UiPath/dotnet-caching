@@ -8,6 +8,215 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
 {
+    [Theory]
+    [InlineData(false, KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, 0)]
+    [InlineData(true, KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, 0)]
+    [InlineData(false, KeyMoveStates.Switching, "fwd", 0, KeyMoveStates.Copying, 1)]
+    [InlineData(true, KeyMoveStates.Switching, "fwd", 0, KeyMoveStates.Copying, 1)]
+    [InlineData(false, KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, 1)]
+    [InlineData(true, KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, 1)]
+    public async Task A_gated_transition_without_approval_or_marker_never_publishes(bool resume, string from, string direction, int population, string to, int nextPopulation)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey, [new HashEntry("st", from), new HashEntry("dir", direction), new HashEntry("nPop", population)]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, to) with { NPop = nextPopulation };
+        var cancellation = TestContext.Current.CancellationToken;
+        StateRecord expected = prior;
+        if (resume)
+        {
+            var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+            (await scripts.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+            expected = (await kit.ReadStateAsync())!;
+        }
+
+        var result = resume
+            ? await kit.Sequence.ResumeAsync(kit.Group, null, cancellation)
+            : await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, null, cancellation);
+
+        result.Outcome.Should().Be(resume ? TransitionOutcome.BarrierStuck : TransitionOutcome.StateChanged);
+        kit.Trace.Should().NotContain("dst:transit").And.NotContain("dst:durable");
+        (await kit.ReadStateAsync())!.Id.Should().Be(expected.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_destination_promotion_at_publication_requires_a_new_verification(bool duringBarrierRetry)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var cancellation = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value;
+        var approved = Approve(kit, prior, target, generations);
+        var sourceReads = 0;
+        var armed = false;
+        if (duringBarrierRetry)
+        {
+            kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "DURABLE", TwoServerKit.CutMode.Down, times: 1));
+            kit.OnExec = step =>
+            {
+                if (step == "dst:durable" && !armed)
+                {
+                    armed = true;
+                    kit.Generations.Change(RecordSide.Dst);
+                }
+            };
+        }
+        else
+        {
+            kit.Generations.Rewrite = (side, _, real) =>
+            {
+                if (armed && side == RecordSide.Src && ++sourceReads == 2)
+                {
+                    kit.Generations.Rewrite = null;
+                    kit.Generations.Change(RecordSide.Dst);
+                }
+
+                return real;
+            };
+        }
+
+        var result = await kit.RunAsync(prior, target, approved.Bind(new SequenceOptions(BeforeDurable: _ =>
+        {
+            armed = !duringBarrierRetry;
+            return Task.FromResult<TransitionResult?>(null);
+        })));
+
+        result.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        (await kit.Sequence.ResumeAsync(kit.Group, Recovery(kit), cancellation)).Outcome.Should().Be(TransitionOutcome.Completed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_source_change_between_publication_retries_does_not_publish_on_the_old_approval(bool unreadable)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var cancellation = TestContext.Current.CancellationToken;
+        var approved = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value);
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "DURABLE", TwoServerKit.CutMode.Down, times: 1));
+        kit.OnExec = step =>
+        {
+            if (step == "dst:durable")
+            {
+                kit.OnExec = null;
+                if (unreadable)
+                {
+                    kit.Generations.Unknown(RecordSide.Src, true);
+                }
+                else
+                {
+                    kit.Generations.Change(RecordSide.Src);
+                }
+            }
+        };
+
+        var result = await kit.RunAsync(prior, target, approved.Bind(new SequenceOptions()));
+
+        result.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_durable_write_that_executes_after_the_approval_expired_applies_nothing()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value;
+
+        // The fake leader clock sees a valid approval. Its deadline is already in the destination's past.
+        kit.Time.StepUtc(TimeSpan.FromMinutes(-1));
+        var expiresAt = kit.Time.GetUtcNow().AddSeconds(6);
+        var approval = InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, expiresAt, kit.Time)
+            with { ReadOpenClaims = _ => Task.FromResult(true) };
+        var approved = new InstanceGateDecision([], approval);
+
+        var result = await kit.RunAsync(prior, target, approved.Bind(new SequenceOptions()));
+
+        kit.Trace.Should().Contain("dst:durable");
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_destination_that_denies_scripts_still_publishes_a_gated_transition_through_the_fenced_watch_path()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: false));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var approved = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value);
+        var server = kit.DstMux.GetServer(kit.DstMux.GetEndPoints()[0]);
+        await server.ExecuteAsync("ACL", "SETUSER", "default", "-@scripting");
+        try
+        {
+            var result = await kit.RunAsync(prior, target, approved.Bind(new SequenceOptions()));
+
+            result.Outcome.Should().Be(TransitionOutcome.Completed);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "SETUSER", "default", "+@scripting");
+        }
+
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_durable_script_checks_its_own_primary_identity_before_writing(bool process)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+        (await scripts.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        var generation = (await kit.Generations.ReadAsync(RecordSide.Dst, TestContext.Current.CancellationToken))!.Value;
+        var other = process ? generation with { RunId = "different" } : generation with { ReplicationId = "different" };
+        var operation = MoveScripts.DurableOp(kit.StateKey, target.Id, string.Empty, null, other);
+
+        var refused = await kit.DstState.RunFencedAsync(operation, _ => Task.FromResult(true));
+
+        refused.Code.Should().Be(MoveScripts.DurableOwnerChanged);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_durable_script_refuses_a_replica_that_reports_the_approved_run_and_replication_ids()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+        (await scripts.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        var generation = (await kit.Generations.ReadAsync(RecordSide.Dst, TestContext.Current.CancellationToken))!.Value;
+
+        // An unreachable master turns the server into a replica without changing its run id or replication id; the script runs directly, as it would after a role change that the barrier has not seen.
+        await kit.RawDst.ExecuteAsync("REPLICAOF", "127.0.0.1", "1");
+        long code;
+        try
+        {
+            var transaction = kit.RawDst.CreateTransaction();
+            var reply = MoveScripts.QueueDurable(transaction, kit.StateKey, target.Id, string.Empty, null, generation);
+            await transaction.ExecuteAsync();
+            code = (long)await reply;
+        }
+        finally
+        {
+            await kit.RawDst.ExecuteAsync("REPLICAOF", "NO", "ONE");
+        }
+
+        code.Should().Be(MoveScripts.DurableOwnerChanged);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
     [Fact]
     public async Task The_final_verification_records_every_record_of_both_servers_and_both_generations()
     {
@@ -22,6 +231,172 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         final.Records.Should().NotBeEmpty();
         IGenerationSource source = kit.Generations;
         final.Generations.Should().Be((await source.ReadPairAsync(TestContext.Current.CancellationToken))!.Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_gate_approval_is_rechecked_before_transit_on_either_side(bool destination)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        IGenerationSource reader = kit.Generations;
+        var generations = (await reader.ReadPairAsync(TestContext.Current.CancellationToken))!.Value;
+        var decision = Approve(kit, seeded, target, generations);
+        var changedSide = destination ? RecordSide.Dst : RecordSide.Src;
+        kit.Generations.Rewrite = (side, _, real) => side == changedSide && real is { } current ? current with { RunId = "promoted" } : real;
+        kit.Trace.Clear();
+
+        var result = await kit.RunAsync(seeded, target, decision.Bind(new SequenceOptions()));
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().NotContain("dst:transit");
+        (await kit.ReadStateAsync())!.Id.Should().Be(seeded.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_generation_change_during_transit_leaves_the_pending_record_for_reconciliation(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value;
+        var decision = Approve(kit, seeded, target, generations);
+        var sourceReadDuringTransit = kit.Generations.Reads(RecordSide.Src) + 2;
+        kit.Generations.Rewrite = (side, read, real) =>
+            side == RecordSide.Src && read >= sourceReadDuringTransit && real is { } current ? current with { RunId = "promoted" } : real;
+
+        var result = await kit.RunAsync(seeded, target, decision.Bind(new SequenceOptions()));
+
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        kit.Trace.Should().NotContain("dst:cmt");
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Id.Should().Be(target.Id);
+        pending.Durable.Should().BeFalse();
+
+        var cancellation = TestContext.Current.CancellationToken;
+        kit.Trace.Clear();
+        (await kit.Sequence.ResumeAsync(kit.Group, decision.Bind(new SequenceOptions()), cancellation)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.Sequence.ResumeAsync(kit.Group, null, cancellation)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        kit.Trace.Should().BeEmpty();
+
+        (await kit.Sequence.ResumeAsync(kit.Group, Recovery(kit), cancellation)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Recovery_can_finish_a_gated_transition_after_the_commit_marker()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var cancellation = TestContext.Current.CancellationToken;
+        var target = TwoServerKit.Target(seeded);
+        var reader = (IGenerationSource)kit.Generations;
+        var approved = Approve(kit, seeded, target, (await reader.ReadPairAsync(cancellation))!.Value);
+        var stopAfterMarker = new SequenceOptions(AfterMarker: (_, _) => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)));
+        (await kit.RunAsync(seeded, target, approved.Bind(stopAfterMarker))).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.ReadStateAsync())!.Field(StateFields.CommitBegun).Should().Be(target.Id);
+
+        kit.Generations.Rewrite = (side, _, real) => side == RecordSide.Src && real is { } current ? current with { RunId = "promoted" } : real;
+        (await kit.Sequence.ResumeAsync(kit.Group, null, cancellation)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.Sequence.ResumeAsync(kit.Group, Recovery(kit), cancellation)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task An_expired_start_approval_cannot_resume_a_suspended_transition()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var cancellation = TestContext.Current.CancellationToken;
+        var approved = Approve(kit, seeded, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value);
+        var pause = new SequenceOptions(BeforeCommit: _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)));
+        (await kit.RunAsync(seeded, target, approved.Bind(pause))).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        kit.Time.Advance(TimeSpan.FromMinutes(1));
+        kit.Trace.Clear();
+
+        (await kit.Sequence.ResumeAsync(kit.Group, approved.Bind(new SequenceOptions()), cancellation)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        kit.Trace.Should().NotContain("dst:cmt").And.NotContain("dst:durable");
+    }
+
+    [Fact]
+    public async Task An_approval_for_one_target_cannot_authorize_another_target()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var differentTarget = target with { Id = MoveScripts.NewNonce() };
+        var approved = Approve(kit, seeded, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value);
+        kit.Trace.Clear();
+
+        (await kit.RunAsync(seeded, differentTarget, approved.Bind(new SequenceOptions()))).Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().NotContain("dst:transit");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_approval_cannot_be_reused_for_another_group_or_predecessor(bool groupChanged)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var cancellation = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value;
+        var approved = Approve(kit, seeded, target, generations);
+        var group = groupChanged ? kit.Group + "other" : kit.Group;
+        var expected = StateExpectation.Holding(seeded.Ep, groupChanged ? seeded.Id : MoveScripts.NewNonce(), 1);
+        kit.Trace.Clear();
+
+        (await kit.Sequence.RunAsync(group, expected, target, approved.Bind(new SequenceOptions()), cancellation)).Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().NotContain("dst:transit");
+    }
+
+    [Fact]
+    public async Task Approval_expiry_before_durable_can_be_recovered_with_a_new_gate()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var cancellation = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value;
+        var approved = Approve(kit, seeded, target, generations);
+        var options = new SequenceOptions(BeforeDurable: _ =>
+        {
+            kit.Time.Advance(TimeSpan.FromSeconds(6));
+            return Task.FromResult<TransitionResult?>(null);
+        });
+
+        (await kit.RunAsync(seeded, target, approved.Bind(options))).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        kit.Trace.Should().NotContain("dst:durable");
+        (await kit.Sequence.ResumeAsync(kit.Group, Recovery(kit), cancellation)).Outcome.Should().Be(TransitionOutcome.Completed);
+    }
+
+    [Fact]
+    public async Task Source_promotion_during_commitbegin_leaves_the_marker_without_publishing()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        var target = TwoServerKit.Target(seeded);
+        var cancellation = TestContext.Current.CancellationToken;
+        var approved = Approve(kit, seeded, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(cancellation))!.Value);
+        kit.OnExec = step =>
+        {
+            if (step == "dst:cmt")
+            {
+                kit.Generations.Change(RecordSide.Src);
+            }
+        };
+
+        (await kit.RunAsync(seeded, target, approved.Bind(new SequenceOptions()))).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Field(StateFields.CommitBegun).Should().Be(target.Id);
+        pending.Durable.Should().BeFalse();
+        kit.Trace.Should().NotContain("dst:durable");
     }
 
     [Theory]
@@ -77,7 +452,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
             return real;
         };
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching));
 
         failedOver.Should().BeTrue();
         result.Outcome.Should().Be(TransitionOutcome.Completed);
@@ -96,7 +471,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         var seeded = await kit.SeedAsync();
         kit.Generations.Rewrite = (side, count, real) => side == RecordSide.Src && count == 3 ? null : real;
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching));
 
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         kit.Trace.Count(t => t == "src:ctlcommit").Should().Be(2, "an unknown generation sent the sequence back");
@@ -110,7 +485,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         var seeded = await kit.SeedAsync();
         kit.Generations.Unknown(RecordSide.Dst, true);
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching));
 
         result.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
         kit.Reports.Count(r => r.Kind == "barrier_stuck").Should().Be(1, "one alert for the attempt");
@@ -129,7 +504,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         var seeded = await kit.SeedAsync();
         kit.Generations.Rewrite = (side, count, real) => side == RecordSide.Dst && count % 3 == 0 && real is { } g ? g with { RunId = g.RunId + "#" + count } : real;
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching));
 
         result.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
         kit.Reports.Count(r => r.Kind == "barrier_stuck").Should().Be(1);
@@ -144,7 +519,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         // The Src read before the verification differs from the one after it, in every round.
         kit.Generations.Rewrite = (side, count, real) => side == RecordSide.Src && count % 3 == 1 && real is { } g ? g with { RunId = g.RunId + "#" + count } : real;
 
-        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
+        var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded, KeyMoveStates.Switching));
 
         result.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
         kit.Sequence.LastFinal.Should().BeNull();
@@ -159,7 +534,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         var seeded = await kit.SeedAsync();
         var claim = NewClaim(kit);
         await claim.PendAsync(kit.Group, token, "inst", null, TestContext.Current.CancellationToken);
-        var target = TwoServerKit.Target(seeded);
+        var target = TwoServerKit.Target(seeded, KeyMoveStates.Switching);
         var failOver = true;
         var options = new SequenceOptions(
             Release: $"{token}:{target.Ep}:S0",
@@ -197,7 +572,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         var seeded = await kit.SeedAsync();
         var claim = NewClaim(kit);
         await claim.PendAsync(kit.Group, token, "inst", null, TestContext.Current.CancellationToken);
-        var target = TwoServerKit.Target(seeded);
+        var target = TwoServerKit.Target(seeded, KeyMoveStates.Switching);
         var failOver = true;
         var down = new TwoServerKit.Cut(RecordSide.Dst, "claim", TwoServerKit.CutMode.Down);
         var added = false;
@@ -234,6 +609,159 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         down.Lift();
         (await operatorClaim.CertifyAsync("imd:" + kit.Group, $"open|{token}|inst|", "n", TestContext.Current.CancellationToken)).Should().Be(ClaimCommandOutcome.Done);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Publication_requires_a_live_exact_claim_reader(bool? bothOpen)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var approval = Approve(kit, prior, target, generations).Approval! with
+        {
+            ReadOpenClaims = bothOpen is { } open ? _ => Task.FromResult(open) : null,
+        };
+
+        var result = await kit.RunAsync(prior, target, new SequenceOptions { GateApproval = approval });
+
+        var publishes = bothOpen == true;
+        result.Outcome.Should().Be(publishes ? TransitionOutcome.Completed : TransitionOutcome.BarrierStuck);
+        (await kit.ReadStateAsync())!.Id.Should().Be(bothOpen is null ? prior.Id : target.Id);
+        (await kit.ReadStateAsync())!.Durable.Should().Be(publishes || bothOpen is null);
+        kit.Trace.Contains("dst:durable").Should().Be(publishes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Copy_cannot_name_a_different_stored_predecessor(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey, [new HashEntry(StateFields.State, KeyMoveStates.Preparing), new HashEntry(StateFields.Direction, "fwd")]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior with { State = KeyMoveStates.Copied }, KeyMoveStates.Copying) with { NPop = 1 };
+
+        (await kit.RunAsync(prior, target)).Outcome.Should().Be(TransitionOutcome.StateChanged);
+        (await kit.ReadStateAsync())!.Id.Should().Be(prior.Id);
+    }
+
+    [Fact]
+    public async Task Recovery_refuses_a_pending_copy_that_names_copied_as_its_predecessor()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior with { State = KeyMoveStates.Copied, Direction = "fwd" }, KeyMoveStates.Copying) with { NPop = 1 };
+        var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+        (await scripts.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.GatedTransit, target.Id);
+
+        var result = await kit.ResumeAsync(kit.Group, null, TestContext.Current.CancellationToken);
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        result.Detail.Should().Be("the pending predecessor is invalid");
+        kit.Trace.Should().NotContain("dst:durable");
+    }
+
+    [Fact]
+    public async Task Abandon_ignores_a_carried_gate_approval()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var approval = Approve(kit, prior, target, generations);
+        var stop = new SequenceOptions(BeforeCommit: _ => Task.FromResult<TransitionResult?>(new(TransitionOutcome.BarrierStuck)));
+        (await kit.RunAsync(prior, target, approval.Bind(stop))).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+
+        var abandoned = await kit.Sequence.AbandonAsync(kit.Group, false, 3, approval.Bind(new SequenceOptions()), ct);
+
+        abandoned.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
+    }
+
+    [Fact]
+    public async Task A_backward_wall_clock_step_cannot_extend_gate_approval()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var approval = Approve(kit, prior, target, generations);
+        kit.Time.Advance(TimeSpan.FromSeconds(6));
+        kit.Time.StepUtc(TimeSpan.FromMinutes(-1));
+
+        var result = await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()));
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().NotContain("dst:transit");
+    }
+
+    [Fact]
+    public async Task Repeated_promotions_can_refresh_gate_evidence_only_once_in_a_retry_episode()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var read = (IGenerationSource)kit.Generations;
+        var generations = (await read.ReadPairAsync(ct))!.Value;
+        var refreshes = 0;
+        var options = new SequenceOptions(BeforeDurable: _ =>
+        {
+            kit.Generations.Change(RecordSide.Src);
+            return Task.FromResult<TransitionResult?>(null);
+        })
+        {
+            RecheckInstanceGate = async (group, pending, cancellationToken) =>
+            {
+                refreshes++;
+                var pair = (await read.ReadPairAsync(cancellationToken))!.Value;
+                return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow().AddSeconds(6), kit.Time)
+                    with { ReadOpenClaims = _ => Task.FromResult(true) });
+            },
+        };
+
+        var result = await kit.RunAsync(prior, target, Approve(kit, prior, target, generations).Bind(options));
+
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        refreshes.Should().Be(1);
+        kit.Trace.Should().NotContain("dst:durable");
+    }
+
+    [Fact]
+    public async Task A_transition_without_destination_barrier_admin_refuses_before_writing()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstAllowsAdmin: false));
+        var prior = await kit.SeedAsync();
+
+        var target = TwoServerKit.Target(prior);
+        var generation = new ServerGeneration("test", "test");
+        var approval = Approve(kit, prior, target, new GenerationPair(generation, generation));
+        var result = await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()));
+
+        result.Detail.Should().Be("destination_barrier_admin_required");
+        kit.Trace.Should().BeEmpty();
+        (await kit.ReadStateAsync())!.Id.Should().Be(prior.Id);
+    }
+
+    private static InstanceGateDecision Approve(TwoServerKit kit, StateRecord prior, StateTarget target, GenerationPair generations) =>
+        new([], InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, kit.Time.GetUtcNow().AddSeconds(6), kit.Time) with { ReadOpenClaims = _ => Task.FromResult(true) });
+
+    private static SequenceOptions Recovery(TwoServerKit kit) => new()
+    {
+        RecheckInstanceGate = async (group, pending, ct) =>
+        {
+            var current = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+            return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, current, kit.Time.GetUtcNow().AddSeconds(6), kit.Time) with { ReadOpenClaims = _ => Task.FromResult(true) });
+        },
+    };
 
     // Later commit attempts run with the Dst unavailable.
     private static Func<CancellationToken, Task<TransitionResult?>> OpenOnce(TwoServerKit kit, InstanceMoveClaim claim, string token)
