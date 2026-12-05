@@ -7,7 +7,7 @@ namespace UiPath.Caching.KeyMove;
 internal static class InstanceDependencyClients
 {
     public static async Task<IReadOnlyList<InstanceDependencyClient>> ReadAsync(
-        IReadOnlyList<IServer> primaries, ClusterLayout layout, IEnumerable<IServer> knownServers, CancellationToken cancellationToken)
+        IReadOnlyList<IServer> primaries, ClusterLayout layout, IEnumerable<IServer> knownServers, CancellationToken cancellationToken, string? inspectorName = null)
     {
         var nodeList = layout.ReplicaEndpoints ?? throw new InstanceEvidenceException("replica_node_list_unavailable");
         var matcher = new ReplicaEndpointMatcher(cancellationToken);
@@ -57,11 +57,10 @@ internal static class InstanceDependencyClients
         await CheckConnectedReplicasAsync(primaries, inspectedEndpoints, matcher, cancellationToken).ConfigureAwait(false);
         var clients = new List<InstanceDependencyClient>();
         var servers = primaries.Concat(distinctReplicas).DistinctBy(server => server.EndPoint).ToArray();
-        var ownSubscriptions = await OwnSubscriptionsAsync(servers, cancellationToken).ConfigureAwait(false);
         foreach (var server in servers)
         {
             var replica = inspected.TryGetValue(server.EndPoint, out var identity);
-            clients.AddRange(await ReadClientsAsync(server, replica ? identity.Id : null, ownSubscriptions, cancellationToken).ConfigureAwait(false));
+            clients.AddRange(await ReadClientsAsync(server, replica ? identity.Id : null, inspectorName, cancellationToken).ConfigureAwait(false));
             if (replica && await ReadReplicaGenerationAsync(server, cancellationToken).ConfigureAwait(false) != identity.Generation)
             {
                 throw new InstanceEvidenceException("dependency_inventory_generation_changed");
@@ -139,66 +138,15 @@ internal static class InstanceDependencyClients
         }
     }
 
-    // The subscription connection of a multiplexer is the one client of its server that gains a subscription to a unique channel. Any other outcome leaves the clients dependent.
-    private static async Task<HashSet<(EndPoint Endpoint, long Id)>> OwnSubscriptionsAsync(IEnumerable<IServer> servers, CancellationToken cancellationToken)
-    {
-        var owned = new HashSet<(EndPoint, long)>();
-        foreach (var group in servers.GroupBy(server => server.Multiplexer))
-        {
-            var members = group.ToArray();
-            var subscriber = group.Key.GetSubscriber();
-            var channel = RedisChannel.Literal($"keymove-inventory:{Guid.NewGuid():N}");
-            try
-            {
-                var before = await SubscriptionCountsAsync(members, cancellationToken).ConfigureAwait(false);
-                await subscriber.SubscribeAsync(channel, static (_, _) => { }).WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var after = await SubscriptionCountsAsync(members, cancellationToken).ConfigureAwait(false);
-                    var at = subscriber.SubscribedEndpoint(channel);
-                    var gained = after.Where(entry => entry.Value == before.GetValueOrDefault(entry.Key) + 1 && EndPointMatch.Same(entry.Key.Endpoint, at)).ToArray();
-                    if (gained.Length == 1)
-                    {
-                        owned.Add(gained[0].Key);
-                    }
-                }
-                finally
-                {
-                    await subscriber.UnsubscribeAsync(channel).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
-            {
-                // The subscription connection could not be told apart, so its clients stay dependents.
-            }
-        }
-
-        return owned;
-    }
-
-    private static async Task<Dictionary<(EndPoint Endpoint, long Id), long>> SubscriptionCountsAsync(IServer[] servers, CancellationToken cancellationToken)
-    {
-        var counts = new Dictionary<(EndPoint, long), long>();
-        foreach (var server in servers)
-        {
-            foreach (var client in await server.ClientListAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
-            {
-                counts[(server.EndPoint, client.Id)] = client.SubscriptionCount;
-            }
-        }
-
-        return counts;
-    }
-
-    private static async Task<IEnumerable<InstanceDependencyClient>> ReadClientsAsync(IServer server, long? inspector, HashSet<(EndPoint Endpoint, long Id)> ownSubscriptions, CancellationToken cancellationToken)
+    private static async Task<IEnumerable<InstanceDependencyClient>> ReadClientsAsync(IServer server, long? inspector, string? inspectorName, CancellationToken cancellationToken)
     {
         try
         {
             var self = inspector ?? (long)await server.ExecuteAsync("CLIENT", ["ID"], CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
             var active = await server.ClientListAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (active.Any(client => client.Id == self))
+            if (active.Any(client => client.Id == self && (inspectorName is null || client.Name == inspectorName)))
             {
-                return active.Select(client => new InstanceDependencyClient(server.EndPoint, client, client.Id == self || ownSubscriptions.Contains((server.EndPoint, client.Id))));
+                return active.Select(client => new InstanceDependencyClient(server.EndPoint, client, client.Id == self));
             }
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
