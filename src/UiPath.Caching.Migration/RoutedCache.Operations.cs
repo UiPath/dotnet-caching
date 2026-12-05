@@ -37,7 +37,7 @@ internal sealed partial class RoutedCache<T>
         };
     }
 
-    /// <summary>A refresh is a write: evicted here and on peers, pending if uncertain; the source refuses it.</summary>
+    /// <summary>A refresh evicts here and on peers, and stays pending when its outcome is uncertain.</summary>
     internal async ValueTask<bool> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);

@@ -34,9 +34,12 @@ internal sealed class LocalTier : IDisposable
         }
     }
 
-    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value)
+    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value) => TryGet(key, epoch, out value, out _);
+
+    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value, out DateTimeOffset deadline)
     {
         value = null;
+        deadline = default;
         if (!_memory.TryGetValue(key, out LocalEntry? entry) || entry is null)
         {
             return false;
@@ -49,6 +52,7 @@ internal sealed class LocalTier : IDisposable
         }
 
         value = entry.Value;
+        deadline = entry.Deadline;
         return true;
     }
 
