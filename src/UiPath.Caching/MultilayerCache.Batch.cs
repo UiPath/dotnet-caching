@@ -468,6 +468,7 @@ internal sealed partial class MultilayerCache
                 {
                     // A key whose read the inner tier could not confirm is kept locally only, as while it is disconnected; the others are written.
                     var (fill, keep) = SplitUnconfirmed(toStore, missOptions, probe, stillMissing);
+                    keep = KeepIntact(keep, watched);
                     if (keep.Length > 0)
                     {
                         await InternalSetAsync<T>(keep, innerCacheDisconnected: true, policy, keepRefused: true, token).ConfigureAwait(false);
@@ -486,6 +487,31 @@ internal sealed partial class MultilayerCache
         {
             EndBatchFill(watched);
         }
+    }
+
+    /// <summary>The entries to keep locally, less those whose key was written or removed while the generator ran: they may be older than what that left.</summary>
+    private CacheEntryValue<T>[] KeepIntact<T>(CacheEntryValue<T>[] keep, Dictionary<string, long> watched)
+    {
+        if (keep.Length == 0)
+        {
+            return keep;
+        }
+
+        var intact = new List<CacheEntryValue<T>>(keep.Length);
+        foreach (var entry in keep)
+        {
+            var name = entry.CacheEntry.CacheKey.Name;
+            if (_background.FillIntact(name, BatchToken(watched, name)))
+            {
+                intact.Add(entry);
+            }
+            else
+            {
+                _background.FillSuperseded();
+            }
+        }
+
+        return intact.Count == keep.Length ? keep : intact.ToArray();
     }
 
     /// <summary>The write set: the answered still-missing slots, minus the nulls this cache does not store.</summary>

@@ -175,7 +175,7 @@ internal sealed partial class MultilayerCache
 
         // A local miss with no inner tier has nothing to read: the run generates at once and keeps the value locally.
         var localOnly = localMissed && !_sharedInner;
-        var unconfirmed = false;
+        var innerRead = InnerReadOf(localMissed);
         if (!localOnly)
         {
             var entry = localMissed ? await Layered<T>().FetchInnerAsync(options, policy).ConfigureAwait(false) : await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
@@ -185,7 +185,7 @@ internal sealed partial class MultilayerCache
                 return ResultOf(entry, generated: false);
             }
 
-            unconfirmed = entry is IUnconfirmedMiss;
+            innerRead = InnerReadOf(localMissed, entry);
         }
 
         var recorder = GeneratorRecorder<T>.For(generator);
@@ -195,11 +195,9 @@ internal sealed partial class MultilayerCache
             policy,
             localOnly
                 ? static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, static (f, ct) => f(ct), p, scope, localOnly: true)
-                : unconfirmed
-                    ? static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, p, scope.AfterUnconfirmedRead())
-                    : static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, p, scope),
+                : static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, p, scope),
             seen,
-            localMissed,
+            innerRead,
             token).ConfigureAwait(false))!;
         return ResultOf(generated, recorder.Ran);
     }

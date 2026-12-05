@@ -9,8 +9,6 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 {
     internal const long Untracked = -1;
 
-    /// <summary>In place of a fill token, for a generation whose inner read failed (<see cref="IUnconfirmedMiss"/>): no watch is begun, and the value is kept locally only. No watch gives this token.</summary>
-    internal const long UnconfirmedRead = long.MinValue;
 
     private const string FailedEvent = "cache.background_write.failed";
     private const string FillRefusedMetric = "cache.background_write.fill_refused";
@@ -149,15 +147,15 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
     /// <summary>How long the watch of the key has run, for a watch begun timed and a token that was taken; null otherwise.</summary>
     public TimeSpan? FillElapsed(string key, long token) =>
-        token != Untracked && _fills.Started(key, token) is var started && started != 0 ? clock.GetElapsedTime(started) : null;
+        FillTokens.WatchOf(token) is var watch && watch != Untracked && _fills.Started(key, watch) is var started && started != 0 ? clock.GetElapsedTime(started) : null;
 
-    public void EndFill(string key, long token = Untracked) => _fills.End(key, token);
+    public void EndFill(string key, long token = Untracked) => _fills.End(key, FillTokens.WatchOf(token));
 
     /// <summary>Keeps a watch running past its fill, for a write that checks it later; each retain is ended by an <see cref="EndFill"/>.</summary>
-    public void RetainFill(string key, long token = Untracked) => _fills.Retain(key, token);
+    public void RetainFill(string key, long token = Untracked) => _fills.Retain(key, FillTokens.WatchOf(token));
 
     /// <summary>True when nothing but a fill has changed the key since <paramref name="token"/> was taken; a token that was not taken stands for no watch.</summary>
-    public bool FillIntact(string key, long token) => token == Untracked || _fills.Intact(key, token);
+    public bool FillIntact(string key, long token) => FillTokens.WatchOf(token) is var watch && (watch == Untracked || _fills.Intact(key, watch));
 
     /// <summary>A local write or removal of the key, or a peer's: a fill in progress for it no longer holds the newest word.</summary>
     public void NoteChange(string key) => _fills.Changed(key);

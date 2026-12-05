@@ -182,6 +182,19 @@ failed are kept in L1 and the others are written. A stored value that cannot be
 deserialized is not a failed read: it is a miss, and the generated value replaces
 it.
 
+The L1 copy does not outlast a change made while the generator ran: when this
+node writes or removes the key, or a peer's event for it arrives, before the
+generator returns, the generated value is returned to its callers but not kept.
+Under a distributed lock the read made after the lock is taken decides, not the
+read before it, and a failed read is always read again under the lock, even with
+`DistributedLockSkipReread`. A fail-safe generation that finishes after
+`FailSafeTimeout` keeps its value in L1 only, as it would have on time.
+
+Two reads still treat a failure as a plain miss, so the value generated after
+them is written to L2 as before: a read under a policy that serves stale reads
+(`FailSafeAllowStaleReads`), and a hash cache read. An explicit `SetAsync` writes
+L2 as it always did.
+
 A refresh event from another node, sent by `RefreshAsync` or a metadata update,
 drops this node's L1 copy of the key when an L2 tier sits below it. The node does
 not renew the copy with the expiration the event carries, since L2 may not have
