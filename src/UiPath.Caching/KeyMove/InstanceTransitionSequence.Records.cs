@@ -247,6 +247,12 @@ internal sealed partial class InstanceTransitionSequence
     private async Task<TransitionResult?> VerifyCommittedRecordsAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken, bool repair = true)
     {
         var before = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
+        if (episode.ClaimGenerations is { } opened && opened != before)
+        {
+            episode.Blocked = "a claim generation changed after OPEN";
+            return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: episode.Blocked);
+        }
+
         BarrierCheck barrier;
         if (repair)
         {

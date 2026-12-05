@@ -107,6 +107,29 @@ public sealed class ClaimStoreTests(RedisContainerFixture fixture) : IAsyncLifet
         record.Pointer!.ToId.Should().Be("2");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pruning_an_idle_source_keeps_earlier_pend_revisions_spent(bool scripts)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var store = new ClaimStore(Db, _key, scripts, fixture.ServerVersion);
+        const string First = "im:g1";
+        const string Next = "im:g2";
+        var idle = new ClaimValue(ClaimGrammar.Idle, T1, "inst", string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        (await store.RememberIdleAsync(First, idle, fencePend: true)).Code.Should().Be(ClaimCodes.Done);
+        var revision = (await store.ReadFieldAsync(ClaimGrammar.PendRevision, ct))!;
+        var next = MoveScripts.NewNonce();
+        (await store.PendAsync(Next, next, "inst", string.Empty, revision)).Should().Be(ClaimCodes.Done);
+        (await store.IdleAsync(Next, next, confirm: false)).Code.Should().Be(ClaimCodes.Done);
+        (await store.PendAsync(First, T1, "inst", string.Empty, ClaimGrammar.NoPointer)).Should().Be(ClaimCodes.PendRevisionChanged);
+        var record = await store.ReadAsync();
+        record.Malformed.Should().BeFalse();
+        record.Moves.Should().ContainSingle().Which.Key.Should().Be(Next);
+        (await store.DropAsync(ClaimGrammar.PendRevision, next, "confirm")).Should().Be(ClaimCodes.BadArgument);
+    }
+
     [Fact]
     public async Task A_step_on_a_master_without_replicas_needs_no_wait()
     {
@@ -310,7 +333,7 @@ public sealed class ClaimStoreTests(RedisContainerFixture fixture) : IAsyncLifet
         (await new ClaimOperator(Store(), new FakeEvidence()).RemoveGroupAsync("g1", "n", TestContext.Current.CancellationToken)).Should().Be(ClaimCommandOutcome.NotRemovable);
         (await new ClaimOperator(Store(), new FakeEvidence { Removable = true }).RemoveGroupAsync("g1", "n", TestContext.Current.CancellationToken)).Should().Be(ClaimCommandOutcome.Done);
 
-        (await Db.HashKeysAsync(_key)).Select(k => (string)k!).Should().BeEquivalentTo(["cur:fm", "rt:other"]);
+        (await Db.HashKeysAsync(_key)).Select(k => (string)k!).Should().BeEquivalentTo("cur:fm", "rt:other");
     }
 
     [Fact]

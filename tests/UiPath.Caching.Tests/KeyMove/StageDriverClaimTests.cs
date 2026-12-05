@@ -93,6 +93,28 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task The_driver_refuses_to_abandon_a_mixed_claim_and_reports_the_disagreement()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        var off = await kit.PrepareAsync();
+        var target = StateKit.TargetFrom(off, KeyMoveStates.Preparing, "fwd", 0) with { Claim = MoveScripts.NewNonce() };
+        var options = new SequenceOptions(BeforeCommit: _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)));
+        var ct = TestContext.Current.CancellationToken;
+        await kit.Kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(off), target, options, ct);
+        kit.Fleet.All(n => n.Fl = 0);
+        kit.Claim.ForcedStatus = ClaimStatus.Mixed;
+
+        var outcome = await kit.StepAsync();
+
+        outcome!.Plan.Kind.Should().Be(StepKind.Abandon);
+        var current = await kit.StateAsync();
+        current.Id.Should().Be(target.Id);
+        current.Durable.Should().BeFalse();
+        current.Field(StateFields.Blocked).Should().Contain("the instance claim records disagree");
+    }
+
+    [Fact]
     public async Task X1_does_not_attempt_a_claim_until_the_standard_keyspace_gate_passes()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

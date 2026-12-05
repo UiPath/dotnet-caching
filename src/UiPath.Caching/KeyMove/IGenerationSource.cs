@@ -5,6 +5,8 @@ internal interface IGenerationSource
 {
     Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken);
 
+    bool MatchesProof(RecordSide side, ServerGeneration generation, ConnectionProof proof) => generation.Includes(proof.RunId, proof.ReplicationId);
+
     async Task<GenerationPair?> ReadPairAsync(CancellationToken cancellationToken)
     {
         if (await ReadAsync(RecordSide.Src, cancellationToken).ConfigureAwait(false) is not { } src)

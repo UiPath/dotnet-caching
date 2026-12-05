@@ -11,6 +11,7 @@ internal static class ClaimGrammar
     public const string Closed = "closed";
     public const string Idle = "idle";
     public const string Pointer = "cur:fm";
+    public const string PendRevision = "pend:rev";
 
     public const string NoPointer = "-";
 
@@ -28,7 +29,7 @@ internal static class ClaimGrammar
     public static bool ValidGroup(string g) =>
         Bytes(g) is >= 1 and <= 200 && All(g, static c => IsAlnum(c) || c is '.' or '_' or ':' or '>' or '@' or '+' or '-');
 
-    /// <summary>The kind and group of a field name: a move kind, <c>prv</c>, or <c>cur</c> with <c>fm</c>; null outside the grammar.</summary>
+    /// <summary>The kind and group of a field name, or null outside the grammar.</summary>
     public static (string Kind, string Group)? ValidField(string f)
     {
         if (Bytes(f) > 204)
@@ -58,11 +59,19 @@ internal static class ClaimGrammar
         {
             "rt" or "fm" or "im" or "imd" or "prv" => (kind, group),
             "cur" when group == "fm" => (kind, group),
+            "pend" when group == "rev" => (kind, group),
             _ => null,
         };
     }
 
-    public static bool IsMove(string? kind) => kind is not null and not "cur" and not "prv";
+    public static bool IsMove(string? kind) => kind is "rt" or "fm" or "im" or "imd";
+
+    public static bool ValidEntry(string field, string value) => ValidField(field) is { } parsed && (parsed.Kind switch
+    {
+        "pend" => ValidToken(value),
+        "cur" or "prv" => !ParsePointer(value).IsMalformed,
+        _ => !Parse(value).IsMalformed,
+    });
 
     /// <summary><c>imd</c> counts as <c>im</c>.</summary>
     public static string Normalize(string kind) => kind == "imd" ? "im" : kind;

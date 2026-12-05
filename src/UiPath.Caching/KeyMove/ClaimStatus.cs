@@ -9,6 +9,9 @@ internal enum ClaimStatus
 
     Open,
 
+    /// <summary>One instance shows OPEN and its peer shows a different phase.</summary>
+    Mixed,
+
     /// <summary>The claim could not be read or was outside the claim grammar.</summary>
     Unknown,
 }

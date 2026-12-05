@@ -395,6 +395,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var source = new InPlaceSource(_redis!, "advc");
+        TimeSpan? stableWindow = startable ? TimeSpan.Zero : null;
         var services = new ServiceCollection().AddLogging()
             .AddSingleton<TimeProvider>(clock ?? (TimeProvider)new SignalingTimeProvider(_serverTime));
 
@@ -438,11 +439,9 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                         {
                             AckInterval = AckInterval,
                             StepInterval = DriverInterval,
-                            NodeListStableWindow = startable ? TimeSpan.Zero : null,
+                            NodeListStableWindow = stableWindow,
                         }
-                            : startable
-                                ? new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50), NodeListStableWindow = TimeSpan.Zero }
-                                : new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50) },
+                            : new StageDriverOptions { AckInterval = TimeSpan.FromMilliseconds(50), NodeListStableWindow = stableWindow },
                     });
                 }
             },
@@ -561,6 +560,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
     private sealed class NoClaim : IMoveClaim
     {
+        public bool BindsPublication => false;
+
         public Task<ClaimOutcome> PendAsync(string group, string token, string descriptor, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(ClaimOutcome.Failed);
 
         public Task<ClaimOutcome> OpenAsync(string group, string token, bool restore, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(ClaimOutcome.Failed);

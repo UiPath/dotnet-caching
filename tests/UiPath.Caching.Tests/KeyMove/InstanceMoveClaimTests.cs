@@ -69,7 +69,7 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
 
         (await claim.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed, "the outcome is unknown, so the step is not taken as done");
         cut.Fired.Should().Be(1);
-        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Open, "the write applied");
+        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Mixed, "only the source OPEN applied");
 
         (await claim.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
         (await kit.RawDst.HashGetAsync(kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + kit.Group)).ToString().Should().StartWith("open|");
@@ -107,7 +107,8 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
         (await claim.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.DoneUnconfirmed);
 
         alerts.Should().ContainSingle(a => a.Code == "claim_conflict");
-        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Open, "the Src step applied");
+        (await kit.RawSrc.HashGetAsync(key, "im:" + kit.Group)).ToString().Should().StartWith("open|");
+        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Mixed);
     }
 
     [Fact]
@@ -176,7 +177,7 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
         (await claim.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.DoneUnconfirmed);
 
         alerts.Should().ContainSingle(a => a.Code == "mirror_open_unavailable");
-        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Open, "the Src step applied");
+        (await claim.StatusAsync(kit.Group, Token, TestContext.Current.CancellationToken)).Should().Be(ClaimStatus.Mixed, "only the source OPEN applied");
     }
 
     [Fact]
@@ -188,6 +189,8 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
             kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
             kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
+            kit.Time,
+            kit.Options,
             _ => false,
             (g, c, d) => alerts.Add((g, c, d)));
 
@@ -205,6 +208,8 @@ public sealed class InstanceMoveClaimTests(TwoServerFixture fixture)
             kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
             kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
+            kit.Time,
+            kit.Options,
             _ => true,
             (g, c, d) => alerts.Add((g, c, d)));
         return (claim, alerts);
