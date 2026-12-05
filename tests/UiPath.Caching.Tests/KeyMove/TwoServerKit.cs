@@ -47,6 +47,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     {
         Down,
         Lost,
+        Unsent,
     }
 
     /// <summary>Starts at the time of the Dst server, so a deadline sent to a server script is on the server's timeline.</summary>
@@ -112,17 +113,24 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
 
+    public Func<Task>? BeforeDstClaimWatchExecAsync { get; set; }
+
     /// <summary>Called with the count of three-field record reads so far, before each one goes through.</summary>
     public Action<int>? OnVerify { get; set; }
 
     /// <summary>A failure of the unbound CLAIMPEND script call of the Src (it runs outside a transaction): Lost applies it and loses the reply, Down fails it before it is sent.</summary>
     public Cut? SrcPendCut { get; set; }
 
+    public Action<Func<Task>>? DelayPend { get; set; }
+
     /// <summary>Called before each whole-hash read on the Src (the claim read-back); may throw to make the read fail.</summary>
     public Action? BeforeSrcHashGetAll { get; set; }
 
     /// <summary>Called before each whole-hash read on the Dst (the claim read of the mirror), to lose a field between a write and its read.</summary>
     public Action? BeforeDstHashGetAll { get; set; }
+
+    /// <summary>Pauses a Dst read before it takes its snapshot.</summary>
+    public Func<Task>? BeforeDstHashGetAllAsync { get; set; }
 
     /// <summary>How many three-field record reads (the verification of barrier 1 and 2) went through the dedicated connections.</summary>
     public int VerifyReads => Volatile.Read(ref _verifyReads);
@@ -248,6 +256,12 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return await transaction.ExecuteAsync(flags);
     }
 
+    private static async Task<HashEntry[]> ReadAfterAsync(IDatabase database, RedisKey key, CommandFlags flags, Task ready)
+    {
+        await ready;
+        return await database.HashGetAllAsync(key, flags);
+    }
+
     private static async Task<RedisResult> LostScriptAsync(IDatabase real, string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags)
     {
         await real.ScriptEvaluateAsync(script, keys, values, flags);
@@ -277,6 +291,12 @@ internal sealed class TwoServerKit : IAsyncDisposable
         InterceptingProxy.Wrap(real, (method, args) =>
         {
             ObserveRead(method.Name, args, side);
+            if (side == RecordSide.Dst && method.Name == nameof(IDatabase.HashGetAllAsync) &&
+                BeforeDstHashGetAllAsync is { } before && args is [RedisKey key, CommandFlags flags])
+            {
+                return ReadAfterAsync(real, key, flags, before());
+            }
+
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
             {
                 return InterceptPend(real, args, side);
@@ -287,6 +307,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private object InterceptPend(IDatabase real, object?[] args, RecordSide side)
     {
+        if (DelayPend is { } delay && args is [string pending, RedisKey[] pendingKeys, RedisValue[] pendingValues, CommandFlags pendingFlags] && pending == ClaimScripts.Pend)
+        {
+            DelayPend = null;
+            delay(() => real.ScriptEvaluateAsync(pending, pendingKeys, pendingValues, pendingFlags));
+            return Task.FromException<RedisResult>(new TimeoutException("PEND has not reached the primary"));
+        }
+
         if (args is not [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags]
             || script != ClaimScripts.Pend || SrcPendCut is not { } pend || pend.Side != side || !pend.Take())
         {
@@ -317,8 +344,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private ITransaction Transaction(ITransaction real, RecordSide side)
     {
+        var target = side == RecordSide.Dst && BeforeDstClaimWatchExecAsync is not null ? WatchClaimTransaction(real) : real;
         var kind = string.Empty;
-        return InterceptingProxy.Wrap(real, (method, args) =>
+        return InterceptingProxy.Wrap(target, (method, args) =>
         {
             if (method.Name == nameof(ITransaction.ScriptEvaluateAsync) && args[0] is string script && kind.Length == 0)
             {
@@ -347,9 +375,26 @@ internal sealed class TwoServerKit : IAsyncDisposable
                     return InterceptingProxy.Proceed;
                 case CutMode.Lost:
                     return LostReplyAsync(real);
+                case CutMode.Unsent:
+                    return Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation", null, CommandStatus.WaitingToBeSent));
                 default:
                     return BeforeExecAsync is { } before ? DeliverAsync(real, flags, before(step)) : InterceptingProxy.Proceed;
             }
+        });
+    }
+
+    private ITransaction WatchClaimTransaction(ITransaction real)
+    {
+        var claimWrite = false;
+        return InterceptingProxy.Wrap(real, (method, args) =>
+        {
+            if (method.Name == nameof(ITransaction.HashSetAsync) && args[0] is RedisKey key && key == Placement.Claim(RecordSide.Dst).Key)
+            {
+                claimWrite = true;
+            }
+
+            return method.Name == nameof(ITransaction.ExecuteAsync) && claimWrite && BeforeDstClaimWatchExecAsync is { } watch
+                ? DeliverAsync(real, (CommandFlags)args[0]!, watch()) : InterceptingProxy.Proceed;
         });
     }
 

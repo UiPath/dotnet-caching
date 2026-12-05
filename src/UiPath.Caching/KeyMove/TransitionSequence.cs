@@ -11,7 +11,28 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : ITransitionSequence
 {
     private const int SlotBatch = 256;
+    private const string BarrierStuckAlert = "barrier_stuck";
     private const CommandFlags Master = CommandFlags.DemandMaster;
+
+    public async Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken)
+    {
+        if (!bindPublication)
+        {
+            return true;
+        }
+
+        try
+        {
+            var key = names.State(group);
+            var master = await StateMasterAsync(key, cancellationToken).ConfigureAwait(false);
+            await using var channel = await topology.OpenAsync(master, cancellationToken).ConfigureAwait(false);
+            return channel.State.UsesScripts && await MoveScripts.CanGuardActivationAsync(channel.StateDatabase, key, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return false;
+        }
+    }
 
     public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
@@ -21,8 +42,13 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return lost;
         }
 
+        if (!await CanActivateClaimAsync(group, episode.Sequence.BindClaimPublication, cancellationToken).ConfigureAwait(false))
+        {
+            return GuardedActivationUnavailable();
+        }
+
         var key = names.State(group);
-        var (confirmed, written) = await StateStepAsync(episode, key, channel => channel.State.TransitWrite(key, expected, target, episode.Sequence.Fence), code => code is MoveScripts.Written or MoveScripts.Repeated, cancellationToken).ConfigureAwait(false);
+        var (confirmed, written, _) = await StateStepAsync(episode, key, channel => channel.State.TransitWrite(key, expected, target, episode.Sequence.Fence), code => code is MoveScripts.Written or MoveScripts.Repeated, false, cancellationToken).ConfigureAwait(false);
         if (confirmed == BarrierResult.Refused && written == MoveScripts.LeaseNotHeld)
         {
             return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
@@ -386,9 +412,13 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var key = names.State(group);
-        var (confirmed, code) = await StateStepAsync(episode, key, channel => channel.State.CommitBeginWrite(key, state.Id, episode.Sequence.Fence), c => c == MoveScripts.Written, cancellationToken).ConfigureAwait(false);
+        var bind = episode.Sequence.BindClaimPublication;
+        var guarded = bind && state.Field(StateFields.CommitBegun) != state.Id && episode.ClaimProof is null;
+        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.CommitBeginWrite(key, state.Id, episode.Sequence.Fence, guarded), c => c == MoveScripts.Written, bind, cancellationToken).ConfigureAwait(false);
         switch (confirmed)
         {
+            case BarrierResult.Refused when code == MoveScripts.DurableGenerationUnverified:
+                return GuardedActivationUnavailable();
             case BarrierResult.Refused when code == MoveScripts.LeaseNotHeld:
                 return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
             case BarrierResult.Refused:
@@ -397,12 +427,18 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
                 return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the commit marker may have applied and is not repeated");
             case BarrierResult.Skipped:
                 NoteSkipped(episode, "the commit marker");
-                return null;
+                break;
             case BarrierResult.Failed when !SkipOrStuck(episode, "the commit marker"):
                 return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the commit marker is not on a replica");
-            default:
-                return null;
         }
+
+        if (episode.Sequence is not { BindClaimPublication: true, AfterMarker: { } guard })
+        {
+            return null;
+        }
+
+        episode.ClaimProof = proof;
+        return await guard(proof, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult?> SyncStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -424,13 +460,13 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
 
         if (result.Terminal)
         {
-            report?.Invoke("barrier_stuck", "an epoch sync write may have applied in part");
+            report?.Invoke(BarrierStuckAlert, "an epoch sync write may have applied in part");
             return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "an epoch sync write may have applied in part and is not repeated");
         }
 
         if (result.Unverified > 0)
         {
-            report?.Invoke("barrier_stuck", $"{result.Unverified} control records do not hold the target identity");
+            report?.Invoke(BarrierStuckAlert, $"{result.Unverified} control records do not hold the target identity");
             return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "a control record does not hold the target identity");
         }
 
@@ -478,10 +514,23 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     private async Task<TransitionResult> DurableStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var key = names.State(group);
-        var (confirmed, _) = await StateStepAsync(episode, key, channel => channel.State.DurableWrite(key, state.Id, episode.Sequence.Release), code => code == MoveScripts.Written, cancellationToken).ConfigureAwait(false);
+        // Repeat the proof-carrying marker after the controls have committed, while the state is still inactive.
+        if (episode.Sequence.BindClaimPublication && await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
+        var expected = episode.ClaimProof;
+        var fence = expected is null ? null : episode.Sequence.Fence;
+        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.DurableWrite(key, state.Id, episode.Sequence.Release, fence, expected), code => code == MoveScripts.Written, expected is not null, cancellationToken).ConfigureAwait(false);
         if (confirmed == BarrierResult.Refused)
         {
-            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored id changed before DURABLE");
+            return code switch
+            {
+                MoveScripts.DurableGenerationUnverified or MoveScripts.DurableOwnerChanged => ActivationStuck(),
+                MoveScripts.LeaseNotHeld => new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller"),
+                _ => new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored id changed before DURABLE"),
+            };
         }
 
         if (confirmed == BarrierResult.Uncertain)
@@ -491,12 +540,30 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return new TransitionResult(TransitionOutcome.CommitUncertain, Detail: landed ? "DURABLE landed but its replication is unconfirmed" : "DURABLE may not have landed");
         }
 
+        if (expected is { } generation && !generation.SameGeneration(proof))
+        {
+            return ActivationStuck();
+        }
+
         if (confirmed is BarrierResult.Failed or BarrierResult.Skipped)
         {
             NoteSkipped(episode, "the DURABLE write of the state");
         }
 
         return new TransitionResult(TransitionOutcome.Completed, episode.WaitSkipped);
+    }
+
+    private TransitionResult ActivationStuck()
+    {
+        const string Detail = "the router activation could not verify the settled generation";
+        report?.Invoke(BarrierStuckAlert, Detail);
+        return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: Detail);
+    }
+
+    private TransitionResult GuardedActivationUnavailable()
+    {
+        report?.Invoke(KeyMoveGateIds.GuardedActivationUnavailable, "the state primary cannot guard claim activation with EVAL");
+        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: KeyMoveGateIds.GuardedActivationUnavailable);
     }
 
     private async Task<bool> DurableLandedAsync(string group, string id, Episode episode, CancellationToken cancellationToken)
@@ -662,10 +729,10 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return await ConfirmUnwaitedAsync(episode, master, issue, BarrierResult.Skipped, cancellationToken).ConfigureAwait(false);
         }
 
-        return await ConfirmWithReplicasAsync(episode, master, bind, seq, cancellationToken).ConfigureAwait(false);
+        return await ConfirmWithReplicasAsync(episode, master, bind, seq, null, false, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<BarrierResult> ConfirmWithReplicasAsync(Episode episode, EndPoint master, Func<IMasterChannel, Task<BoundIssue>> bind, SequenceOptions seq, CancellationToken cancellationToken)
+    private async Task<BarrierResult> ConfirmWithReplicasAsync(Episode episode, EndPoint master, Func<IMasterChannel, Task<BoundIssue>> bind, SequenceOptions seq, StateWriteObservation? proof, bool replicaFree, CancellationToken cancellationToken)
     {
         var terminal = false;
         for (var attempt = 0; attempt < options.BarrierRetries; attempt++)
@@ -679,7 +746,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             var channel = await episode.Channels.GetAsync(master, cancellationToken).ConfigureAwait(false);
             try
             {
-                var (result, sameConnection) = await RunReplicatedAttemptAsync(episode, channel, bind, cancellationToken).ConfigureAwait(false);
+                var (result, sameConnection) = await RunReplicatedAttemptAsync(episode, channel, bind, proof, replicaFree, cancellationToken).ConfigureAwait(false);
                 if (result == BarrierResult.Uncertain)
                 {
                     terminal = true;
@@ -712,7 +779,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         return terminal ? BarrierResult.Uncertain : BarrierResult.Failed;
     }
 
-    private async Task<(BarrierResult? Result, bool SameConnection)> RunReplicatedAttemptAsync(Episode episode, IMasterChannel channel, Func<IMasterChannel, Task<BoundIssue>> bind, CancellationToken cancellationToken)
+    private async Task<(BarrierResult? Result, bool SameConnection)> RunReplicatedAttemptAsync(Episode episode, IMasterChannel channel, Func<IMasterChannel, Task<BoundIssue>> bind, StateWriteObservation? proof, bool replicaFree, CancellationToken cancellationToken)
     {
         var bound = await bind(channel).ConfigureAwait(false);
         if (bound.Writes.Count == 0)
@@ -720,7 +787,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return (BarrierResult.Misrouted, false);
         }
 
-        var barrier = new ServerBarrier(bound.Database, bound.Owner, time, replicaFree: false)
+        var barrier = new ServerBarrier(bound.Database, bound.Owner, time, replicaFree)
         {
             Retries = 0,
             Timeout = options.BarrierWait,
@@ -737,6 +804,11 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             // An EXEC whose reply was lost, or a transaction that was partly applied: never sent again, and no routing or result check may say otherwise.
             episode.MarkTerminal();
             return (BarrierResult.Uncertain, false);
+        }
+
+        if (proof is not null)
+        {
+            proof.Proof = barrier.LastProof;
         }
 
         var issued = await bound.ResultAsync().ConfigureAwait(false);
@@ -760,7 +832,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     }
 
     // A state-key write, the check of which master got it, and the WAIT on that master's connection; a write sent elsewhere is issued again on the owner.
-    private async Task<(BarrierResult Result, long Code)> StateStepAsync(Episode episode, RedisKey key, Func<IMasterChannel, MoveScripts.Write> write, Func<long, bool> accepts, CancellationToken cancellationToken)
+    private async Task<(BarrierResult Result, long Code, ConnectionProof? Proof)> StateStepAsync(Episode episode, RedisKey key, Func<IMasterChannel, MoveScripts.Write> write, Func<long, bool> accepts, bool captureProof, CancellationToken cancellationToken)
     {
         var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
         var owner = layout.OwnerOf(HashSlot.Of(key.ToString()));
@@ -768,23 +840,22 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         for (var hop = 0; hop < options.BarrierRetries; hop++)
         {
             observed.Actual = null;
-            var result = await ConfirmAsync(
-                episode,
-                owner,
-                ConfiguredReplicas(layout, owner),
-                channel => IssueStateWriteAsync(channel, key, write, accepts, observed),
-                channel => BindStateWriteAsync(channel, key, write, accepts, observed),
-                cancellationToken).ConfigureAwait(false);
+            observed.Proof = null;
+            var replicas = ConfiguredReplicas(layout, owner);
+            Task<BoundIssue> BindAsync(IMasterChannel channel) => BindStateWriteAsync(channel, key, write, accepts, observed);
+            var result = captureProof && replicas >= 0
+                ? await ConfirmWithReplicasAsync(episode, owner, BindAsync, episode.Sequence, observed, replicas == 0, cancellationToken).ConfigureAwait(false)
+                : await ConfirmAsync(episode, owner, replicas, channel => IssueStateWriteAsync(channel, key, write, accepts, observed), BindAsync, cancellationToken).ConfigureAwait(false);
             layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
             if (StateWriteSettled(result, layout, key))
             {
-                return (result, observed.Code);
+                return (result, observed.Code, observed.Proof);
             }
 
             owner = observed.Actual ?? layout.OwnerOf(HashSlot.Of(key.ToString()));
         }
 
-        return (BarrierResult.Failed, observed.Code);
+        return (BarrierResult.Failed, observed.Code, null);
     }
 
     private void NoteSkipped(Episode episode, string what)
@@ -802,7 +873,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return true;
         }
 
-        report?.Invoke("barrier_stuck", what);
+        report?.Invoke(BarrierStuckAlert, what);
         return false;
     }
 
@@ -827,6 +898,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         public long Code { get; set; }
 
         public EndPoint? Actual { get; set; }
+
+        public ConnectionProof? Proof { get; set; }
     }
 
     private sealed record SlotPhase(long TargetEp, string TargetId, bool NeedDurable, Func<IMasterChannel, RedisKey, MoveScripts.Write> Write, Func<long, bool> Accepts);
@@ -863,6 +936,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         public ConcurrentDictionary<EndPoint, byte> NoReplica { get; } = new();
 
         public bool WaitSkipped { get; set; }
+
+        public ConnectionProof? ClaimProof { get; set; }
 
         /// <summary>Set by the first barrier whose write is uncertain; every barrier of the episode stops before its next attempt.</summary>
         public bool Terminal

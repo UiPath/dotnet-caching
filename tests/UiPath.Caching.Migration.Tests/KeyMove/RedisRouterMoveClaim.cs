@@ -5,6 +5,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 /// <summary>Binds the driver's router claim to the real Redis claim store.</summary>
 internal sealed class RedisRouterMoveClaim(ClaimStore store, IGroupFacts facts) : IMoveClaim
 {
+    public bool BindsPublication => false;
+
     public bool InterruptOpen { get; set; }
 
     public async Task<ClaimOutcome> PendAsync(string group, string token, string descriptor, LeaseFence? fence, CancellationToken cancellationToken) =>

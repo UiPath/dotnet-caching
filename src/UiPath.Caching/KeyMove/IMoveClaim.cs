@@ -3,6 +3,9 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The token-fenced claim of a move group. Mutations belong to the lease holder.</summary>
 internal interface IMoveClaim
 {
+    /// <summary>Whether the router sequence must bind publication to the marker's generation.</summary>
+    bool BindsPublication { get; }
+
     /// <summary>Returns the unfinished acquisition token when one exists, so a retry can recognize a pend whose reply was lost.</summary>
     Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult<string?>(MoveScripts.NewNonce());
 
@@ -28,4 +31,7 @@ internal interface IMoveClaim
     Task<ClaimOutcome> ReleaseIdleAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken);
 
     Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken);
+
+    /// <summary>Restores the surviving claim before abandoning an unpublished X1.</summary>
+    Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(false);
 }

@@ -31,18 +31,19 @@ internal sealed class ClaimRecord
         var malformed = false;
         foreach (var (field, value) in entries)
         {
-            if (ClaimGrammar.ValidField(field) is not { } parsed)
+            if (field == ClaimGrammar.PendRevision)
+            {
+                malformed |= !ClaimGrammar.ValidToken(value);
+            }
+            else if (ClaimGrammar.ValidField(field) is not { } parsed)
             {
                 malformed = true;
             }
             else if (ClaimGrammar.IsMove(parsed.Kind))
             {
                 var move = ClaimGrammar.Parse(value);
-                if (move.IsMalformed)
-                {
-                    malformed = true;
-                }
-                else
+                malformed |= move.IsMalformed;
+                if (!move.IsMalformed)
                 {
                     moves[field] = move;
                 }

@@ -10,6 +10,8 @@ internal sealed class AdmissionRecordingClaim(
     Action<string, string, string>? alert = null,
     IAcquisitionTokens? guard = null) : IInstanceClaimSteps
 {
+    public bool BindsPublication => inner.BindsPublication;
+
     // The default members of IMoveClaim are forwarded, not inherited: a decorator that left them out would give every acquisition a new token that is stored nowhere and let a marker pass unguarded.
     public Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken) => inner.AcquireTokenAsync(group, fence, cancellationToken);
 
@@ -30,10 +32,10 @@ internal sealed class AdmissionRecordingClaim(
             return outcome;
         }
 
-        // The mirror PEND was confirmed: the Dst baseline advances to a new generation only if the Dst held that generation across the whole step.
+        // The mirror PEND was read back: the Dst baseline advances to a new generation only if the Dst held that generation across the whole step.
         if (!await AdvanceDstAsync(group, token, generation, fence, cancellationToken).ConfigureAwait(false))
         {
-            return Unavailable(group, "the Dst baseline could not follow the confirmed mirror pend");
+            return Unavailable(group, "the Dst baseline could not follow the mirror PEND read-back");
         }
 
         return await WriteSrcAsync(group, token, ClaimGrammar.Pending, fence, cancellationToken).ConfigureAwait(false) ? outcome : ClaimOutcome.Failed;
@@ -48,11 +50,11 @@ internal sealed class AdmissionRecordingClaim(
             return outcome;
         }
 
-        // The mirror was confirmed in a generation that held across the step; the baseline follows it only when this read agrees.
+        // Both OPENs were read in a stable generation pair; the baseline follows it only when this read agrees.
         var after = await generations.ReadAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false);
         if (before is null || before != after || !await WriteDstAsync(group, token, after.Value, fence, cancellationToken).ConfigureAwait(false))
         {
-            return Unavailable(group, "the Dst baseline could not follow the confirmed mirror open");
+            return Unavailable(group, "the Dst baseline could not follow the mirror OPEN read-back");
         }
 
         return await WriteSrcAsync(group, token, ClaimGrammar.Open, fence, cancellationToken).ConfigureAwait(false) ? outcome : ClaimOutcome.DoneUnconfirmed;
@@ -69,13 +71,25 @@ internal sealed class AdmissionRecordingClaim(
     public Task<ClaimOutcome> CloseAsync(string group, string token, CancellationToken cancellationToken) =>
         EndedAsync(group, token, inner.CloseAsync(group, token, cancellationToken), cancellationToken);
 
+    public Task<ClaimOutcome> RecoverIdleAsync(string group, string token, string certificate, Func<CancellationToken, Task<bool>> stillOff, CancellationToken cancellationToken) =>
+        EndedAsync(group, token, inner.RecoverIdleAsync(group, token, certificate, stillOff, cancellationToken), cancellationToken);
+
+    public Task<ClaimOutcome> RecoverClosedAsync(string group, ClaimValue closed, LeaseFence? fence, CancellationToken cancellationToken) =>
+        EndedAsync(group, closed.Token, inner.RecoverClosedAsync(group, closed, fence, cancellationToken), cancellationToken);
+
+    public Task<bool> ReadSettledAsync(string group, ClaimValue settled, CancellationToken cancellationToken) =>
+        inner.ReadSettledAsync(group, settled, cancellationToken);
+
     public Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken) => inner.StatusAsync(group, token, cancellationToken);
+
+    public Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
+        inner.ReconcileAbandonAsync(group, token, fence, cancellationToken);
 
     // The move has ended: nothing is left for a gate to wait for. A baseline that cannot be removed is removed by the claim recovery of a settled field.
     private async Task<ClaimOutcome> EndedAsync(string group, string token, Task<ClaimOutcome> step, CancellationToken cancellationToken)
     {
         var outcome = await step.ConfigureAwait(false);
-        if (outcome is ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed)
+        if (outcome == ClaimOutcome.Done)
         {
             try
             {
@@ -140,7 +154,7 @@ internal sealed class AdmissionRecordingClaim(
         }
     }
 
-    // After a confirmed mirror step that began in generation `began`: a baseline in another generation advances only if the Dst is still in `began`.
+    // After a verified mirror step that began in generation `began`: a baseline in another generation advances only if the Dst is still in `began`.
     private async Task<bool> AdvanceDstAsync(string group, string token, ServerGeneration began, LeaseFence? fence, CancellationToken cancellationToken)
     {
         try
@@ -179,7 +193,7 @@ internal sealed class AdmissionRecordingClaim(
         }
     }
 
-    // Records the Src generation only after a confirmed read of a present claim of this token, between two equal reads of that generation.
+    // Records the Src generation only after a primary read of a present claim of this token, between two equal reads of that generation.
     private async Task<bool> WriteSrcAsync(string group, string token, string status, LeaseFence? fence, CancellationToken cancellationToken)
     {
         try
@@ -190,7 +204,7 @@ internal sealed class AdmissionRecordingClaim(
             var present = record.Moves.TryGetValue("im:" + group, out var value) && value.Token == token && value.Status == status;
             if (before is not { } generation || before != after || !present)
             {
-                alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, "the Src claim read is not confirmed present in one generation");
+                alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, "the Src claim was not observed in one generation");
                 return false;
             }
 

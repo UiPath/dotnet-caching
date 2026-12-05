@@ -40,6 +40,23 @@ internal sealed class StateAcquisitionTokens(MoveScripts scripts, IDatabase dst,
         }
     }
 
+    public async Task<bool> ClearOwnedAsync(string group, string token, bool uncertaintyOnly, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await scripts.ClearAcquisitionAsync(stateKey(group), token, uncertaintyOnly, fence).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> ClearReleasedAsync(string group, StateRecord state, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        return await scripts.FieldsAsync(stateKey(group), state.Id, [], [StateFields.Claim], fence).WaitAsync(cancellationToken).ConfigureAwait(false) == MoveScripts.Written;
+    }
+
     private async Task<bool> SetAsync(string group, IReadOnlyList<(string Field, string Value)> fields, LeaseFence? fence, CancellationToken cancellationToken)
     {
         try

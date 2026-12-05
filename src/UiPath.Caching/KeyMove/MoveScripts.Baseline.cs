@@ -15,6 +15,15 @@ internal sealed partial class MoveScripts
         return -9
         """;
 
+    // ARGV 1 fence token, 2 acquisition token, 3 whether to clear only the uncertainty mark.
+    private const string ClearAcquisitionScript = """
+        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+        if redis.call('HGET', KEYS[1], 'pt') ~= ARGV[2] then return 0 end
+        if ARGV[3] == '1' then redis.call('HDEL', KEYS[1], 'ptu')
+        else redis.call('HDEL', KEYS[1], 'pt', 'ptu') end
+        return 1
+        """;
+
     // KEYS 1 the string. ARGV 1 the expected text (empty for none), 2 the new text.
     private const string SwapStringScript = """
         local current = redis.call('GET', KEYS[1])
@@ -71,5 +80,31 @@ internal sealed partial class MoveScripts
             queued.Add(transaction.StringSetAsync(key, value, flags: Master));
             return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? 1 : null;
         }).ConfigureAwait(false) == 1;
+    }
+
+    public async Task<bool> ClearAcquisitionAsync(RedisKey state, string token, bool uncertaintyOnly, LeaseFence? fence)
+    {
+        var reply = await EvaluateAsync(ClearAcquisitionScript, KeysOf(state, fence), [fence?.Token ?? string.Empty, token, uncertaintyOnly ? "1" : "0"]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply == 1;
+        }
+
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(state, StateFields.PendToken, token));
+        if (fence is not null)
+        {
+            transaction.AddCondition(Condition.StringEqual(fence.Key, fence.Token));
+        }
+
+        RedisValue[] fields = uncertaintyOnly ? [StateFields.PendUncertain] : [StateFields.PendToken, StateFields.PendUncertain];
+        var deletion = transaction.HashDeleteAsync(state, fields, Master);
+        if (!await transaction.ExecuteAsync(Master).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        await deletion.ConfigureAwait(false);
+        return true;
     }
 }

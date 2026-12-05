@@ -13,4 +13,5 @@ internal static class ClaimCodes
     public const long FallbackExhausted = -7;
     public const long BadArgument = -8;
     public const long OwnMalformed = -9;
+    public const long PendRevisionChanged = -10;
 }

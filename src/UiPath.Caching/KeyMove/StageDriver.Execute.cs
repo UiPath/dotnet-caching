@@ -7,6 +7,8 @@ internal sealed partial class StageDriver
     internal const string ViewsFell = "the views fell before the commit";
     internal const string ClaimRefused = "the move claim refused to open";
 
+    private const string StartBlockedAlert = "start_blocked";
+
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
     private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
@@ -28,6 +30,20 @@ internal sealed partial class StageDriver
         var saved = state.Field(StateFields.ForceReverseGates);
         var prefix = state.Id + ":";
         return saved.StartsWith(prefix, StringComparison.Ordinal) ? saved[prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries) : [];
+    }
+
+    private static TransitionSpec SpecForResume(StateRecord state, string? kind, ClaimStatus status, bool recheck)
+    {
+        var wayBack = kind is "X6" or "X7" || (state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" }) || state.State == KeyMoveStates.Off;
+        return new TransitionSpec(
+            kind ?? "X12",
+            state.State,
+            state.Direction,
+            state.NPop,
+            WayBack: wayBack,
+            TakeClaim: kind == "X1" && state.Claim.Length > 0,
+            ReleaseClaim: status == ClaimStatus.Open,
+            RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
     }
 
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
@@ -157,10 +173,16 @@ internal sealed partial class StageDriver
 
     private async Task<string?> AcquireClaimAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
+        if (!await services.Sequence.CanActivateClaimAsync(group, services.Claim.BindsPublication, cancellationToken).ConfigureAwait(false))
+        {
+            await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.StartClaimAvailable}:{KeyMoveGateIds.GuardedActivationUnavailable}").ConfigureAwait(false);
+            return null;
+        }
+
         // Persist the token before PEND so a retry recognizes a write whose reply was lost.
         if (await services.Claim.AcquireTokenAsync(group, Fence(group), cancellationToken).ConfigureAwait(false) is not { } token)
         {
-            await RecordGateAsync(group, state, "start_blocked", $"{KeyMoveGateIds.StartClaimAvailable}:claim_token").ConfigureAwait(false);
+            await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.StartClaimAvailable}:claim_token").ConfigureAwait(false);
             return null;
         }
 
@@ -171,7 +193,7 @@ internal sealed partial class StageDriver
         }
 
         var reason = pended == ClaimOutcome.Refused ? "claim_held" : "claim_unavailable";
-        await RecordGateAsync(group, state, "start_blocked", $"{KeyMoveGateIds.StartClaimAvailable}:{reason}").ConfigureAwait(false);
+        await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.StartClaimAvailable}:{reason}").ConfigureAwait(false);
         return null;
     }
 
@@ -204,10 +226,11 @@ internal sealed partial class StageDriver
         Func<CancellationToken, Task<TransitionResult?>>? beforeCommit = null;
         if (spec.TakeClaim)
         {
-            beforeCommit = async ct => await services.Claim.OpenAsync(group, token, restore: false, Fence(group), ct).ConfigureAwait(false) switch
+            var restore = services.Claim.BindsPublication && state is { State: KeyMoveStates.Preparing, Durable: false } && state.Claim == token;
+            beforeCommit = async ct => await services.Claim.OpenAsync(group, token, restore, Fence(group), ct).ConfigureAwait(false) switch
             {
                 ClaimOutcome.Done => null,
-                ClaimOutcome.DoneUnconfirmed => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim open is not on a replica"),
+                ClaimOutcome.DoneUnconfirmed => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim OPEN could not be verified"),
                 ClaimOutcome.Refused => new TransitionResult(TransitionOutcome.StateChanged, Detail: ClaimRefused),
                 _ => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim could not be opened"),
             };
@@ -226,7 +249,8 @@ internal sealed partial class StageDriver
             BeforeCommit: beforeCommit,
             BeforeDurable: release.Length == 0 ? null : ct => CertifyAsync(group, token, ep, ct),
             AfterMarker: spec.TakeClaim ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null,
-            ContractJournalAvailable: CheckedJournal(state));
+            ContractJournalAvailable: CheckedJournal(state),
+            BindClaimPublication: spec.TakeClaim && services.Claim.BindsPublication);
     }
 
     private async Task<TransitionResult?> RecheckCloseAsync(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken)
@@ -349,10 +373,10 @@ internal sealed partial class StageDriver
         var abandoning = StepPlanner.Classify(state) == "X1" && token.Length > 0;
 
         // Only an open claim has a certificate to give; one that never opened is released idle and its token dropped from the state.
-        var status = abandoning ? await services.Claim.StatusAsync(group, token, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
-        if (status == ClaimStatus.Unknown)
+        var status = abandoning ? await AbandonClaimStatusAsync(group, state, acknowledged, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
+        if (status is ClaimStatus.Unknown or ClaimStatus.Mixed)
         {
-            await RecordGateAsync(group, state, "claim_status_pending", "the move claim status is unavailable").ConfigureAwait(false);
+            await RecordGateAsync(group, state, "claim_status_pending", status == ClaimStatus.Mixed ? "the instance claim records disagree" : "the move claim status is unavailable").ConfigureAwait(false);
             return null;
         }
 
@@ -366,8 +390,8 @@ internal sealed partial class StageDriver
 
         if (result.Outcome == TransitionOutcome.Completed && abandoning && status != ClaimStatus.Absent)
         {
-            Settle(group, await services.Claim.ReleaseIdleAsync(group, token, Fence(group), cancellationToken).ConfigureAwait(false));
-            if (status == ClaimStatus.Pending && await services.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is { } abandoned)
+            var released = Settle(group, await services.Claim.ReleaseIdleAsync(group, token, Fence(group), cancellationToken).ConfigureAwait(false));
+            if (status == ClaimStatus.Pending && released == ClaimOutcome.Done && await services.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is { } abandoned)
             {
                 await services.Scripts.FieldsAsync(services.Names.State(group), abandoned.Id, [], [StateFields.Claim], Fence(group)).ConfigureAwait(false);
             }
@@ -376,21 +400,32 @@ internal sealed partial class StageDriver
         return result;
     }
 
+    private async Task<ClaimStatus> AbandonClaimStatusAsync(string group, StateRecord state, bool acknowledged, CancellationToken cancellationToken)
+    {
+        var status = await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false);
+        if (status != ClaimStatus.Mixed || acknowledged || state.Durable || state.Field(StateFields.CommitBegun) == state.Id)
+        {
+            return status;
+        }
+
+        var fence = Fence(group);
+        return await services.Scripts.GuardAsync(services.Names.State(group), state.Id, fence).ConfigureAwait(false) == MoveScripts.Written &&
+            await services.Claim.ReconcileAbandonAsync(group, state.Claim, fence, cancellationToken).ConfigureAwait(false) ? ClaimStatus.Open : status;
+    }
+
     private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool recheck, CancellationToken cancellationToken)
     {
         var kind = StepPlanner.Classify(state);
-        var wayBack = kind is "X6" or "X7" || (state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" }) || state.State == KeyMoveStates.Off;
         var status = state.State == KeyMoveStates.Off && state.Claim.Length > 0
             ? await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false)
             : ClaimStatus.Absent;
-        if (status == ClaimStatus.Unknown)
+        if (status is ClaimStatus.Unknown or ClaimStatus.Mixed)
         {
-            await RecordGateAsync(group, state, "claim_status_pending", "the move claim status is unavailable").ConfigureAwait(false);
+            await RecordGateAsync(group, state, "claim_status_pending", status == ClaimStatus.Mixed ? "the instance claim records disagree" : "the move claim status is unavailable").ConfigureAwait(false);
             return null;
         }
 
-        var into0 = status == ClaimStatus.Open;
-        var spec = new TransitionSpec(kind ?? "X12", state.State, state.Direction, state.NPop, WayBack: wayBack, TakeClaim: kind == "X1" && state.Claim.Length > 0, ReleaseClaim: into0, RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
+        var spec = SpecForResume(state, kind, status, recheck);
         var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state);
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);
         if (recheck && result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
@@ -404,7 +439,7 @@ internal sealed partial class StageDriver
             return result;
         }
 
-        if (into0)
+        if (spec.ReleaseClaim)
         {
             Settle(group, await services.Claim.ReleaseIdleAsync(group, state.Claim, Fence(group), cancellationToken).ConfigureAwait(false));
         }

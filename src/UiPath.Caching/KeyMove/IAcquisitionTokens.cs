@@ -10,5 +10,9 @@ internal interface IAcquisitionTokens
 
     Task<bool> ClearAsync(string group, LeaseFence? fence, CancellationToken cancellationToken);
 
+    Task<bool> ClearOwnedAsync(string group, string token, bool uncertaintyOnly, LeaseFence? fence, CancellationToken cancellationToken);
+
+    Task<bool> ClearReleasedAsync(string group, StateRecord state, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(false);
+
     Task<AcquisitionHold> HoldsAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken);
 }

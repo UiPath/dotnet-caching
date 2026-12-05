@@ -19,13 +19,13 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         var cut = new TwoServerKit.Cut(RecordSide.Dst, "claim", TwoServerKit.CutMode.Down);
         kit.Cuts.Add(cut);
 
-        (await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed);
+        (await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed);
 
         (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().NotBeNull("written before the mirror pend");
         (await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().NotBeNull("written and confirmed before any Src pend, which a Src failover could lose before a read");
 
         cut.Lift();
-        (await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
+        (await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
 
         var src = await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken);
         src!.Token.Should().Be(Token);
@@ -40,7 +40,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         await kit.SeedAsync();
         kit.Generations.Unknown(RecordSide.Dst, true);
 
-        (await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed);
+        (await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed);
 
         (await kit.RawDst.HashGetAllAsync(rk.DstClaimKey)).Should().BeEmpty();
         (await kit.RawSrc.HashGetAllAsync(rk.SrcClaimKey)).Should().BeEmpty();
@@ -48,12 +48,12 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_dst_failover_after_the_pend_closes_the_dst_gate_for_a_fresh_pod_until_the_confirmed_open_moves_the_baseline()
+    public async Task A_dst_failover_after_the_pend_closes_the_gate_until_open_is_read_back_in_the_new_generation()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         await kit.SeedAsync();
-        await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
+        await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         kit.Generations.Change(RecordSide.Dst);
 
         // A pod that was never part of the leader: its own baseline store over the same Dst.
@@ -65,7 +65,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
 
         (await rk.Steps.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
 
-        (await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Admit.Should().BeTrue("the baseline follows a confirmed write in the new generation");
+        (await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Admit.Should().BeTrue("the baseline follows the OPEN read back in the new generation");
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         await kit.SeedAsync();
-        await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
+        await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         var held = await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken);
         var reads = 0;
         kit.Generations.Rewrite = (side, _, actual) => side == RecordSide.Dst && Interlocked.Increment(ref reads) > 2 && actual is { } g ? g with { ReplicationId = "moved" } : actual;
@@ -86,22 +86,24 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_claim_read_that_finds_the_src_field_absent_never_records_or_refreshes_a_baseline()
+    public async Task A_lost_src_claim_keeps_the_old_baseline_until_open_repairs_it_from_the_surviving_mirror()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         await kit.SeedAsync();
-        await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
+        await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         var before = await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken);
         kit.Generations.Change(RecordSide.Src);
         await kit.RawSrc.KeyDeleteAsync(rk.SrcClaimKey);
-
-        (await rk.Steps.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Refused);
 
         (await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().Be(before);
         var gate = new SrcAdmissionGate(() => true, kit.Generations, rk.Baselines, _ => rk.DstClaim.ReadAsync(), (a, c, d) => rk.Alerts.Add((a, c, d)));
         (await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Admit.Should().BeFalse("the mirror still shows the move");
         rk.Alerts.Should().Contain(a => a.Code == "src_admission_pending");
+
+        (await rk.Steps.OpenAsync(kit.Group, Token, false, null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
+        var after = await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken);
+        after.Should().Be(new AdmissionBaseline((await kit.Generations.ReadAsync(RecordSide.Src, TestContext.Current.CancellationToken))!.Value, Token));
     }
 
     [Fact]
@@ -112,6 +114,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         await kit.SeedAsync();
         var blind = new AdmissionRecordingClaim(rk.Claim, TwoServerKit.App, kit.Generations, rk.Baselines, _ => Task.FromResult(ClaimRecord.From([])), (g, c, d) => rk.Alerts.Add((g, c, d)), rk.Tokens);
 
+        await rk.Tokens.WriteAsync(kit.Group, Token, null, TestContext.Current.CancellationToken);
         (await blind.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Failed, "a claim that is not read present is not confirmed");
 
         (await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken))!.Token.Should().Be(Token, "the baseline stands from before the pend; an absent read neither records nor removes it");
@@ -119,12 +122,12 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_retry_never_moves_the_dst_baseline_to_a_generation_whose_mirror_is_not_repaired_and_a_confirmed_repair_does()
+    public async Task A_retry_moves_the_dst_baseline_only_after_the_repaired_mirror_pend_is_read_back()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         await kit.SeedAsync();
-        await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
+        await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         var first = (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken))!;
         kit.Generations.Change(RecordSide.Dst);
         await kit.RawDst.KeyDeleteAsync(rk.DstClaimKey);
@@ -132,15 +135,15 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         kit.Cuts.Add(cut);
         var gate = new DstAdmissionGate(kit.Generations, rk.Baselines);
 
-        (await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().NotBe(ClaimOutcome.Done);
+        (await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().NotBe(ClaimOutcome.Done);
 
         (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().Be(first, "the retry did not repair the mirror, so the baseline stays");
         (await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Admit.Should().BeFalse();
 
         cut.Lift();
-        (await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
+        (await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken)).Should().Be(ClaimOutcome.Done);
 
-        (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken))!.Generation.Should().NotBe(first.Generation, "the mirror pend was confirmed in the new generation");
+        (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken))!.Generation.Should().NotBe(first.Generation, "the mirror PEND was read back in the new generation");
         (await gate.CheckAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Admit.Should().BeTrue();
     }
 
@@ -150,7 +153,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         await kit.SeedAsync();
-        await rk.Steps.PendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
+        await rk.SeedPendAsync(kit.Group, Token, "inst", null, TestContext.Current.CancellationToken);
         kit.Generations.Change(RecordSide.Src);
         await kit.RawSrc.KeyDeleteAsync(rk.SrcClaimKey);
         // Even with the baseline lost as well, the gate reads the live mirror and refuses.
@@ -269,7 +272,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
 
         // A is a stale caller: no pt, an absent baseline read, and an inner claim that no longer holds the lease.
         var paused = new PausingBaselines(rk.Baselines);
-        var lapsed = new InstanceMoveClaim(rk.SrcClaim, rk.DstClaim, kit.Generations, _ => false, null, rk.Tokens);
+        var lapsed = new InstanceMoveClaim(rk.SrcClaim, rk.DstClaim, kit.Generations, kit.Time, kit.Options, _ => false, null, rk.Tokens);
         var stale = new AdmissionRecordingClaim(lapsed, TwoServerKit.App, kit.Generations, paused, _ => rk.SrcClaim.ReadAsync(), (g, c, d) => rk.Alerts.Add((g, c, d)), rk.Tokens);
         paused.SetBeforeFirstWrite(async () =>
         {
