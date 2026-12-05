@@ -85,6 +85,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- **StackExchange.Redis 3.5.0.** The package floor rises from 3.4.35 to 3.5.0, which brings RESPite 3.5.0. Its other dependency floors are unchanged.
 - **`AppShortName` is now `KeyNamespace`.** The old property and the `Caching:AppShortName` key still work in 4.0.0 and are removed in 4.1.x. A configuration that sets both to different values fails at startup.
 - **`pm` is a reserved Redis keyspace.** The planned-maintenance probe now writes under it. An app that already uses `pm` as its own reserved keyspace or distributed-cache differentiator fails at startup and must rename it.
 - **No fallback layer without a circuit breaker.** The resilience fallback answers only a broken circuit, so a pipeline without a breaker (`DurationOfBreak` zero or `ExceptionsAllowedBeforeBreaking` 1 or less) no longer adds it. Each Redis call skips one async layer (about 560 B per read). A `ResiliencePipelineFactory` subclass that adds its own breaker in `GetBuilder` while the built-in one is off now sees `BrokenCircuitException` from it: add a fallback in the override, or turn the built-in breaker on.
