@@ -16,12 +16,12 @@ internal sealed class KeyMover<T> : IMoveTarget
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _supersession = supersession ?? SkipSupersession.Instance;
-        var source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock);
+        var source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock, parts.SourceLayout, parts.SourceCachesNulls);
         _promotion = new KeyPromotion<T>(parts, source);
 
         // The same side class reaches N with the standard key and codec, the source of the reverse mover.
         var standard = new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.StandardKey, parts.Standard, parts.Mappable, parts.Clock);
-        _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true);
+        _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true, reverseTarget: source);
     }
 
     public string CacheId => _p.CacheId;

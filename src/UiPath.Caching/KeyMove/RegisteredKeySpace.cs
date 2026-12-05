@@ -75,9 +75,21 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false)
     {
         var matches = FindMatches(group, side, key, kind, includeUnversionedStandard);
-        return matches.Owners is [var owner]
-            ? new KeyInspection(Names(matches.Owners), matches.Blockers, ttl => Map(group, side, key, owner, ttl), owner.Version)
-            : new KeyInspection(Names(matches.Owners), matches.Blockers, DeadVersionOf: matches.DeadOf, ObsoleteStandardOf: matches.ObsoleteOf);
+        if (matches.Owners is not [var owner])
+        {
+            return new KeyInspection(Names(matches.Owners), matches.Blockers, DeadVersionOf: matches.DeadOf, ObsoleteStandardOf: matches.ObsoleteOf);
+        }
+
+        Func<CancellationToken, ValueTask<long?>>? readPayloadBytes = null;
+        if (side == MoveSide.InPlace && owner.Cache.ReadSourcePayloadBytes is { } read)
+        {
+            readPayloadBytes = token => owner.CallerFor(side, key) is { } caller ? read(caller, token) : ValueTask.FromResult<long?>(null);
+        }
+
+        return new KeyInspection(Names(matches.Owners), matches.Blockers, ttl => Map(group, side, key, owner, ttl), owner.Version)
+        {
+            ReadPayloadBytes = readPayloadBytes,
+        };
     }
 
     public KeyInspection InspectForSweep(string group, string key)
@@ -109,21 +121,21 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     public bool IsMovable(string group, MoveSide side, string cacheId, string key, TimeSpan? timeToLive)
     {
-        var inspection = Inspect(group, side, key, KindOf(group, cacheId));
+        var inspection = Inspect(group, side, key, KindOf(group, cacheId, side));
         return inspection.Owners is [var owner] && owner == cacheId && inspection.Map(timeToLive).Movable;
     }
 
     public bool HasValidDestination(string group, MoveSide side, string cacheId, string key)
     {
-        var inspection = Inspect(group, side, key, KindOf(group, cacheId));
+        var inspection = Inspect(group, side, key, KindOf(group, cacheId, side));
         return inspection.Owners is not [var owner] || owner != cacheId || inspection.Map().Valid;
     }
 
     public bool HoldsHashes(string group, MoveSide side, string pattern) =>
-        caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.Kind == KeyMoveKind.Hash);
+        caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.KindOf(side) == KeyMoveKind.Hash);
 
     public bool HoldsStrings(string group, MoveSide side, string pattern) =>
-        !caches.Any(c => c.Group == group && c.PatternOf(side) == pattern) || caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.Kind != KeyMoveKind.Hash);
+        !caches.Any(c => c.Group == group && c.PatternOf(side) == pattern) || caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.KindOf(side) != KeyMoveKind.Hash);
 
     public TimeSpan? MaxSourceTtl(string group, string cacheId) => caches.FirstOrDefault(c => c.Group == group && c.Name == cacheId)?.MaxSourceTtl;
 
@@ -132,6 +144,9 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         ?? (groupMinTtl is not null && groupMinTtl.TryGetValue(group, out var own) ? own : IGroupKeySpace.DefaultMoveMinTtl);
 
     public KeyMoveKind KindOf(string group, string cacheId) => caches.FirstOrDefault(c => c.Group == group && c.Name == cacheId)?.Kind ?? KeyMoveKind.String;
+
+    public KeyMoveKind KindOf(string group, string cacheId, MoveSide side) =>
+        caches.FirstOrDefault(c => c.Group == group && c.Name == cacheId)?.KindOf(side) ?? KeyMoveKind.String;
 
     private static string[] Names(List<Claim> matches) => [.. matches.Select(c => c.Cache.Name).Order(StringComparer.Ordinal)];
 
@@ -361,7 +376,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         var parsed = side == MoveSide.Standard ? Read(format.First().StandardBinding, key) : default;
         foreach (var cache in format)
         {
-            var sameKind = kind is null || cache.Kind == kind;
+            var sameKind = kind is null || cache.KindOf(side) == kind;
             if (sameKind || parsed.Parts is not null)
             {
                 var match = TryMatch(cache, side, key, parsed, underLibrary, includeUnversionedStandard);

@@ -20,6 +20,7 @@ internal static class RouterTelemetry
     private static readonly Counter<long> MoverHealth = RouterMeter.CreateCounter<long>("move_health");
     private static readonly Counter<long> LocalHit = RouterMeter.CreateCounter<long>("local_hit");
     private static readonly Counter<long> RedisHit = RouterMeter.CreateCounter<long>("redis_hit");
+    private static readonly Counter<long> Stale = RouterMeter.CreateCounter<long>("stale_served");
     private static readonly Counter<long> Miss = RouterMeter.CreateCounter<long>("miss");
     private static readonly Counter<long> FactoryRuns = RouterMeter.CreateCounter<long>("factory_runs");
     private static readonly Counter<long> Unavailable = RouterMeter.CreateCounter<long>("unavailable");
@@ -36,6 +37,8 @@ internal static class RouterTelemetry
     public static void CountLocalHit(string cache, string group, Route route) => Add(LocalHit, cache, group, route.Path, route.Reason);
 
     public static void CountRedisHit(string cache, string group, RoutePath path, string reason) => Add(RedisHit, cache, group, path, reason);
+
+    public static void CountStale(string cache, string group, Route route) => Add(Stale, cache, group, route.Path, route.Reason);
 
     public static void CountMiss(string cache, string group, Route route) => Add(Miss, cache, group, route.Path, route.Reason);
 

@@ -14,14 +14,14 @@ internal sealed partial class KeyMoveClient<T>
     };
 
     // Promotion runs after the router checks the local tier.
-    private async ValueTask<ReadStep<T>> PromoteAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken, bool probed = false)
+    private async ValueTask<ReadStep<T>> PromoteAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken, bool probed = false, bool deferFinalCheck = false)
     {
         try
         {
             var attempt = 0;
             while (true)
             {
-                var step = await PromoteOnceAsync(key, plan, attempt, probed && attempt == 0, cancellationToken).ConfigureAwait(false);
+                var step = await PromoteOnceAsync(key, plan, attempt, probed && attempt == 0, deferFinalCheck, cancellationToken).ConfigureAwait(false);
                 if (!step.Restart)
                 {
                     return step;
@@ -36,7 +36,7 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    private async ValueTask<ReadStep<T>> PromoteOnceAsync(string key, KeyMovePlan plan, int attempt, bool probed, CancellationToken cancellationToken)
+    private async ValueTask<ReadStep<T>> PromoteOnceAsync(string key, KeyMovePlan plan, int attempt, bool probed, bool deferFinalCheck, CancellationToken cancellationToken)
     {
         var n = Standard(key);
 
@@ -60,7 +60,7 @@ internal sealed partial class KeyMoveClient<T>
 
             if (_hints.Has(key, identity, MoveSide.InPlace))
             {
-                return ReadStep<T>.Of(ReadOutcome.Absent);
+                return ReadStep<T>.Of(master);
             }
 
             // Probe before capture so a genuine miss creates no fence.
@@ -70,7 +70,7 @@ internal sealed partial class KeyMoveClient<T>
                 case null:
                     return ReadStep<T>.Of(ReadOutcome.Unavailable);
                 case false:
-                    return ReadStep<T>.Of(await MissAsync(key, n, identity, cancellationToken).ConfigureAwait(false));
+                    return await ReadMissAsync(key, n, identity, deferFinalCheck, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -89,7 +89,7 @@ internal sealed partial class KeyMoveClient<T>
                 return await UnpromotedAsync(key, cancellationToken).ConfigureAwait(false);
             case PromotionKind.SourceAbsent or PromotionKind.SupersededRetry:
                 // A superseded copy of L was deleted with its marker, so the key reads as N alone.
-                return ReadStep<T>.Of(await MissAsync(key, n, identity, cancellationToken).ConfigureAwait(false));
+                return await ReadMissAsync(key, n, identity, deferFinalCheck, cancellationToken).ConfigureAwait(false);
             case PromotionKind.SupersededRerun:
                 return result.Readmitted ? ReadStep<T>.Again : await UnpromotedAsync(key, cancellationToken).ConfigureAwait(false);
             case PromotionKind.Superseded:
@@ -117,15 +117,22 @@ internal sealed partial class KeyMoveClient<T>
         return union.Read.Kind == ReadOutcome.Found ? ReadStep<T>.Of(union.Read with { Uncached = true }) : union;
     }
 
+    private async ValueTask<ReadStep<T>> ReadMissAsync(string key, string n, string identity, bool deferFinalCheck, CancellationToken token) =>
+        deferFinalCheck ? new ReadStep<T>(default, ConfirmStandard: true) : ReadStep<T>.Of(await MissAsync(key, n, identity, token).ConfigureAwait(false));
+
     // A miss sets a hint only after one final master read.
     private async ValueTask<PathRead<T>> MissAsync(string key, string n, string identity, CancellationToken cancellationToken)
     {
         var again = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
-        if (again.FallsThrough)
+        RememberSourceMiss(key, identity, again);
+        return again;
+    }
+
+    private void RememberSourceMiss(string key, string identity, PathRead<T> read)
+    {
+        if (read.FallsThrough && read.Stale is null)
         {
             _hints.Set(key, identity, MoveSide.InPlace);
         }
-
-        return again;
     }
 }

@@ -43,6 +43,7 @@ internal static class NegotiationPlan
         if (entryMetadataEnabled)
         {
             reads.Add(NodeAdvertisement.Frame1);
+            reads.Add(NodeAdvertisement.PreciseFrame);
         }
 
         var strict = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

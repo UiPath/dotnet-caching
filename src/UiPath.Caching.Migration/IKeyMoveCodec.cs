@@ -4,6 +4,10 @@ namespace UiPath.Caching.Migration;
 internal interface IKeyMoveCodec<T>
     where T : class
 {
+    bool WritesPreciseFrames => false;
+
+    TResult WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) => submit(false);
+
     byte[] Encode(T value);
 
     /// <summary>Encodes a value and hands the caller the format lease to hold through the write.</summary>

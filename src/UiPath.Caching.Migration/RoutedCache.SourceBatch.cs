@@ -52,6 +52,16 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
+    private static async ValueTask DrainFullFillSliceAsync(List<Task<SourceBatchRead>> pending, Task<SourceBatchRead> fill)
+    {
+        pending.Add(fill);
+        if (pending.Count == KeyMoveClient<T>.SourceBatchWidth)
+        {
+            await Task.WhenAll(pending).ConfigureAwait(false);
+            pending.Clear();
+        }
+    }
+
     private static bool IsSourceBatchOutcome(WriteOutcome outcome) =>
         outcome is WriteOutcome.Committed or WriteOutcome.NotSent or WriteOutcome.Unknown;
 
@@ -69,16 +79,24 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
+    private bool UsesSourceBatch(Route route) =>
+        ReferenceEquals(Client(route), _source) || (!route.Hold && route.Path == RoutePath.Library &&
+            _inPlaceSource is IKeyMoveSource<T> && _library is KeyMoveClient<T>);
+
+    private bool UsesSourceBatchWrite(Route route) =>
+        !_moveManaged && _library is not KeyMoveClient<T> && ReferenceEquals(Client(route), _source);
+
     private async ValueTask<KeyValuePair<CacheKey, T?>[]?> TrySourceBatchReadAsync(CacheKey[] cacheKeys, string[] keys, CancellationToken token)
     {
         using var admission = Admit(out var route);
-        if (_inPlaceSource is not { } source || !ReferenceEquals(Client(route), _source))
+        if (_inPlaceSource is not { } source || !UsesSourceBatch(route))
         {
             return null;
         }
 
         var reads = await ReadInPlaceBatchAsync(source, keys, route, token).ConfigureAwait(false);
-        return [.. cacheKeys.Select((key, index) => KeyValuePair.Create(key, FinalSourceBatchValue(reads[index], route)))];
+        var cutoff = _core.Clock.GetUtcNow();
+        return [.. cacheKeys.Select((key, index) => KeyValuePair.Create(key, FinalSourcePointBatchValue(reads[index], keys[index], route, cutoff, token)))];
     }
 
     private async ValueTask<SourceBatchRead[]> ReadInPlaceBatchAsync(IInPlaceSourceCache<T> source, string[] keys, Route route, CancellationToken token)
@@ -95,7 +113,7 @@ internal sealed partial class RoutedCache<T>
             if (localHits is not null && TryLocalValue(new LocalKey(_registration.Name, keys[i]), route, out var value, out var deadline))
             {
                 result[i] = new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, value, deadline), IsLocal: true);
-                localHits.Track(keys[i], i, deadline);
+                localHits.Track(i, deadline);
             }
             else
             {
@@ -113,23 +131,59 @@ internal sealed partial class RoutedCache<T>
 
             // Only local observations that expired or were invalidated while fetching need another read.
             pending.Clear();
-            localHits?.CollectInvalidated(_core.Clock.GetUtcNow(), pending);
+            if (localHits is not null)
+            {
+                CollectSourceBatchRereads(localHits, keys, result, pending, route);
+            }
         }
 
         for (var i = 0; i < keys.Length; i++)
         {
             if (remote[i] is { } hit)
             {
-                result[i] = new SourceBatchRead(ObserveSourceBatchRead(hit, keys[i], route));
+                result[i] = new SourceBatchRead(ObserveSourceBatchRead(hit, keys[i], route), Mark: hit.Mark);
             }
         }
 
         return result;
     }
 
+    private void CollectSourceBatchRereads(SourceBatchLocalHits localHits, string[] keys, SourceBatchRead[] result, List<int> pending, Route route)
+    {
+        localHits.CollectInvalidated(_core.Clock.GetUtcNow(), pending);
+        var missed = 0;
+        for (var i = 0; i < pending.Count; i++)
+        {
+            var index = pending[i];
+            var key = keys[index];
+            if (TryLocalValue(new LocalKey(_registration.Name, key), route, out var value, out var deadline))
+            {
+                result[index] = new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, value, deadline), IsLocal: true);
+                localHits.Track(index, deadline);
+            }
+            else
+            {
+                pending[missed++] = index;
+            }
+        }
+
+        pending.RemoveRange(missed, pending.Count - missed);
+    }
+
+    private T? FinalSourcePointBatchValue(SourceBatchRead hit, string key, Route route, DateTimeOffset cutoff, CancellationToken token)
+    {
+        if (TryServeSourceStale(hit.Read.Stale, new LocalKey(_registration.Name, key), hit.Mark, pointRead: true, token, out var stale))
+        {
+            RouterTelemetry.CountStale(_registration.Name, _registration.Group, route);
+            return stale;
+        }
+
+        return SourceHitExpired(hit.Read, cutoff) ? null : FinalSourceBatchValue(hit, route);
+    }
+
     private T? FinalSourceBatchValue(SourceBatchRead hit, Route route)
     {
-        if (hit.IsLocal)
+        if (hit.IsLocal && !hit.SharedLocalHit)
         {
             RouterTelemetry.CountLocalHit(_registration.Name, _registration.Group, route);
         }
@@ -144,19 +198,19 @@ internal sealed partial class RoutedCache<T>
         for (var i = 0; i < pending.Count; i++)
         {
             var key = requested[i] = keys[pending[i]];
-            if (route.Tier && _registration.LocalCap > TimeSpan.Zero)
-            {
-                marks[i] = _core.Tier.Capture(new LocalKey(_registration.Name, key), _epoch);
-            }
+            marks[i] = ReadMark(new LocalKey(_registration.Name, key), route);
         }
 
         var started = _core.Clock.GetUtcNow();
-        var snapshots = await ReadSourceBatchAsync(source, requested, token).ConfigureAwait(false);
+        var move = Client(route) as KeyMoveClient<T>;
+        var managed = move is null ? null : await ReadLibrarySourceBatchAsync(move, source, requested, confirm: false, token).ConfigureAwait(false);
+        var snapshots = move is not null ? null : await ReadSourceBatchAsync(source, requested, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         var fetched = new SourceBatchHit[pending.Count];
         for (var i = 0; i < pending.Count; i++)
         {
             var snapshot = snapshots is null ? new SourceSnapshot<T>(SourceRead<T>.Unavailable) : snapshots[i];
-            fetched[i] = new SourceBatchHit(snapshot, marks[i], started);
+            fetched[i] = new SourceBatchHit(snapshot, marks[i], started, managed?[i]);
         }
 
         return fetched;
@@ -164,7 +218,7 @@ internal sealed partial class RoutedCache<T>
 
     private PathRead<T> ObserveSourceBatchRead(SourceBatchHit hit, string key, Route route)
     {
-        var read = _source.Interpret(hit.Snapshot);
+        var read = hit.ManagedRead ?? _source.Interpret(hit.Snapshot);
         if (read.Kind == ReadOutcome.Found)
         {
             Hit(read, new LocalKey(_registration.Name, key), hit.Mark, hit.Started, route.Path, route.Reason, route.Tier && !read.Uncached);
@@ -189,7 +243,7 @@ internal sealed partial class RoutedCache<T>
         where TState : notnull
     {
         using var admission = Admit(out var route);
-        if (_inPlaceSource is not { } source || !ReferenceEquals(Client(route), _source))
+        if (_inPlaceSource is not { } source || !UsesSourceBatch(route))
         {
             return null;
         }
@@ -222,7 +276,9 @@ internal sealed partial class RoutedCache<T>
             await GenerateSourceFillsAsync(keyed, missing, generator, reads, states, expirations, route, expiry, token).ConfigureAwait(false);
             var cutoff = await RetryExpiredSourceHitsAsync(source, keyed, keys, generator, reads, states, expirations, route, expiry, token).ConfigureAwait(false);
 
-            return [.. keyed.Select((pair, index) => KeyValuePair.Create(pair.Value, SourceHitExpired(reads[index].Read, cutoff) ? null : FinalSourceBatchValue(reads[index], route)))];
+            return [.. keyed.Select((pair, index) => KeyValuePair.Create(pair.Value,
+                FinalSourceFactoryBatchValue(reads[index], pair.Key, route, cutoff, token))),
+            ];
         }
         finally
         {
@@ -230,6 +286,19 @@ internal sealed partial class RoutedCache<T>
             {
                 _keys.Release(keys[i], states[i]);
             }
+        }
+    }
+
+    private async Task<PathRead<T>[]?> ReadLibrarySourceBatchAsync(KeyMoveClient<T> move, IInPlaceSourceCache<T> source, string[] keys, bool confirm, CancellationToken token)
+    {
+        // A single idle fetch preserves the adapter's batch contract. The moving path bounds primary work per slice.
+        try
+        {
+            return await move.ReadLibrarySourceBatchAsync(source, _source.Interpret, keys, confirm, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && (ex is not OperationCanceledException || !token.IsCancellationRequested))
+        {
+            return null;
         }
     }
 
@@ -291,9 +360,10 @@ internal sealed partial class RoutedCache<T>
         for (var i = 0; i < reread.Count; i++)
         {
             var index = reread[i];
-            // As on the first read, library-route unavailability throws. Other keys' factories and fills may already have run.
-            var read = ObserveSourceBatchRead(fetched[i], keys[index], route);
-            reads[index] = new SourceBatchRead(read, reads[index].Guard);
+            var key = keys[index];
+            var next = new SourceBatchRead(ObserveSourceBatchRead(fetched[i], key, route), Mark: fetched[i].Mark);
+            reads[index] = next with { Guard = reads[index].Guard };
+            var read = next.Read;
             TrackSourceExpiration(expirations, index, read);
             if (NeedsSourceFactory(read.Kind) && !retried.Contains(keys[index]))
             {
@@ -315,7 +385,106 @@ internal sealed partial class RoutedCache<T>
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
         }
 
-        var made = await generator([.. missing.Select(index => keyed[index].Value)], token).ConfigureAwait(false);
+        KeyValuePair<TState, T?>[] made;
+        try
+        {
+            made = await generator([.. missing.Select(index => keyed[index].Value)], token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (MayServeSourceStale && CanUseSourceFallback(ex, token))
+        {
+            if (await UseSourceBatchFallbackAsync(ex, keyed, missing, reads, states, token).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            throw;
+        }
+
+        await ApplySourceBatchFillsAsync(keyed, missing, made, reads, states, expirations, route, expiry, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> UseSourceBatchFallbackAsync<TState>(Exception error, KeyValuePair<string, TState>[] keyed, List<int> missing, SourceBatchRead[] reads, KeyState[] states, CancellationToken token)
+        where TState : notnull
+    {
+        if (missing.Exists(index => reads[index].Read.Stale is null))
+        {
+            return false;
+        }
+
+        var failure = ExceptionDispatchInfo.Capture(error);
+        foreach (var slice in missing.Chunk(SourcePublishSlice))
+        {
+            var keys = Array.ConvertAll(slice, index => new LocalKey(_registration.Name, keyed[index].Key));
+            var confirmations = await ConfirmSourceBatchSliceAsync(slice, keys, reads, states, token).ConfigureAwait(false);
+            for (var i = 0; i < slice.Length; i++)
+            {
+                if (confirmations[i] is not { } confirmed)
+                {
+                    return false;
+                }
+
+                var index = slice[i];
+                reads[index] = reads[index] with { Read = confirmed, StaleFallback = failure };
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<PathRead<T>?[]> ConfirmSourceBatchSliceAsync(int[] slice, LocalKey[] keys, SourceBatchRead[] reads, KeyState[] states, CancellationToken token)
+    {
+        using var admission = Admit(out var route);
+        if (_inPlaceSource is not { } source || !UsesSourceBatch(route))
+        {
+            return await Task.WhenAll(slice.Select((index, i) =>
+                ReadConfirmedSourceFallbackAsync(keys[i], reads[index].Mark, states[index], reads[index].Guard, token).AsTask())).ConfigureAwait(false);
+        }
+
+        var confirmations = new PathRead<T>?[slice.Length];
+        var requested = Array.ConvertAll(keys, key => key.Key);
+        var move = Client(route) as KeyMoveClient<T>;
+        var managed = move is null ? null : await ReadLibrarySourceBatchAsync(move, source, requested, confirm: true, token).ConfigureAwait(false);
+        var snapshots = move is not null ? null : await ReadSourceBatchAsync(source, requested, token).ConfigureAwait(false);
+        if ((managed is null && snapshots is null) || !UsesSourceBatch(_core.Revalidate(_cutover, route)))
+        {
+            return confirmations;
+        }
+
+        for (var i = 0; i < slice.Length; i++)
+        {
+            var index = slice[i];
+            var observed = reads[index];
+            var read = managed is not null ? managed[i] : _source.Interpret(snapshots![i]);
+            confirmations[i] = ConfirmedSourceRead(read, keys[i], observed.Mark, states[index], observed.Guard, token);
+        }
+
+        return confirmations;
+    }
+
+    private T? FinalSourceFactoryBatchValue(SourceBatchRead hit, string key, Route route, DateTimeOffset cutoff, CancellationToken token)
+    {
+        if (hit.StaleFallback is { } failure)
+        {
+            if (hit.Read.Kind == ReadOutcome.Found && !SourceHitExpired(hit.Read, cutoff))
+            {
+                return hit.Read.Value;
+            }
+
+            if (TryServeSourceStale(hit.Read.Stale, new LocalKey(_registration.Name, key), hit.Mark, pointRead: false, token, out var stale))
+            {
+                RouterTelemetry.CountStale(_registration.Name, _registration.Group, route);
+                return stale;
+            }
+
+            failure.Throw();
+        }
+
+        return SourceHitExpired(hit.Read, cutoff) ? null : FinalSourceBatchValue(hit, route);
+    }
+
+    private async Task ApplySourceBatchFillsAsync<TState>(KeyValuePair<string, TState>[] keyed, List<int> missing, KeyValuePair<TState, T?>[] made, SourceBatchRead[] reads, KeyState[] states, PriorityQueue<int, DateTimeOffset> expirations, Route route, CacheExpiry expiry, CancellationToken token)
+        where TState : notnull
+    {
         var byState = new Dictionary<TState, T?>();
         foreach (var (state, value) in made)
         {
@@ -323,6 +492,7 @@ internal sealed partial class RoutedCache<T>
         }
 
         var fills = new Dictionary<string, Task<SourceBatchRead>>(StringComparer.Ordinal);
+        var pending = _moveManaged || _library is KeyMoveClient<T> ? new List<Task<SourceBatchRead>>(KeyMoveClient<T>.SourceBatchWidth) : null;
         var selected = new Task<SourceBatchRead>?[missing.Count];
         for (var i = 0; i < missing.Count; i++)
         {
@@ -330,8 +500,12 @@ internal sealed partial class RoutedCache<T>
             var (key, state) = keyed[index];
             if (!fills.TryGetValue(key, out var fill) && byState.TryGetValue(state, out var value) && value is not null)
             {
-                fill = FillSourceBatchKeyAsync(key, value, states[index], reads[index].Guard, route, expiry, token);
+                fill = FillSourceBatchKeyAsync(key, value, states[index], reads[index], route, expiry, token);
                 fills.Add(key, fill);
+                if (pending is not null)
+                {
+                    await DrainFullFillSliceAsync(pending, fill).ConfigureAwait(false);
+                }
             }
 
             selected[i] = fill;
@@ -343,17 +517,25 @@ internal sealed partial class RoutedCache<T>
             if (selected[i] is { } fill)
             {
                 var index = missing[i];
-                var reading = reads[index] = await fill.ConfigureAwait(false);
+                var reading = await fill.ConfigureAwait(false);
+                // Only one returned entry owns the metric for this shared guarded lookup.
+                if (reading.IsLocal)
+                {
+                    reading = reading with { SharedLocalHit = !fills.Remove(keyed[index].Key) };
+                }
+
+                reads[index] = reading;
                 TrackSourceExpiration(expirations, index, reading.Read);
             }
         }
     }
 
-    private async Task<SourceBatchRead> FillSourceBatchKeyAsync(string key, T value, KeyState state, FillGuard guard, Route route, CacheExpiry expiry, CancellationToken token)
+    private async Task<SourceBatchRead> FillSourceBatchKeyAsync(string key, T value, KeyState state, SourceBatchRead observation, Route route, CacheExpiry expiry, CancellationToken token)
     {
         var local = new LocalKey(_registration.Name, key);
         var mark = _core.Tier.Capture(local, _epoch);
-        var fill = new FillBox<T>();
+        var fill = new FillBox<T> { ObservedStale = observation.Read.Stale };
+        var guard = observation.Guard;
         await WriteAsync(key, value, expiry, route, guard, asFill: true, fill, token).ConfigureAwait(false);
         if (fill.GuardRejected)
         {
@@ -417,7 +599,7 @@ internal sealed partial class RoutedCache<T>
     private async ValueTask<bool?> TrySourceBatchWriteAsync(KeyValuePair<string, T?>[] entries, DateTimeOffset? deadline, CancellationToken token)
     {
         using var admission = Admit(out var route);
-        if (_inPlaceSource is not { } source || !ReferenceEquals(Client(route), _source))
+        if (_inPlaceSource is not { } source || !UsesSourceBatchWrite(route))
         {
             return null;
         }
@@ -462,7 +644,7 @@ internal sealed partial class RoutedCache<T>
 
             token.ThrowIfCancellationRequested();
             route = _core.Revalidate(_cutover, route);
-            if (!ReferenceEquals(Client(route), _source))
+            if (!UsesSourceBatchWrite(route))
             {
                 return ([], null, false, null);
             }
@@ -517,6 +699,7 @@ internal sealed partial class RoutedCache<T>
     {
         var slice = Math.Min(SourcePublishSlice, _core.Bridge?.MaxPending ?? SourcePublishSlice);
         var announcements = new List<Task>(Math.Min(entries.Length, slice));
+        var started = _core.Clock.GetTimestamp();
         Exception? firstFailure = null;
         for (var i = 0; i < entries.Length; i++)
         {
@@ -527,7 +710,7 @@ internal sealed partial class RoutedCache<T>
 
             var (key, value) = entries[i];
             DateTimeOffset? expiration = value is null ? null : deadline ?? DateTimeOffset.MaxValue;
-            announcements.Add(AnnounceSourceMutationAsync(key, expiration, route));
+            announcements.Add(AnnounceSourceMutationAsync(key, expiration, route, started));
             if (announcements.Count == slice)
             {
                 var failure = await AwaitSourcePublishSliceAsync(announcements).ConfigureAwait(false);
@@ -543,25 +726,23 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private async Task AnnounceSourceMutationAsync(string key, DateTimeOffset? expiry, Route route) =>
-        await Task.WhenAll(PublishBridgeAsync(BridgeMessageKind.Key, key).AsTask(), PublishMutationAsync(key, expiry, route).AsTask()).ConfigureAwait(false);
+    private async Task AnnounceSourceMutationAsync(string key, DateTimeOffset? expiry, Route route, long batchStarted) =>
+        await Task.WhenAll(PublishBridgeAsync(BridgeMessageKind.Key, key, batchStarted).AsTask(), PublishMutationAsync(key, expiry, route).AsTask()).ConfigureAwait(false);
 
-    private readonly record struct SourceBatchRead(PathRead<T> Read, FillGuard Guard = default, bool IsLocal = false);
+    private readonly record struct SourceBatchRead(PathRead<T> Read, FillGuard Guard = default, bool IsLocal = false, FillMark Mark = default, bool SharedLocalHit = false, ExceptionDispatchInfo? StaleFallback = null);
 
-    private readonly record struct SourceBatchHit(SourceSnapshot<T> Snapshot, FillMark Mark, DateTimeOffset Started);
+    private readonly record struct SourceBatchHit(SourceSnapshot<T> Snapshot, FillMark Mark, DateTimeOffset Started, PathRead<T>? ManagedRead = null);
 
     private sealed class SourceBatchLocalHits : IDisposable
     {
         private readonly LocalTier _tier;
         private readonly string _cache;
         private readonly CacheEpoch _epoch;
-        private readonly long _startingEpoch;
         private readonly SourceBatchRead[] _reads;
-        private readonly int[] _sameKey;
-        private readonly Dictionary<string, int> _firstByKey = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<int>> _indices = new(StringComparer.Ordinal);
         private readonly PriorityQueue<int, DateTimeOffset> _deadlines = new();
-        private readonly HashSet<string> _requestedKeys;
         private readonly Lock _invalidationGate = new();
+        private long _observedEpoch;
         private HashSet<string> _invalidated = new(StringComparer.Ordinal);
         private bool _tierCleared;
 
@@ -570,53 +751,59 @@ internal sealed partial class RoutedCache<T>
             _tier = tier;
             _cache = cache;
             _epoch = epoch;
-            _startingEpoch = epoch.Value;
+            _observedEpoch = epoch.Value;
             _reads = reads;
-            _sameKey = new int[reads.Length];
-            _requestedKeys = new HashSet<string>(keys, StringComparer.Ordinal);
-            _tier.Invalidated += MarkInvalidated;
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (!_indices.TryGetValue(keys[i], out var positions))
+                {
+                    positions = [];
+                    _indices.Add(keys[i], positions);
+                }
+
+                positions.Add(i);
+            }
+
+            _tier.Subscribe(cache, MarkInvalidated);
         }
 
-        public void Track(string key, int index, DateTimeOffset deadline)
-        {
-            _sameKey[index] = _firstByKey.GetValueOrDefault(key, -1);
-            _firstByKey[key] = index;
-            _deadlines.Enqueue(index, deadline);
-        }
+        public void Track(int index, DateTimeOffset deadline) => _deadlines.Enqueue(index, deadline);
 
         public void CollectInvalidated(DateTimeOffset now, List<int> pending)
         {
             while (_deadlines.TryPeek(out var index, out var deadline) && deadline <= now)
             {
                 _deadlines.Dequeue();
-                AddPending(index, pending);
+                if (_reads[index].Read.Expiration == deadline)
+                {
+                    AddPending(index, pending);
+                }
             }
 
             var (tierCleared, invalidated) = TakeInvalidations();
-            if (tierCleared || _epoch.Value != _startingEpoch)
+            var epoch = _epoch.Value;
+            if (tierCleared || epoch != _observedEpoch)
             {
+                _observedEpoch = epoch;
                 InvalidateAll(pending);
             }
 
             foreach (var key in invalidated)
             {
-                if (_firstByKey.Remove(key, out var first))
+                foreach (var position in _indices[key])
                 {
-                    for (var position = first; position >= 0; position = _sameKey[position])
-                    {
-                        AddPending(position, pending);
-                    }
+                    AddPending(position, pending);
                 }
             }
 
             pending.Sort();
         }
 
-        public void Dispose() => _tier.Invalidated -= MarkInvalidated;
+        public void Dispose() => _tier.Unsubscribe(_cache, MarkInvalidated);
 
-        private void MarkInvalidated(LocalKey? key)
+        private void MarkInvalidated(string? key)
         {
-            if (key is { } local && (local.Cache != _cache || !_requestedKeys.Contains(local.Key)))
+            if (key is not null && !_indices.ContainsKey(key))
             {
                 return;
             }
@@ -625,7 +812,7 @@ internal sealed partial class RoutedCache<T>
             {
                 if (key is { } invalidated)
                 {
-                    _invalidated.Add(invalidated.Key);
+                    _invalidated.Add(invalidated);
                 }
                 else
                 {
@@ -658,7 +845,6 @@ internal sealed partial class RoutedCache<T>
                 AddPending(index, pending);
             }
 
-            _firstByKey.Clear();
         }
 
         private void AddPending(int index, List<int> pending)

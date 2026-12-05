@@ -6,9 +6,11 @@ namespace UiPath.Caching.Migration;
 internal static class KeyMovePlanning
 {
     /// <summary>The path of one cache for a read or a write under the current rules of its group.</summary>
-    public static KeyMovePlan PlanFor(IKeyMovePlane plane, string group, string cacheId, bool write)
+    public static KeyMovePlan PlanFor(IKeyMovePlane plane, string group, string cacheId, bool write) =>
+        PlanFor(plane, group, cacheId, write, plane.RulesFor(group));
+
+    public static KeyMovePlan PlanFor(IKeyMovePlane plane, string group, string cacheId, bool write, GroupRules rules)
     {
-        var rules = plane.RulesFor(group);
         if (!rules.Relevant || !rules.IsManaged(cacheId))
         {
             return new KeyMovePlan(KeyMoveMode.Plain, rules);

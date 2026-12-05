@@ -17,6 +17,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private readonly NegativeHints _hints;
     private readonly MoveRetrySet _retries;
     private readonly IMoveSide<T> _source;
+    private readonly IPathClient<T> _plain;
     private readonly MarkerNode _node;
     private readonly SupersessionHelper _helper;
     private readonly KeyPromotion<T> _promotion;
@@ -26,7 +27,8 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _options = parts.Options;
-        _source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock);
+        _plain = parts.SourceLayout is null ? parts.Plain : new AdmittedSourcePath(this, parts.Plain);
+        _source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock, parts.SourceLayout, parts.SourceCachesNulls);
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count(RetrySuperseded));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
@@ -35,20 +37,27 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
         // The same side class reaches N with the standard key and codec, the source of a reverse promotion.
         var standard = new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.StandardKey, parts.Standard, parts.Mappable, parts.Clock);
-        _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true);
+        _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true, reverseTarget: _source);
     }
 
     public TimeSpan? SettleWithin => _p.SettleWithin();
 
-    public bool NoFallback => PlanFor(write: false).Mode != KeyMoveMode.Plain || PlanFor(write: true).Mode != KeyMoveMode.Plain;
+    public bool NoFallback => Moving;
 
     public bool KeepsStoredOnFill => true;
 
     public IReadOnlyCollection<string> InFlightKeys => _retries.OutstandingKeys;
 
-    public bool Moving => PlanFor(write: false).Mode != KeyMoveMode.Plain || PlanFor(write: true).Mode != KeyMoveMode.Plain;
+    public bool Moving
+    {
+        get
+        {
+            var rules = ReadRules();
+            return PlanFor(write: false, rules).Mode != KeyMoveMode.Plain || PlanFor(write: true, rules).Mode != KeyMoveMode.Plain;
+        }
+    }
 
-    public ILibraryBatch<T>? PlainBatch => Moving ? null : _p.Plain.PlainBatch;
+    public ILibraryBatch<T>? PlainBatch => Moving ? null : _plain.PlainBatch;
 
     internal KeyMoveClientParts<T> Parts => _p;
 
@@ -93,9 +102,39 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
             Source = null,
         });
 
-    internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+    internal AdmittedUnit? TryEnterIdleSourceOperation() => EnterIdleSourceOperation(write: true, out _);
+
+    internal KeyMovePlan PlanFor(bool write) => PlanFor(write, ReadRules());
 
     private static RedisKey Key(string text) => text;
+
+    private AdmittedUnit? EnterIdleSourceOperation(bool write, out KeyMovePlan plan)
+    {
+        // Register before reading live rules. A transition that starts afterwards must drain this admission.
+        var unit = _p.Plane.EnterIdle(_p.Group);
+        plan = PlanFor(write);
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return unit;
+        }
+
+        unit.Dispose();
+        return null;
+    }
+
+    private GroupRules ReadRules() => _p.SourceLayout is null ? _p.Plane.RulesFor(_p.Group) : _p.Plane.LiveRulesFor(_p.Group);
+
+    private KeyMovePlan PlanFor(bool write, GroupRules rules)
+    {
+        var plan = KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write, rules);
+        // Preparing must wait for every node to drain idle source Clear before writing outside its lease.
+        return _p.SourceLayout is not null && write && (plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.ReverseS1) &&
+            plan.Act is not { AllAcknowledged: true }
+            ? plan with { Mode = KeyMoveMode.Unavailable }
+            : plan;
+    }
+
+    private MoveScripts.SourceLayout? ReverseLayout(bool reverse) => reverse ? _source.Layout : null;
 
     private string Standard(string key) => _p.StandardKey(key);
 
@@ -104,6 +143,9 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private long Ticks(TimeSpan span) => (long)(span.TotalSeconds * _p.Clock.TimestampFrequency);
 
     private ValueTask At(SchedulePointStep step) => _p.Schedule.AtAsync(step);
+
+    private long MoveLifetime(long original, DateTimeOffset? deadline) =>
+        _p.SourceLayout is not null && deadline is { } at ? Math.Max(0, MillisecondsLeft(at)) : original;
 
     private bool SourceUnavailable(bool required) => required && !Source.IsAvailable;
 

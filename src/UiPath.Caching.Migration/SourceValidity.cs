@@ -17,4 +17,7 @@ public sealed class SourceValidity(DateTimeOffset? freshUntil, DateTimeOffset? p
 
     /// <summary>Opaque bytes for later checked mutations and moves. The adapter keeps them immutable.</summary>
     public ReadOnlyMemory<byte> ComparisonToken { get; init; }
+
+    /// <summary>The stored payload size in bytes, independent of the comparison token. Required for a move snapshot.</summary>
+    public int? StoredPayloadBytes { get; init; }
 }

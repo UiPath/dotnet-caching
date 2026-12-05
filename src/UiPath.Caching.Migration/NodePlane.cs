@@ -39,6 +39,10 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
 
     public GroupRules RulesFor(string group) => _memo.Get(group, _read);
 
+    public GroupRules LiveRulesFor(string group) => node.Monitor.RulesFor(group);
+
+    public AdmittedUnit EnterIdle(string group) => node.Gate.EnterIdle(group);
+
     public bool KeepsSourceFallback(string group, string cacheId) => node.Monitor.CurrentState(group)?.KeepsSourceFallback(cacheId) ?? true;
 
     public AdmittedUnit? Enter(string group, bool promotion) => node.Gate.Enter(group, promotion);

@@ -703,6 +703,33 @@ public class FormatNegotiatorTests
             m.Properties!["kind"] == "frame" && m.Properties["reason"] == FormatNegotiator.ReasonMissingFormat);
     }
 
+    [Fact]
+    public void Precise_frames_require_explicit_reader_support_without_blocking_ordinary_frames()
+    {
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame]);
+        var frames = (IEntryFrameWrites)sut;
+        Settle(sut, View(FrameNode("legacy")));
+        frames.Allowed.Should().BeTrue();
+        frames.PreciseAllowed.Should().BeFalse();
+
+        var current = Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame]);
+        Settle(sut, View(current));
+        frames.PreciseAllowed.Should().BeTrue();
+        frames.WithPreciseFrameWrite(precise => precise).Should().BeTrue();
+
+        sut.Observe(View(current, FrameNode("legacy")));
+        frames.WithPreciseFrameWrite(precise => precise).Should().BeFalse();
+        frames.PreciseAllowed.Should().BeFalse();
+        frames.Allowed.Should().BeTrue();
+        _telemetry.Metrics.Should().NotContain(m => m.Name == Metrics.FormatFallback);
+    }
+
     private static (string Id, NodeAdvertisement Ad) FrameNode(string id) =>
         Node(id, ["10", NodeAdvertisement.Frame1], new Dictionary<string, IReadOnlyList<string>> { ["plain"] = ["json", "10"] });
 

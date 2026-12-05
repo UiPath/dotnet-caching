@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace UiPath.Caching.Migration;
 
@@ -28,36 +29,76 @@ internal sealed partial class RoutedCache<T>
     {
         while (true)
         {
-            var load = new TaskCompletionSource<T?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var mine = new SharedLoad<T?>(load.Task, cancellationToken);
+            var load = new TaskCompletionSource<LoadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var mine = new SharedLoad<LoadResult>(load.Task, cancellationToken);
             var flight = _flights.GetOrAdd(key, mine);
-            if (!ReferenceEquals(flight, mine))
-            {
-                try
-                {
-                    return await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && flight.LeaderToken.IsCancellationRequested)
-                {
-                    // The caller that ran the load was cancelled and this one is not, so it loads for itself.
-                    continue;
-                }
-            }
-
+            var lead = ReferenceEquals(flight, mine);
+            LoadResult result;
             try
             {
-                var value = await LoadAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
-                _flights.TryRemove(new KeyValuePair<string, SharedLoad<T?>>(key, mine));
-                load.SetResult(value);
-                return value;
+                if (lead)
+                {
+                    result = await LoadAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
+                    _flights.TryRemove(new KeyValuePair<string, SharedLoad<LoadResult>>(key, mine));
+                    load.SetResult(result);
+                }
+                else
+                {
+                    result = await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (!lead && !cancellationToken.IsCancellationRequested && flight.LeaderToken.IsCancellationRequested)
             {
-                _flights.TryRemove(new KeyValuePair<string, SharedLoad<T?>>(key, mine));
+                // A caller whose leader was cancelled can run its own factory.
+                continue;
+            }
+            catch (Exception ex) when (lead)
+            {
+                _flights.TryRemove(new KeyValuePair<string, SharedLoad<LoadResult>>(key, mine));
                 load.SetException(ex);
                 _ = load.Task.Exception;
                 throw;
             }
+
+            if (TryConsumeLoad(result, local, route, lead, cancellationToken, out var value))
+            {
+                return value;
+            }
+
+            if (result.HandedOff is { } handedOff)
+            {
+                return await handedOff.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (lead)
+            {
+                result.Failure?.Throw();
+            }
         }
     }
+
+    private bool TryConsumeLoad(LoadResult load, LocalKey key, Route route, bool leader, CancellationToken token, out T? value)
+    {
+        if (load.Stale is null)
+        {
+            value = load.Value;
+            return true;
+        }
+
+        if (leader && load.Failure is null)
+        {
+            // The leader checked the candidate before handing off its original factory.
+            token.ThrowIfCancellationRequested();
+            value = load.Stale.Value;
+        }
+        else if (!TryServeSourceStale(load.Stale, key, load.Mark, pointRead: false, token, out value))
+        {
+            return false;
+        }
+
+        RouterTelemetry.CountStale(_registration.Name, _registration.Group, route);
+        return true;
+    }
+
+    private readonly record struct LoadResult(T? Value, SourceStaleCandidate<T>? Stale = null, FillMark Mark = default, ExceptionDispatchInfo? Failure = null, Task<T?>? HandedOff = null);
 }

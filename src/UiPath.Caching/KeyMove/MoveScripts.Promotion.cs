@@ -167,10 +167,15 @@ internal sealed partial class MoveScripts
 
     /// <summary>PUB: publishes <paramref name="value"/> under the fence and the gate and replaces the fence; never past the deadline <c>tcap + px</c> of the Dst server.</summary>
     /// <returns>-1 identity, -2 gate, 0 fence moved or gone, 2 destination exists, -3 past the deadline, 1 published.</returns>
-    public async Task<long> PublishAsync(FencedKeys keys, string id, RedisValue value, Publication publication, Func<bool>? owned = null)
+    public async Task<long> PublishAsync(FencedKeys keys, string id, RedisValue value, Publication publication, Func<bool>? owned = null, SourceLayout? layout = null, bool allowWatchedFallback = true)
     {
         CheckLife(publication.Px, nameof(publication));
         var p = publication;
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.Publish, [keys.Fence, keys.Data, keys.Control], [p.Token, value, Ttl(p.Px), p.OnlyIfAbsent ? "nx" : "set", p.GateSeen, id, p.Cid, p.NewNonce, p.FenceTtlMilliseconds, Ttl(p.Tcap)], owned).ConfigureAwait(false);
+        }
+
         var reply = await EvaluateAsync(
             PubScript,
             [keys.Fence, keys.Data, keys.Control],
@@ -180,46 +185,8 @@ internal sealed partial class MoveScripts
             return (long)reply;
         }
 
-        if (IsClosed(p.GateSeen))
-        {
-            return await HoldsIdentityAsync(keys.Control, id).ConfigureAwait(false) ? GateRefused : IdentityMismatch;
-        }
-
-        long? deadline = null;
-        if (p.Px != NoExpiry && p.Tcap != NoExpiry)
-        {
-            deadline = p.Tcap + p.Px;
-            if (deadline - await ServerTimeAsync(keys.Data).ConfigureAwait(false) < 1)
-            {
-                return PastDeadline;
-            }
-        }
-
-        async Task<long?> AttemptAsync()
-        {
-            var transaction = _db.CreateTransaction();
-            var queued = new List<Task>();
-            AddPublishConditions(transaction, keys, id, p);
-            queued.Add(transaction.StringSetAsync(keys.Data, value, null, When.Always, Master));
-            if (deadline is { } at)
-            {
-                queued.Add(transaction.KeyExpireAsync(keys.Data, At(at), Master));
-            }
-            else if (p.Px != NoExpiry)
-            {
-                queued.Add(transaction.KeyExpireAsync(keys.Data, TimeSpan.FromMilliseconds(p.Px), Master));
-            }
-
-            queued.Add(transaction.StringSetAsync(keys.Fence, p.NewNonce, TimeSpan.FromMilliseconds(p.FenceTtlMilliseconds), When.Always, Master));
-            if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
-            {
-                return Published;
-            }
-
-            return await PublishRefusalAsync(keys, id, p).ConfigureAwait(false);
-        }
-
-        return await WatchedAsync(AttemptAsync, owned).ConfigureAwait(false);
+        // A precise frame was approved for the immediate script send. A watched publication can send later.
+        return allowWatchedFallback ? await PublishWatchedAsync(keys, id, value, p, owned).ConfigureAwait(false) : GateRefused;
     }
 
     /// <summary>Deletes the target and replaces its fence while the captured identity, gate, and fence still hold.</summary>
@@ -307,11 +274,16 @@ internal sealed partial class MoveScripts
     /// <summary>BUMP: replaces the fence in the same step as the writer's Dst write or delete.</summary>
     /// <param name="markerField">For <see cref="BumpOperation.Delete"/> the marker field the delete also removes; empty for none.</param>
     /// <returns>-1, the delete count for <see cref="BumpOperation.Delete"/>, otherwise 1; any value of 0 or more is committed.</returns>
-    public async Task<long> BumpAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null)
+    public async Task<long> BumpAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
         var op = operation switch { BumpOperation.Set => "set", BumpOperation.Delete => "del", _ => "none" };
         var field = operation == BumpOperation.Delete ? markerField ?? string.Empty : string.Empty;
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.Bump, [keys.Fence, keys.Data, keys.Control], [fenceTtlMilliseconds, op, value.IsNull ? RedisValue.EmptyString : value, Ttl(px), nonce, id, field, "0", "0"]).ConfigureAwait(false);
+        }
+
         var reply = await EvaluateAsync(BumpScript, [keys.Fence, keys.Data, keys.Control], [fenceTtlMilliseconds, op, value.IsNull ? RedisValue.EmptyString : value, Ttl(px), nonce, id, field, "0", "0"]).ConfigureAwait(false);
         if (reply is not null)
         {
@@ -349,9 +321,14 @@ internal sealed partial class MoveScripts
 
     /// <summary>FILL: creates the destination when absent and replaces the fence, so a captured promoter cannot overwrite the fill.</summary>
     /// <returns>-1, 2 when the destination exists, 1.</returns>
-    public async Task<long> FillAsync(FencedKeys keys, string id, RedisValue value, long px, string nonce, long fenceTtlMilliseconds)
+    public async Task<long> FillAsync(FencedKeys keys, string id, RedisValue value, long px, string nonce, long fenceTtlMilliseconds, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.Fill, [keys.Fence, keys.Data, keys.Control], [value, Ttl(px), nonce, fenceTtlMilliseconds, id]).ConfigureAwait(false);
+        }
+
         var reply = await EvaluateAsync(FillScript, [keys.Fence, keys.Data, keys.Control], [value, Ttl(px), nonce, fenceTtlMilliseconds, id]).ConfigureAwait(false);
         if (reply is not null)
         {
@@ -442,6 +419,50 @@ internal sealed partial class MoveScripts
         {
             transaction.AddCondition(Condition.KeyNotExists(keys.Data));
         }
+    }
+
+    private async Task<long> PublishWatchedAsync(FencedKeys keys, string id, RedisValue value, Publication p, Func<bool>? owned)
+    {
+        if (IsClosed(p.GateSeen))
+        {
+            return await HoldsIdentityAsync(keys.Control, id).ConfigureAwait(false) ? GateRefused : IdentityMismatch;
+        }
+
+        long? deadline = null;
+        if (p.Px != NoExpiry && p.Tcap != NoExpiry)
+        {
+            deadline = p.Tcap + p.Px;
+            if (deadline - await ServerTimeAsync(keys.Data).ConfigureAwait(false) < 1)
+            {
+                return PastDeadline;
+            }
+        }
+
+        async Task<long?> AttemptAsync()
+        {
+            var transaction = _db.CreateTransaction();
+            var queued = new List<Task>();
+            AddPublishConditions(transaction, keys, id, p);
+            queued.Add(transaction.StringSetAsync(keys.Data, value, null, When.Always, Master));
+            if (deadline is { } at)
+            {
+                queued.Add(transaction.KeyExpireAsync(keys.Data, At(at), Master));
+            }
+            else if (p.Px != NoExpiry)
+            {
+                queued.Add(transaction.KeyExpireAsync(keys.Data, TimeSpan.FromMilliseconds(p.Px), Master));
+            }
+
+            queued.Add(transaction.StringSetAsync(keys.Fence, p.NewNonce, TimeSpan.FromMilliseconds(p.FenceTtlMilliseconds), When.Always, Master));
+            if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+            {
+                return Published;
+            }
+
+            return await PublishRefusalAsync(keys, id, p).ConfigureAwait(false);
+        }
+
+        return await WatchedAsync(AttemptAsync, owned).ConfigureAwait(false);
     }
 
     private async Task<long?> TryPublishHashAsync(FencedKeys keys, RedisKey staging, string id, Publication p, long? deadline)

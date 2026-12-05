@@ -38,6 +38,17 @@ internal sealed class EpochGate
         }
     }
 
+    /// <summary>Counts an idle source operation so a later move must drain it before acknowledging its identity.</summary>
+    public AdmittedUnit EnterIdle(string group)
+    {
+        var units = _groups.GetOrAdd(group, _ => new GroupUnits());
+        lock (units)
+        {
+            units.Add((-1, string.Empty), false, 1);
+            return new AdmittedUnit(this, group, -1, string.Empty, false);
+        }
+    }
+
     public int OlderUnits(string group)
     {
         if (!_groups.TryGetValue(group, out var units))

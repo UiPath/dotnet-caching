@@ -68,38 +68,21 @@ internal sealed partial class MoveScripts
 
     /// <summary>SRCSET: writes a source key under the identity; with <paramref name="onlyIfAbsent"/> an existing key is left alone.</summary>
     /// <returns>-1, 2 when <paramref name="onlyIfAbsent"/> found the key, 1.</returns>
-    public async Task<long> SourceSetAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent)
+    public async Task<long> SourceSetAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.Set, [key, control], [id, value, Ttl(px), onlyIfAbsent ? "nx" : "set"]).ConfigureAwait(false);
+        }
+
         var reply = await EvaluateAsync(SrcSetScript, [key, control], [id, value, Ttl(px), onlyIfAbsent ? "nx" : "set"]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
         }
 
-        return await WatchedAsync(async () =>
-        {
-            var transaction = _db.CreateTransaction();
-            var queued = new List<Task>();
-            transaction.AddCondition(Condition.HashEqual(control, "id", id));
-            if (onlyIfAbsent)
-            {
-                transaction.AddCondition(Condition.KeyNotExists(key));
-            }
-
-            queued.Add(transaction.StringSetAsync(key, value, px == NoExpiry ? null : TimeSpan.FromMilliseconds(px), When.Always, Master));
-            if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
-            {
-                return 1;
-            }
-
-            if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
-            {
-                return IdentityMismatch;
-            }
-
-            return onlyIfAbsent && await _db.KeyExistsAsync(key, Master).ConfigureAwait(false) ? DestinationExists : null;
-        }).ConfigureAwait(false);
+        return await SourceSetWatchedAsync(key, control, id, value, px, onlyIfAbsent).ConfigureAwait(false);
     }
 
     /// <summary>SRCEXP: refreshes the life of a key that exists, on whichever side holds it; -1 removes the expiry.</summary>
@@ -145,8 +128,13 @@ internal sealed partial class MoveScripts
 
     /// <summary>CMPDEL: deletes the source only while it holds exactly <paramref name="expected"/>; a key of another type reads as changed.</summary>
     /// <returns>-1, 0 when the key changed or is gone, 1.</returns>
-    public async Task<long> CompareDeleteAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned = null)
+    public async Task<long> CompareDeleteAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned = null, SourceLayout? layout = null)
     {
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.CompareDelete, [key, control], [expected, id], owned).ConfigureAwait(false);
+        }
+
         try
         {
             var reply = await EvaluateAsync(CmpDelScript, [key, control], [expected, id]).ConfigureAwait(false);
@@ -214,6 +202,31 @@ internal sealed partial class MoveScripts
             return await HoldsIdentityAsync(control, id).ConfigureAwait(false) ? 0 : IdentityMismatch;
         }
     }
+
+    private Task<long> SourceSetWatchedAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent) =>
+        WatchedAsync(async () =>
+        {
+            var transaction = _db.CreateTransaction();
+            var queued = new List<Task>();
+            transaction.AddCondition(Condition.HashEqual(control, "id", id));
+            if (onlyIfAbsent)
+            {
+                transaction.AddCondition(Condition.KeyNotExists(key));
+            }
+
+            queued.Add(transaction.StringSetAsync(key, value, px == NoExpiry ? null : TimeSpan.FromMilliseconds(px), When.Always, Master));
+            if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+            {
+                return 1;
+            }
+
+            if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
+            {
+                return IdentityMismatch;
+            }
+
+            return onlyIfAbsent && await _db.KeyExistsAsync(key, Master).ConfigureAwait(false) ? DestinationExists : null;
+        });
 
     private async Task<long?> TryCompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected)
     {

@@ -7,8 +7,81 @@ internal sealed partial class KeyMoveClient<T>
 {
     public ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken)
     {
+        if (_p.SourceLayout is not null)
+        {
+            return ReadAdmittedSourceAsync(key, static (self, callerKey, plan, token) => self.ReadSourceForPlanAsync(callerKey, plan, token), PathRead<T>.Of(ReadOutcome.Unavailable), cancellationToken);
+        }
+
         var plan = PlanFor(write: false);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.ReadAsync(key, cancellationToken) : ReadManagedAsync(key, plan, cancellationToken);
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return _plain.ReadAsync(key, cancellationToken);
+        }
+
+        return ReadManagedAsync(key, plan, cancellationToken);
+    }
+
+    internal ValueTask<PathRead<T>> ConfirmSourceFallbackAsync(string key, CancellationToken token) =>
+        ReadAdmittedSourceAsync(key, static (self, callerKey, plan, ct) => self.ConfirmSourceForPlanAsync(callerKey, plan, ct), PathRead<T>.Of(ReadOutcome.Unavailable), token);
+
+    private static async Task<RedisValue?> ReadFillFenceAsync(KeyMoveData data, RedisKey fence)
+    {
+        try
+        {
+            return await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException)
+        {
+            return null;
+        }
+    }
+
+    private ValueTask<PathRead<T>> ReadSourceForPlanAsync(string key, KeyMovePlan plan, CancellationToken token) =>
+        plan.Mode == KeyMoveMode.Plain ? _p.Plain.ReadAsync(key, token) : ReadWithFillFenceAsync(key, plan, token);
+
+    private async ValueTask<PathRead<T>> ConfirmSourceForPlanAsync(string key, KeyMovePlan plan, CancellationToken token)
+    {
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return await _p.Plain.ReadAsync(key, token).ConfigureAwait(false);
+        }
+
+        if (plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.Switching)
+        {
+            return Interpret(await SourceSnapAsync(key, SchedulePointStep.ReadSource, token).ConfigureAwait(false), Source.Codec);
+        }
+
+        return (await ReadUnionAsync(key, plan.Mode != KeyMoveMode.Done, token, masterOnly: true).ConfigureAwait(false)).Read;
+    }
+
+    private async ValueTask<PathRead<T>> ReadWithFillFenceAsync(string key, KeyMovePlan plan, CancellationToken token)
+    {
+        var read = await ReadManagedAsync(key, plan, token).ConfigureAwait(false);
+        return await ObserveStaleForFillAsync(key, read, plan, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<PathRead<T>> ObserveStaleForFillAsync(string key, PathRead<T> read, KeyMovePlan plan, CancellationToken token)
+    {
+        if (read.Stale?.MoveToken is null || Data is not { } data)
+        {
+            return read;
+        }
+
+        // Read the fence first, then sample the row that will be exposed to the factory.
+        // If a write changed the fence between these reads, the fill will refuse that observation.
+        var inPlace = read.Stale.MoveSide == MoveSide.InPlace;
+        var standard = Standard(key);
+        var keys = inPlace ? ReverseFenced(data, key) : Fenced(data, standard);
+        var fence = await ReadFillFenceAsync(data, keys.Fence).ConfigureAwait(false);
+        if (fence is null)
+        {
+            return read;
+        }
+
+        var current = inPlace
+            ? Interpret(await SourceSnapAsync(key, SchedulePointStep.ReadSource, token).ConfigureAwait(false), Source.Codec)
+            : Interpret(await SnapAsync(standard, replica: false, SchedulePointStep.ReadDestinationOnMaster, token).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        return current.Stale is { } stale ? current with { Stale = stale with { MoveFence = fence, MoveIdentity = plan.Act?.Id } } : current;
     }
 
     private async ValueTask<PathRead<T>> ReadManagedAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
@@ -39,7 +112,7 @@ internal sealed partial class KeyMoveClient<T>
             plan = PlanFor(write: false);
             if (plan.Mode == KeyMoveMode.Plain)
             {
-                return await _p.Plain.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+                return await _plain.ReadAsync(key, cancellationToken).ConfigureAwait(false);
             }
 
             run++;
@@ -81,9 +154,20 @@ internal sealed partial class KeyMoveClient<T>
     private async ValueTask<ReadStep<T>> ReadReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var standard = Interpret(await SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
-        if (standard.Kind == ReadOutcome.Found)
+        return await ReadReverseFromStandardAsync(key, plan, standard, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ReadStep<T>> ReadReverseFromStandardAsync(string key, KeyMovePlan plan, PathRead<T> standard, CancellationToken cancellationToken)
+    {
+        if (standard.Kind == ReadOutcome.Found || standard.Stale is not null)
         {
-            await PromoteReverseAsync(key, plan, cancellationToken).ConfigureAwait(false);
+            var promoted = await PromoteReverseAsync(key, plan, cancellationToken).ConfigureAwait(false);
+            if (promoted && standard.Stale is not null)
+            {
+                var inPlace = await SourceSnapAsync(key, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+                return ReadStep<T>.Of(Interpret(inPlace, Source.Codec));
+            }
+
             return ReadStep<T>.Of(standard);
         }
 
@@ -97,11 +181,11 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // The value read is served whatever the promotion ends with; a promotion that does not finish is left to a later read or the mover.
-    private async ValueTask PromoteReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<bool> PromoteReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         if (_p.NoOrigin)
         {
-            return;
+            return false;
         }
 
         try
@@ -110,7 +194,7 @@ internal sealed partial class KeyMoveClient<T>
             using var unit = admitted;
             if (unit is null || Data is not { } data)
             {
-                return;
+                return false;
             }
 
             for (var attempt = 0; attempt <= _options.MaxFenceRetries; attempt++)
@@ -118,7 +202,7 @@ internal sealed partial class KeyMoveClient<T>
                 var result = await _reversePromotion.RunAsync(key, null, unit, data, attempt, AlwaysOwned.Instance, cancellationToken).ConfigureAwait(false);
                 if (result.Kind != PromotionKind.Restart)
                 {
-                    return;
+                    return result.Kind == PromotionKind.Promoted;
                 }
             }
         }
@@ -126,16 +210,21 @@ internal sealed partial class KeyMoveClient<T>
         {
             _ = ex;
         }
+
+        return false;
     }
 
     // N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.
-    private async ValueTask<ReadStep<T>> ReadUnionAsync(string key, bool withSource, CancellationToken cancellationToken)
+    private async ValueTask<ReadStep<T>> ReadUnionAsync(string key, bool withSource, CancellationToken cancellationToken, bool masterOnly = false)
     {
         var n = Standard(key);
-        var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
-        if (!first.FallsThrough)
+        if (!masterOnly)
         {
-            return ReadStep<T>.Of(first);
+            var first = Interpret(await SnapAsync(n, replica: true, SchedulePointStep.ReadDestination, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+            if (!first.FallsThrough)
+            {
+                return ReadStep<T>.Of(first);
+            }
         }
 
         var master = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
@@ -150,6 +239,7 @@ internal sealed partial class KeyMoveClient<T>
             return ReadStep<T>.Of(source);
         }
 
-        return ReadStep<T>.Of(Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true));
+        var latest = Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        return ReadStep<T>.Of(latest.FallsThrough && latest.Stale is null && source.Stale is not null ? source : latest);
     }
 }

@@ -8,7 +8,7 @@ internal sealed partial class KeyMoveClient<T>
     public ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.FillAsync(key, value, deadline, stored, cancellationToken) : FillManagedAsync(key, value, deadline, stored, plan, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? FillPlain(key, value, deadline, stored, cancellationToken) : FillManagedAsync(key, value, deadline, stored, plan, cancellationToken);
     }
 
     private static bool FillsInPlace(KeyMoveMode mode) => mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
@@ -27,7 +27,7 @@ internal sealed partial class KeyMoveClient<T>
     private static (WriteResult Result, bool Rerun) WriteFillOutcome(long code, AdmittedUnit unit) => code switch
     {
         MoveScripts.IdentityMismatch when unit.Readmit() => (default, true),
-        MoveScripts.IdentityMismatch or MoveScripts.DestinationExists => (WriteOutcome.NotSent, false),
+        MoveScripts.IdentityMismatch or MoveScripts.DestinationExists or MoveScripts.GateRefused => (WriteOutcome.NotSent, false),
         _ => (WriteOutcome.Committed, false),
     };
 
@@ -37,6 +37,7 @@ internal sealed partial class KeyMoveClient<T>
         box.Unreadable = held.Kind == ReadOutcome.Unreadable;
         if (held.Kind == ReadOutcome.Found)
         {
+            box.CachedNull = held.Value is null;
             box.Stored = held.Value;
             box.StoredExpiration = held.Expiration;
             box.Uncached = held.Uncached;
@@ -64,7 +65,7 @@ internal sealed partial class KeyMoveClient<T>
             plan = await SettleWaitAsync(plan, cancellationToken).ConfigureAwait(false);
             if (plan.Mode == KeyMoveMode.Plain)
             {
-                return await _p.Plain.FillAsync(key, value, deadline, box, cancellationToken).ConfigureAwait(false);
+                return await FillPlain(key, value, deadline, box, cancellationToken).ConfigureAwait(false);
             }
 
             if (CreateIsClosed(plan.Mode))
@@ -83,7 +84,7 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
-            var (result, rerun) = await FillOnceAsync(key, value, px, plan.Mode, unit, box, cancellationToken).ConfigureAwait(false);
+            var (result, rerun) = await FillOnceAsync(key, value, px, deadline, plan.Mode, unit, box, cancellationToken).ConfigureAwait(false);
             if (!rerun)
             {
                 return result;
@@ -100,17 +101,17 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, T value, long px, KeyMoveMode mode, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
+    private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
     {
-        var source = mode is KeyMoveMode.Preparing or KeyMoveMode.Switching;
-        var onL = FillsInPlace(mode);
-        if (cancellationToken.IsCancellationRequested || Data is not { } data || !data.IsConnected() || SourceUnavailable(source))
+        var stale = box?.ObservedStale;
+        var onL = FillsInPlace(mode) || RefreshesInPlace(mode, stale);
+        if (Data is not { } data || !CanSendFill(data, mode, cancellationToken))
         {
             return (WriteOutcome.NotSent, false);
         }
 
         var n = Standard(key);
-        if (EncodeFill(value, mode, out var lease) is not { } bytes)
+        if (EncodeFill(value, onL, deadline, out var lease) is not { } bytes)
         {
             return (WriteOutcome.NotSent, false);
         }
@@ -120,15 +121,21 @@ internal sealed partial class KeyMoveClient<T>
         try
         {
             await At(FillPoint(mode)).ConfigureAwait(false);
-            code = mode switch
+            px = MoveLifetime(px, deadline);
+            if (px == 0)
             {
-                KeyMoveMode.Preparing or KeyMoveMode.Switching => await Source.SetAsync(key, unit.Id, bytes, px, true).ConfigureAwait(false),
-                KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), bytes, Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
-                KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 => await data.Scripts.FillAsync(ReverseFenced(data, key), unit.Id, bytes, px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
+                return (WriteOutcome.NotSent, false);
+            }
 
-                // copying and copied, and returning, whose Src is N: G refuses forward promoters on lagging nodes.
-                _ => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, bytes, px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
-            };
+            code = StartCheckedFill(data, key, n, bytes, px, onL, unit, stale) is { } checkedFill
+                ? await checkedFill.ConfigureAwait(false)
+                : mode switch
+                {
+                    KeyMoveMode.Preparing or KeyMoveMode.Switching => await Source.SetAsync(key, unit.Id, bytes, px, true).ConfigureAwait(false),
+                    KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), bytes, Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
+                    KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 => await data.Scripts.FillAsync(ReverseFenced(data, key), unit.Id, bytes, px, MoveScripts.NewNonce(), FenceTtlMs, Source.Layout).ConfigureAwait(false),
+                    _ => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, bytes, px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
+                };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -147,15 +154,40 @@ internal sealed partial class KeyMoveClient<T>
         return WriteFillOutcome(code, unit);
     }
 
+    private bool CanSendFill(KeyMoveData data, KeyMoveMode mode, CancellationToken token) =>
+        !token.IsCancellationRequested && data.IsConnected() && !SourceUnavailable(mode is KeyMoveMode.Preparing or KeyMoveMode.Switching);
+
+    private Task<long>? StartCheckedFill(KeyMoveData data, string key, string standard, byte[] bytes, long px, bool inPlace, AdmittedUnit unit, SourceStaleCandidate<T>? stale) =>
+        _p.SourceLayout is not null && stale is not null ? CheckedFillAsync(data, key, standard, bytes, px, inPlace, unit, stale) : null;
+
+    private Task<long> CheckedFillAsync(KeyMoveData data, string key, string standard, byte[] bytes, long px, bool inPlace, AdmittedUnit unit, SourceStaleCandidate<T> observed)
+    {
+        var side = inPlace ? MoveSide.InPlace : MoveSide.Standard;
+        if (observed is not { MoveToken: { } expected, MoveFence: { } fence } || observed.MoveSide != side || observed.MoveIdentity != unit.Id)
+        {
+            return Task.FromResult(MoveScripts.DestinationExists);
+        }
+
+        // All checked fills verify the current stage and atomically replace the fence along with the observed value.
+        var keys = inPlace ? ReverseFenced(data, key) : Fenced(data, standard);
+        return data.Scripts.CheckedFillAsync(keys, unit.Id, _p.CacheId, bytes, expected, fence, px, MoveScripts.NewNonce(), FenceTtlMs, layout: inPlace ? Source.Layout : null);
+    }
+
+    private ValueTask<WriteResult> FillPlain(string key, T value, DateTimeOffset? deadline, FillBox<T>? box, CancellationToken token) =>
+        box?.ObservedStale is { MoveToken: not null } ? ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent) : _plain.FillAsync(key, value, deadline, box, token);
+
+    private bool RefreshesInPlace(KeyMoveMode mode, SourceStaleCandidate<T>? stale) =>
+        mode == KeyMoveMode.Copying && stale is { MoveSide: MoveSide.InPlace, MoveToken: not null } && !_p.Standard.WritesPreciseFrames;
+
     private bool CreateIsClosed(KeyMoveMode mode) => mode is KeyMoveMode.Unavailable or KeyMoveMode.Union ||
         (_p.NoOrigin && (mode == KeyMoveMode.Switching || KeyMovePlanning.IsReverseWrite(mode)));
 
-    private byte[]? EncodeFill(T value, KeyMoveMode mode, out WriteLease lease)
+    private byte[]? EncodeFill(T value, bool inPlace, DateTimeOffset? deadline, out WriteLease lease)
     {
         lease = default;
         try
         {
-            return FillsInPlace(mode) ? Source.Codec.Encode(value, out lease) : _p.Standard.Encode(value);
+            return inPlace ? EncodeForMove(Source.Codec, value, deadline, out lease) : _p.Standard.Encode(value);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {

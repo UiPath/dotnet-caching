@@ -989,10 +989,10 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         Bus.Published.Should().Be(1);
     }
 
-    private async Task<TestNode> OpenAsync(InPlaceSource source, bool useLibrary = true, IChannelBridge? bridge = null, TimeSpan? sourceTimeout = null, TimeSpan? clearScanTimeout = null, TimeSpan? localCap = null, int bridgeMaxPending = BridgeHost.DefaultMaxPending)
+    private async Task<TestNode> OpenAsync(InPlaceSource source, bool useLibrary = true, IChannelBridge? bridge = null, TimeSpan? sourceTimeout = null, TimeSpan? clearScanTimeout = null, TimeSpan? localCap = null, int bridgeMaxPending = BridgeHost.DefaultMaxPending, CachePolicy? sourcePolicy = null)
     {
         source.Clock = Clock;
-        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => useLibrary, lazyLibrary: () => Parts(new FakeMigrationCache()), sourceAdapter: source, bridge: bridge, sourceTimeout: sourceTimeout, clearScanTimeout: clearScanTimeout, localCap: localCap, bridgeMaxPending: bridgeMaxPending));
+        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => useLibrary, lazyLibrary: () => Parts(new FakeMigrationCache()), sourceAdapter: source, bridge: bridge, sourceTimeout: sourceTimeout, clearScanTimeout: clearScanTimeout, localCap: localCap, bridgeMaxPending: bridgeMaxPending, sourcePolicy: sourcePolicy));
         await WaitForLibraryAsync(node.Router, Ct);
         return node;
     }

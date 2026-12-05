@@ -8,6 +8,8 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null)
 {
     private const string ClockSkew = "clock_skew";
+    private const string SourceLayoutInvalid = "source_layout_invalid";
+    private const string SourceLayoutRequiresScripts = "source_layout_requires_scripts";
 
     public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
         CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
@@ -15,7 +17,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     /// <param name="replicasOnly">The step only uses the replication verdict.</param>
     /// <param name="readMemoryLimit">Whether to query Redis for the limit when the step uses the memory verdict.</param>
     /// <param name="cancellationToken">Cancels the primary checks.</param>
-    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken)
+    /// <param name="sourceLayoutScripts">The source layout validation scripts for this move group.</param>
+    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null)
     {
         var failures = new List<PreflightFailure>();
         var memory = new List<PrimaryMemory>();
@@ -25,7 +28,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
             CheckReplicas(failures, master, probe);
             CheckEviction(failures, master.Endpoint, probe, replicasOnly);
-            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, cancellationToken).ConfigureAwait(false);
+            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, cancellationToken).ConfigureAwait(false);
             if (!replicasOnly)
             {
                 memory.Add(PrimaryMemory.FromInfo(master.Endpoint, info, limit));
@@ -210,6 +213,26 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
+    private static async Task CheckSourceLayoutScriptsAsync(List<PreflightFailure> failures, IServer server, IReadOnlyList<string> scripts, CancellationToken token)
+    {
+        foreach (var script in scripts)
+        {
+            try
+            {
+                var hash = await server.ScriptLoadAsync(script, CommandFlags.DemandMaster).WaitAsync(token).ConfigureAwait(false);
+                var result = await server.ExecuteAsync("EVALSHA", Convert.ToHexStringLower(hash), 0).WaitAsync(token).ConfigureAwait(false);
+                if ((long)result != 1)
+                {
+                    failures.Add(new PreflightFailure(SourceLayoutInvalid, $"{server.EndPoint}: the source layout must define write_move and matches_move."));
+                }
+            }
+            catch (Exception ex) when (IsUnreadable(ex))
+            {
+                failures.Add(new PreflightFailure(SourceLayoutInvalid, $"{server.EndPoint}: {ex.Message}"));
+            }
+        }
+    }
+
     private async Task<ClusterLayout?> TryReadLayoutAsync(List<PreflightFailure> failures, CancellationToken cancellationToken)
     {
         try
@@ -275,17 +298,27 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     }
 
     // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote.
-    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, CancellationToken cancellationToken)
+    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, CancellationToken cancellationToken)
     {
         try
         {
             await using var channel = await topology.OpenAsync(master, cancellationToken).ConfigureAwait(false);
-            if (await channel.State.ScriptSupportAsync().ConfigureAwait(false) == ScriptSupport.Unsupported)
+            var scripts = await channel.State.ScriptSupportAsync().ConfigureAwait(false);
+            if (scripts != ScriptSupport.Scripts && sourceLayoutScripts is { Count: > 0 })
+            {
+                failures.Add(new PreflightFailure(SourceLayoutRequiresScripts, $"{master}: a registered source layout requires Redis scripting."));
+            }
+            else if (scripts == ScriptSupport.Unsupported)
             {
                 failures.Add(new PreflightFailure("scripts_unsupported", $"{master}: scripts are refused and the server is older than {MoveScripts.FallbackMinimum}"));
             }
 
             var server = channel.StateDatabase.Multiplexer.GetServer(master);
+            if (scripts == ScriptSupport.Scripts && sourceLayoutScripts is not null)
+            {
+                await CheckSourceLayoutScriptsAsync(failures, server, sourceLayoutScripts, cancellationToken).ConfigureAwait(false);
+            }
+
             await server.ExecuteAsync("WAIT", 0, 1L).WaitAsync(cancellationToken).ConfigureAwait(false);
             await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
             var limit = readMemoryLimit ? await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false) : null;

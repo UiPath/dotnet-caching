@@ -381,6 +381,8 @@ override UiPath.Caching.Migration.StandardKeyParts.GetHashCode() -> int
 static UiPath.Caching.Migration.StandardKeyParts.None.get -> UiPath.Caching.Migration.StandardKeyParts
 static UiPath.Caching.Migration.StandardKeyParts.operator !=(UiPath.Caching.Migration.StandardKeyParts left, UiPath.Caching.Migration.StandardKeyParts right) -> bool
 static UiPath.Caching.Migration.StandardKeyParts.operator ==(UiPath.Caching.Migration.StandardKeyParts left, UiPath.Caching.Migration.StandardKeyParts right) -> bool
+UiPath.Caching.Migration.RouterCacheRegistration<T>.SourcePolicy.get -> UiPath.Caching.CachePolicy?
+UiPath.Caching.Migration.RouterCacheRegistration<T>.SourcePolicy.init -> void
 UiPath.Caching.Migration.IInPlaceSourceCache<T>
 UiPath.Caching.Migration.IInPlaceSourceCache<T>.CanClear.get -> bool
 UiPath.Caching.Migration.IInPlaceSourceCache<T>.GetManyAsync(System.Collections.Generic.IReadOnlyList<string!>! keys, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceSnapshot<T!>[]!>
@@ -396,6 +398,8 @@ UiPath.Caching.Migration.SourceValidity.LastModified.get -> System.DateTimeOffse
 UiPath.Caching.Migration.SourceValidity.LastModified.init -> void
 UiPath.Caching.Migration.SourceValidity.PhysicalUntil.get -> System.DateTimeOffset?
 UiPath.Caching.Migration.SourceValidity.SourceValidity(System.DateTimeOffset? freshUntil, System.DateTimeOffset? physicalUntil) -> void
+UiPath.Caching.Migration.SourceValidity.StoredPayloadBytes.get -> int?
+UiPath.Caching.Migration.SourceValidity.StoredPayloadBytes.init -> void
 UiPath.Caching.Migration.SourceValidity.Version.get -> string?
 UiPath.Caching.Migration.SourceValidity.Version.init -> void
 UiPath.Caching.Migration.IInPlaceSourceCache<T>.AcquireClearAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.ISourceClearLease?>
@@ -420,3 +424,11 @@ override UiPath.Caching.Migration.SourceSnapshot<T>.GetHashCode() -> int
 ~override UiPath.Caching.Migration.SourceSnapshot<T>.ToString() -> string
 ~static UiPath.Caching.Migration.SourceSnapshot<T>.operator !=(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
 ~static UiPath.Caching.Migration.SourceSnapshot<T>.operator ==(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
+UiPath.Caching.Migration.IKeyMoveSource<T>
+UiPath.Caching.Migration.IKeyMoveSource<T>.MoveKeyType.get -> StackExchange.Redis.RedisType
+UiPath.Caching.Migration.IKeyMoveSource<T>.OwnsMoveKey(string! redisKey) -> bool
+UiPath.Caching.Migration.IKeyMoveSource<T>.ReadMoveSnapshotAsync(string! key, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceSnapshot<T!>>
+UiPath.Caching.Migration.IKeyMoveSource<T>.SettleWithin.get -> System.TimeSpan?
+UiPath.Caching.Migration.IKeyMoveSource<T>.EncodeMove(T? value, System.DateTimeOffset? freshUntil, System.DateTimeOffset? physicalUntil) -> byte[]?
+UiPath.Caching.Migration.IKeyMoveSource<T>.MoveWriteScript.get -> string!
+UiPath.Caching.Migration.IKeyMoveSource<T>.MoveMatchScript.get -> string!

@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveClient<T>
 {
-    private static PathRead<T> Interpret(KeyMoveSnap snap, IKeyMoveCodec<T> codec, bool authoritativeNull = false) => KeyPromotion<T>.Interpret(snap, codec, authoritativeNull);
+    private PathRead<T> Interpret(KeyMoveSnap snap, IKeyMoveCodec<T> codec, bool authoritativeNull = false) => KeyPromotion<T>.Interpret(snap, codec, authoritativeNull, movedSource: _p.SourceLayout is not null);
 
     private ValueTask<KeyMoveSnap> SnapAsync(string key, bool replica, SchedulePointStep step, CancellationToken cancellationToken) =>
         _promotion.SnapAsync(key, replica, step, cancellationToken);

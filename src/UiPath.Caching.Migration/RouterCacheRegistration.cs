@@ -10,6 +10,12 @@ public sealed class RouterCacheRegistration<T>
     /// <summary>An <see cref="IInPlaceSourceCache{T}"/> also supplies the library route's storage while the keys stay in place.</summary>
     public required ISourceCache<T> Source { get; init; }
 
+    /// <summary>The fail-safe policy for expired snapshots from an in-place source. Factory fallback requires
+    /// <see cref="CachePolicy.FailSafeEnabled"/> and <see cref="CachePolicy.FailSafeDistributedEnabled"/>.
+    /// Plain reads also require <see cref="CachePolicy.FailSafeAllowStaleReads"/>.
+    /// Factory timeouts from this policy apply to single-key calls that observed a stale candidate.</summary>
+    public CachePolicy? SourcePolicy { get; init; }
+
     /// <summary>The caller key to the full Redis key text, used verbatim on the library path.</summary>
     public required Func<string, string> RedisKey { get; init; }
 

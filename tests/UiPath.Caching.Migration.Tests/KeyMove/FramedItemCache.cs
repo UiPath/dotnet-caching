@@ -11,11 +11,15 @@ internal sealed class FramedItemCache : IByteCodecCache
 
     public bool CachesNulls => true;
 
+    public bool WritesPreciseFrames { get; set; } = true;
+
     public static LibraryKeyMoveCodec<Item> Codec() => new(new FramedItemCache(), 1024 * 1024);
 
     public static byte[] Windowed(string name, DateTimeOffset expiration, TimeSpan window) => EntryFrame.Write(Encoding.UTF8.GetBytes(name), expiration, window, null);
 
     public static byte[] Validated(string name) => EntryFrame.Write(Encoding.UTF8.GetBytes(name), DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("v1", null));
+
+    public TResult WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) => submit(WritesPreciseFrames);
 
     public byte[] Encode<T>(T value, CachePolicy? policy) => Encoding.UTF8.GetBytes(((Item)(object)value!).Name);
 

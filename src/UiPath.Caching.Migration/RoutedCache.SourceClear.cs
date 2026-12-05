@@ -25,6 +25,12 @@ internal sealed partial class RoutedCache<T>
         }
 
         using var admission = new ClearAdmission(_core.Admit());
+        if (source is IKeyMoveSource<T> && (_moveManaged || _library is KeyMoveClient<T>))
+        {
+            admission.Move = (_library as KeyMoveClient<T>)?.TryEnterIdleSourceOperation()
+                ?? throw new NotSupportedException($"Cache '{_registration.Name}' can clear its in-place source only when its key move is idle.");
+        }
+
         var lease = await EnterSourceClearAsync(source, admission, cancellationToken).ConfigureAwait(false);
         try
         {
@@ -197,6 +203,8 @@ internal sealed partial class RoutedCache<T>
     {
         private bool _releaseStarted;
 
+        public UiPath.Caching.KeyMove.AdmittedUnit? Move { get; set; }
+
         public Task ReleaseAsync(Func<Task> release)
         {
             // Shutdown keeps the source connection alive until cleanup finishes, even after the caller times out.
@@ -204,6 +212,7 @@ internal sealed partial class RoutedCache<T>
                 async () =>
                 {
                     using var admitted = admission;
+                    using var move = Move;
                     await release().ConfigureAwait(false);
                 },
                 CancellationToken.None);
@@ -215,6 +224,7 @@ internal sealed partial class RoutedCache<T>
         {
             if (!_releaseStarted)
             {
+                Move?.Dispose();
                 admission.Dispose();
             }
         }

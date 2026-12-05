@@ -12,28 +12,28 @@ internal sealed partial class KeyMoveClient<T>
         if (value is not null)
         {
             var lifetime = deadline is { } at ? at - _p.Clock.GetUtcNow() : (TimeSpan?)null;
-            return TryAddAsync(key, value, lifetime, cancellationToken);
+            return TryAddCoreAsync(key, value, lifetime, deadline, cancellationToken);
         }
 
         return Moving
             ? ValueTask.FromResult(TryAddResult<T>.Failed(WriteOutcome.NotSent))
-            : _p.Plain.TryAddAsync(key, null, deadline, cancellationToken);
+            : _plain.TryAddAsync(key, null, deadline, cancellationToken);
     }
 
     /// <summary>The library's swap, refused while the keys move.</summary>
     public ValueTask<SwapResult<T>> SetIfChangedAsync(string key, T? value, IEqualityComparer<T> comparer, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
-        Moving ? throw Refused("A compare-and-swap") : _p.Plain.SetIfChangedAsync(key, value, comparer, deadline, cancellationToken);
+        Moving ? throw Refused("A compare-and-swap") : _plain.SetIfChangedAsync(key, value, comparer, deadline, cancellationToken);
 
     /// <summary>A refresh runs where the key lives: through the library when no key move applies, and refused while the keys move.</summary>
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken) =>
-        Moving ? throw Refused("A refresh") : _p.Plain.RefreshAsync(key, expiry, cancellationToken);
+        Moving ? throw Refused("A refresh") : _plain.RefreshAsync(key, expiry, cancellationToken);
 
     /// <summary>The library's fill; while the keys move, the admitted fill of a managed state, and none where writes are plain.</summary>
     public async ValueTask<FillResult<T>> TryFillAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         if (!Moving)
         {
-            return await _p.Plain.TryFillAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+            return await _plain.TryFillAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
         }
 
         if (value is null)
@@ -52,112 +52,57 @@ internal sealed partial class KeyMoveClient<T>
         return written.Outcome switch
         {
             WriteOutcome.Committed => new FillResult<T>(FillOutcome.Added, null, deadline),
-            _ when box.Lost && box.Stored is { } stored => new FillResult<T>(FillOutcome.Existed, stored, box.StoredExpiration),
+            _ when box.Lost && (box.Stored is not null || box.CachedNull) => new FillResult<T>(FillOutcome.Existed, box.Stored, box.StoredExpiration),
             _ when box.Lost && box.Unreadable => new FillResult<T>(FillOutcome.Unreadable, null),
             _ => default,
         };
     }
 
-    public ValueTask<bool?> ContainsAsync(string key, CancellationToken cancellationToken) => Moving ? ValueTask.FromResult<bool?>(null) : _p.Plain.ContainsAsync(key, cancellationToken);
+    public async ValueTask<bool?> ContainsAsync(string key, CancellationToken cancellationToken)
+    {
+        if (!Moving)
+        {
+            return await _plain.ContainsAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_p.SourceLayout is null)
+        {
+            return null;
+        }
+
+        var read = await ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        return read.Kind == ReadOutcome.Found || read.Stops;
+    }
 
     /// <summary>The remaining life: the library's own read when no key move applies, otherwise a PTTL on the side the reads use.</summary>
     public async ValueTask<TimeSpan?> TimeToLiveAsync(string key, CancellationToken cancellationToken)
     {
         if (!Moving)
         {
-            return await _p.Plain.TimeToLiveAsync(key, cancellationToken).ConfigureAwait(false);
+            return await _plain.TimeToLiveAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
         var expiration = await ExpireTimeAsync(key, cancellationToken).ConfigureAwait(false);
         return expiration is { } at ? at - _p.Clock.GetUtcNow() : null;
     }
 
-    public async ValueTask<DateTimeOffset?> ExpireTimeAsync(string key, CancellationToken cancellationToken)
-    {
-        if (!Moving)
-        {
-            return await _p.Plain.ExpireTimeAsync(key, cancellationToken).ConfigureAwait(false);
-        }
-
-        // The read plan checks N in done, L in preparing and switching, otherwise N, L, then N again. Read only life, without decoding or promotion.
-        var data = Data;
-        if (data is null || !data.IsConnected())
-        {
-            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the expiry.");
-        }
-
-        try
-        {
-            foreach (var onSource in ExpirySides())
-            {
-                var (found, expiration) = onSource
-                    ? await ExpiryOnSourceAsync(key, cancellationToken).ConfigureAwait(false)
-                    : await ExpiryOnStandardAsync(data, key).ConfigureAwait(false);
-                if (found)
-                {
-                    return expiration;
-                }
-            }
-
-            return null;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-        {
-            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the expiry.", ex);
-        }
-    }
+    public ValueTask<DateTimeOffset?> ExpireTimeAsync(string key, CancellationToken cancellationToken) => _p.SourceLayout is null
+        ? ReadExpirationAsync(key, PlanFor(write: false), cancellationToken)
+        : ReadAdmittedSourceAsync(key, static (self, callerKey, plan, token) => self.ReadExpirationAsync(callerKey, plan, token), unavailable: null, cancellationToken);
 
     /// <summary>Creates an absent key using the write form for the current state, after checking both sides.</summary>
     /// <param name="lifetime">The claim's relative life; null for none. A create is new data, so its life is relative to the create.</param>
-    public async ValueTask<TryAddResult<T>> TryAddAsync(string key, T value, TimeSpan? lifetime, CancellationToken cancellationToken)
+    public ValueTask<TryAddResult<T>> TryAddAsync(string key, T value, TimeSpan? lifetime, CancellationToken cancellationToken)
     {
-        var px = lifetime is { } span ? (long)Math.Ceiling(span.TotalMilliseconds) : MoveScripts.NoExpiry;
-        if (px is < 1 and not MoveScripts.NoExpiry)
-        {
-            return TryAddResult<T>.Failed(WriteOutcome.NotSent);
-        }
-
-        var plan = PlanFor(write: true);
-        var run = 0;
-        while (true)
-        {
-            plan = await SettleWaitAsync(plan, cancellationToken).ConfigureAwait(false);
-            if (plan.Mode == KeyMoveMode.Plain)
-            {
-                return await PlainCreateAsync(key, value, px, cancellationToken).ConfigureAwait(false);
-            }
-
-            // Union and done modes refuse creates. switching and reverse write modes also refuse creates for NoOrigin caches.
-            if (CreateIsClosed(plan.Mode))
-            {
-                throw Unavailable();
-            }
-
-            // A live marker is helped away and the create runs again from the union check, a few times, then it is unavailable.
-            var result = await TryAddHelpingAsync(key, value, px, plan, cancellationToken).ConfigureAwait(false);
-            if (result.Kind != TryAddKind.Rerun)
-            {
-                return result;
-            }
-
-            // The identity changed under the call: it is built again under the new one.
-            Count(IdentityRerun);
-            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-            if (run++ >= _options.MaxReruns)
-            {
-                return TryAddResult<T>.Failed(WriteOutcome.NotSent);
-            }
-
-            plan = PlanFor(write: true);
-            run++;
-        }
+        var deadline = _p.SourceLayout is not null && lifetime is { } life ? _p.Clock.GetUtcNow() + life : (DateTimeOffset?)null;
+        return TryAddCoreAsync(key, value, lifetime, deadline, cancellationToken);
     }
 
     async ValueTask<AddResult> IPathClient<T>.TryCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         if (PlanFor(write: true).Mode == KeyMoveMode.Plain)
         {
-            return await _p.Plain.TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+            return await _plain.TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
         }
 
         TimeSpan? lifetime = deadline - _p.Clock.GetUtcNow();
@@ -166,9 +111,15 @@ internal sealed partial class KeyMoveClient<T>
             return AddOutcome.NotSent;
         }
 
-        var result = await TryAddAsync(key, value, lifetime, cancellationToken).ConfigureAwait(false);
+        var result = await TryAddCoreAsync(key, value, lifetime, deadline, cancellationToken).ConfigureAwait(false);
         return ResultOf(result);
     }
+
+    private static bool EncodesInPlaceCreate(KeyMoveMode mode) =>
+        mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS4;
+
+    private static bool HasCreateSchedulePoint(KeyMoveMode mode) =>
+        mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.Copied or KeyMoveMode.Done or KeyMoveMode.ReverseS1 or KeyMoveMode.ReverseS4;
 
     private static AddResult ResultOf(TryAddResult<T> result) => result switch
     {
@@ -187,6 +138,48 @@ internal sealed partial class KeyMoveClient<T>
         MoveScripts.LiveSupersession => TryAddResult<T>.Helped,
         _ => TryAddResult<T>.Failed(WriteOutcome.NotSent),
     };
+
+    private static bool[] ExpirySides(KeyMoveMode mode) => mode switch
+    {
+        KeyMoveMode.Done => [false],
+        KeyMoveMode.Preparing or KeyMoveMode.Switching => [true],
+        _ => [false, true, false],
+    };
+
+    private async ValueTask<DateTimeOffset?> ReadExpirationAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
+    {
+        if (plan.Mode == KeyMoveMode.Plain && (_p.SourceLayout is not null || !Moving))
+        {
+            return await _p.Plain.ExpireTimeAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+
+        // The read plan checks N in done, L in preparing and switching, otherwise N, L, then N again. Read only life, without decoding or promotion.
+        var data = Data;
+        if (data is null || !data.IsConnected())
+        {
+            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the expiry.");
+        }
+
+        try
+        {
+            foreach (var onSource in ExpirySides(plan.Mode))
+            {
+                var (found, expiration) = onSource
+                    ? await ExpiryOnSourceAsync(key, cancellationToken).ConfigureAwait(false)
+                    : await ExpiryOnStandardAsync(data, key).ConfigureAwait(false);
+                if (found)
+                {
+                    return expiration;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            throw new CacheUnavailableException($"Cache '{_p.CacheId}' could not answer a read of the expiry.", ex);
+        }
+    }
 
     private async ValueTask<(bool Found, DateTimeOffset? Expiration)> ExpiryOnSourceAsync(string key, CancellationToken cancellationToken)
     {
@@ -210,10 +203,56 @@ internal sealed partial class KeyMoveClient<T>
         return (await data.Db.KeyExistsAsync(Key(Standard(key)), Master).ConfigureAwait(false), null);
     }
 
-    private async ValueTask<TryAddResult<T>> TryAddHelpingAsync(string key, T value, long px, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<TryAddResult<T>> TryAddCoreAsync(string key, T value, TimeSpan? lifetime, DateTimeOffset? deadline, CancellationToken cancellationToken)
+    {
+        var px = lifetime is { } span ? (long)Math.Ceiling(span.TotalMilliseconds) : MoveScripts.NoExpiry;
+        if (px is < 1 and not MoveScripts.NoExpiry)
+        {
+            return TryAddResult<T>.Failed(WriteOutcome.NotSent);
+        }
+
+        var plan = PlanFor(write: true);
+        var run = 0;
+        while (true)
+        {
+            plan = await SettleWaitAsync(plan, cancellationToken).ConfigureAwait(false);
+            if (plan.Mode == KeyMoveMode.Plain)
+            {
+                return _p.SourceLayout is null
+                    ? await PlainCreateAsync(key, value, px, deadline, cancellationToken).ConfigureAwait(false)
+                    : await PlainSourceCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Union and done modes refuse creates. switching and reverse write modes also refuse creates for NoOrigin caches.
+            if (CreateIsClosed(plan.Mode))
+            {
+                throw Unavailable();
+            }
+
+            // A live marker is helped away and the create runs again from the union check, a few times, then it is unavailable.
+            var result = await TryAddHelpingAsync(key, value, px, deadline, plan, cancellationToken).ConfigureAwait(false);
+            if (result.Kind != TryAddKind.Rerun)
+            {
+                return result;
+            }
+
+            // The identity changed under the call: it is built again under the new one.
+            Count(IdentityRerun);
+            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
+            if (run++ >= _options.MaxReruns)
+            {
+                return TryAddResult<T>.Failed(WriteOutcome.NotSent);
+            }
+
+            plan = PlanFor(write: true);
+            run++;
+        }
+    }
+
+    private async ValueTask<TryAddResult<T>> TryAddHelpingAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var helps = 0;
-        var result = await TryAddOnceAsync(key, value, px, plan, cancellationToken).ConfigureAwait(false);
+        var result = await TryAddOnceAsync(key, value, px, deadline, plan, cancellationToken).ConfigureAwait(false);
         while (result.Kind == TryAddKind.Helped)
         {
             if (++helps > _options.MaxMarkerHelps)
@@ -222,7 +261,7 @@ internal sealed partial class KeyMoveClient<T>
                 throw Unavailable();
             }
 
-            result = await TryAddOnceAsync(key, value, px, plan, cancellationToken).ConfigureAwait(false);
+            result = await TryAddOnceAsync(key, value, px, deadline, plan, cancellationToken).ConfigureAwait(false);
         }
 
         return result;
@@ -233,14 +272,19 @@ internal sealed partial class KeyMoveClient<T>
 
     // Ask for expiry without decoding or promoting a value.
     // True for L, read through the source side; false for N.
-    private bool[] ExpirySides() => PlanFor(write: false).Mode switch
+    private async ValueTask<TryAddResult<T>> PlainSourceCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken token)
     {
-        KeyMoveMode.Done => [false],
-        KeyMoveMode.Preparing or KeyMoveMode.Switching => [true],
-        _ => [false, true, false],
-    };
+        var result = await _plain.TryCreateAsync(key, value, deadline, token).ConfigureAwait(false);
+        return result.Outcome switch
+        {
+            AddOutcome.Added => TryAddResult<T>.Created,
+            AddOutcome.Exists => TryAddResult<T>.Exists(null),
+            AddOutcome.NotSent => TryAddResult<T>.Failed(WriteOutcome.NotSent),
+            _ => TryAddResult<T>.Failed(new WriteResult(WriteOutcome.Unknown, result.SettleWithin)),
+        };
+    }
 
-    private async ValueTask<TryAddResult<T>> PlainCreateAsync(string key, T value, long px, CancellationToken cancellationToken)
+    private async ValueTask<TryAddResult<T>> PlainCreateAsync(string key, T value, long px, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         if (!Source.IsAvailable)
         {
@@ -249,7 +293,13 @@ internal sealed partial class KeyMoveClient<T>
 
         try
         {
-            var bytes = Source.Codec.Encode(value, out var lease);
+            px = MoveLifetime(px, deadline);
+            if (px == 0)
+            {
+                return TryAddResult<T>.Failed(WriteOutcome.NotSent);
+            }
+
+            var bytes = EncodeForMove(Source.Codec, value, deadline, out var lease);
             using var format = lease;
             var created = await Source.CreateAsync(key, bytes, px).ConfigureAwait(false);
             return created ? TryAddResult<T>.Created : TryAddResult<T>.Exists(null);
@@ -260,7 +310,7 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    private async ValueTask<TryAddResult<T>> TryAddOnceAsync(string key, T value, long px, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<TryAddResult<T>> TryAddOnceAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         // The union check first: a value in either side is the answer, and a value found in Src is promoted by the read.
         var existing = await ReadForCreateAsync(key, cancellationToken).ConfigureAwait(false);
@@ -281,29 +331,12 @@ internal sealed partial class KeyMoveClient<T>
             return TryAddResult<T>.Failed(WriteOutcome.NotSent);
         }
 
-        var n = Standard(key);
         try
         {
-            var mode = plan.Mode;
-            if (mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.Copied or KeyMoveMode.Done or KeyMoveMode.ReverseS1 or KeyMoveMode.ReverseS4)
-            {
-                await At(FillPoint(mode)).ConfigureAwait(false);
-            }
-
-            WriteLease lease = default;
-            var inPlaceBytes = mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS4 ? Source.Codec.Encode(value, out lease) : null;
-            using var format = lease;
-            var code = mode switch
-            {
-                KeyMoveMode.Preparing or KeyMoveMode.Switching => await Source.SetAsync(key, unit.Id, inPlaceBytes!, px, true).ConfigureAwait(false),
-                KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), _p.Standard.Encode(value), Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
-                KeyMoveMode.Copied => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Standard.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
-                KeyMoveMode.ReverseS1 => await CreateOnStandardAsync(data, n, key, value, px, unit).ConfigureAwait(false),
-                KeyMoveMode.ReverseS4 => await data.Scripts.FillAsync(ReverseFenced(data, key), unit.Id, inPlaceBytes!, px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
-                KeyMoveMode.ReverseS3 => await CaptureAndPublishAsync(data, Source.Key(key), key, value, px, unit, cancellationToken, reverse: true).ConfigureAwait(false),
-                _ => await CaptureAndPublishAsync(data, n, key, value, px, unit, cancellationToken).ConfigureAwait(false),
-            };
-            return CreateOutcome(code, unit);
+            var code = await SendCreateAsync(data, key, value, px, deadline, plan.Mode, unit, existing.Stale, cancellationToken).ConfigureAwait(false);
+            return code == MoveScripts.DestinationExists && _p.SourceLayout is not null
+                ? await ConfirmCreateConflictAsync(key, cancellationToken).ConfigureAwait(false)
+                : CreateOutcome(code, unit);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -311,10 +344,103 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
+    private async ValueTask<long> SendCreateAsync(KeyMoveData data, string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, SourceStaleCandidate<T>? stale, CancellationToken token)
+    {
+        if (HasCreateSchedulePoint(mode))
+        {
+            await At(FillPoint(mode)).ConfigureAwait(false);
+        }
+
+        px = MoveLifetime(px, deadline);
+        if (px == 0)
+        {
+            return MoveScripts.PastDeadline;
+        }
+
+        var n = Standard(key);
+        if (_p.SourceLayout is not null && stale is not null)
+        {
+            if (mode == KeyMoveMode.ReverseS1 && stale.MoveSide == MoveSide.InPlace)
+            {
+                return await CreateOverStaleReverseSourceAsync(data, key, n, value, px, deadline, unit, stale, token).ConfigureAwait(false);
+            }
+
+            var inPlace = EncodesInPlaceCreate(mode) || mode == KeyMoveMode.ReverseS3 || RefreshesInPlace(mode, stale);
+            var bytes = EncodeForMove(inPlace ? Source.Codec : _p.Standard, value, deadline, out var checkedLease);
+            using var checkedFormat = checkedLease;
+            return await CheckedFillAsync(data, key, n, bytes, px, inPlace, unit, stale).ConfigureAwait(false);
+        }
+
+        WriteLease lease = default;
+        var inPlaceBytes = EncodesInPlaceCreate(mode) ? EncodeForMove(Source.Codec, value, deadline, out lease) : null;
+        using var format = lease;
+        return mode switch
+        {
+            KeyMoveMode.Preparing or KeyMoveMode.Switching => await Source.SetAsync(key, unit.Id, inPlaceBytes!, px, true).ConfigureAwait(false),
+            KeyMoveMode.Done => CreatedCode(await data.Db.StringSetAsync(Key(n), _p.Standard.Encode(value), Expiry(px), When.NotExists, Master).ConfigureAwait(false)),
+            KeyMoveMode.Copied => await data.Scripts.FillAsync(Fenced(data, n), unit.Id, _p.Standard.Encode(value), px, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false),
+            KeyMoveMode.ReverseS1 => await CreateOnStandardAsync(data, n, key, value, px, unit).ConfigureAwait(false),
+            KeyMoveMode.ReverseS4 => await data.Scripts.FillAsync(ReverseFenced(data, key), unit.Id, inPlaceBytes!, px, MoveScripts.NewNonce(), FenceTtlMs, Source.Layout).ConfigureAwait(false),
+            KeyMoveMode.ReverseS3 => await CaptureAndPublishAsync(data, Source.Key(key), key, value, px, deadline, unit, token, reverse: true).ConfigureAwait(false),
+            _ => await CaptureAndPublishAsync(data, n, key, value, px, deadline, unit, token).ConfigureAwait(false),
+        };
+    }
+
+    private async ValueTask<TryAddResult<T>> ConfirmCreateConflictAsync(string key, CancellationToken token)
+    {
+        var held = await ReadForCreateAsync(key, token).ConfigureAwait(false);
+        return held.Kind == ReadOutcome.Found ? TryAddResult<T>.Exists(held.Value) : TryAddResult<T>.Failed(WriteOutcome.NotSent);
+    }
+
+    private async ValueTask<long> CreateOverStaleReverseSourceAsync(KeyMoveData data, string key, string standard, T value, long px, DateTimeOffset? deadline, AdmittedUnit unit, SourceStaleCandidate<T> stale, CancellationToken token)
+    {
+        if (stale is not { MoveToken: { } expected, MoveFence: { } fence } || stale.MoveIdentity != unit.Id || Source.Layout is not { } layout)
+        {
+            return MoveScripts.DestinationExists;
+        }
+
+        var source = ReverseFenced(data, key);
+        var nonce = MoveScripts.NewNonce();
+        var matched = await data.Scripts.CheckSourceRowAsync(source, unit.Id, _p.CacheId, expected, fence, nonce, FenceTtlMs, layout, delete: false).ConfigureAwait(false);
+        if (matched != MoveScripts.Published)
+        {
+            return matched;
+        }
+
+        px = MoveLifetime(px, deadline);
+        if (px == 0)
+        {
+            return MoveScripts.PastDeadline;
+        }
+
+        token.ThrowIfCancellationRequested();
+        // The standard side is authoritative throughout ReverseS1. Cleanup cannot delete a peer's replacement.
+        var created = await data.Scripts.CreateWithGateAsync(Fenced(data, standard), unit.Id, _p.CacheId, _p.Standard.Encode(value), px, nonce, FenceTtlMs).ConfigureAwait(false);
+        if (created == MoveScripts.Published)
+        {
+            try
+            {
+                await At(SchedulePointStep.Bump).ConfigureAwait(false);
+                await data.Scripts.CheckSourceRowAsync(source, unit.Id, _p.CacheId, expected, fence, nonce, FenceTtlMs, layout, delete: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
+            {
+                // The standard create has already settled.
+            }
+        }
+
+        return created;
+    }
+
     private ValueTask<PathRead<T>> ReadForCreateAsync(string key, CancellationToken cancellationToken)
     {
+        if (_p.SourceLayout is not null)
+        {
+            return ReadAsync(key, cancellationToken);
+        }
+
         var plan = PlanFor(write: false);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.ReadAsync(key, cancellationToken) : ReadManagedAsync(key, plan, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _plain.ReadAsync(key, cancellationToken) : ReadManagedAsync(key, plan, cancellationToken);
     }
 
     // The older copy is helped away, and the create runs again from the union check.
@@ -351,7 +477,7 @@ internal sealed partial class KeyMoveClient<T>
 
     // In copying, capture the target fence, check both masters for the key, then recheck the target after probing the source. Publish with NX and a relative TTL (tcap -1, no deadline, no -3).
     // Forward the target is N under G; reverse it is L under GL, and N is the source.
-    private async ValueTask<long> CaptureAndPublishAsync(KeyMoveData data, string target, string key, T value, long px, AdmittedUnit unit, CancellationToken cancellationToken, bool reverse = false)
+    private async ValueTask<long> CaptureAndPublishAsync(KeyMoveData data, string target, string key, T value, long px, DateTimeOffset? deadline, AdmittedUnit unit, CancellationToken cancellationToken, bool reverse = false)
     {
         var keys = reverse ? ReverseFenced(data, key) : Fenced(data, target);
         for (var attempt = 0; attempt <= _options.MaxFenceRetries; attempt++)
@@ -369,11 +495,17 @@ internal sealed partial class KeyMoveClient<T>
                 return MoveScripts.DestinationExists;
             }
 
-            var publication = PublicationFor(capture, px, MoveScripts.NoExpiry);
             await At(SchedulePointStep.Publish).ConfigureAwait(false);
-            var bytes = (reverse ? Source.Codec : _p.Standard).Encode(value, out var lease);
+            var remaining = MoveLifetime(px, deadline);
+            if (remaining == 0)
+            {
+                return MoveScripts.PastDeadline;
+            }
+
+            var publication = PublicationFor(capture, remaining, MoveScripts.NoExpiry);
+            var bytes = EncodeForMove(reverse ? Source.Codec : _p.Standard, value, deadline, out var lease);
             using var format = lease;
-            var code = await data.Scripts.PublishAsync(keys, unit.Id, bytes, publication).ConfigureAwait(false);
+            var code = await data.Scripts.PublishAsync(keys, unit.Id, bytes, publication, layout: ReverseLayout(reverse)).ConfigureAwait(false);
             if (code != MoveScripts.FenceMoved)
             {
                 return code;

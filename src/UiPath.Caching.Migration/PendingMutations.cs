@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -30,7 +31,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     internal Action<Task>? AwaitingHold { get; set; }
 
     /// <param name="hold">A task that completes when the client has no retry of the key left: the final eviction waits for it, then for one more window, because a retry changes Redis until it ends.</param>
-    public void Begin(string key, TimeSpan window, Task? hold = null)
+    public void Begin(string key, TimeSpan window, Task? hold = null, AdmittedUnit? admission = null)
     {
         var until = core.Clock.After(window);
         Entry entry;
@@ -40,10 +41,12 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
             {
                 existing.Until = existing.Until > until ? existing.Until : until;
                 existing.Hold = hold ?? existing.Hold;
+                existing.AddAdmission(admission);
                 return;
             }
 
             entry = new Entry { Until = until, Window = window, Hold = hold };
+            entry.AddAdmission(admission);
             _entries[key] = entry;
             core.Tier.BeginPending(new LocalKey(cache, key));
         }
@@ -85,8 +88,9 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
             keys = [.. _entries.Keys];
             foreach (var key in keys)
             {
-                _entries[key].Done = true;
-                Retire(key);
+                var entry = _entries[key];
+                entry.Done = true;
+                Retire(key, entry);
             }
         }
 
@@ -96,9 +100,27 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
         }
     }
 
-    /// <summary>Under the gate: evicts, detaches the key's loads, ends the pending protection and removes the entry, so no replacement and no load validated in between can write. Takes the key gates' lock inside the gate and never the other way round.</summary>
-    private void Retire(string key)
+    internal static async Task ReleaseAdmissionAsync(AdmittedUnit admission, TimeProvider clock, long until)
     {
+        using var held = admission;
+        while (clock.Until(until) is { Ticks: > 0 } left)
+        {
+            await Task.Delay(left < MaxDelay ? left : MaxDelay, clock, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Under the gate: evicts, detaches the key's loads, ends the pending protection and removes the entry, so no replacement and no load validated in between can write. Takes the key gates' lock inside the gate and never the other way round.</summary>
+    private void Retire(string key, Entry entry)
+    {
+        if (entry.Admissions is { } admissions)
+        {
+            foreach (var admission in admissions)
+            {
+                // A forced shutdown flush evicts immediately, while the write keeps its settlement bound.
+                ReleaseAdmissionAsync(admission, core.Clock, entry.Until).Forget();
+            }
+        }
+
         var local = new LocalKey(cache, key);
         core.Tier.Evict(local);
         detach(key);
@@ -130,7 +152,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
                 if (!holding && left <= TimeSpan.Zero)
                 {
                     entry.Done = true;
-                    Retire(key);
+                    Retire(key, entry);
                     break;
                 }
             }
@@ -233,5 +255,15 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
         public Task? Hold { get; set; }
 
         public bool Done { get; set; }
+
+        public List<AdmittedUnit>? Admissions { get; private set; }
+
+        public void AddAdmission(AdmittedUnit? admission)
+        {
+            if (admission is not null)
+            {
+                (Admissions ??= []).Add(admission);
+            }
+        }
     }
 }

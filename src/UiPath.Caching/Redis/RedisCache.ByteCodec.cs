@@ -5,6 +5,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache : IByteCodecCache
 {
+    bool IByteCodecCache.WritesPreciseFrames => EntryMetadataEnabled && FrameWrites.PreciseAllowed;
+
     public bool CachesNulls => _cacheNullValues;
 
     public byte[] Encode<T>(T value, CachePolicy? policy)
@@ -32,6 +34,9 @@ internal sealed partial class RedisCache : IByteCodecCache
         ArgumentNullException.ThrowIfNull(stored);
         return EntryFrame.TryUnframe(stored, out info);
     }
+
+    TResult IByteCodecCache.WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) =>
+        EntryMetadataEnabled ? FrameWrites.WithPreciseFrameWrite(submit) : submit(false);
 
     private byte[] Stored<T, TFormat>(T value, TFormat format)
         where TFormat : struct, IValueFormat

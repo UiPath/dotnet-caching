@@ -32,4 +32,12 @@ internal sealed record KeyMoveClientParts<T>(
 
     /// <summary>Defaults to the in-place source configured by these parts.</summary>
     public IMoveSide<T>? Source { get; init; }
+
+    public IKeyMoveSource<T>? SourceLayout { get; init; }
+
+    public bool SourceCachesNulls { get; init; }
+
+    public TimeSpan SourceTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    public Action<string, TimeSpan, AdmittedUnit>? SettleSourceAdmission { get; init; }
 }
