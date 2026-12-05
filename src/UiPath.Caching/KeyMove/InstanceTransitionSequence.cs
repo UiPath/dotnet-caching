@@ -4,6 +4,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Rechecking both generations narrows the race before DURABLE. The two servers cannot perform the recheck and write atomically.
+/// <param name="report">Receives barrier and witness recovery alerts, including <c>witness_exit_recovery_unproven</c>.</param>
 internal sealed partial class InstanceTransitionSequence(
     MovePlacement placement,
     SideConnections conns,
@@ -37,6 +38,81 @@ internal sealed partial class InstanceTransitionSequence(
             return lost;
         }
 
+        var stored = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
+        var reselect = stored is { Durable: false } && RecoveryAdmission.Required(stored) &&
+            target.Set?.Contains((StateFields.RecoveryAdmissionId, target.Id)) == true;
+        if (reselect)
+        {
+            if (stored!.Field(StateFields.CommitBegun) == stored.Id ||
+                await AnyCommittedAsync(group, stored.Ep, cancellationToken, abandoning: true).ConfigureAwait(false) != false)
+            {
+                return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the previously admitted stage already began commit");
+            }
+
+            expected = expected with { Abandon = true };
+        }
+
+        if (WitnessTransitionBlocked(target, stored, reselect) is { } blocked)
+        {
+            return blocked;
+        }
+
+        target = RecordWitnessRequirements(target, stored);
+        return await TransitAndCompleteAsync(group, expected, target, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
+    {
+        ValidateLease(group, sequence);
+        var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
+        if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id ||
+            state.Field(StateFields.FreshInstance) == state.Id || state.Field(StateFields.RecoveryHoldIdentity) == state.Id ||
+            state.Field(InstanceWitness.RepairIdentity) == state.Id)
+        {
+            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged, absent or requires recovery");
+        }
+
+        var committed = await AnyCommittedAsync(group, state.Ep, cancellationToken, abandoning: true).ConfigureAwait(false);
+        if (committed is null)
+        {
+            report?.Invoke(BarrierStuckAlert, "a server could not be read for the abandon");
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "a server could not be read, so the abandon cannot be checked");
+        }
+
+        if (committed == true)
+        {
+            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "a control record is committed at this epoch or has a newer epoch");
+        }
+
+        var prev = state.Prev.Split(':');
+        var target = new StateTarget(prev[0], prev[1], int.Parse(prev[2], System.Globalization.CultureInfo.InvariantCulture), state.Ep + 1, MoveScripts.NewNonce(), state.Prev, updatedAt);
+        return await RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 0, abandon: true), target, (sequence ?? new SequenceOptions()) with { SkipAtOnce = true, WayBack = true }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken)
+    {
+        var episode = StartEpisode(group, sequence);
+        return await CompleteAsync(group, episode, null, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task<GenerationPair?> ReadRecoveryGenerationAsync(CancellationToken cancellationToken) => generations.ReadPairAsync(cancellationToken);
+
+    private static TransitionResult AdmissionChanged() =>
+        new(TransitionOutcome.StateChanged, Detail: "reassert the stage from the current control identities and generations");
+
+    private static TransitionResult? LeaseLost(Episode episode) =>
+        episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
+
+    private static TransitionResult DestinationLeaseLost() =>
+        new(TransitionOutcome.LeaseLost, Detail: "the destination lease could not be verified");
+
+    private static TransitionResult ContractHold() =>
+        new(TransitionOutcome.BarrierStuck, Detail: "checked keys need reconciliation");
+
+    private async Task<TransitionResult> TransitAndCompleteAsync(
+        string group, StateExpectation expected, StateTarget target, Episode episode, CancellationToken cancellationToken)
+    {
+        episode.Admission = target.Admission;
         var key = placement.State(group).Key;
         var write = await dstState.RunAsync(MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence), episode.WayBack).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
@@ -66,47 +142,6 @@ internal sealed partial class InstanceTransitionSequence(
 
         return await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
     }
-
-    public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
-    {
-        ValidateLease(group, sequence);
-        var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
-        if (state is null || state.Durable || advertAcknowledges || state.Field(StateFields.CommitBegun) == state.Id)
-        {
-            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged or absent");
-        }
-
-        var committed = await AnyCommittedAsync(group, state.Ep, cancellationToken).ConfigureAwait(false);
-        if (committed is null)
-        {
-            report?.Invoke(BarrierStuckAlert, "a server could not be read for the abandon");
-            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "a server could not be read, so the abandon cannot be checked");
-        }
-
-        if (committed == true)
-        {
-            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "a control record already shows dur=1 at this ep");
-        }
-
-        var prev = state.Prev.Split(':');
-        var target = new StateTarget(prev[0], prev[1], int.Parse(prev[2], System.Globalization.CultureInfo.InvariantCulture), state.Ep + 1, MoveScripts.NewNonce(), state.Prev, updatedAt);
-        return await RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 0, abandon: true), target, (sequence ?? new SequenceOptions()) with { SkipAtOnce = true, WayBack = true }, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken)
-    {
-        var episode = StartEpisode(group, sequence);
-        return await CompleteAsync(group, episode, null, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static TransitionResult? LeaseLost(Episode episode) =>
-        episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
-
-    private static TransitionResult DestinationLeaseLost() =>
-        new(TransitionOutcome.LeaseLost, Detail: "the destination lease could not be verified");
-
-    private static TransitionResult ContractHold() =>
-        new(TransitionOutcome.BarrierStuck, Detail: "checked keys need reconciliation");
 
     private Episode StartEpisode(string group, SequenceOptions? sequence)
     {
@@ -203,12 +238,23 @@ internal sealed partial class InstanceTransitionSequence(
     private async Task<TransitionResult> VerifyAndPublishAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var rechecked = false;
+        if (!state.Durable && WitnessExitBlocked(state.State, state.Direction, state.Prev, state.Field(RecoveryExitProven) != state.Id) is { } exit)
+        {
+            return exit;
+        }
+
         for (var round = 0; round < options.BarrierRetries && !rechecked; round++)
         {
             episode.Final = null;
             if (await CommitRecordsAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } blocked)
             {
                 return blocked;
+            }
+
+            if (!episode.AlreadyDurable &&
+                await CompleteWitnessWorkAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } witnessBlocked)
+            {
+                return witnessBlocked;
             }
 
             if (!episode.AlreadyDurable && episode.Sequence.BeforeDurable is { } beforeDurable && await beforeDurable(cancellationToken).ConfigureAwait(false) is { } halted)
@@ -239,6 +285,11 @@ internal sealed partial class InstanceTransitionSequence(
             episode.Blocked = null;
             if (await StartCommitAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } stopped)
             {
+                if (episode.RefreshAdmission)
+                {
+                    continue;
+                }
+
                 return stopped;
             }
 
@@ -257,6 +308,11 @@ internal sealed partial class InstanceTransitionSequence(
         if (LeaseLost(episode) is { } beforeSync)
         {
             return beforeSync;
+        }
+
+        if (await PrepareRecoveryAdmissionAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } admissionFailure)
+        {
+            return admissionFailure;
         }
 
         if (await SyncStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is { } syncFailure)
@@ -291,7 +347,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     // Both generations now, against the pair the final verification recorded; unknown is a mismatch.
     private async Task<bool> RecheckAsync(Episode episode, CancellationToken cancellationToken) =>
-        episode.Final is { } final && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && now == final.Generations;
+        episode.Final is { } final && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && now == final.Generations &&
+        (episode.Admission is null || episode.Admission.Generations == now);
+
+    private async Task<bool> AdmissionStillCurrentAsync(Episode episode, CancellationToken cancellationToken) =>
+        episode.Admission is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == episode.Admission.Generations;
 
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
@@ -477,6 +537,10 @@ internal sealed partial class InstanceTransitionSequence(
 
         /// <summary>The final verification of the commit attempt in progress; null until one has covered both servers under unchanged generations.</summary>
         public FinalVerification? Final { get; set; }
+
+        public RecoveryAdmission? Admission { get; set; }
+
+        public bool RefreshAdmission { get; set; }
 
         /// <summary>Why the last commit attempt could not reach the recheck, for the one alert of a sequence that stops blocked.</summary>
         public string? Blocked { get; set; }

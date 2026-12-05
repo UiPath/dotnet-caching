@@ -94,8 +94,31 @@ internal sealed partial class InstanceTransitionSequence
     private static TransitionResult RecordConflict() =>
         new(TransitionOutcome.IdentityConflict, Detail: "a control record holds another identity at this ep, or a higher ep");
 
+    private static TransitionResult SyncConflict(Episode episode) => episode.Admission is null ? RecordConflict() : AdmissionChanged();
+
+    private static Phase SyncedPhase(StateRecord state)
+    {
+        // Repair gives a missing record fresh gates. A surviving record retains its own gate state.
+        var record = state.ToControlRecord([.. state.CacheIds.Select(cid => (cid, MoveScripts.NewNonce()))]);
+        return new Phase(state.Ep, state.Id, NeedDurable: false, (_, key) => MoveScripts.ControlSyncOp(key, record), code => code is MoveScripts.Written or MoveScripts.AlreadyWrittenOrOlder);
+    }
+
     private static Phase CommittedPhase(StateRecord state) =>
-        new(state.Ep, state.Id, NeedDurable: true, key => MoveScripts.ControlCommitOp(key, state.Ep, state.Id), code => code == MoveScripts.Written);
+        new(state.Ep, state.Id, NeedDurable: true, (_, key) => MoveScripts.ControlCommitOp(key, state.Ep, state.Id), code => code == MoveScripts.Written);
+
+    private Phase AdmittedPhase(string group, StateRecord state, RecoveryAdmission admission)
+    {
+        var source = Expectations(RecordSide.Src, admission.Src);
+        var destination = Expectations(RecordSide.Dst, admission.Dst);
+        var record = state.ToControlRecord([.. state.CacheIds.Select(cid => (cid, MoveScripts.NewNonce()))]);
+        return SyncedPhase(state) with
+        {
+            Op = (side, key) => MoveScripts.ControlSyncOp(key, record with { RecoveryExpectation = (side == RecordSide.Src ? source : destination)[key] }),
+        };
+
+        Dictionary<RedisKey, RecoveryControlIdentity> Expectations(RecordSide side, Dictionary<int, RecoveryControlIdentity> admitted) =>
+            placement.Control(side, group).ToDictionary(control => control.Key, control => admitted.GetValueOrDefault(control.Slot) ?? RecoveryControlIdentity.Absent);
+    }
 
     // dst_preflight before a Src write: a failure stops the transition with nothing written to the Src.
     private async Task<TransitionResult?> PreflightGateAsync(string group, CancellationToken cancellationToken)
@@ -112,11 +135,11 @@ internal sealed partial class InstanceTransitionSequence
     }
 
     // CTLSYNC to the Dst records, the Dst health read, the Src record last; then barrier 1 on both servers.
-    private async Task<TransitionResult?> SyncStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    private Task<TransitionResult?> SyncStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken) =>
+        SyncStepAsync(group, episode.Admission is { } admission ? AdmittedPhase(group, state, admission) : SyncedPhase(state), episode, cancellationToken);
+
+    private async Task<TransitionResult?> SyncStepAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken)
     {
-        // Repair gives a missing record fresh gates. A surviving record retains its own gate state.
-        var record = state.ToControlRecord([.. state.CacheIds.Select(cid => (cid, MoveScripts.NewNonce()))]);
-        var phase = new Phase(state.Ep, state.Id, NeedDurable: false, key => MoveScripts.ControlSyncOp(key, record), code => code is MoveScripts.Written or MoveScripts.AlreadyWrittenOrOlder);
         return await SyncRecordsAsync(group, phase, episode, cancellationToken).ConfigureAwait(false)
             ?? await VerifySyncedRecordsAsync(group, phase, episode, cancellationToken).ConfigureAwait(false);
     }
@@ -131,7 +154,7 @@ internal sealed partial class InstanceTransitionSequence
 
         if (dst.Conflict)
         {
-            return RecordConflict();
+            return SyncConflict(episode);
         }
 
         if ((dst.Unconfirmed || dst.Refused) && Ladder(episode, new RecordWrite(BarrierOutcome.NotConfirmed, RecordWrite.NoCode, null), RecordSide.Dst, "the Dst control records") is { } dstStuck)
@@ -154,7 +177,7 @@ internal sealed partial class InstanceTransitionSequence
 
         if (srcWrite.Conflict)
         {
-            return RecordConflict();
+            return SyncConflict(episode);
         }
 
         if ((srcWrite.Unconfirmed || srcWrite.Refused) && Ladder(episode, new RecordWrite(BarrierOutcome.NotConfirmed, RecordWrite.NoCode, null), RecordSide.Src, "the Src control record") is { } srcStuck)
@@ -311,9 +334,15 @@ internal sealed partial class InstanceTransitionSequence
             return new SideWrite(false, false, false, stopped);
         }
 
+        if (!await AdmissionStillCurrentAsync(episode, cancellationToken).ConfigureAwait(false))
+        {
+            episode.RefreshAdmission = episode.PastMarker;
+            return new SideWrite(false, false, false, episode.PastMarker ? new TransitionResult(TransitionOutcome.CommitIncomplete) : AdmissionChanged());
+        }
+
         var results = await Task.WhenAll(groups.Select(g => g.Keys.Count == 1
-            ? g.Writer.RunAsync(phase.Op(g.Keys[0]), episode.WayBack)
-            : g.Writer.RunManyAsync([.. g.Keys.Select(phase.Op)], episode.WayBack))).ConfigureAwait(false);
+            ? g.Writer.RunAsync(phase.Op(side, g.Keys[0]), episode.WayBack)
+            : g.Writer.RunManyAsync([.. g.Keys.Select(key => phase.Op(side, key))], episode.WayBack))).ConfigureAwait(false);
         var conflict = results.Any(static r => r.Code == MoveScripts.IdentityConflict);
         var refused = results.Any(r => r.Code != RecordWrite.NoCode && r.Code != MoveScripts.IdentityConflict && !phase.Accepts(r.Code));
         var unconfirmed = unresolved || results.Any(static r => !r.Confirmed);
@@ -466,7 +495,7 @@ internal sealed partial class InstanceTransitionSequence
         return new Verification(pending, verified, false);
     }
 
-    private async Task<bool?> AnyCommittedAsync(string group, long ep, CancellationToken cancellationToken, string? id = null)
+    private async Task<bool?> AnyCommittedAsync(string group, long ep, CancellationToken cancellationToken, string? id = null, bool abandoning = false)
     {
         var unavailable = false;
         foreach (var side in new[] { RecordSide.Dst, RecordSide.Src })
@@ -477,7 +506,8 @@ internal sealed partial class InstanceTransitionSequence
                 continue;
             }
 
-            if (read.Any(h => h[1] == "1" && h[0] == ep && (id is null || h[2] == id)))
+            if (read.Any(h => (h[1] == "1" && h[0] == ep && (id is null || h[2] == id)) ||
+                (abandoning && !h[0].IsNull && (!h[0].TryParse(out long held) || held > ep))))
             {
                 return true;
             }
@@ -507,7 +537,7 @@ internal sealed partial class InstanceTransitionSequence
         }
     }
 
-    private sealed record Phase(long TargetEp, string TargetId, bool NeedDurable, Func<RedisKey, RecordOp> Op, Func<long, bool> Accepts);
+    private sealed record Phase(long TargetEp, string TargetId, bool NeedDurable, Func<RecordSide, RedisKey, RecordOp> Op, Func<long, bool> Accepts);
 
     private sealed record SideWrite(bool Conflict, bool Refused, bool Unconfirmed, TransitionResult? Stop = null);
 

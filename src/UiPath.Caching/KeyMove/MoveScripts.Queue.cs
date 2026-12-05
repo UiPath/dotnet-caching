@@ -171,7 +171,7 @@ internal sealed partial class MoveScripts
         }
 
         var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
-        var clear = new List<RedisValue>(2);
+        var clear = new List<RedisValue>(4) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId };
         foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
         {
             if (Has(held, field))
@@ -219,9 +219,20 @@ internal sealed partial class MoveScripts
         }
 
         var fields = held.ToDictionary(static e => e.Name.ToString(), static e => e.Value);
+        if (!MatchesQueuedControlAdmission(record, fields))
+        {
+            return new ConditionPlan(IdentityConflict, [], null);
+        }
+
         var previous = new HeldControl(fields.GetValueOrDefault("ep"), fields.GetValueOrDefault("id"), fields.GetValueOrDefault("cl"), held.Length, fields);
         return new ConditionPlan(Written, [], t => QueueControlSync(t, control, record, previous, []));
     }
+
+    private static bool MatchesQueuedControlAdmission(ControlRecord record, Dictionary<string, RedisValue> fields) =>
+        record.RequireFreshSlot || record.RecoveryExpectation is { Present: false }
+            ? fields.Count == 0
+            : record.RecoveryExpectation is not { } admission ||
+                RecoveryControlFields.Select(field => (string?)fields.GetValueOrDefault(field.ToString())).SequenceEqual(admission.Fields());
 
     private static ConditionPlan PlanControlCommit(RedisKey control, HashEntry[] held, long ep, string id)
     {

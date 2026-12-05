@@ -17,7 +17,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         var state = await kit.SeedAsync();
         if (reverse)
         {
-            var copiedBack = TwoServerKit.Target(state, KeyMoveStates.Copied, "rev") with { NPop = 1 };
+            var copiedBack = TwoServerKit.Target(state, KeyMoveStates.Copying, "rev") with { NPop = 1 };
             (await kit.RunAsync(state, copiedBack)).Outcome.Should().Be(TransitionOutcome.Completed);
             state = (await kit.ReadStateAsync())!;
         }
@@ -28,7 +28,9 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         await kit.RawDst.KeyExpireAsync(old.Fence.Key, (TimeSpan?)null);
         (await next.TryHoldAsync()).Should().BeFalse();
         var ct = TestContext.Current.CancellationToken;
-        var target = TwoServerKit.Target(state, reverse ? KeyMoveStates.Off : KeyMoveStates.Preparing);
+        var target = reverse
+            ? TwoServerKit.Target(state, KeyMoveStates.Copied, "rev") with { NPop = 1 }
+            : TwoServerKit.Target(state);
         kit.Trace.Clear();
         kit.OnExec = kind =>
         {
