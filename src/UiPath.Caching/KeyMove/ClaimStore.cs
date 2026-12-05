@@ -72,11 +72,15 @@ internal sealed class ClaimStore
         return WriteAsync(() => RunAsync(ClaimScripts.Pend, args, record => ClaimLogic.Pend(record, field, token, descriptor, string.Empty, pendRevision), bound: true), confirm: false);
     }
 
-    public Task<ClaimResult> OpenAsync(string field, string token, string descriptor, bool restore, bool confirm = true)
+    public async Task<ClaimResult> OpenAsync(string field, string token, string descriptor, bool restore, bool confirm = true)
     {
-        RedisValue[] args = [field, token, descriptor, restore ? "1" : "0"];
-        return WriteAsync(() => RunAsync(ClaimScripts.Open, args, record => ClaimLogic.Open(record, field, token, descriptor, restore), bound: true), confirm);
+        return restore
+            ? await RestoreOpenAsync(field, token, descriptor, await ReadAsync().ConfigureAwait(false), confirm).ConfigureAwait(false)
+            : await WriteOpenAsync(field, token, descriptor, string.Empty, string.Empty, confirm).ConfigureAwait(false);
     }
+
+    public Task<ClaimResult> RestoreOpenAsync(string field, string token, string descriptor, ClaimRecord observed, bool confirm = true) =>
+        WriteOpenAsync(field, token, descriptor, observed.ValueOf(field) ?? ClaimGrammar.NoPointer, observed.ValueOf(ClaimGrammar.PendRevision) ?? ClaimGrammar.NoPointer, confirm);
 
     /// <summary>A certificate: <paramref name="swept"/> writes <c>done</c> (a committed done with <c>lswept</c> stored), otherwise <c>off</c>.</summary>
     public Task<ClaimResult> CertifyAsync(string field, string token, long epoch, bool swept, bool confirm = true) =>
@@ -90,6 +94,9 @@ internal sealed class ClaimStore
 
     public Task<ClaimResult> RememberIdleAsync(string field, ClaimValue idle, ClaimValue? previous = null, bool fencePend = false) =>
         ReleaseAsync(field, idle.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm: false, expected: previous?.Text ?? "-", missing: idle.Text, pendRevision: fencePend ? MoveScripts.NewNonce() : string.Empty);
+
+    public Task<ClaimResult> RememberClosedAsync(string field, ClaimValue closed, ClaimValue previous) =>
+        ReleaseAsync(field, closed.Token, ClaimGrammar.Closed, string.Empty, string.Empty, confirm: false, expected: previous.Text, missing: closed.Text, pendRevision: MoveScripts.NewNonce());
 
     public Task<ClaimResult> CloseAsync(string field, string token, bool confirm = true) =>
         ReleaseAsync(field, token, ClaimGrammar.Closed, string.Empty, string.Empty, confirm);
@@ -105,7 +112,7 @@ internal sealed class ClaimStore
         WriteAsync(() => RunAsync(ClaimScripts.Release, [field, token, target, epoch, terminal, expected, missing, pendRevision], record => ClaimLogic.Release(record, field, token, target, epoch, terminal, expected, missing, pendRevision), bound: true), confirm);
 
     private static string RetirementRevision(string field) =>
-        ClaimGrammar.ValidField(field)?.Kind is "im" or "imd" ? MoveScripts.NewNonce() : string.Empty;
+        ClaimGrammar.ValidField(field)?.Kind is "im" or "imd" or "rt" ? MoveScripts.NewNonce() : string.Empty;
 
     private static List<KeyValuePair<string, string>> ToPairs(HashEntry[] entries) =>
         [.. entries.Select(e => new KeyValuePair<string, string>(e.Name.ToString(), e.Value.ToString()))];
@@ -148,6 +155,9 @@ internal sealed class ClaimStore
             ? new ConnectionProof((long)await clientId.ConfigureAwait(false), runId, replicationId)
             : null;
     }
+
+    private Task<ClaimResult> WriteOpenAsync(string field, string token, string descriptor, string expected, string revision, bool confirm) =>
+        WriteAsync(() => RunAsync(ClaimScripts.Open, [field, token, descriptor, expected, revision], record => ClaimLogic.Open(record, field, token, descriptor, expected, revision), bound: true), confirm);
 
     private async Task<ClaimResult> WriteAsync(Func<Task<ClaimStep>> step, bool confirm)
     {

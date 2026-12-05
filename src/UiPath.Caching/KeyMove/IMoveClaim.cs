@@ -31,4 +31,7 @@ internal interface IMoveClaim
     Task<ClaimOutcome> ReleaseIdleAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken);
 
     Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken);
+
+    /// <summary>Restores the surviving claim before abandoning an unpublished X1.</summary>
+    Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(false);
 }

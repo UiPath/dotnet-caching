@@ -4,8 +4,8 @@ internal sealed class InstanceMirrorRepair(ClaimStore dstMirror, Func<string, bo
 {
     private const string MirrorKind = "imd:";
 
-    public Task<ClaimOutcome> RestoreOpenAsync(string group, string token, CancellationToken cancellationToken) =>
-        StepAsync(group, () => dstMirror.OpenAsync(MirrorKind + group, token, InstanceMoveClaim.Descriptor, restore: true, confirm: false), cancellationToken);
+    public Task<ClaimOutcome> RestoreOpenAsync(string group, string token, ClaimRecord observed, CancellationToken cancellationToken) =>
+        StepAsync(group, () => dstMirror.RestoreOpenAsync(MirrorKind + group, token, InstanceMoveClaim.Descriptor, observed, confirm: false), cancellationToken);
 
     public Task<ClaimOutcome> CertifyAsync(string group, string token, long ep, bool swept, CancellationToken cancellationToken) =>
         StepAsync(group, () => dstMirror.CertifyAsync(MirrorKind + group, token, ep, swept, confirm: false), cancellationToken);

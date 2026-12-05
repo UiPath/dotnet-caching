@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null)
+internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null)
 {
     public async Task<(UpkeepVerdict Verdict, bool SrcMissing)> CheckAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
@@ -68,6 +68,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
                 return;
             }
 
+            var sequenceOptions = lease is null ? null : new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence);
             var (verdict, srcMissing) = await CheckAsync(group, state, cancellationToken).ConfigureAwait(false);
             switch (verdict)
             {
@@ -76,7 +77,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
                     return;
                 case UpkeepVerdict.Rebuild:
                     report?.Invoke(srcMissing ? "src_records_missing" : "rebuild", group);
-                    var result = await RebuildAsync(group, state, lease is null ? null : new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence), cancellationToken).ConfigureAwait(false);
+                    var result = await RebuildAsync(group, state, sequenceOptions, cancellationToken).ConfigureAwait(false);
                     if (result.Outcome != TransitionOutcome.Completed)
                     {
                         return;
@@ -86,7 +87,11 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, ITransitionSe
             }
 
             // The claim comes after the records: its OPEN restore recreates im: from ct, and the mirror follows.
-            await claims.RefreshAsync(group, await store.ReadAsync(group, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            await claims.RefreshAsync(
+                group,
+                await store.ReadAsync(group, cancellationToken).ConfigureAwait(false),
+                cancellationToken,
+                (expected, ct) => sequence.RepairPublishedOffAsync(group, expected, sequenceOptions, ct)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

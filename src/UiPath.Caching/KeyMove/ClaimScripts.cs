@@ -130,12 +130,16 @@ internal static class ClaimScripts
         """;
 
     private const string OpenBody = """
-        -- CLAIMOPEN. KEYS 1 claim. ARGV 1 field, 2 token, 3 descriptor, 4 restore ('0' or '1').
+        -- CLAIMOPEN. KEYS 1 claim. ARGV 1 field, 2 token, 3 descriptor, 4 expected row (empty for ordinary OPEN), 5 expected PEND revision. '-' means absent.
         if (not ismove((validfield(ARGV[1])))) or (not validtoken(ARGV[2])) or (not validdesc(ARGV[3])) then return -8 end
-        local s, t, d, c = parse(redis.call('HGET', KEYS[1], ARGV[1]))
+        local current = redis.call('HGET', KEYS[1], ARGV[1])
+        local s, t, d, c = parse(current)
         if s == false then return -9 end
+        local restore = ARGV[4] ~= ''
+        if restore and (redis.call('HGET', KEYS[1], 'pend:rev') or '-') ~= ARGV[5] then return -10 end
+        if s == 'open' and t == ARGV[2] then touch(ARGV[1], s, t, d, c) return 2 end
+        if restore and (current or '-') ~= ARGV[4] then return 0 end
         if s and t == ARGV[2] then
-          if s == 'open' then touch(ARGV[1], s, t, d, c) return 2 end
           if s == 'pend' then
             redis.call('HSET', KEYS[1], ARGV[1], 'open|' .. t .. '|' .. d .. '|' .. c)
             return 1
@@ -143,7 +147,7 @@ internal static class ClaimScripts
           return 0
         end
         if s == 'pend' or s == 'open' or s == 'closed' then return 0 end
-        if ARGV[4] ~= '1' then return 0 end
+        if not restore then return 0 end
         local x = excl(KEYS[1], ARGV[1])
         if x ~= 0 then return x end
         redis.call('HSET', KEYS[1], ARGV[1], 'open|' .. ARGV[2] .. '|' .. ARGV[3] .. '|')
@@ -151,8 +155,8 @@ internal static class ClaimScripts
         """;
 
     private const string ReleaseBody = $$"""
-        -- CLAIMREL. KEYS 1 claim. ARGV 1 field, 2 token, 3 target, 4 cert epoch, 5 cert terminal, 6 expected field, 7 idle value to remember, 8 new PEND revision (optional).
-        local function writeidle(value)
+        -- CLAIMREL. KEYS 1 claim. ARGV 1 field, 2 token, 3 target, 4 cert epoch, 5 cert terminal, 6 expected field, 7 settled value to remember, 8 new PEND revision (optional).
+        local function writesettled(value)
           if ARGV[8] and ARGV[8] ~= '' then
             redis.call('HSET', KEYS[1], ARGV[1], value, 'pend:rev', ARGV[8])
           else
@@ -168,9 +172,10 @@ internal static class ClaimScripts
         local current = redis.call('HGET', KEYS[1], ARGV[1])
         local previous = parse(current)
         if (ARGV[6] == '-' and not current) or (ARGV[7] and ARGV[7] ~= '' and current == ARGV[6] and previous == 'idle') then
-          local ms, mt = parse(ARGV[7])
-          if tg ~= 'idle' or ms ~= 'idle' or mt ~= ARGV[2] then return -8 end
-          writeidle(ARGV[7])
+          local ms, mt, md, mc = parse(ARGV[7])
+          if ms ~= tg or mt ~= ARGV[2] then return -8 end
+          if tg ~= 'idle' and not (tg == 'closed' and fk0 == 'im' and string.match(mc, ':{{KeyMoveStates.Done}}$')) then return -8 end
+          writesettled(ARGV[7])
           return 1
         end
         if ARGV[6] and ARGV[6] ~= '' and current ~= ARGV[6] then return 0 end
@@ -190,7 +195,7 @@ internal static class ClaimScripts
         if s == tg then touch(ARGV[1], s, t, d, c) return 2 end
         if tg == 'idle' then
           if s == 'pend' then
-            writeidle('idle|' .. t .. '|' .. d .. '|')
+            writesettled('idle|' .. t .. '|' .. d .. '|')
             return 1
           end
           if s == 'open' and string.match(c, ':{{KeyMoveStates.Off}}$') then
@@ -204,7 +209,7 @@ internal static class ClaimScripts
                 redis.call('HDEL', KEYS[1], 'prv:' .. fg0)
               end
             end
-            redis.call('HSET', KEYS[1], ARGV[1], 'idle|' .. t .. '|' .. d .. '|' .. c)
+            writesettled('idle|' .. t .. '|' .. d .. '|' .. c)
             return 1
           end
           return 0

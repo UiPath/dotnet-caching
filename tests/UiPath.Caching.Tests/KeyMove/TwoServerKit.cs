@@ -113,6 +113,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
 
+    public Func<Task>? BeforeDstClaimWatchExecAsync { get; set; }
+
     /// <summary>Called with the count of three-field record reads so far, before each one goes through.</summary>
     public Action<int>? OnVerify { get; set; }
 
@@ -342,8 +344,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private ITransaction Transaction(ITransaction real, RecordSide side)
     {
+        var target = side == RecordSide.Dst && BeforeDstClaimWatchExecAsync is not null ? WatchClaimTransaction(real) : real;
         var kind = string.Empty;
-        return InterceptingProxy.Wrap(real, (method, args) =>
+        return InterceptingProxy.Wrap(target, (method, args) =>
         {
             if (method.Name == nameof(ITransaction.ScriptEvaluateAsync) && args[0] is string script && kind.Length == 0)
             {
@@ -377,6 +380,21 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 default:
                     return BeforeExecAsync is { } before ? DeliverAsync(real, flags, before(step)) : InterceptingProxy.Proceed;
             }
+        });
+    }
+
+    private ITransaction WatchClaimTransaction(ITransaction real)
+    {
+        var claimWrite = false;
+        return InterceptingProxy.Wrap(real, (method, args) =>
+        {
+            if (method.Name == nameof(ITransaction.HashSetAsync) && args[0] is RedisKey key && key == Placement.Claim(RecordSide.Dst).Key)
+            {
+                claimWrite = true;
+            }
+
+            return method.Name == nameof(ITransaction.ExecuteAsync) && claimWrite && BeforeDstClaimWatchExecAsync is { } watch
+                ? DeliverAsync(real, (CommandFlags)args[0]!, watch()) : InterceptingProxy.Proceed;
         });
     }
 

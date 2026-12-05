@@ -88,18 +88,24 @@ internal sealed class RouterMoveClaim(
         }
 
         _opened.TryRemove(group, out _);
-        if (await topology.Evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } before)
+        if (await topology.Evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } before ||
+            await topology.Evidence.ReadAsync(before, cancellationToken).ConfigureAwait(false) is not { } pair)
         {
             return ClaimOutcome.Failed;
         }
 
-        var pending = await topology.Evidence.CheckSingleAsync(before, topology.Side, Field(group), token, open: false, restore, cancellationToken).ConfigureAwait(false);
+        var (here, other) = topology.Side == RecordSide.Src ? (pair.Src, pair.Dst) : (pair.Dst, pair.Src);
+        var field = Field(group);
+        var pending = InstanceClaimEvidence.CheckSingle(here, other, field, token, open: false, restore);
         if (pending != ClaimOutcome.Done)
         {
             return pending;
         }
 
-        var outcome = await WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken).ConfigureAwait(false);
+        var outcome = await WriteAsync(
+            fence,
+            () => restore ? store.RestoreOpenAsync(field, token, Descriptor, here) : store.OpenAsync(field, token, Descriptor, restore: false),
+            cancellationToken).ConfigureAwait(false);
         if (outcome != ClaimOutcome.Done)
         {
             return outcome;

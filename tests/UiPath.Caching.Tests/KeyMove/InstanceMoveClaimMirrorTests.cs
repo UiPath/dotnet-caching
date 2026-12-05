@@ -12,6 +12,70 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
 {
     private const string Token = "0123456789abcdef0123456789abcdef";
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_delayed_mirror_open_preserves_the_successors_settled_claim(bool scripts, bool restore)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var ct = TestContext.Current.CancellationToken;
+        var (first, _) = Claim(kit);
+        var (successor, _) = Claim(kit);
+        var group = kit.Group;
+        var key = kit.Placement.Claim(RecordSide.Dst).Key;
+        var field = "imd:" + group;
+        (await first.PendAsync(group, Token, "inst", null, ct)).Should().Be(ClaimOutcome.Done);
+        if (restore)
+        {
+            (await first.OpenAsync(group, Token, false, null, ct)).Should().Be(ClaimOutcome.Done);
+            kit.Generations.Change(RecordSide.Dst);
+            await kit.RawDst.HashSetAsync(key, field, $"idle|{MoveScripts.NewNonce()}|inst|");
+        }
+
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Pause()
+        {
+            kit.BeforeExecAsync = null;
+            kit.BeforeDstClaimWatchExecAsync = null;
+            paused.SetResult();
+            return deliver.Task;
+        }
+
+        if (scripts)
+        {
+            kit.BeforeExecAsync = step => step == "dst:claim" ? Pause() : Task.CompletedTask;
+        }
+        else
+        {
+            kit.BeforeDstClaimWatchExecAsync = Pause;
+        }
+
+        var delayed = first.OpenAsync(group, Token, restore, null, ct);
+        var next = MoveScripts.NewNonce();
+        try
+        {
+            (await Task.WhenAny(paused.Task, delayed).WaitAsync(ct)).Should().BeSameAs(paused.Task);
+            (await successor.OpenAsync(group, Token, restore, null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.CertifyAsync(group, Token, 7, KeyMoveStates.Off, null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.ReleaseIdleAsync(group, Token, null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.PendAsync(group, next, "inst", null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.OpenAsync(group, next, false, null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.CertifyAsync(group, next, 8, KeyMoveStates.Off, null, ct)).Should().Be(ClaimOutcome.Done);
+            (await successor.ReleaseIdleAsync(group, next, null, ct)).Should().Be(ClaimOutcome.Done);
+        }
+        finally
+        {
+            deliver.TrySetResult();
+            await delayed;
+        }
+
+        (await kit.RawDst.HashGetAsync(key, field)).ToString().Should().Be($"idle|{next}|inst|8:S0");
+        (await delayed).Should().NotBe(ClaimOutcome.Done);
+    }
+
     [Fact]
     public async Task The_instance_driver_refuses_before_claim_acquisition_without_guarded_activation()
     {
@@ -184,7 +248,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
             return stopped;
         });
 
-        var result = await kit.Sequence.ResumeAsync(kit.Group, options, ct);
+        var result = await kit.ResumeAsync(kit.Group, options, ct);
 
         markerReads.Should().Be(2);
         result.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
@@ -215,12 +279,12 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         };
         var options = new SequenceOptions(BeforeCommit: Hook(claim, kit, Token), AfterMarker: (proof, token) => claim.CommitGuardAsync(kit.Group, Token, proof, token));
 
-        (await kit.RunAsync(state, TwoServerKit.Target(state), options)).Outcome.Should().NotBe(TransitionOutcome.Completed);
+        (await kit.RunAsync(state, TwoServerKit.Target(state) with { Claim = Token }, options)).Outcome.Should().NotBe(TransitionOutcome.Completed);
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
         promote.Should().BeFalse();
         kit.Cuts.Single().Lift();
 
-        (await kit.Sequence.ResumeAsync(kit.Group, options, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, options, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RawSrc.HashGetAsync(key, field)).ToString().Should().Be($"open|{Token}|inst|");
     }
 
@@ -276,7 +340,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         promoted.Should().BeTrue();
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
         cut.Lift();
-        (await kit.Sequence.ResumeAsync(kit.Group, options, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ResumeAsync(kit.Group, options, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
         (await kit.RawSrc.HashGetAsync(key, field)).ToString().Should().Be($"open|{Token}|inst|");
     }
 

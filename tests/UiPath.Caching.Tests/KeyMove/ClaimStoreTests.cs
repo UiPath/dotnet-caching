@@ -142,11 +142,15 @@ public sealed class ClaimStoreTests(RedisContainerFixture fixture) : IAsyncLifet
     }
 
     [Theory]
-    [InlineData(true, "im:g")]
-    [InlineData(false, "im:g")]
-    [InlineData(true, "imd:g")]
-    [InlineData(false, "imd:g")]
-    public async Task Retiring_a_pending_claim_fences_a_retry_even_after_the_operator_drops_the_idle(bool scripts, string field)
+    [InlineData(true, "im:g", false)]
+    [InlineData(false, "im:g", false)]
+    [InlineData(true, "imd:g", false)]
+    [InlineData(false, "imd:g", false)]
+    [InlineData(true, "im:g", true)]
+    [InlineData(false, "im:g", true)]
+    [InlineData(true, "imd:g", true)]
+    [InlineData(false, "imd:g", true)]
+    public async Task Retiring_a_claim_fences_a_pending_retry_even_after_the_operator_drops_the_idle(bool scripts, string field, bool certified)
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var ct = TestContext.Current.CancellationToken;
@@ -156,12 +160,42 @@ public sealed class ClaimStoreTests(RedisContainerFixture fixture) : IAsyncLifet
         var retryRevision = await store.ReadPendRevisionAsync(ct);
         retryRevision.Should().Be(T1);
         var expected = new ClaimValue(ClaimGrammar.Pending, T1, "inst", string.Empty);
+        if (certified)
+        {
+            (await store.OpenAsync(field, T1, "inst", restore: false, confirm: false)).Code.Should().Be(ClaimCodes.Done);
+            (await store.CertifyAsync(field, T1, 7, swept: false, confirm: false)).Code.Should().Be(ClaimCodes.Done);
+            expected = expected with { Status = ClaimGrammar.Open, Cert = "7:S0" };
+        }
+
         (await store.IdleIfAsync(field, expected)).Code.Should().Be(ClaimCodes.Done);
         var idle = expected with { Status = ClaimGrammar.Idle };
         (await store.DropAsync(field, idle.Text, "confirm")).Should().Be(ClaimCodes.Done);
 
         (await store.PendAsync(field, T1, "inst", string.Empty, retryRevision)).Should().Be(ClaimCodes.PendRevisionChanged);
         (await store.ReadFieldAsync(field, ct)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restoring_over_an_older_idle_requires_both_the_observed_row_and_revision(bool scripts)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        const string Field = "imd:g";
+        var store = new ClaimStore(Db, _key, scripts, fixture.ServerVersion);
+        var older = $"idle|{MoveScripts.NewNonce()}|inst|";
+        await Db.HashSetAsync(_key, [new(Field, older), new(ClaimGrammar.PendRevision, MoveScripts.NewNonce())]);
+        var observed = await store.ReadAsync();
+
+        await Db.HashSetAsync(_key, Field, $"idle|{MoveScripts.NewNonce()}|inst|");
+        (await store.RestoreOpenAsync(Field, T1, "inst", observed, confirm: false)).Code.Should().Be(ClaimCodes.Refused);
+
+        await Db.HashSetAsync(_key, [new(Field, older), new(ClaimGrammar.PendRevision, MoveScripts.NewNonce())]);
+        (await store.RestoreOpenAsync(Field, T1, "inst", observed, confirm: false)).Code.Should().Be(ClaimCodes.PendRevisionChanged);
+
+        var current = await store.ReadAsync();
+        (await store.RestoreOpenAsync(Field, T1, "inst", current, confirm: false)).Code.Should().Be(ClaimCodes.Done);
+        (await store.ReadAsync()).ValueOf(Field).Should().Be($"open|{T1}|inst|");
     }
 
     [Fact]

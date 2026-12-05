@@ -13,11 +13,11 @@ internal sealed class InstanceClaimReader(ClaimStore src, ClaimStore dstMirror)
         try
         {
             var mirror = await dstMirror.ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            return new InstanceClaims(authority.Moves.GetValueOrDefault(AuthorityKind + group), mirror.Moves.GetValueOrDefault(MirrorKind + group), authority.Malformed, true, mirror.Malformed);
+            return new InstanceClaims(authority.Moves.GetValueOrDefault(AuthorityKind + group), mirror.Moves.GetValueOrDefault(MirrorKind + group), authority.Malformed, mirror);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return new InstanceClaims(authority.Moves.GetValueOrDefault(AuthorityKind + group), null, authority.Malformed, false, false);
+            return new InstanceClaims(authority.Moves.GetValueOrDefault(AuthorityKind + group), null, authority.Malformed, null);
         }
     }
 

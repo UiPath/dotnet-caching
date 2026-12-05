@@ -373,7 +373,7 @@ internal sealed partial class StageDriver
         var abandoning = StepPlanner.Classify(state) == "X1" && token.Length > 0;
 
         // Only an open claim has a certificate to give; one that never opened is released idle and its token dropped from the state.
-        var status = abandoning ? await services.Claim.StatusAsync(group, token, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
+        var status = abandoning ? await AbandonClaimStatusAsync(group, state, acknowledged, cancellationToken).ConfigureAwait(false) : ClaimStatus.Absent;
         if (status is ClaimStatus.Unknown or ClaimStatus.Mixed)
         {
             await RecordGateAsync(group, state, "claim_status_pending", status == ClaimStatus.Mixed ? "the instance claim records disagree" : "the move claim status is unavailable").ConfigureAwait(false);
@@ -398,6 +398,19 @@ internal sealed partial class StageDriver
         }
 
         return result;
+    }
+
+    private async Task<ClaimStatus> AbandonClaimStatusAsync(string group, StateRecord state, bool acknowledged, CancellationToken cancellationToken)
+    {
+        var status = await services.Claim.StatusAsync(group, state.Claim, cancellationToken).ConfigureAwait(false);
+        if (status != ClaimStatus.Mixed || acknowledged || state.Durable || state.Field(StateFields.CommitBegun) == state.Id)
+        {
+            return status;
+        }
+
+        var fence = Fence(group);
+        return await services.Scripts.GuardAsync(services.Names.State(group), state.Id, fence).ConfigureAwait(false) == MoveScripts.Written &&
+            await services.Claim.ReconcileAbandonAsync(group, state.Claim, fence, cancellationToken).ConfigureAwait(false) ? ClaimStatus.Open : status;
     }
 
     private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool recheck, CancellationToken cancellationToken)

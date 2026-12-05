@@ -152,7 +152,7 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
 
         var outcome = await OpenSourceAsync(group, token, restore, fence, generation, cancellationToken).ConfigureAwait(false);
         return outcome == ClaimOutcome.Done
-            ? await OpenMirrorAsync(group, token, generation, repair, cancellationToken).ConfigureAwait(false)
+            ? await OpenMirrorAsync(group, token, generation, restore, repair, cancellationToken).ConfigureAwait(false)
             : outcome;
     }
 
@@ -184,13 +184,16 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
         var dstField = MirrorKind + group;
         var left = pair.Src.Moves.GetValueOrDefault(srcField);
         var right = pair.Dst.Moves.GetValueOrDefault(dstField);
-        if (!CanRecoverOff(left, token, certificate) || !CanRecoverOff(right, token, certificate) ||
-            !await stillOff(cancellationToken).ConfigureAwait(false))
+        var olderSource = InstanceClaimEvidence.IsOlderIdle(left, token) && certificate.Length > 0 &&
+            right is { Descriptor: Descriptor, Status: ClaimGrammar.Open or ClaimGrammar.Idle } && right.Token == token && right.Cert == certificate;
+        if ((!olderSource && !CanRecoverOff(left, token, certificate)) || !CanRecoverOff(right, token, certificate) ||
+            !await stillOff(cancellationToken).ConfigureAwait(false) ||
+            await _evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) != generation || LeaseLost(group))
         {
             return ClaimOutcome.Refused;
         }
 
-        var expectedSrc = RecoveredIdle(left, token, certificate);
+        var expectedSrc = RecoveredIdle(olderSource ? null : left, token, certificate);
         var expectedDst = RecoveredIdle(right, token, certificate);
         if (!await IdleSurvivorAsync(src, srcField, left, expectedSrc, cancellationToken).ConfigureAwait(false) ||
             !await IdleSurvivorAsync(dstMirror, dstField, right, expectedDst, cancellationToken).ConfigureAwait(false) ||
@@ -207,6 +210,64 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
     {
         return await _evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is { } generation &&
             await SettlementShownAsync(group, generation, settled, settled, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ClaimOutcome> RecoverClosedAsync(string group, ClaimValue closed, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        if (await _evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } generation ||
+            await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair)
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        var field = AuthorityKind + group;
+        var previous = pair.Src.Moves.GetValueOrDefault(field);
+        if (previous is null || !InstanceClaimEvidence.IsOlderIdle(previous, closed.Token) || pair.Dst.Moves.GetValueOrDefault(MirrorKind + group) != closed ||
+            InstanceClaimEvidence.Check(pair.Src, null, closed.Token, open: false) != ClaimOutcome.Done ||
+            InstanceClaimEvidence.Check(pair.Dst, null, closed.Token, open: false) != ClaimOutcome.Done ||
+            !await HoldsRestoreLeaseAsync(group, closed.Token, fence, allowUnfenced: false, cancellationToken).ConfigureAwait(false))
+        {
+            return ClaimOutcome.Refused;
+        }
+
+        try
+        {
+            return Map(await src.RememberClosedAsync(field, closed, previous).ConfigureAwait(false)) == ClaimOutcome.Done &&
+                await SettlementShownAsync(group, generation, closed, closed, cancellationToken).ConfigureAwait(false)
+                ? ClaimOutcome.Done : ClaimOutcome.Failed;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return ClaimOutcome.Failed;
+        }
+    }
+
+    public async Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        if (await _evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } generation ||
+            await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair)
+        {
+            return false;
+        }
+
+        var authority = AuthorityKind + group;
+        if (pair.Src.Malformed || InstanceClaimEvidence.Check(pair.Src, authority, token, open: false) == ClaimOutcome.Refused ||
+            pair.Dst.Moves.GetValueOrDefault(MirrorKind + group) is not { Descriptor: Descriptor, Cert.Length: 0 } ||
+            InstanceClaimEvidence.Check(pair.Dst, MirrorKind + group, token, open: true) != ClaimOutcome.Done ||
+            !await HoldsRestoreLeaseAsync(group, token, fence, allowUnfenced: false, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Map(await src.RestoreOpenAsync(authority, token, Descriptor, pair.Src, confirm: false).ConfigureAwait(false)) == ClaimOutcome.Done &&
+                await CheckPairAsync(group, token, generation, open: true, cancellationToken).ConfigureAwait(false) == ClaimOutcome.Done;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     public async Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken)
@@ -293,8 +354,8 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
                 value = value with { Cert = idle.Cert };
             }
 
-            // A missing copy still needs a spent token to refuse a delayed PEND.
-            var write = value is null ? store.RememberIdleAsync(field, idle, fencePend: true) : store.IdleIfAsync(field, value);
+            // A lost copy still needs a spent token to refuse a delayed PEND.
+            var write = value is null || value.Token != idle.Token ? store.RememberIdleAsync(field, idle, value, fencePend: true) : store.IdleIfAsync(field, value);
             return Map(await write.WaitAsync(cancellationToken).ConfigureAwait(false)) == ClaimOutcome.Done;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
@@ -303,11 +364,16 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
         }
     }
 
-    private async Task<ClaimOutcome> OpenMirrorAsync(string group, string token, GenerationPair generation, bool repair, CancellationToken cancellationToken)
+    private async Task<ClaimOutcome> OpenMirrorAsync(string group, string token, GenerationPair generation, bool restore, bool repair, CancellationToken cancellationToken)
     {
         try
         {
-            var mirror = Map(await dstMirror.OpenAsync(MirrorKind + group, token, Descriptor, restore: true, confirm: false).ConfigureAwait(false));
+            var mirror = restore ? ClaimOutcome.Refused : Map(await dstMirror.OpenAsync(MirrorKind + group, token, Descriptor, restore: false, confirm: false).ConfigureAwait(false));
+            if (mirror == ClaimOutcome.Refused)
+            {
+                mirror = await RestoreMirrorAsync(group, token, generation, cancellationToken).ConfigureAwait(false);
+            }
+
             if (mirror == ClaimOutcome.Refused)
             {
                 alert?.Invoke(group, ClaimConflict, "the Dst claim record refused the mirror open");
@@ -328,39 +394,42 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
         }
     }
 
+    private async Task<ClaimOutcome> RestoreMirrorAsync(string group, string token, GenerationPair generation, CancellationToken cancellationToken)
+    {
+        if (await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair || LeaseLost(group))
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        if (pair.Dst.Malformed || InstanceClaimEvidence.Check(pair.Src, AuthorityKind + group, token, open: true) != ClaimOutcome.Done)
+        {
+            return ClaimOutcome.Refused;
+        }
+
+        return Map(await dstMirror.RestoreOpenAsync(MirrorKind + group, token, Descriptor, pair.Dst, confirm: false).ConfigureAwait(false));
+    }
+
     private async Task<ClaimOutcome> OpenSourceAsync(string group, string token, bool restore, LeaseFence? fence, GenerationPair generation, CancellationToken cancellationToken)
     {
         var field = AuthorityKind + group;
-        if (restore && (!await CanRestoreSourceAsync(group, token, generation, fence, cancellationToken).ConfigureAwait(false) || LeaseLost(group)))
-        {
-            return ClaimOutcome.Failed;
-        }
-
-        ClaimOutcome result;
         try
         {
-            result = Map(await src.OpenAsync(field, token, Descriptor, restore, confirm: false).ConfigureAwait(false));
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            return ClaimOutcome.Failed;
-        }
+            if (!restore)
+            {
+                var ordinary = Map(await src.OpenAsync(field, token, Descriptor, restore: false, confirm: false).ConfigureAwait(false));
+                if (ordinary != ClaimOutcome.Refused)
+                {
+                    return ordinary;
+                }
+            }
 
-        if (result != ClaimOutcome.Refused || restore || await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair)
-        {
-            return result;
-        }
+            if (await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair ||
+                !await CanRestoreSourceAsync(group, token, pair, fence, requirePeer: !restore, open: restore, cancellationToken).ConfigureAwait(false))
+            {
+                return restore ? ClaimOutcome.Failed : ClaimOutcome.Refused;
+            }
 
-        // A surviving mirror of this acquisition authorizes restoring a lost Src field on a retry.
-        if (InstanceClaimEvidence.Check(pair.Dst, MirrorKind + group, token, open: false) != ClaimOutcome.Done ||
-            InstanceClaimEvidence.Check(pair.Src, null, token, open: false) != ClaimOutcome.Done)
-        {
-            return result;
-        }
-
-        try
-        {
-            return Map(await src.OpenAsync(field, token, Descriptor, restore: true, confirm: false).ConfigureAwait(false));
+            return Map(await src.RestoreOpenAsync(field, token, Descriptor, pair.Src, confirm: false).ConfigureAwait(false));
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -368,29 +437,31 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
         }
     }
 
-    private async Task<bool> CanRestoreSourceAsync(string group, string token, GenerationPair generation, LeaseFence? fence, CancellationToken cancellationToken)
+    private async Task<bool> CanRestoreSourceAsync(string group, string token, (ClaimRecord Src, ClaimRecord Dst) pair, LeaseFence? fence, bool requirePeer, bool open, CancellationToken cancellationToken)
     {
-        if (await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair)
+        var field = AuthorityKind + group;
+        if (InstanceClaimEvidence.Check(pair.Src, field, token, open: false) == ClaimOutcome.Refused || pair.Src.Malformed)
         {
             return false;
         }
 
-        var source = pair.Src.Moves.GetValueOrDefault(AuthorityKind + group);
-        if (!InstanceClaimEvidence.IsOlderIdle(source, token))
+        var replacesOlder = InstanceClaimEvidence.IsOlderIdle(pair.Src.Moves.GetValueOrDefault(field), token);
+        if (!requirePeer && !replacesOlder)
         {
-            return true;
+            return !LeaseLost(group);
         }
 
-        // A surviving OPEN confirms which move can replace an older IDLE after promotion.
-        if (InstanceClaimEvidence.Check(pair.Dst, MirrorKind + group, token, open: true) != ClaimOutcome.Done)
-        {
-            return false;
-        }
+        return InstanceClaimEvidence.Check(pair.Dst, MirrorKind + group, token, open) == ClaimOutcome.Done &&
+            await HoldsRestoreLeaseAsync(group, token, fence, allowUnfenced: !replacesOlder, cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task<bool> HoldsRestoreLeaseAsync(string group, string token, LeaseFence? fence, bool allowUnfenced, CancellationToken cancellationToken)
+    {
         try
         {
-            return tokens is null || fence is null ||
-                await tokens.HoldsAsync(group, token, fence, cancellationToken).ConfigureAwait(false) is AcquisitionHold.None or AcquisitionHold.Owned;
+            var held = tokens is null || (fence is null ? allowUnfenced :
+                await tokens.HoldsAsync(group, token, fence, cancellationToken).ConfigureAwait(false) is AcquisitionHold.None or AcquisitionHold.Owned);
+            return held && !LeaseLost(group);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

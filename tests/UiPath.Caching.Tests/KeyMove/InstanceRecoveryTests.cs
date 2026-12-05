@@ -9,6 +9,170 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
 {
     [Theory]
+    [InlineData("settled")]
+    [InlineData("replacement")]
+    [InlineData("unavailable")]
+    public async Task Published_S0_repairs_rolled_back_controls_and_compares_the_surviving_open(string delivery)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var group = kit.Group;
+        var ct = TestContext.Current.CancellationToken;
+        var moved = await rk.MoveToS1Async();
+        var oldControl = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
+        var epoch = moved.Ep + 1;
+        var token = InstanceRecoveryKit.Token;
+        var release = $"{token}:{epoch}:S0";
+        var options = new SequenceOptions(Release: release, BeforeDurable: async cancel =>
+        {
+            (await rk.Steps.CertifyAsync(group, token, epoch, KeyMoveStates.Off, null, cancel)).Should().Be(ClaimOutcome.Done);
+            return null;
+        });
+        (await kit.RunAsync(moved, TwoServerKit.Target(moved, KeyMoveStates.Off, "none"), options)).Outcome.Should().Be(TransitionOutcome.Completed);
+        var published = (await kit.ReadStateAsync())!;
+
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, oldControl);
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + group, $"idle|{MoveScripts.NewNonce()}|inst|");
+        var idle = $"idle|{token}|inst|{epoch}:S0";
+        var mirror = delivery == "replacement" ? $"pend|{MoveScripts.NewNonce()}|inst|" : $"open|{token}|inst|{epoch}:S0";
+        if (delivery == "replacement")
+        {
+            kit.BeforeExecAsync = async step =>
+            {
+                if (step == "dst:claim")
+                {
+                    kit.BeforeExecAsync = null;
+                    await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + group, mirror);
+                }
+            };
+        }
+        else if (delivery == "unavailable")
+        {
+            kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "claim", TwoServerKit.CutMode.Down, times: 1));
+        }
+
+        await rk.Upkeep.CheckOnceAsync(group, ct);
+
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Id)).ToString().Should().Be(published.Id);
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Durable)).ToString().Should().Be("1");
+        (await kit.ReadStateAsync())!.Release.Should().Be(release);
+        (await rk.SrcFieldAsync()).Should().Be(idle);
+        (await rk.MirrorFieldAsync()).Should().Be(delivery == "settled" ? idle : mirror);
+        (await rk.Baselines.ReadDstAsync(TwoServerKit.App, ct) is not null).Should().Be(delivery != "settled");
+
+        if (delivery == "unavailable")
+        {
+            await rk.Upkeep.CheckOnceAsync(group, ct);
+            (await rk.MirrorFieldAsync()).Should().Be(idle);
+            (await rk.Baselines.ReadDstAsync(TwoServerKit.App, ct)).Should().BeNull();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_swept_done_claim_recovers_source_closed_from_the_exact_mirror(bool swept)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var ct = TestContext.Current.CancellationToken;
+        var moved = await rk.MoveToS1Async();
+        var token = InstanceRecoveryKit.Token;
+        var done = moved with { State = KeyMoveStates.Done, Swept = swept ? moved.Id : string.Empty };
+        var old = $"idle|{MoveScripts.NewNonce()}|inst|";
+        var closed = $"closed|{token}|inst|{done.Ep}:S5";
+        var fence = new LeaseFence(kit.Placement.Lead(kit.Group).Key, MoveScripts.NewNonce());
+        await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
+        rk.Fence = _ => fence;
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, old);
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, closed);
+
+        await rk.Recovery.RefreshAsync(kit.Group, done, ct);
+
+        (await rk.SrcFieldAsync()).Should().Be(swept ? closed : old);
+        (await rk.MirrorFieldAsync()).Should().Be(closed);
+        rk.Alerts.Any(a => a.Code == "claim_restore_failed").Should().Be(!swept);
+    }
+
+    [Fact]
+    public async Task A_closed_source_repairs_a_mirror_that_rolled_back_to_an_older_idle()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var ct = TestContext.Current.CancellationToken;
+        var moved = await rk.MoveToS1Async();
+        var done = moved with { State = KeyMoveStates.Done, Swept = moved.Id };
+        var closed = $"closed|{InstanceRecoveryKit.Token}|inst|{done.Ep}:S5";
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, closed);
+        kit.Generations.Change(RecordSide.Dst);
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, $"idle|{MoveScripts.NewNonce()}|inst|");
+
+        await rk.Recovery.RefreshAsync(kit.Group, done, ct);
+
+        (await rk.SrcFieldAsync()).Should().Be(closed);
+        (await rk.MirrorFieldAsync()).Should().Be(closed);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task The_driver_reconciles_the_surviving_open_before_abandoning_X1(bool olderIdle, bool leaseLost)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var group = kit.Group;
+        var ct = TestContext.Current.CancellationToken;
+        var initial = await kit.SeedAsync();
+        var token = InstanceRecoveryKit.Token;
+        var fence = new LeaseFence(kit.Placement.Lead(group).Key, MoveScripts.NewNonce());
+        await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
+        (await rk.SeedPendAsync(group, token, "inst", fence, ct)).Should().Be(ClaimOutcome.Done);
+        var sequence = new SequenceOptions(Fence: fence, HoldsLease: () => true, BeforeCommit: async cancel =>
+        {
+            (await rk.Steps.OpenAsync(group, token, false, fence, cancel)).Should().Be(ClaimOutcome.Done);
+            return new TransitionResult(TransitionOutcome.BarrierStuck);
+        });
+        var target = TwoServerKit.Target(initial) with { Claim = token, Move = "inst", Clear = [StateFields.PendToken, StateFields.PendUncertain] };
+        (await kit.RunAsync(initial, target, sequence)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        (await kit.ReadStateAsync())!.Field(StateFields.CommitBegun).Should().BeEmpty();
+
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.HashDeleteAsync(rk.SrcClaimKey, "im:" + group);
+        if (olderIdle)
+        {
+            await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + group, $"idle|{MoveScripts.NewNonce()}|inst|");
+        }
+
+        if (leaseLost)
+        {
+            await kit.RawDst.StringSetAsync(fence.Key, MoveScripts.NewNonce());
+        }
+
+        var driver = AbandonDriver(rk, fence);
+        var step = (await driver.StepAsync(group, ct))!;
+
+        step.Plan.Kind.Should().Be(StepKind.Abandon);
+        if (leaseLost)
+        {
+            step.Result.Should().BeNull();
+            (await rk.SrcFieldAsync()).Should().BeNull();
+            (await rk.MirrorFieldAsync()).Should().Be($"open|{token}|inst|");
+            return;
+        }
+
+        step.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        var after = (await kit.ReadStateAsync())!;
+        after.Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off && s.Durable && s.Claim == token);
+        after.Release.Should().Be($"{token}:{after.Ep}:S0");
+        (await rk.SrcFieldAsync()).Should().Be($"idle|{token}|inst|{after.Ep}:S0");
+        (await rk.MirrorFieldAsync()).Should().Be(await rk.SrcFieldAsync());
+    }
+
+    [Theory]
     [InlineData(ClaimGrammar.Idle, false, false)]
     [InlineData(ClaimGrammar.Pending, false, false)]
     [InlineData(ClaimGrammar.Open, false, false)]
@@ -71,14 +235,8 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         if (unreadable)
         {
             static void Cut() => throw new TimeoutException("claim peer unavailable");
-            if (sourcePeer)
-            {
-                kit.BeforeSrcHashGetAll = Cut;
-            }
-            else
-            {
-                kit.BeforeDstHashGetAll = Cut;
-            }
+            kit.BeforeSrcHashGetAll = sourcePeer ? Cut : null;
+            kit.BeforeDstHashGetAll = sourcePeer ? null : Cut;
         }
         else if (sourcePeer)
         {
@@ -89,37 +247,19 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
             await kit.RawDst.HashDeleteAsync(rk.DstClaimKey, "imd:" + kit.Group);
         }
 
-        var missing = sourcePeer ? rk.SrcClaim : rk.DstClaim;
-        var revision = await missing.ReadFieldAsync(ClaimGrammar.PendRevision, ct) ?? ClaimGrammar.NoPointer;
-        if (!unreadable)
-        {
-            var peer = sourcePeer ? kit.RawSrc : kit.RawDst;
-            var control = sourcePeer ? kit.SrcRecord : kit.DstRecord;
-            var currentId = await peer.HashGetAsync(control, StateFields.Id);
-            await peer.HashSetAsync(control, StateFields.Id, MoveScripts.NewNonce());
-            await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
-            (await surviving()).Should().StartWith("open|");
-            await peer.HashSetAsync(control, StateFields.Id, currentId);
-        }
-
-        await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
-        (await surviving()).Should().Be($"{(unreadable ? "open" : "idle")}|{InstanceRecoveryKit.Token}|inst|{epoch}:S0");
         if (unreadable)
         {
+            await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
+            (await surviving()).Should().Be($"open|{InstanceRecoveryKit.Token}|inst|{epoch}:S0");
             kit.BeforeSrcHashGetAll = null;
             kit.BeforeDstHashGetAll = null;
             await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
             (await rk.SrcFieldAsync()).Should().StartWith("idle|");
             (await rk.MirrorFieldAsync()).Should().StartWith("idle|");
+            return;
         }
-        else
-        {
-            var field = (sourcePeer ? "im:" : "imd:") + kit.Group;
-            (await missing.PendAsync(field, InstanceRecoveryKit.Token, "inst", string.Empty)).Should().Be(ClaimCodes.TokenSpent);
-            var tombstone = (await missing.ReadFieldAsync(field, ct))!;
-            (await missing.DropAsync(field, tombstone, "remove the recovery tombstone")).Should().Be(ClaimCodes.Done);
-            (await missing.PendAsync(field, InstanceRecoveryKit.Token, "inst", string.Empty, revision)).Should().BeNegative("the recovery fence survives operator removal of the tombstone");
-        }
+
+        await AssertReleaseFencesMissingClaimAsync(rk, terminal!, sourcePeer, surviving, ct);
     }
 
     [Theory]
@@ -485,13 +625,23 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Ep.Should().Be(higher + 1);
     }
 
-    [Fact]
-    public async Task The_mirror_is_repaired_from_the_src_field_and_a_mirror_that_is_ahead_is_never_copied_to_the_src()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_mirror_is_repaired_from_the_src_field_and_a_mirror_that_is_ahead_is_never_copied_to_the_src(bool olderIdle)
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         var moved = await rk.MoveToS1Async();
-        await kit.RawDst.KeyDeleteAsync(rk.DstClaimKey);
+        if (olderIdle)
+        {
+            kit.Generations.Change(RecordSide.Dst);
+            await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, $"idle|{MoveScripts.NewNonce()}|inst|");
+        }
+        else
+        {
+            await kit.RawDst.KeyDeleteAsync(rk.DstClaimKey);
+        }
 
         await rk.Upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
 
@@ -892,6 +1042,53 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
 
         (await rk.Baselines.ReadDstAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().BeNull();
         (await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken)).Should().BeNull();
+    }
+
+    private static StageDriver AbandonDriver(InstanceRecoveryKit rk, LeaseFence fence)
+    {
+        var kit = rk.Kit;
+        var fleet = new SimulatedFleet(rk.Store, kit.Group);
+        fleet.All(node => node.Fl = 0);
+        var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version);
+        var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+        var services = new StageDriverServices(
+            rk.Store,
+            scripts,
+            kit.Placement.Names(RecordSide.Dst),
+            kit.Sequence,
+            new PreflightChecker(topology, kit.Options, kit.Time),
+            new BarrierLedger(kit.Options, kit.Time),
+            fleet,
+            new FakeGroupFacts { Claims = true },
+            rk.Steps,
+            new FakeGroupData(),
+            new FakeMoverStatus(),
+            _ => true,
+            Fence: _ => fence);
+        var options = new StageDriverOptions();
+        return new StageDriver(services, options, kit.Options, new FlagViews(options, kit.Time), new ViewStability(kit.Time), kit.Time);
+    }
+
+    private static async Task AssertReleaseFencesMissingClaimAsync(InstanceRecoveryKit rk, StateRecord terminal, bool sourcePeer, Func<Task<string?>> surviving, CancellationToken ct)
+    {
+        var kit = rk.Kit;
+        var missing = sourcePeer ? rk.SrcClaim : rk.DstClaim;
+        var revision = await missing.ReadFieldAsync(ClaimGrammar.PendRevision, ct) ?? ClaimGrammar.NoPointer;
+        var peer = sourcePeer ? kit.RawSrc : kit.RawDst;
+        var control = sourcePeer ? kit.SrcRecord : kit.DstRecord;
+        var currentId = await peer.HashGetAsync(control, StateFields.Id);
+        await peer.HashSetAsync(control, StateFields.Id, MoveScripts.NewNonce());
+        await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
+        (await surviving()).Should().StartWith("open|");
+        await peer.HashSetAsync(control, StateFields.Id, currentId);
+
+        await rk.Recovery.RefreshAsync(kit.Group, terminal, ct);
+        (await surviving()).Should().Be($"idle|{InstanceRecoveryKit.Token}|inst|{terminal.Ep}:S0");
+        var field = (sourcePeer ? "im:" : "imd:") + kit.Group;
+        (await missing.PendAsync(field, InstanceRecoveryKit.Token, "inst", string.Empty)).Should().Be(ClaimCodes.TokenSpent);
+        var tombstone = (await missing.ReadFieldAsync(field, ct))!;
+        (await missing.DropAsync(field, tombstone, "remove the recovery tombstone")).Should().Be(ClaimCodes.Done);
+        (await missing.PendAsync(field, InstanceRecoveryKit.Token, "inst", string.Empty, revision)).Should().BeNegative("the recovery fence survives operator removal of the tombstone");
     }
 
     private static async Task SeedOrphanAsync(InstanceRecoveryKit rk)

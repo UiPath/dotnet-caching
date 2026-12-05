@@ -91,6 +91,18 @@ internal sealed partial class InstanceTransitionSequence(
         return await CompleteAsync(group, episode, null, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task<bool> RepairPublishedOffAsync(string group, StateRecord expected, SequenceOptions? sequence, CancellationToken cancellationToken)
+    {
+        var episode = StartEpisode(group, sequence);
+        return await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is null &&
+            await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { Durable: true, State: KeyMoveStates.Off } current &&
+            current.Identity == expected.Identity && current.Claim == expected.Claim && current.Release == expected.Release &&
+            await SyncStepAsync(group, current, episode, cancellationToken).ConfigureAwait(false) is null &&
+            await CommitStepAsync(group, current, episode, cancellationToken).ConfigureAwait(false) is null &&
+            await RecheckAsync(episode, cancellationToken).ConfigureAwait(false) &&
+            await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is null;
+    }
+
     private static TransitionResult? LeaseLost(Episode episode) =>
         episode.Sequence.HoldsLease is { } holds && !holds() ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease") : null;
 
@@ -573,6 +585,11 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         var write = await WriteDurableAsync(group, state, episode, proof, cancellationToken).ConfigureAwait(false);
+        return await CompleteDurableWriteAsync(group, state, episode, proof, write, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult?> CompleteDurableWriteAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, RecordWrite write, CancellationToken cancellationToken)
+    {
         if (write.Outcome == BarrierOutcome.OwnerChanged || write.Code == MoveScripts.DurableOwnerChanged)
         {
             // A settled claim is repaired by Resume, so only an unclaimed move verifies again here.

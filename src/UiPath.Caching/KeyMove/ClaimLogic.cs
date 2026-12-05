@@ -47,7 +47,7 @@ internal static class ClaimLogic
         return PendWrites(view, field, token, descriptor, pendRevision.Length > 0);
     }
 
-    public static ClaimDecision Open(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string descriptor, bool restore)
+    public static ClaimDecision Open(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string descriptor, string expected, string revision)
     {
         var view = new Snapshot(record);
         if (!ClaimGrammar.IsMove(ClaimGrammar.ValidField(field)?.Kind) || !ClaimGrammar.ValidToken(token) || !ClaimGrammar.ValidDescriptor(descriptor))
@@ -55,29 +55,35 @@ internal static class ClaimLogic
             return ClaimDecision.Of(ClaimCodes.BadArgument);
         }
 
-        var own = ClaimGrammar.Parse(view.Get(field));
+        var current = view.Get(field);
+        var own = ClaimGrammar.Parse(current);
         if (own is { IsMalformed: true })
         {
             return ClaimDecision.Of(ClaimCodes.OwnMalformed);
         }
 
-        if (own is not null && own.Token == token)
+        if (expected.Length > 0 && (view.Get(ClaimGrammar.PendRevision) ?? ClaimGrammar.NoPointer) != revision)
         {
-            return own.Status switch
-            {
-                ClaimGrammar.Open => ClaimDecision.Touch(field, own),
-                ClaimGrammar.Pending => ClaimDecision.One(field, $"{ClaimGrammar.Open}|{own.Token}|{own.Descriptor}|{own.Cert}"),
-                _ => ClaimDecision.Of(ClaimCodes.Refused),
-            };
+            return ClaimDecision.Of(ClaimCodes.PendRevisionChanged);
         }
 
-        if (own is { Status: ClaimGrammar.Pending or ClaimGrammar.Open or ClaimGrammar.Closed } || !restore)
+        // A confirmed write may be repeated for WAIT. A repeat can only touch the matching OPEN.
+        if (own is { Status: ClaimGrammar.Open } && own.Token == token)
+        {
+            return ClaimDecision.Touch(field, own);
+        }
+
+        if (expected.Length > 0 && (current ?? ClaimGrammar.NoPointer) != expected)
         {
             return ClaimDecision.Of(ClaimCodes.Refused);
         }
 
-        var x = Exclusion(view, field);
-        return x != 0 ? ClaimDecision.Of(x) : ClaimDecision.One(field, $"{ClaimGrammar.Open}|{token}|{descriptor}|");
+        if (own is { Status: ClaimGrammar.Pending } && own.Token == token)
+        {
+            return ClaimDecision.One(field, $"{ClaimGrammar.Open}|{own.Token}|{own.Descriptor}|{own.Cert}");
+        }
+
+        return RestoreOpen(view, field, token, descriptor, expected, own);
     }
 
     /// <param name="target"><c>cert</c>, <c>idle</c> or <c>closed</c>.</param>
@@ -99,7 +105,7 @@ internal static class ClaimLogic
 
         var (fk0, fg0) = parsed.GetValueOrDefault();
         var current = view.Get(field);
-        if (CanRememberIdle(current, expected, missing))
+        if (CanRememberSettled(current, expected, missing))
         {
             return ReleaseMissing(field, token, target, missing, pendRevision);
         }
@@ -256,6 +262,17 @@ internal static class ClaimLogic
         return new ClaimDecision(ClaimCodes.Done, writes);
     }
 
+    private static ClaimDecision RestoreOpen(Snapshot view, string field, string token, string descriptor, string expected, ClaimValue? own)
+    {
+        if (expected.Length == 0 || own is not null && (own.Status != ClaimGrammar.Idle || own.Token == token))
+        {
+            return ClaimDecision.Of(ClaimCodes.Refused);
+        }
+
+        var x = Exclusion(view, field);
+        return x != 0 ? ClaimDecision.Of(x) : ClaimDecision.One(field, $"{ClaimGrammar.Open}|{token}|{descriptor}|");
+    }
+
     private static bool ValidReleaseTarget(string target, string epoch, string terminal) =>
         target == Certify
             ? ClaimGrammar.ValidEpoch(epoch) && terminal is KeyMoveStates.Off or KeyMoveStates.Done
@@ -271,21 +288,24 @@ internal static class ClaimLogic
         return own.Status is ClaimGrammar.Idle or ClaimGrammar.Closed && own.Cert == cert ? ClaimDecision.Touch(field, own) : ClaimDecision.Of(ClaimCodes.Refused);
     }
 
-    private static bool CanRememberIdle(string? current, string expected, string missing) =>
+    private static bool CanRememberSettled(string? current, string expected, string missing) =>
         (expected == "-" && current is null) ||
         (missing.Length > 0 && current == expected && ClaimGrammar.Parse(current) is { Status: ClaimGrammar.Idle });
 
     private static ClaimDecision ReleaseMissing(string field, string token, string target, string value, string pendRevision)
     {
-        if (target != ClaimGrammar.Idle || ClaimGrammar.Parse(value) is not { Status: ClaimGrammar.Idle } idle || idle.Token != token)
+        var settled = ClaimGrammar.Parse(value);
+        var allowed = target == ClaimGrammar.Idle ||
+            target == ClaimGrammar.Closed && ClaimGrammar.ValidField(field)?.Kind == "im" && settled?.Cert.EndsWith(":" + KeyMoveStates.Done, StringComparison.Ordinal) == true;
+        if (!allowed || settled is null || settled.Status != target || settled.Token != token)
         {
             return ClaimDecision.Of(ClaimCodes.BadArgument);
         }
 
-        return WriteIdle(field, value, pendRevision);
+        return WriteSettled(field, value, pendRevision);
     }
 
-    private static ClaimDecision WriteIdle(string field, string value, string pendRevision) =>
+    private static ClaimDecision WriteSettled(string field, string value, string pendRevision) =>
         pendRevision.Length == 0 ? ClaimDecision.One(field, value) :
             new ClaimDecision(ClaimCodes.Done, [ClaimWrite.Set(field, value), ClaimWrite.Set(ClaimGrammar.PendRevision, pendRevision)]);
 
@@ -293,18 +313,24 @@ internal static class ClaimLogic
     {
         if (own.Status == ClaimGrammar.Pending)
         {
-            return WriteIdle(field, $"{ClaimGrammar.Idle}|{own.Token}|{own.Descriptor}|", pendRevision);
+            return WriteSettled(field, $"{ClaimGrammar.Idle}|{own.Token}|{own.Descriptor}|", pendRevision);
         }
 
         if (own.Status == ClaimGrammar.Open && own.Cert.EndsWith(":" + KeyMoveStates.Off, StringComparison.Ordinal))
         {
+            var value = $"{ClaimGrammar.Idle}|{own.Token}|{own.Descriptor}|{own.Cert}";
+            if (kind != FormatMove)
+            {
+                return WriteSettled(field, value, pendRevision);
+            }
+
             var writes = new List<ClaimWrite>();
-            if (kind == FormatMove && !TryRestorePointer(view, group, writes))
+            if (!TryRestorePointer(view, group, writes))
             {
                 return ClaimDecision.Of(ClaimCodes.OwnMalformed);
             }
 
-            writes.Add(ClaimWrite.Set(field, $"{ClaimGrammar.Idle}|{own.Token}|{own.Descriptor}|{own.Cert}"));
+            writes.Add(ClaimWrite.Set(field, value));
             return new ClaimDecision(ClaimCodes.Done, writes);
         }
 

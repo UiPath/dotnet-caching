@@ -25,6 +25,18 @@ internal sealed class InstanceClaimEvidence(ClaimStore src, ClaimStore dst, IGen
     public static bool IsOlderIdle(ClaimValue? value, string token) =>
         value is { Status: ClaimGrammar.Idle } && value.Token != token;
 
+    public static ClaimOutcome CheckSingle(ClaimRecord here, ClaimRecord other, string field, string token, bool open, bool restore)
+    {
+        var current = here.Moves.GetValueOrDefault(field);
+        if (restore && (current is null || IsOlderIdle(current, token)))
+        {
+            var available = Check(here, null, token, open: false);
+            return available == ClaimOutcome.Done ? Check(other, null, token, open: false) : available;
+        }
+
+        return here.Malformed || !HasClaim(here, field, token, open) ? ClaimOutcome.Failed : Check(other, null, token, open: false);
+    }
+
     public async Task<GenerationPair?> ReadGenerationsAsync(CancellationToken cancellationToken)
     {
         try
@@ -75,14 +87,6 @@ internal sealed class InstanceClaimEvidence(ClaimStore src, ClaimStore dst, IGen
             return ClaimOutcome.Failed;
         }
 
-        var (here, other) = local == RecordSide.Src ? (pair.Src, pair.Dst) : (pair.Dst, pair.Src);
-        var current = here.Moves.GetValueOrDefault(field);
-        if (restore && (current is null || IsOlderIdle(current, token)))
-        {
-            var available = Check(here, null, token, open: false);
-            return available == ClaimOutcome.Done ? Check(other, null, token, open: false) : available;
-        }
-
-        return here.Malformed || !HasClaim(here, field, token, open) ? ClaimOutcome.Failed : Check(other, null, token, open: false);
+        return local == RecordSide.Src ? CheckSingle(pair.Src, pair.Dst, field, token, open, restore) : CheckSingle(pair.Dst, pair.Src, field, token, open, restore);
     }
 }
