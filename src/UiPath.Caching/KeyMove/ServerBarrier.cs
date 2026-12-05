@@ -75,6 +75,8 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         }
     }
 
+    public bool CanProveWrites => _provable;
+
     public int Retries { get; init; } = 3;
 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
@@ -92,6 +94,9 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
     /// attempt not confirmed and is never thrown. A run-time failure of a queued command after EXEC succeeded is not repeated, and is in <see cref="LastError"/>.
     /// </remarks>
     public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack) => RunAsync([queueWrites], owner, wayBack, new Tally());
+
+    public Task<BarrierOutcome> WriteFencedAsync(Action<ITransaction> queueWrites, Func<IServer, Task<bool>> verifyOwner) =>
+        RunAsync([queueWrites], owner, wayBack: false, new Tally(), verifyOwner);
 
     /// <summary>Runs several transactions on the owner's master, each carrying keys of one slot, and returns once one WAIT proves all of them on a replica, or the retries are spent.</summary>
     /// <param name="writes">
@@ -302,7 +307,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
             : null;
     }
 
-    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally)
+    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null)
     {
         SetProof(null);
         var failedAt = Interlocked.Read(ref _failedAt);
@@ -310,6 +315,11 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         {
             await WriteOnceAsync(writes, tally).ConfigureAwait(false);
             return BarrierOutcome.SkippedAfterRecentFailure;
+        }
+
+        if (!_provable && verifyOwner is not null)
+        {
+            return BarrierOutcome.OwnerChanged;
         }
 
         if (!_provable)
@@ -322,7 +332,7 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         var attempt = 0;
         while (true)
         {
-            if (await AttemptAsync(writes, at, tally).ConfigureAwait(false) is { } outcome)
+            if (await AttemptAsync(writes, at, tally, verifyOwner).ConfigureAwait(false) is { } outcome)
             {
                 if (outcome == BarrierOutcome.NotConfirmed)
                 {
@@ -396,13 +406,18 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         }
     }
 
-    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally)
+    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner)
     {
         try
         {
             if (await ResolveAsync(at).ConfigureAwait(false) is not { } target)
             {
                 return null;
+            }
+
+            if (verifyOwner is not null && !await verifyOwner(target.Server).ConfigureAwait(false))
+            {
+                return BarrierOutcome.OwnerChanged;
             }
 
             var (sent, error) = await WriteAsync(writes, tally).ConfigureAwait(false);

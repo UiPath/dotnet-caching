@@ -246,7 +246,14 @@ internal sealed partial class InstanceTransitionSequence
     // Bracket verification with generation reads to detect a failover during the read.
     private async Task<TransitionResult?> VerifyCommittedRecordsAsync(string group, Phase phase, Episode episode, CancellationToken cancellationToken, bool repair = true)
     {
+        var approval = episode.AlreadyDurable ? null : episode.Approval;
+        var owner = approval is not null ? await ReadDestinationOwnerAsync(group, cancellationToken).ConfigureAwait(false) : null;
         var before = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
+        if (approval is not null && before != approval.Generations)
+        {
+            return GateBlocked();
+        }
+
         BarrierCheck barrier;
         if (repair)
         {
@@ -274,13 +281,18 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         var after = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
-        if (before is not { } held || after != held)
+        if (approval is not null && after != approval.Generations)
+        {
+            return GateBlocked();
+        }
+
+        if (before is not { } held || after != held || !await HasSameDestinationOwnerAsync(approval, group, owner, cancellationToken).ConfigureAwait(false))
         {
             episode.Blocked = "a generation cannot be read or changed during the final verification";
             return new TransitionResult(TransitionOutcome.CommitIncomplete);
         }
 
-        var final = new FinalVerification(barrier.Verified ?? [], held);
+        var final = new FinalVerification(barrier.Verified ?? [], held) { DestinationOwner = owner };
         if (!final.Covers(Keys(RecordSide.Src, group), Keys(RecordSide.Dst, group)))
         {
             episode.Blocked = "the final verification does not cover the records of both servers";
@@ -291,6 +303,9 @@ internal sealed partial class InstanceTransitionSequence
         Volatile.Write(ref _lastFinal, final);
         return null;
     }
+
+    private async Task<bool> HasSameDestinationOwnerAsync(InstanceGateApproval? approval, string group, (EndPoint Endpoint, ServerGeneration Generation)? owner, CancellationToken cancellationToken) =>
+        approval is null || (owner is not null && await ReadDestinationOwnerAsync(group, cancellationToken).ConfigureAwait(false) == owner);
 
     private bool ChangedSince(Episode episode) =>
         views.Changes.ChangedSince(RecordSide.Src, episode.SourceMark) || views.Changes.ChangedSince(RecordSide.Dst, episode.DestinationMark);

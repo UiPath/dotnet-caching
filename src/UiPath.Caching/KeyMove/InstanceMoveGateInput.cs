@@ -1,0 +1,24 @@
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>Read-only start gate evidence gathered by the leader. The leader reads the current evidence before each authorization.</summary>
+internal sealed record InstanceMoveGateInput(
+    StepInput Start,
+    InstanceMoveGateSide Source,
+    InstanceMoveGateSide Destination,
+    IReadOnlyList<string> PriorGroups,
+    IReadOnlyList<string> OtherGroups,
+    IReadOnlyList<InstanceMoveCacheRequirements> Caches,
+    InstanceMoveBroadcast Broadcast,
+    InstanceMaintainerPatterns Maintainer,
+    bool KeySpacesValid,
+    bool PlainWritesDrained,
+    TimeProvider Time)
+{
+    public InstanceMoveGateSettings Settings { get; init; } = new();
+
+    public bool DestinationBarrierAllowsAdmin { get; init; }
+
+    public Func<CancellationToken, Task<bool>>? ReadPlainWritesDrained { get; init; }
+
+    public Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
+}

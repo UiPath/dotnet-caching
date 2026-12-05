@@ -25,6 +25,7 @@ internal static class StateFields
     public const string Updated = "upd";
     public const string Move = "mv";
     public const string CommitBegun = "cmt";
+    public const string GatedTransit = "gatedTransit";
     public const string HoldOp = "hold:op";
     public const string HoldAuto = "hold:auto";
     public const string ContractHoldPrefix = "contract_broken:";

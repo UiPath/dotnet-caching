@@ -1,0 +1,555 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>Checks instance-move evidence without taking a claim, writing either side or applying a transition.</summary>
+internal static partial class InstanceMoveGates
+{
+    private const string PriorMove = "instance.prior_move";
+    private const string FormatMove = "instance.format_move";
+    private const string SourceInventory = "instance.source_inventory";
+    private const string DestinationEmpty = "instance.destination_empty";
+    private const string OtherGroups = "instance.other_groups";
+    private const string CapabilitiesGate = InstanceCapabilityGates.CapabilitiesGate;
+    private const string CapacityGate = InstanceMoveCapacity.Gate;
+    private const string OffGate = "instance.off";
+    private const string OldLibraryGate = "instance.old_library";
+    private const string SlotIndependenceGate = "instance.slot_independence";
+    private const string KeySpacesGate = "instance.key_spaces";
+
+    /// <summary>The oldest memory sample a gate accepts.</summary>
+    private static readonly TimeSpan MemoryMaxAge = TimeSpan.FromMinutes(1);
+
+    public static Task<InstanceGateDecision> BeforeStartAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
+        StartAsync(input, options, new GateWindow(Target: target), cancellationToken);
+
+    /// <summary>Receiving-group adverts are checked before the producers switch, after the receiving streams can be created.</summary>
+    public static Task<InstanceGateDecision> BeforeCopyAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
+        CopyAsync(input, options, new GateWindow(Target: target), cancellationToken);
+
+    public static Task<InstanceGateDecision> BeforeCloseAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
+        CloseAsync(input, options, new GateWindow(Target: target), cancellationToken);
+
+    /// <summary>The close gate's primary inventory, in addition to the fleet, soak and stored-residue checks.</summary>
+    public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
+        (await CloseAsync(input, new StageDriverOptions(), new GateWindow(), cancellationToken).ConfigureAwait(false)).Failures;
+
+    private static async Task<InstanceGateDecision> StartAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!input.Settings.ForeignSourceListingIsValid)
+        {
+            return new InstanceGateDecision([new GateFailure(SourceInventory, "invalid_foreign_source_key_settings")]);
+        }
+
+        if (!input.Settings.CapacityIsValid)
+        {
+            return new InstanceGateDecision([new GateFailure(CapacityGate, "invalid_capacity_settings")]);
+        }
+
+        if (CheckGateReaders(input, window) is { } unavailable)
+        {
+            return new InstanceGateDecision([unavailable]);
+        }
+
+        var failures = new List<GateFailure>();
+        if (input.Maintainer.Check() is { } pattern)
+        {
+            return new InstanceGateDecision([pattern]);
+        }
+
+        var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+        if (generations is { } current)
+        {
+            var reused = await CheckStartInventoriesAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
+            if (reused && failures.Count == 0)
+            {
+                window.Reset();
+                await CheckStartInventoriesAsync(input, options, current, window, failures, refresh: true, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return Decide(input, options, window, generations, failures, "X1");
+    }
+
+    private static async Task<InstanceGateDecision> CopyAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
+    {
+        if (CheckGateReaders(input, window) is { } unavailable)
+        {
+            return new InstanceGateDecision([unavailable]);
+        }
+
+        if (input.Maintainer.Check() is { } pattern)
+        {
+            return new InstanceGateDecision([pattern]);
+        }
+
+        var failures = new List<GateFailure>();
+        var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+        if (generations is { } current)
+        {
+            var reused = await CheckCopyInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
+            if (reused && failures.Count == 0)
+            {
+                window.Reset();
+                await CheckCopyInventoryAsync(input, options, current, window, failures, refresh: true, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return Decide(input, options, window, generations, failures, "X3");
+    }
+
+    private static async Task<InstanceGateDecision> CloseAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
+    {
+        if (CheckGateReaders(input, window) is { } unavailable)
+        {
+            return new InstanceGateDecision([unavailable]);
+        }
+
+        var failures = new List<GateFailure>();
+        var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+        if (generations is { } current)
+        {
+            var reused = await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
+            if (reused && failures.Count == 0)
+            {
+                window.Reset();
+                await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: true, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return Decide(input, options, window, generations, failures, "X5");
+    }
+
+    private static bool SharesClock(InstanceMoveGateInput input) =>
+        ReferenceEquals(input.Time, input.Source.TimeProvider) && ReferenceEquals(input.Time, input.Destination.TimeProvider);
+
+    private static GateFailure? CheckGateReaders(InstanceMoveGateInput input, GateWindow window)
+    {
+        if (!SharesClock(input))
+        {
+            return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "inconsistent_time_provider");
+        }
+
+        return window.AuthorizesTransition && !input.DestinationBarrierAllowsAdmin
+            ? new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required")
+            : null;
+    }
+
+    private static async Task<bool> CheckStartInventoriesAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+    {
+        if (refresh && !await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var (source, reusedSource) = await ReadInventoryAsync(input.Source, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
+        var (destination, reusedDestination) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh, cancellationToken).ConfigureAwait(false);
+        CheckInventories(input, source, destination, window, failures);
+        if (failures.Count == 0 && source is not null && destination is not null)
+        {
+            CheckInventoryGeneration(source, generations.Src, "src", failures);
+            CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
+        }
+
+        if (failures.Count == 0 && source is not null &&
+            await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
+        {
+            await CheckStartEvidenceAsync(input, options, generations, source, destination, window, failures, cancellationToken).ConfigureAwait(false);
+        }
+
+        return reusedSource || reusedDestination;
+    }
+
+    private static async Task CheckStartEvidenceAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, InstanceInventory source, InstanceInventory? destination, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        window.IncludeClaimRead(input.Time, options);
+        await CheckExclusivityAsync(input, source, destination, window.Pending?.Claim, failures, cancellationToken).ConfigureAwait(false);
+        if (failures.Count != 0)
+        {
+            return;
+        }
+
+        var plainWritesDrained = await ReadAsync(OffGate, ReadPlainWritesAsync, failures).ConfigureAwait(false);
+        input = input with { PlainWritesDrained = plainWritesDrained };
+        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var (srcView, dstView) = await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+        if (!await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        var now = input.Time.GetUtcNow();
+        CheckStartView(input, options, srcView, dstView?.View.State, RecordSide.Src, now, window, failures);
+        CheckStartView(input, options, dstView, dstView?.View.State, RecordSide.Dst, now, window, failures);
+        CheckCapabilityGenerations(input, generations, failures);
+        failures.AddRange(InstanceCapabilityGates.Check(input));
+        CheckMemoryAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
+        CheckMemoryAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
+        CheckDurability(input, options, src, dst, generations, now, failures);
+        window.Include(options, src, dst);
+        if (failures.Count == 0 && src.Preflight is not null && dst.Preflight is not null)
+        {
+            failures.AddRange(InstanceMoveCapacity.Check(input.Settings, src.Preflight.Memory, dst.Preflight.Memory, source, input.Destination.Capabilities?.SlotEnforced == true));
+        }
+
+        Task<bool> ReadPlainWritesAsync()
+        {
+            var read = input.ReadPlainWritesDrained ?? throw new InstanceEvidenceException("plain_write_reader_unavailable");
+            return read(cancellationToken);
+        }
+    }
+
+    private static async Task<bool> CheckCopyInventoryAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+    {
+        var (source, reused) = await ReadInventoryAsync(input.Source, null, DrainGate, failures, refresh, cancellationToken).ConfigureAwait(false);
+        if (source is null)
+        {
+            return reused;
+        }
+
+        CheckInventoryGeneration(source, generations.Src, "src", failures);
+        var destination = window.AuthorizesTransition
+            ? await ReadCopyDestinationAsync(input, generations, source, window, failures, cancellationToken).ConfigureAwait(false)
+            : null;
+        if (failures.Count == 0)
+        {
+            await CheckCopyEvidenceAsync(input, options, generations, source, destination, window, failures, cancellationToken).ConfigureAwait(false);
+        }
+
+        return reused;
+    }
+
+    private static async Task<InstanceInventory?> ReadCopyDestinationAsync(InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var (destination, _) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh: true, cancellationToken).ConfigureAwait(false);
+        if (destination is not null)
+        {
+            CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
+            var allowStreams = InstanceCapabilityGates.NeedsStreams(input, source);
+            CheckInventories(input, null, destination, window, failures, copying: true, allowStreams);
+        }
+
+        return destination;
+    }
+
+    private static async Task CheckCopyEvidenceAsync(InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, InstanceInventory source, InstanceInventory? destination, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        if (window.AuthorizesTransition)
+        {
+            window.IncludeClaimRead(input.Time, options);
+            await CheckExclusivityAsync(input, source, destination, input.Start.State.Claim, failures, cancellationToken, requireOwn: true).ConfigureAwait(false);
+            await CheckAuthoritativeStateAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
+        }
+
+        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var drain = InstanceCapabilityGates.NeedsDrain(input, source);
+        var checkFleet = window.AuthorizesTransition || drain;
+        var (srcView, dstView) = checkFleet ? await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false) : default;
+        if (!await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        var now = input.Time.GetUtcNow();
+        CheckCapabilityGenerations(input, generations, failures);
+        failures.AddRange(InstanceCapabilityGates.Check(input));
+        if (drain)
+        {
+            failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
+        }
+
+        if (checkFleet)
+        {
+            var readiness = new CopyReadiness(drain, InstanceCapabilityGates.NeedsStreams(input, source));
+            CheckCopyView(input, options, srcView, dstView?.View.State, RecordSide.Src, now, readiness, window, failures);
+            CheckCopyView(input, options, dstView, dstView?.View.State, RecordSide.Dst, now, readiness, window, failures);
+        }
+
+        CheckMemoryAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
+        CheckMemoryAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
+        CheckDurability(input, options, src, dst, generations, now, failures);
+        window.Include(options, src, dst);
+    }
+
+    private static async Task<bool> CheckCloseInventoryAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+    {
+        var (inventory, reused) = await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
+        if (inventory is not null)
+        {
+            CheckInventoryGeneration(inventory, generations.Src, "src", failures);
+            if (window.AuthorizesTransition)
+            {
+                await CheckCloseEvidenceAsync(input, options, generations, inventory, window, failures, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                CheckCloseResidue(input.Caches, input.Start.State, inventory, failures);
+            }
+
+            await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
+        }
+
+        return reused;
+    }
+
+    private static void CheckCloseResidue(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory, List<GateFailure> failures)
+    {
+        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
+        }
+        else if (caches.Any(cache => cache.NoOrigin && inventory.Residue.GetValueOrDefault(cache.Cache) > 0))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "noorigin_source_residue"));
+        }
+        // Origin-backed caps are quantitative. Treat the observed count as an upper estimate.
+        else if (CloseGates.Inventory(state, inventory.Residue) is { } grown)
+        {
+            failures.Add(grown);
+        }
+    }
+
+    private static bool CloseCachesKnown(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory) =>
+        state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(caches.Select(cache => cache.Cache)) &&
+        state.CacheIds.All(cache => state.Residue?.ContainsKey(cache) == true) &&
+        inventory.Residue.Keys.All(state.CacheIds.Contains) && inventory.Residue.Values.Sum() == inventory.Movable;
+
+    private static void CheckCapabilityGenerations(InstanceMoveGateInput input, GenerationPair generations, List<GateFailure> failures)
+    {
+        if (input.Source.CapabilityGeneration != generations.Src || input.Destination.CapabilityGeneration != generations.Dst)
+        {
+            failures.Add(new GateFailure(CapabilitiesGate, "capability_generation_mismatch"));
+        }
+    }
+
+    private static void CheckRegistration(InstanceMoveGateInput input, StateRecord? pending, List<GateFailure> failures)
+    {
+        var start = input.Start;
+        if (start.Advertised.Count == 0 || start.Advertised.Any(node => node.Bypasses || !node.Has(InstanceMoveRegistrationEvidence.OldLibraryRemoved)))
+        {
+            failures.Add(new GateFailure(OldLibraryGate,"library_only_registration_missing"));
+        }
+
+        if (start.Advertised.Count == 0 || start.Advertised.Any(node => !node.Has(InstanceMoveRegistrationEvidence.SlotIndependent)))
+        {
+            failures.Add(new GateFailure(SlotIndependenceGate,"slot_independence_missing"));
+        }
+
+        if (!input.KeySpacesValid || !start.State.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(input.Caches.Select(cache => cache.Cache)))
+        {
+            failures.Add(new GateFailure(KeySpacesGate,"key_spaces_unverified"));
+        }
+
+        if (!input.PlainWritesDrained || start.State is not { State: KeyMoveStates.Off, Durable: true, NPop: 0, HoldAuto.Length: 0, HoldOp.Length: 0 }
+            || start.Advertised.Any(node => !node.Acknowledges(start.Group, start.State) && (pending is null || !node.Acknowledges(start.Group, pending))))
+        {
+            failures.Add(new GateFailure(OffGate,"off_identity_or_plain_writes_unsettled"));
+        }
+    }
+
+    private static async Task CheckExclusivityAsync(
+        InstanceMoveGateInput input, InstanceInventory source, InstanceInventory? destination, string? ownClaim, List<GateFailure> failures, CancellationToken cancellationToken, bool requireOwn = false)
+    {
+        var claimGroups = await ReadAsync(PriorMove, () => CheckClaimsAsync(input, ownClaim, requireOwn, failures, cancellationToken), failures).ConfigureAwait(false) ?? [];
+        await ReadAsync(OtherGroups, () => CheckPeersAsync(input with { OtherGroups = [.. input.OtherGroups, .. claimGroups] }, source, destination, failures, cancellationToken), failures).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<string>> CheckClaimsAsync(InstanceMoveGateInput input, string? ownClaim, bool requireOwn, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var (source, destination) = await ReadClaimsAsync(input, cancellationToken).ConfigureAwait(false);
+        var groups = input.PriorGroups.ToHashSet(StringComparer.Ordinal);
+        var moves = source.Moves.Where(move => IsPriorMove(move.Key, groups)).ToArray();
+        if (source.Malformed || destination.Malformed || source.Live.Any(move => !MatchesOwnClaim(move, $"im:{input.Start.Group}", ownClaim)) ||
+            destination.Live.Any(move => !MatchesOwnClaim(move, $"imd:{input.Start.Group}", ownClaim)) ||
+            moves.Concat(destination.Moves.Where(move => IsPriorMove(move.Key, groups))).Any(move => !ClosedAtS5(move.Value)) ||
+            !PriorGroupsMatch(input.PriorGroups, moves))
+        {
+            failures.Add(new GateFailure(PriorMove, "closed_swept_claims_required"));
+        }
+
+        if (requireOwn && !HasExactOpenClaims(source, destination, input.Start.Group, ownClaim))
+        {
+            failures.Add(new GateFailure(PriorMove, "own_claim_missing"));
+        }
+
+        if (source.Live.Concat(destination.Live).Any(move => IsFormatMove(move.Key)))
+        {
+            failures.Add(new GateFailure(FormatMove, "format_move_live"));
+        }
+
+        return [.. source.Moves.Keys.Concat(destination.Moves.Keys).Select(field => ClaimGrammar.ValidField(field)!.Value.Group)];
+    }
+
+    private static bool MatchesOwnClaim(KeyValuePair<string, ClaimValue> move, string field, string? token) =>
+        !string.IsNullOrEmpty(token) && move.Key == field && move.Value.Token == token && move.Value.Descriptor == "inst";
+
+    private static bool HasExactOpenClaims(ClaimRecord source, ClaimRecord destination, string group, string? token) =>
+        !source.Malformed && !destination.Malformed && HasOpenClaim(source, $"im:{group}", token) && HasOpenClaim(destination, $"imd:{group}", token);
+
+    private static bool HasOpenClaim(ClaimRecord record, string field, string? token) =>
+        record.Moves.TryGetValue(field, out var value) && value.Status == ClaimGrammar.Open && MatchesOwnClaim(new(field, value), field, token);
+
+    private static async Task<(ClaimRecord Source, ClaimRecord Destination)> ReadClaimsAsync(InstanceMoveGateInput input, CancellationToken cancellationToken)
+    {
+        var readSource = input.Source.ReadClaim ?? throw new InstanceEvidenceException("src:claim_reader_unavailable");
+        var readDestination = input.Destination.ReadClaim ?? throw new InstanceEvidenceException("dst:claim_reader_unavailable");
+        var source = await readSource(cancellationToken).ConfigureAwait(false);
+        var destination = await readDestination(cancellationToken).ConfigureAwait(false);
+        return (source, destination);
+    }
+
+    private static bool IsPriorMove(string field, HashSet<string> groups) =>
+        ClaimGrammar.ValidField(field) is { Kind: "rt" or "fm" } parsed && groups.Contains(parsed.Group);
+
+    private static bool IsFormatMove(string field) => ClaimGrammar.ValidField(field) is { Kind: "fm" };
+
+    private static bool ClosedAtS5(ClaimValue claim) =>
+        claim.Status == ClaimGrammar.Closed && claim.Cert.EndsWith(":" + KeyMoveStates.Done, StringComparison.Ordinal);
+
+    private static bool PriorGroupsMatch(IReadOnlyList<string> groups, IReadOnlyList<KeyValuePair<string, ClaimValue>> moves)
+    {
+        var certified = moves.Select(move => ClaimGrammar.ValidField(move.Key)!.Value.Group).ToHashSet(StringComparer.Ordinal);
+        return groups.Count != 0 && certified.SetEquals(groups) &&
+            moves.Any(move => ClaimGrammar.ValidField(move.Key) is { Kind: "rt" });
+    }
+
+    private static async Task CheckPeersAsync(
+        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var readRawPeer = input.Source.ReadRawPeerState ?? throw new InstanceEvidenceException("src:raw_peer_state_reader_unavailable");
+        var peers = input.OtherGroups.Concat(input.PriorGroups).Concat(source?.StateGroups ?? []).Concat(destination?.StateGroups ?? []);
+        foreach (var batch in peers.Distinct(StringComparer.Ordinal).Where(group => group != input.Start.Group).Chunk(32))
+        {
+            var open = await Task.WhenAll(batch.Select(group => CheckPeerAsync(input, readRawPeer, group, cancellationToken))).ConfigureAwait(false);
+            failures.AddRange(open.OfType<GateFailure>());
+        }
+    }
+
+    private static async Task<GateFailure?> CheckPeerAsync(InstanceMoveGateInput input, Func<string, CancellationToken, Task<StateRecord?>> readRawPeer, string group, CancellationToken cancellationToken)
+    {
+        var source = input.Source.ReadState(group, cancellationToken);
+        var destination = input.Destination.ReadState(group, cancellationToken);
+        var rawPeer = readRawPeer(group, cancellationToken);
+        var states = await Task.WhenAll(source, destination, rawPeer).ConfigureAwait(false);
+        return states.Any(Unfinished) ? new GateFailure(OtherGroups, group) : null;
+    }
+
+    private static bool Unfinished(StateRecord? state) => state switch
+    {
+        null => false,
+        { State: KeyMoveStates.Off, Durable: true, NPop: 0, HoldAuto.Length: 0, HoldOp.Length: 0 } => state.Field(StateFields.ColdStart).Length != 0,
+        { State: KeyMoveStates.Done, Durable: true } => state.Swept != state.Id,
+        _ => true,
+    };
+
+    private static void CheckInventories(
+        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, GateWindow window, List<GateFailure> failures, bool copying = false, bool allowStreams = false)
+    {
+        if (source is not null)
+        {
+            if (source.Invalid > 0 || !input.Settings.MatchesForeignSourceKeys(source))
+            {
+                failures.Add(new GateFailure(SourceInventory, $"invalid={source.Invalid},foreign_source_keys={source.ForeignSourceKeys.Count},listing={source.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
+            }
+
+            failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
+        }
+
+        if (destination is not null)
+        {
+            // SYNC can create this group's slot controls during X1. They are expected when X3 starts.
+            var ownSlots = copying || window.Pending is not null ? destination.SlotControlsByGroup.GetValueOrDefault(input.Start.Group) : 0;
+            var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(input.Start.Group);
+            var records = destination.TransferRecords + destination.SlotControls - ownSlots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
+            var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+            var drainKeys = allowStreams ? destination.Sets : destination.DrainKeys;
+            if (StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty) is { } empty)
+            {
+                failures.Add(empty);
+            }
+        }
+    }
+
+    private static void CheckMemoryAge(InstanceMovePreflight? evidence, InstanceMoveGateSide side, RecordSide role, DateTimeOffset now, List<GateFailure> failures)
+    {
+        if (evidence is not null && !MemoryIsCurrent(evidence.Memory, side.Capabilities, role, now))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, $"{SideCapabilities.Label(role)}:missing_stale_or_mislabelled_memory"));
+        }
+    }
+
+    private static async Task<InstanceMovePreflight?> ReadPreflightAsync(
+        InstanceMoveGateSide side, RecordSide role, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var label = SideCapabilities.Label(role);
+        var evidence = await ReadAsync(KeyMoveGateIds.StartServerPreflight, () => side.ReadPreflight(cancellationToken), failures, label).ConfigureAwait(false);
+        if (evidence is null)
+        {
+            return null;
+        }
+
+        var result = evidence.ToResult();
+        if (StartGates.Server(result) is { } server)
+        {
+            failures.Add(server with { Reason = $"{label}:{server.Reason}" });
+            return null;
+        }
+
+        return evidence;
+    }
+
+    private static bool MemoryIsCurrent(IReadOnlyList<InstanceMemoryReading> readings, SideCapabilities? capabilities, RecordSide role, DateTimeOffset now) =>
+        capabilities is { Masters.Count: > 0 } && readings.Count == capabilities.Masters.Count &&
+        readings.All(reading => reading.Side == role && reading.At <= now && now - reading.At <= MemoryMaxAge && reading.Memory.UsedBytes is >= 0) &&
+        capabilities.Masters.All(master => readings.Any(reading => EndPointMatch.Same(reading.Memory.Endpoint, master.EndPoint)));
+
+    private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadInventoryAsync(
+        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+    {
+        return await ReadAsync(gate, () => side.Inventory(listingBudget, refresh, cancellationToken), failures).ConfigureAwait(false);
+    }
+
+    private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>
+        ReadAsync(
+            gate,
+            async () =>
+            {
+                await read().ConfigureAwait(false);
+                return true;
+            },
+            failures,
+            side);
+
+    private static async Task<T?> ReadAsync<T>(string gate, Func<Task<T>> read, List<GateFailure> failures, string? side = null)
+    {
+        try
+        {
+            return await read().ConfigureAwait(false);
+        }
+        catch (InstanceForeignSourceKeyListingLimitException ex)
+        {
+            failures.Add(new GateFailure(gate, ex.Message));
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException or FormatException or InvalidCastException or OverflowException
+            or InvalidOperationException or ArgumentException or IOException)
+        {
+            var reason = Reason(ex);
+            failures.Add(new GateFailure(gate, side is null ? reason : $"{side}:{reason}"));
+        }
+
+        return default;
+    }
+}

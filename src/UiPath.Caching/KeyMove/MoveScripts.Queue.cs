@@ -5,17 +5,22 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class MoveScripts
 {
-    internal static Task<RedisResult> QueueTransit(ITransaction transaction, RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence)
+    internal static Task<RedisResult> QueueTransit(ITransaction transaction, RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false)
     {
         var (args, _, _) = TransitArguments(expected, target, fence);
-        return transaction.ScriptEvaluateAsync(TransitScript, KeysOf(state, fence), args, Master);
+        return transaction.ScriptEvaluateAsync(bindPredecessor ? BoundTransitScript : TransitScript, KeysOf(state, fence), args, Master);
     }
 
     internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence) =>
         transaction.ScriptEvaluateAsync(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty], Master);
 
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null) =>
-        transaction.ScriptEvaluateAsync(DurableScript, KeysOf(state, fence), [id, release, fence?.Token ?? string.Empty], Master);
+    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0)
+    {
+        RedisValue[] arguments = owner is { } generation
+            ? [id, release, fence?.Token ?? string.Empty, generation.RunId, generation.ReplicationId, deadline]
+            : [id, release, fence?.Token ?? string.Empty];
+        return transaction.ScriptEvaluateAsync(DurableScript, KeysOf(state, fence), arguments, Master);
+    }
 
     internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
         transaction.ScriptEvaluateAsync(CtlSyncScript, [control], ControlSyncArguments(record), Master);
@@ -23,14 +28,20 @@ internal sealed partial class MoveScripts
     internal static Task<RedisResult> QueueControlCommit(ITransaction transaction, RedisKey control, long ep, string id) =>
         transaction.ScriptEvaluateAsync(CtlCommitScript, [control], [ep, id], Master);
 
-    internal static RecordOp TransitOp(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence)
+    internal static RecordOp TransitOp(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false)
     {
+        if (bindPredecessor && (target.Clear?.Contains(StateFields.Prev) == true || target.Set?.Any(field => field.Field == StateFields.Prev) == true))
+        {
+            throw new ArgumentException("TRANSIT sets the bound predecessor.", nameof(target));
+        }
+
         _ = TransitArguments(expected, target, fence);
         return new RecordOp(
             state,
-            t => QueueTransit(t, state, expected, target, fence),
-            held => PlanTransit(state, held, expected, target, fence),
-            held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id,
+            t => QueueTransit(t, state, expected, target, fence, bindPredecessor),
+            held => PlanTransit(state, held, expected, target, fence, bindPredecessor),
+            held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id &&
+                (!bindPredecessor || Field(held, StateFields.Durable) == "1" || Field(held, StateFields.Prev) == target.Prev),
             fence);
     }
 
@@ -44,10 +55,10 @@ internal sealed partial class MoveScripts
             held => Field(held, StateFields.CommitBegun) == id,
             fence);
 
-    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence) =>
+    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release, fence),
+            t => QueueDurable(t, state, id, release, fence, owner, deadline),
             held => PlanDurable(state, held, id, release, fence),
             held => Field(held, StateFields.Id) == id && Field(held, StateFields.Durable) == "1" &&
                 (release.Length == 0 || Field(held, StateFields.Release) == release),
@@ -91,14 +102,20 @@ internal sealed partial class MoveScripts
         Has(held, idField) ? Condition.HashEqual(key, idField, Field(held, idField)) : Condition.HashNotExists(key, idField),
     ];
 
-    private static ConditionPlan PlanTransit(RedisKey state, HashEntry[] held, StateExpectation expected, StateTarget target, LeaseFence? fence)
+    private static ConditionPlan PlanTransit(RedisKey state, HashEntry[] held, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor)
     {
         var (_, optional, clear) = TransitArguments(expected, target, fence);
         var ep = Field(held, StateFields.Ep);
         var id = Field(held, StateFields.Id);
         if (Has(held, StateFields.Ep) && ep == target.Ep.ToString(CultureInfo.InvariantCulture) && id == target.Id)
         {
-            return new ConditionPlan(Repeated, WithFence(fence, IdentityConditions(state, held, StateFields.Ep, StateFields.Id)), t => _ = t.HashSetAsync(state, StateFields.Id, target.Id, When.Always, Master));
+            return PlanRepeatedTransit(state, held, target, fence, bindPredecessor);
+        }
+
+        var predecessor = bindPredecessor ? PredecessorConditions(state, held, target.Prev) : [];
+        if (predecessor is null)
+        {
+            return new ConditionPlan(ExpectationFailed, [], null);
         }
 
         Condition[] conditions;
@@ -123,12 +140,37 @@ internal sealed partial class MoveScripts
             conditions =
             [
                 .. WithFence(fence, IdentityConditions(state, held, StateFields.Ep, StateFields.Id)),
+                .. predecessor,
                 Condition.HashEqual(state, StateFields.Durable, Field(held, StateFields.Durable)),
                 Has(held, StateFields.CommitBegun) ? Condition.HashEqual(state, StateFields.CommitBegun, Field(held, StateFields.CommitBegun)) : Condition.HashNotExists(state, StateFields.CommitBegun),
             ];
         }
 
         return new ConditionPlan(Written, conditions, TransitConditionWrite(state, target, optional, clear));
+    }
+
+    private static ConditionPlan PlanRepeatedTransit(RedisKey state, HashEntry[] held, StateTarget target, LeaseFence? fence, bool bindPredecessor)
+    {
+        var conditions = WithFence(fence, IdentityConditions(state, held, StateFields.Ep, StateFields.Id));
+        if (bindPredecessor && Field(held, StateFields.Durable) == "0")
+        {
+            return Field(held, StateFields.Prev) == target.Prev
+                ? new ConditionPlan(Repeated, [.. conditions, Condition.HashEqual(state, StateFields.Prev, target.Prev)], Repeat)
+                : new ConditionPlan(ExpectationFailed, [], null);
+        }
+
+        return new ConditionPlan(Repeated, conditions, Repeat);
+
+        void Repeat(ITransaction transaction) => _ = transaction.HashSetAsync(state, StateFields.Id, target.Id, When.Always, Master);
+    }
+
+    private static Condition[]? PredecessorConditions(RedisKey state, HashEntry[] held, string expected)
+    {
+        string[] fields = [StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, StateFields.Id];
+        var values = fields.Select(field => Field(held, field)).ToArray();
+        return string.Join(':', values) == expected
+            ? [.. fields.Zip(values, (field, value) => Condition.HashEqual(state, field, value))]
+            : null;
     }
 
     private static Action<ITransaction> TransitConditionWrite(RedisKey state, StateTarget target, List<(string Field, RedisValue Value)> optional, IReadOnlyList<string> clear)
