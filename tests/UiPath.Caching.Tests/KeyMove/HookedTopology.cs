@@ -46,6 +46,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // Rewrites the text of every INFO a barrier reads after its WAIT (master, text); the INFO inside the transaction is not seen here.
     public Func<EndPoint, string, string>? Info { get; set; }
 
+    // Rewrites INFO read inside the barrier transaction, to present a different server generation to the controller.
+    public Func<EndPoint, string, string>? TransactionInfo { get; set; }
+
     // A reply to CONFIG GET on the dedicated preflight connection.
     public Func<RedisValue, Task<KeyValuePair<string, string>[]>>? ConfigGet { get; set; }
 
@@ -57,6 +60,8 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
 
     // Whether the EXEC of the barrier's transaction (number from 1) fails with no reply before the server ran it: the write did not land, though the client cannot tell.
     public Func<int, bool>? LoseBeforeApply { get; set; }
+
+    public Action? BeforeCommitMarker { get; set; }
 
     // The server refuses scripts: a script alone fails with NOPERM, and a transaction that queues one is discarded with EXECABORT. The scripts of the channels are then built with <see cref="ServerVersion"/>.
     public bool RefuseScripts { get; set; }
@@ -116,7 +121,7 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
 
         public IDatabase ControlDatabase => Hooked(owner.AfterControlRead is { } after ? RaceControl(after) : channel.ControlDatabase);
 
-        public MoveScripts State => owner.RefuseScripts ? _state ??= new MoveScripts(StateDatabase, true, owner.ServerVersion) : channel.State;
+        public MoveScripts State => owner.RefuseScripts || owner.BeforeCommitMarker is not null ? _state ??= new MoveScripts(StateDatabase, true, owner.ServerVersion) : channel.State;
 
         public IDatabase StateDatabase => Hooked(channel.StateDatabase);
 
@@ -127,6 +132,8 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
             owner.StateOwner?.Invoke(Endpoint, key, Interlocked.Increment(ref owner._stateCalls)) ?? await channel.StateOwnerAsync(key);
 
         public ValueTask DisposeAsync() => channel.DisposeAsync();
+
+        private static bool IsCommitMarker(object?[] args) => args[0] is string script && script.Contains("'cmt'", StringComparison.Ordinal);
 
         private static async Task<bool> Completed(Task source)
         {
@@ -180,14 +187,26 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
             InterceptingProxy.Wrap(database, (method, args) => method.Name switch
             {
                 "get_Multiplexer" => HookedMultiplexer(database.Multiplexer),
-                nameof(IDatabase.CreateTransaction) => HookedTransaction(database.CreateTransaction(args[0])),
+                nameof(IDatabase.CreateTransaction) => WithTransactionInfo(HookedTransaction(database.CreateTransaction(args[0]))),
                 nameof(IDatabase.ScriptEvaluateAsync) when owner.RefuseScripts && args[0] is string => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval' command")),
+                nameof(IDatabase.ScriptEvaluateAsync) => ObserveMarker(args),
                 _ => InterceptingProxy.Proceed,
             });
 
-        private ITransaction HookedTransaction(ITransaction real)
+        private object ObserveMarker(object?[] args)
+        {
+            if (IsCommitMarker(args))
+            {
+                owner.BeforeCommitMarker?.Invoke();
+            }
+
+            return InterceptingProxy.Proceed;
+        }
+
+            private ITransaction HookedTransaction(ITransaction real)
         {
             var refused = false;
+            var marker = false;
             var pending = new List<Action<Exception>>();
             return InterceptingProxy.Wrap(real, (method, args) =>
             {
@@ -210,8 +229,18 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
                     return Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval' command"));
                 }
 
+                if (method.Name == nameof(ITransaction.ScriptEvaluateAsync))
+                {
+                    marker |= IsCommitMarker(args);
+                }
+
                 if (method.Name == nameof(ITransaction.ExecuteAsync) && args is [CommandFlags flags])
                 {
+                    if (marker)
+                    {
+                        owner.BeforeCommitMarker?.Invoke();
+                    }
+
                     return refused
                         ? Task.FromException<bool>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "EXECABORT Transaction discarded because of previous errors."))
                         : ExecuteAsync(real, flags, pending);
@@ -220,6 +249,15 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
                 return InterceptingProxy.Proceed;
             });
         }
+
+        private ITransaction WithTransactionInfo(ITransaction transaction) => owner.TransactionInfo is { } rewrite
+            ? InterceptingProxy.Wrap(transaction, (method, args) => method.Name == nameof(ITransaction.ExecuteAsync) && args is ["INFO", ..]
+                ? RewriteTransactionInfoAsync(transaction.ExecuteAsync("INFO"), rewrite)
+                : InterceptingProxy.Proceed)
+            : transaction;
+
+        private async Task<RedisResult> RewriteTransactionInfoAsync(Task<RedisResult> reply, Func<EndPoint, string, string> rewrite) =>
+            RedisResult.Create((RedisValue)rewrite(Endpoint, (string)(await reply)!));
 
         private async Task<bool> ExecuteAsync(ITransaction real, CommandFlags flags, List<Action<Exception>> pending)
         {

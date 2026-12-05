@@ -11,16 +11,15 @@ internal sealed partial class MoveScripts
         return transaction.ScriptEvaluateAsync(bindPredecessor ? BoundTransitScript : TransitScript, KeysOf(state, fence), args, Master);
     }
 
-    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence) =>
-        transaction.ScriptEvaluateAsync(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty], Master);
+    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false) =>
+        transaction.ScriptEvaluateAsync(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, guarded ? "1" : "0"], Master);
 
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0)
-    {
-        RedisValue[] arguments = owner is { } generation
-            ? [id, release, fence?.Token ?? string.Empty, generation.RunId, generation.ReplicationId, deadline]
-            : [id, release, fence?.Token ?? string.Empty];
-        return transaction.ScriptEvaluateAsync(DurableScript, KeysOf(state, fence), arguments, Master);
-    }
+    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null) =>
+        transaction.ScriptEvaluateAsync(
+            DurableScript,
+            KeysOf(state, fence),
+            DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline),
+            Master);
 
     internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
         transaction.ScriptEvaluateAsync(CtlSyncScript, [control], ControlSyncArguments(record), Master);
@@ -45,23 +44,21 @@ internal sealed partial class MoveScripts
             fence);
     }
 
-    internal static RecordOp CommitBeginOp(RedisKey state, string id, LeaseFence? fence) =>
+    internal static RecordOp CommitBeginOp(RedisKey state, string id, LeaseFence? fence, bool guarded = false) =>
         new(
             state,
-            t => QueueCommitBegin(t, state, id, fence),
-            held => Field(held, StateFields.Id) != id
-                ? new ConditionPlan(ExpectationFailed, [], null)
-                : new ConditionPlan(Written, WithFence(fence, Condition.HashEqual(state, StateFields.Id, id)), t => _ = t.HashSetAsync(state, StateFields.CommitBegun, id, When.Always, Master)),
+            t => QueueCommitBegin(t, state, id, fence, guarded),
+            held => PlanCommitBegin(state, held, id, fence, guarded),
             held => Field(held, StateFields.CommitBegun) == id,
             fence);
 
-    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0) =>
+    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release, fence, owner, deadline),
-            held => PlanDurable(state, held, id, release, fence),
-            held => Field(held, StateFields.Id) == id && Field(held, StateFields.Durable) == "1" &&
-                (release.Length == 0 || Field(held, StateFields.Release) == release),
+            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation),
+            held => stage ? CommitBeginOp(state, id, fence).Plan(held) : PlanDurable(state, held, id, release, fence, generation),
+            held => Field(held, StateFields.Id) == id && (stage ? Field(held, StateFields.CommitBegun) == id :
+                Field(held, StateFields.Durable) == "1" && (release.Length == 0 || Field(held, StateFields.Release) == release)),
             fence);
 
     internal static RecordOp ControlSyncOp(RedisKey control, ControlRecord record) =>
@@ -77,6 +74,10 @@ internal sealed partial class MoveScripts
             t => QueueControlCommit(t, control, ep, id),
             held => PlanControlCommit(control, held, ep, id),
             held => Field(held, "ep") == ep.ToString(CultureInfo.InvariantCulture) && Field(held, "id") == id && Field(held, "dur") == "1");
+
+    // ARGV: id, release, fence token, stage flag, primary run id, replication id, deadline in Unix milliseconds.
+    private static RedisValue[] DurableArguments(string id, string release, LeaseFence? fence, bool stage, string? runId, string? replicationId, long deadline) =>
+        [id, release, fence?.Token ?? string.Empty, stage ? "1" : "0", runId ?? string.Empty, replicationId ?? string.Empty, deadline];
 
     private static string Field(HashEntry[] held, string name)
     {
@@ -101,6 +102,18 @@ internal sealed partial class MoveScripts
         Has(held, epField) ? Condition.HashEqual(key, epField, Field(held, epField)) : Condition.HashNotExists(key, epField),
         Has(held, idField) ? Condition.HashEqual(key, idField, Field(held, idField)) : Condition.HashNotExists(key, idField),
     ];
+
+    private static ConditionPlan PlanCommitBegin(RedisKey state, HashEntry[] held, string id, LeaseFence? fence, bool guarded)
+    {
+        if (guarded)
+        {
+            return new ConditionPlan(DurableGenerationUnverified, [], null);
+        }
+
+        return Field(held, StateFields.Id) != id
+            ? new ConditionPlan(ExpectationFailed, [], null)
+            : new ConditionPlan(Written, WithFence(fence, Condition.HashEqual(state, StateFields.Id, id)), t => _ = t.HashSetAsync(state, StateFields.CommitBegun, id, When.Always, Master));
+    }
 
     private static ConditionPlan PlanTransit(RedisKey state, HashEntry[] held, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor)
     {
@@ -194,8 +207,14 @@ internal sealed partial class MoveScripts
         };
     }
 
-    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence)
+    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence, ConnectionProof? settledGeneration)
     {
+        // A watched key does not pin the generation that the claim guard settled.
+        if (settledGeneration is not null)
+        {
+            return new ConditionPlan(DurableGenerationUnverified, [], null);
+        }
+
         string[] fields = [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep];
         if (Field(held, StateFields.Id) != id || fields.Skip(1).Any(f => !Has(held, f)))
         {

@@ -59,30 +59,40 @@ internal sealed class ClaimStore
     public async Task<string?> ReadFieldAsync(string field, CancellationToken cancellationToken) =>
         (string?)await _db.HashGetAsync(Key, field, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
 
-    /// <param name="expectedPointer">For <c>fm</c>, the exact <c>cur:fm</c> value the gate read, or <c>-</c> when it was absent; empty for every other kind.</param>
-    public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer) =>
-        RunAsync(ClaimScripts.Pend, [field, token, descriptor, expectedPointer], record => ClaimLogic.Pend(record, field, token, descriptor, expectedPointer));
+    public async Task<string> ReadPendRevisionAsync(CancellationToken cancellationToken) =>
+        await ReadFieldAsync(ClaimGrammar.PendRevision, cancellationToken).ConfigureAwait(false) ?? ClaimGrammar.NoPointer;
 
-    // A repeated mirror pend rewrites the field so WAIT has an offset to confirm.
-    public Task<ClaimResult> PendConfirmedAsync(string field, string token, string descriptor)
+    /// <param name="expectedPointer">For <c>fm</c>, the exact <c>cur:fm</c> value the gate read, or <c>-</c> when it was absent; empty for every other kind.</param>
+    public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer, string pendRevision = "") =>
+        RunAsync(ClaimScripts.Pend, [field, token, descriptor, expectedPointer, pendRevision], record => ClaimLogic.Pend(record, field, token, descriptor, expectedPointer, pendRevision));
+
+    public Task<ClaimResult> PendMirrorAsync(string field, string token, string descriptor, string pendRevision)
     {
-        RedisValue[] args = [field, token, descriptor, string.Empty];
-        return DurableAsync(() => RunAsync(ClaimScripts.Pend, args, record => ClaimLogic.Pend(record, field, token, descriptor, string.Empty), bound: true));
+        RedisValue[] args = [field, token, descriptor, string.Empty, pendRevision];
+        return WriteAsync(() => RunAsync(ClaimScripts.Pend, args, record => ClaimLogic.Pend(record, field, token, descriptor, string.Empty, pendRevision), bound: true), confirm: false);
     }
 
-    public async Task<ClaimResult> OpenAsync(string field, string token, string descriptor, bool restore)
+    public Task<ClaimResult> OpenAsync(string field, string token, string descriptor, bool restore, bool confirm = true)
     {
         RedisValue[] args = [field, token, descriptor, restore ? "1" : "0"];
-        return await DurableAsync(() => RunAsync(ClaimScripts.Open, args, record => ClaimLogic.Open(record, field, token, descriptor, restore), bound: true)).ConfigureAwait(false);
+        return WriteAsync(() => RunAsync(ClaimScripts.Open, args, record => ClaimLogic.Open(record, field, token, descriptor, restore), bound: true), confirm);
     }
 
     /// <summary>A certificate: <paramref name="swept"/> writes <c>done</c> (a committed done with <c>lswept</c> stored), otherwise <c>off</c>.</summary>
-    public Task<ClaimResult> CertifyAsync(string field, string token, long epoch, bool swept) =>
-        ReleaseAsync(field, token, "cert", epoch.ToString(System.Globalization.CultureInfo.InvariantCulture), swept ? KeyMoveStates.Done : KeyMoveStates.Off);
+    public Task<ClaimResult> CertifyAsync(string field, string token, long epoch, bool swept, bool confirm = true) =>
+        ReleaseAsync(field, token, "cert", epoch.ToString(System.Globalization.CultureInfo.InvariantCulture), swept ? KeyMoveStates.Done : KeyMoveStates.Off, confirm);
 
-    public Task<ClaimResult> IdleAsync(string field, string token) => ReleaseAsync(field, token, ClaimGrammar.Idle, string.Empty, string.Empty);
+    public Task<ClaimResult> IdleAsync(string field, string token, bool confirm = true) =>
+        ReleaseAsync(field, token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, pendRevision: RetirementRevision(field));
 
-    public Task<ClaimResult> CloseAsync(string field, string token) => ReleaseAsync(field, token, ClaimGrammar.Closed, string.Empty, string.Empty);
+    public Task<ClaimResult> IdleIfAsync(string field, ClaimValue expected, bool confirm = false) =>
+        ReleaseAsync(field, expected.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, expected.Text, pendRevision: RetirementRevision(field));
+
+    public Task<ClaimResult> RememberIdleAsync(string field, ClaimValue idle, ClaimValue? previous = null, bool fencePend = false) =>
+        ReleaseAsync(field, idle.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm: false, expected: previous?.Text ?? "-", missing: idle.Text, pendRevision: fencePend ? MoveScripts.NewNonce() : string.Empty);
+
+    public Task<ClaimResult> CloseAsync(string field, string token, bool confirm = true) =>
+        ReleaseAsync(field, token, ClaimGrammar.Closed, string.Empty, string.Empty, confirm);
 
     public Task<ClaimResult> ReopenAsync(string field, string token) =>
         DurableAsync(() => RunAsync(ClaimScripts.Reopen, [field, token], record => ClaimLogic.Reopen(record, field, token), bound: true));
@@ -91,8 +101,11 @@ internal sealed class ClaimStore
     public Task<long> DropAsync(string field, string expected, string confirm) =>
         RunAsync(ClaimScripts.Drop, [field, expected, confirm], record => ClaimLogic.Drop(record, field, expected, confirm));
 
-    internal Task<ClaimResult> ReleaseAsync(string field, string token, string target, string epoch, string terminal) =>
-        DurableAsync(() => RunAsync(ClaimScripts.Release, [field, token, target, epoch, terminal], record => ClaimLogic.Release(record, field, token, target, epoch, terminal), bound: true));
+    internal Task<ClaimResult> ReleaseAsync(string field, string token, string target, string epoch, string terminal, bool confirm = true, string expected = "", string missing = "", string pendRevision = "") =>
+        WriteAsync(() => RunAsync(ClaimScripts.Release, [field, token, target, epoch, terminal, expected, missing, pendRevision], record => ClaimLogic.Release(record, field, token, target, epoch, terminal, expected, missing, pendRevision), bound: true), confirm);
+
+    private static string RetirementRevision(string field) =>
+        ClaimGrammar.ValidField(field)?.Kind is "im" or "imd" ? MoveScripts.NewNonce() : string.Empty;
 
     private static List<KeyValuePair<string, string>> ToPairs(HashEntry[] entries) =>
         [.. entries.Select(e => new KeyValuePair<string, string>(e.Name.ToString(), e.Value.ToString()))];
@@ -134,6 +147,18 @@ internal sealed class ClaimStore
         return ConnectionProof.InfoField(text, "run_id:") is { } runId && ConnectionProof.InfoField(text, "master_replid:") is { } replicationId
             ? new ConnectionProof((long)await clientId.ConfigureAwait(false), runId, replicationId)
             : null;
+    }
+
+    private async Task<ClaimResult> WriteAsync(Func<Task<ClaimStep>> step, bool confirm)
+    {
+        if (confirm)
+        {
+            return await DurableAsync(step).ConfigureAwait(false);
+        }
+
+        var code = (await step().ConfigureAwait(false)).Code;
+        var durability = code is ClaimCodes.Done or ClaimCodes.AlreadyDone ? ClaimDurability.NotRequested : ClaimDurability.NotApplicable;
+        return new ClaimResult(code, durability);
     }
 
     /// <summary>A step, then WAIT on the connection its write went through; anything short of a confirmation repeats the whole write and WAIT, up to <see cref="BarrierRetries"/> times.</summary>

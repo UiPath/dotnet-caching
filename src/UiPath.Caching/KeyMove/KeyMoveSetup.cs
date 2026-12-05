@@ -39,6 +39,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The logical claim key to bind to Redis when the node starts.</summary>
     internal string? RouterClaimKey { get; init; }
 
+    /// <summary>The instance host's claim connections and the side on which this router starts.</summary>
+    internal (SideConnections Connections, RecordSide LocalSide)? RouterClaimTopology { get; init; }
+
     /// <summary>The instance move's journal over both data views.</summary>
     internal ContractJournal? ContractJournal { get; init; }
 

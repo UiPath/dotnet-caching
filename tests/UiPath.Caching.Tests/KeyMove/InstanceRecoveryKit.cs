@@ -17,17 +17,17 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         SrcClaim = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         DstClaim = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
         Tokens = new StateAcquisitionTokens(new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), kit.RawDst, g => kit.Placement.State(g).Key);
-        Claim = new InstanceMoveClaim(SrcClaim, DstClaim, kit.Generations, _ => true, Alert, Tokens);
+        Claim = new InstanceMoveClaim(SrcClaim, DstClaim, kit.Generations, kit.Time, kit.Options, _ => true, Alert, Tokens);
         Baselines = new RedisAdmissionBaselines(kit.RawDst, dstNames, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version));
         Steps = new AdmissionRecordingClaim(Claim, TwoServerKit.App, kit.Generations, Baselines, _ => SrcClaim.ReadAsync(), Alert, Tokens);
         Reader = new InstanceClaimReader(SrcClaim, DstClaim);
         Mirror = new InstanceMirrorRepair(DstClaim, _ => true, Alert);
-        Recovery = new InstanceClaimRecovery(Steps, Mirror, Reader, kit.Options, time, Alert, Baselines, TwoServerKit.App, Tokens, kit.Generations, Tokens, g => Fence?.Invoke(g));
         var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version);
         var sampler = new ControlSampler(kit.RawDst, dstNames, topology);
         Store = new StateStore(kit.RawDst, dstNames, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), sampler, time);
         StateReader = new TwoServerStateReader(Store, sampler, new SrcRecordReader(kit.RawSrc, srcNames));
         Records = new InstanceRecordReader(new ControlRecordReader(kit.RawSrc, srcNames), new ControlRecordReader(kit.RawDst, dstNames), kit.Views.Changes);
+        Recovery = new InstanceClaimRecovery(Steps, Mirror, Reader, new ClaimReleaseEvidence(Records, Store.ReadAsync), kit.Options, time, Alert, Baselines, TwoServerKit.App, Tokens, kit.Generations, Tokens, g => Fence?.Invoke(g));
         Upkeep = new InstanceControlUpkeep(Records, kit.Sequence, Store, Recovery, kit.Options, time, (kind, detail) => Reports.Add((kind, detail)));
         StateRecovery = new StateRecovery(Store, StateReader, Records, kit.Sequence, time, Reader, Recovery);
     }
@@ -85,11 +85,19 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
     public async Task<StateRecord> MoveToS1Async()
     {
         var seeded = await Kit.SeedAsync();
-        (await Steps.PendAsync(Kit.Group, Token, InstanceMoveClaim.Descriptor, null, CancellationToken.None)).Should().Be(ClaimOutcome.Done);
+        (await SeedPendAsync(Kit.Group, Token, InstanceMoveClaim.Descriptor, null, CancellationToken.None)).Should().Be(ClaimOutcome.Done);
         (await Steps.OpenAsync(Kit.Group, Token, false, null, CancellationToken.None)).Should().Be(ClaimOutcome.Done);
         var result = await Kit.RunAsync(seeded, TwoServerKit.Target(seeded) with { Claim = Token, Move = InstanceMoveClaim.Descriptor });
         result.Outcome.Should().Be(TransitionOutcome.Completed);
         return (await Kit.ReadStateAsync())!;
+    }
+
+    public async Task<ClaimOutcome> SeedPendAsync(string group, string token, string descriptor, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        await Tokens.WriteAsync(group, token, fence, cancellationToken);
+        var result = await Steps.PendAsync(group, token, descriptor, fence, cancellationToken);
+        await Tokens.ClearOwnedAsync(group, token, uncertaintyOnly: false, fence, cancellationToken);
+        return result;
     }
 
     public async Task<string?> SrcFieldAsync() => (string?)await Kit.RawSrc.HashGetAsync(SrcClaimKey, "im:" + Kit.Group, CommandFlags.DemandMaster);

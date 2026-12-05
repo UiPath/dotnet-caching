@@ -784,6 +784,8 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
             kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities),
             kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities),
             kit.Generations,
+            kit.Time,
+            kit.Options,
             _ => true,
             null);
 

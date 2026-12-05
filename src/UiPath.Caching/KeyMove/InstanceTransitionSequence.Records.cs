@@ -254,6 +254,12 @@ internal sealed partial class InstanceTransitionSequence
             return GateBlocked();
         }
 
+        if (episode.ClaimGenerations is { } opened && opened != before)
+        {
+            episode.Blocked = "a claim generation changed after OPEN";
+            return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: episode.Blocked);
+        }
+
         BarrierCheck barrier;
         if (repair)
         {

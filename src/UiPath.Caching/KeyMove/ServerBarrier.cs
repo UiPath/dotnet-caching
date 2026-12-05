@@ -177,6 +177,10 @@ internal sealed class ServerBarrier(IDatabase database, RedisKey owner, TimeProv
         _ => false,
     };
 
+    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _provable
+        ? MoveScripts.CanGuardActivationAsync(database, owner, cancellationToken)
+        : Task.FromResult(false);
+
     private static async Task<(bool[] Committed, Exception? Failure, Exception? Error)> ObserveWritesAsync(List<Sent> sent, Tally tally, Exception? failure)
     {
         var committed = new bool[sent.Count];

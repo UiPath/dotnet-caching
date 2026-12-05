@@ -11,6 +11,7 @@ internal sealed partial class MoveScripts
     public const long StateNotInitial = -1;
     public const long LeaseNotHeld = -7;
     public const long GroupStarted = -8;
+    public const long DurableGenerationUnverified = -12;
 
     internal const long DurableOwnerChanged = -10;
     internal const long DurableExpired = -11;
@@ -48,19 +49,37 @@ internal sealed partial class MoveScripts
         end
         """ + "\n" + TransitScript;
 
+    private const string ReadGeneration = """
+        local function generation()
+          local run = string.match(redis.call('INFO', 'server'), 'run_id:([^\r\n]+)')
+          local repl = string.match(redis.call('INFO', 'replication'), 'master_replid:([^\r\n]+)')
+          return run, repl
+        end
+        """ + "\n";
+
+    private const string GuardedActivationProbe = ReadGeneration + """
+        local run, repl = generation()
+        if run and repl then return 1 end
+        return 0
+        """;
+
     private const string DurableScript = """
-        if ARGV[4] then
+        if ARGV[5] and ARGV[5] ~= '' then
           local info = redis.call('INFO')
-          if string.match(info, '\nrun_id:([^\r\n]+)') ~= ARGV[4] or
-             string.match(info, '\nmaster_replid:([^\r\n]+)') ~= ARGV[5] or
+          if string.match(info, '\nrun_id:([^\r\n]+)') ~= ARGV[5] or
+             string.match(info, '\nmaster_replid:([^\r\n]+)') ~= ARGV[6] or
              string.match(info, '\nrole:([^\r\n]+)') ~= 'master' then return -10 end
         end
-        if ARGV[6] and ARGV[6] ~= '0' then
+        if ARGV[7] and ARGV[7] ~= '0' then
           local t = redis.call('TIME')
-          if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[6]) then return -11 end
+          if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[7]) then return -11 end
         end
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        if ARGV[4] == '1' then
+          redis.call('HSET', KEYS[1], 'cmt', ARGV[1])
+          return 1
+        end
         local v = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep')
         if (not v[1]) or (not v[2]) or (not v[3]) or (not v[4]) then return 0 end
         redis.call('HSET', KEYS[1], 'dur', '1', 'prev', v[1] .. ':' .. v[2] .. ':' .. v[3] .. ':' .. v[4] .. ':' .. ARGV[1])
@@ -72,9 +91,13 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    private const string CommitBeginScript = """
+    private const string CommitBeginScript = ReadGeneration + """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        if ARGV[3] == '1' then
+          local run, repl = generation()
+          if not run or not repl then return -12 end
+        end
         redis.call('HSET', KEYS[1], 'cmt', ARGV[1])
         return 1
         """;
@@ -119,9 +142,15 @@ internal sealed partial class MoveScripts
         await DurableWrite(state, id, release).RunAsync().ConfigureAwait(false);
 
     /// <summary>DURABLE as a write that runs alone or inside the transaction of a barrier; see <see cref="DurableAsync"/> for its codes.</summary>
-    public Write DurableWrite(RedisKey state, string id, string release = "") =>
-        new(this, DurableScript, [state], [id, release], async () =>
+    public Write DurableWrite(RedisKey state, string id, string release = "", LeaseFence? fence = null, ConnectionProof? generation = null) =>
+        new(this, DurableScript, KeysOf(state, fence), DurableArguments(id, release, fence, stage: false, generation?.RunId, generation?.ReplicationId, deadline: 0), async () =>
         {
+            // WATCH protects Redis keys, so it cannot make INFO and the activation atomic.
+            if (generation is not null)
+            {
+                return new FallbackPlan(DurableGenerationUnverified, null);
+            }
+
             var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep], Master).ConfigureAwait(false);
             if (held[0] != id || held.Skip(1).Any(v => v.IsNull))
             {
@@ -132,6 +161,7 @@ internal sealed partial class MoveScripts
 
             return new FallbackPlan(Written, (transaction, queued) =>
             {
+                AddFence(transaction, fence);
                 foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
                 {
                     transaction.AddCondition(Condition.HashEqual(state, field, value));
@@ -168,9 +198,14 @@ internal sealed partial class MoveScripts
         await CommitBeginWrite(state, id, fence).RunAsync().ConfigureAwait(false);
 
     /// <summary>CMTBEGIN as a write that runs alone or inside the transaction of a barrier; see <see cref="CommitBeginAsync"/> for its codes.</summary>
-    public Write CommitBeginWrite(RedisKey state, string id, LeaseFence? fence = null) =>
-        new(this, CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty], async () =>
+    public Write CommitBeginWrite(RedisKey state, string id, LeaseFence? fence = null, bool guarded = false) =>
+        new(this, CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, guarded ? "1" : "0"], async () =>
         {
+            if (guarded)
+            {
+                return new FallbackPlan(DurableGenerationUnverified, null);
+            }
+
             if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
             {
                 return new FallbackPlan(LeaseNotHeld, null);
@@ -264,6 +299,20 @@ internal sealed partial class MoveScripts
             return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? StateRefreshed : null;
         }).ConfigureAwait(false);
         return new InitResult(code, ep, id);
+    }
+
+    internal static async Task<bool> CanGuardActivationAsync(IDatabase database, RedisKey state, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await database.ScriptEvaluateAsync(GuardedActivationProbe, [state], flags: Master | CommandFlags.NoRedirect | CommandFlags.NoScriptCache)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            return (long)result == Written;
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     internal async Task<long> ServerMicrosecondsAsync(RedisKey key)

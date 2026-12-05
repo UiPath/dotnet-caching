@@ -9,6 +9,9 @@ internal sealed class MarkerProbeSequence(ITransitionSequence inner) : ITransiti
 
     public List<string> Blocked { get; } = [];
 
+    public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
+        inner.CanActivateClaimAsync(group, bindPublication, cancellationToken);
+
     public Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken) =>
         inner.RunAsync(group, expected, target, Probe(sequence, "run"), cancellationToken);
 
