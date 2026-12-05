@@ -64,6 +64,12 @@ internal sealed partial class InstanceTransitionSequence(
             expected = expected with { Abandon = true };
         }
 
+        var (gate, validShape) = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop);
+        if (gate is not null && !validShape)
+        {
+            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the gated transition has an invalid direction or population");
+        }
+
         if (WitnessTransitionBlocked(target, stored, reselect) is { } witnessRefusal)
         {
             return witnessRefusal;
@@ -80,7 +86,7 @@ internal sealed partial class InstanceTransitionSequence(
             target = prepared;
         }
 
-        return await TransitAndCompleteAsync(group, expected, target, stored, episode, cancellationToken).ConfigureAwait(false);
+        return await TransitAndCompleteAsync(group, expected, target, stored, episode, requiresApproval: gate is not null, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
@@ -157,7 +163,8 @@ internal sealed partial class InstanceTransitionSequence(
         new(TransitionOutcome.BarrierStuck, Detail: "destination_barrier_admin_required");
 
     private static bool RequiresGate(StateRecord state) =>
-        state.Field(StateFields.GatedTransit) == state.Id || InstanceGateApproval.Transition(state.Prev, state.State, state.Direction, state.NPop) is not null;
+        state.Field(StateFields.GatedTransit) == state.Id ||
+        InstanceGateApproval.ClassifyTransition(state.Prev, state.State, state.Direction, state.NPop).Name is not null;
 
     private static async Task<ServerGeneration?> ReadPrimaryGenerationAsync(IServer server, CancellationToken cancellationToken)
     {
@@ -170,6 +177,12 @@ internal sealed partial class InstanceTransitionSequence(
         var decision = await recheck(group, state, cancellationToken).ConfigureAwait(false);
         episode.Approval = decision.Failures.Count == 0 ? decision.Approval : null;
     }
+
+    // The hook can open or restore the claim. Read both exact OPEN records before the transition
+    // writes the marker that prevents abandonment.
+    private static async Task<TransitionResult?> CheckApprovedClaimsAsync(Episode episode, CancellationToken cancellationToken) =>
+        episode.AlreadyDurable || episode.Approval?.ReadOpenClaims is not { } readClaims ||
+        await readClaims(cancellationToken).ConfigureAwait(false) ? null : GateBlocked();
 
     private static bool ValidPendingPredecessor(StateRecord state)
     {
@@ -216,7 +229,7 @@ internal sealed partial class InstanceTransitionSequence(
     }
 
     private async Task<TransitionResult> TransitAndCompleteAsync(
-        string group, StateExpectation expected, StateTarget target, StateRecord? stored, Episode episode, CancellationToken cancellationToken)
+        string group, StateExpectation expected, StateTarget target, StateRecord? stored, Episode episode, bool requiresApproval, CancellationToken cancellationToken)
     {
         var prepared = RecordWitnessRequirements(target, stored);
         if (prepared.Set?.Contains((InstanceWitness.EntryCheckpoint, target.Id)) == true && CheckpointTopologyFailure() is { } topology)
@@ -225,7 +238,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         if (!episode.JoinsGatedEntry &&
-            await CheckTransitGateAsync(group, expected, target, episode, cancellationToken).ConfigureAwait(false) is { } gateFailure)
+            await CheckTransitGateAsync(group, expected, target, episode, requiresApproval, cancellationToken).ConfigureAwait(false) is { } gateFailure)
         {
             return gateFailure;
         }
@@ -238,20 +251,21 @@ internal sealed partial class InstanceTransitionSequence(
         target = prepared;
         episode.Admission = target.Admission;
         var key = placement.State(group).Key;
-        var operation = MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence, bindPredecessor: expected.Durable == 1);
-        var write = await dstState.RunAsync(operation, episode.WayBack).ConfigureAwait(false);
+        var write = await WriteStateAsync(episode,
+            gate => MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence, bindPredecessor: expected.Durable == 1, gate),
+            cancellationToken).ConfigureAwait(false);
         var stopped = await TransitRefusalAsync(group, target, episode, write, cancellationToken).ConfigureAwait(false);
         return stopped ?? await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult?> CheckTransitGateAsync(
-        string group, StateExpectation expected, StateTarget target, Episode episode, CancellationToken cancellationToken)
+        string group, StateExpectation expected, StateTarget target, Episode episode, bool requiresApproval, CancellationToken cancellationToken)
     {
         if (episode.Approval is not { } approval)
         {
-            return InstanceGateApproval.Transition(target.Prev, target.State, target.Direction, target.NPop) is null
-                ? null
-                : new TransitionResult(TransitionOutcome.StateChanged, Detail: "this TRANSIT requires gate approval");
+            return requiresApproval
+                ? new TransitionResult(TransitionOutcome.StateChanged, Detail: "this TRANSIT requires gate approval")
+                : null;
         }
 
         if (!dstState.CanProveWrites)
@@ -274,6 +288,11 @@ internal sealed partial class InstanceTransitionSequence(
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
+        }
+
+        if (write.Code == MoveScripts.GateExpired)
+        {
+            return GateBlocked();
         }
 
         if (write.Code != RecordWrite.NoCode && write.Code is not (MoveScripts.Written or MoveScripts.Repeated))
@@ -578,6 +597,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         return await CheckAdmissionBeforeMarkerAsync(episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
+            ?? await CheckApprovedClaimsAsync(episode, cancellationToken).ConfigureAwait(false)
             ?? await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
     }
 
@@ -628,8 +648,13 @@ internal sealed partial class InstanceTransitionSequence(
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var key = placement.State(group).Key;
-        var guarded = episode.Sequence.AfterMarker is not null && !episode.PastMarker;
-        var write = await dstState.RunAsync(MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded), episode.WayBack).ConfigureAwait(false);
+        // A claim hook needs a write receipt from this connection even when the marker survived.
+        var refreshMarkerProof = episode.Sequence.AfterMarker is not null;
+        var guarded = refreshMarkerProof && !episode.PastMarker;
+        var write = await WriteStateAsync(
+            episode,
+            gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof),
+            cancellationToken).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
@@ -640,7 +665,12 @@ internal sealed partial class InstanceTransitionSequence(
             return GuardedActivationUnavailable();
         }
 
-        if (write.Code != RecordWrite.NoCode && write.Code != MoveScripts.Written)
+        if (write.Code == MoveScripts.GateExpired)
+        {
+            return GateBlocked();
+        }
+
+        if (write.Code is not (RecordWrite.NoCode or MoveScripts.Written or MoveScripts.Repeated))
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the identity was replaced before its commit began");
         }
@@ -651,7 +681,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         // Confirmed, or skipped by a way-back or an operator: the marker is written, so an abandon of this identity is refused from here on.
-        episode.PastMarker = write.Code == MoveScripts.Written || episode.PastMarker;
+        episode.PastMarker = write.Code is MoveScripts.Written or MoveScripts.Repeated || episode.PastMarker;
 
         // The guard of the caller sees the generation the marker was written in; the marker stays, so the stop is resumable and the next attempt repairs and writes it again.
         episode.MarkerProof = write.Proof;
@@ -667,7 +697,10 @@ internal sealed partial class InstanceTransitionSequence(
 
         // The destination acknowledges the commit on its verified primary while dur is still zero.
         var key = placement.State(group).Key;
-        var write = await dstState.RunAsync(MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, stage: true), episode.WayBack).ConfigureAwait(false);
+        var write = await WriteStateAsync(
+            episode,
+            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, stage: true, gate: gate),
+            cancellationToken).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return (DestinationLeaseLost(), null);
@@ -700,14 +733,35 @@ internal sealed partial class InstanceTransitionSequence(
         return !episode.AlreadyDurable && episode.Approval is { } approval && episode.Final?.Generations != approval.Generations ? GateBlocked() : null;
     }
 
-    private async Task<RecordWrite> WriteDurableAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, CancellationToken cancellationToken)
+    private Task<RecordWrite> WriteDurableAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, CancellationToken cancellationToken)
     {
         var key = placement.State(group).Key;
         var owner = episode.Final?.DestinationOwner;
-        var operation = MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, episode.Approval?.ExpiresAt.ToUnixTimeMilliseconds() ?? 0, generation: proof);
-        return owner is { } primary
-            ? await dstState.RunFencedAsync(operation, server => VerifyOwnerAsync(server, primary, episode, cancellationToken)).ConfigureAwait(false)
-            : await dstState.RunAsync(operation, episode.WayBack).ConfigureAwait(false);
+        return WriteStateAsync(
+            episode,
+            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, generation: proof, gate: gate),
+            cancellationToken,
+            owner is { } primary ? server => VerifyOwnerAsync(server, primary, episode, cancellationToken) : null);
+    }
+
+    private async Task<RecordWrite> WriteStateAsync(Episode episode, Func<InstanceGateWrite?, RecordOp> plan, CancellationToken cancellationToken, Func<IServer, Task<bool>>? verifyOwner = null)
+    {
+        InstanceGateWrite? gate = null;
+        if (!episode.AlreadyDurable && episode.Approval is { } approval)
+        {
+            if (await dstState.ReadOwnerTimeAsync(cancellationToken).ConfigureAwait(false) is not { } redisTime ||
+                approval.ForWrite(redisTime) is not { } authorizedWrite)
+            {
+                return new RecordWrite(BarrierOutcome.NotConfirmed, MoveScripts.GateExpired, null, 0);
+            }
+
+            gate = authorizedWrite;
+        }
+
+        var operation = plan(gate);
+        return verifyOwner is null
+            ? await dstState.RunAsync(operation, episode.WayBack).ConfigureAwait(false)
+            : await dstState.RunFencedAsync(operation, verifyOwner).ConfigureAwait(false);
     }
 
     private async Task<bool> VerifyOwnerAsync(IServer server, (EndPoint Endpoint, ServerGeneration Generation) expected, Episode episode, CancellationToken cancellationToken) =>
@@ -790,7 +844,7 @@ internal sealed partial class InstanceTransitionSequence(
             return proof is null ? null : ActivationStuck("the destination activation could not verify the settled generation");
         }
 
-        if (write.Code == MoveScripts.DurableExpired)
+        if (write.Code == MoveScripts.GateExpired)
         {
             return GateBlocked();
         }

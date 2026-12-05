@@ -9,4 +9,5 @@ internal sealed record RecordOp(
     Func<HashEntry[], ConditionPlan> Plan,
     Func<HashEntry[], bool> Applied,
     LeaseFence? Fence = null,
-    ControlRecord? AdmittedControl = null);
+    ControlRecord? AdmittedControl = null,
+    long Deadline = 0);

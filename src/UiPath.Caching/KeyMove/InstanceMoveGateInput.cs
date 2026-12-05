@@ -18,6 +18,9 @@ internal sealed record InstanceMoveGateInput(
 
     public bool DestinationBarrierAllowsAdmin { get; init; }
 
+    /// <summary>The deployment's bound on how far Redis wall time can fall behind monotonic elapsed time between the TIME sample and EXEC, including a change of destination primary. An absent bound refuses authorization.</summary>
+    public TimeSpan? DestinationClockRegressionBound { get; init; }
+
     public Func<CancellationToken, Task<bool>>? ReadPlainWritesDrained { get; init; }
 
     public Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }

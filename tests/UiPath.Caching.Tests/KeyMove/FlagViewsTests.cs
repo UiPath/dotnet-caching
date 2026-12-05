@@ -123,6 +123,21 @@ public class FlagViewsTests
         views.Sample(Group, [Advert("n1", fl: 5), Advert("n2", fl: null)], 4, confirmLevel: 5).Confirmed.Should().Be(TimeSpan.Zero);
     }
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(2, 3)]
+    public void Close_confirmation_only_crosses_refreshes_with_overlapping_advert_lifetimes(int nextAge, int confirmedSeconds)
+    {
+        var views = Views();
+        var first = Advert("node", fl: 5) with { Age = TimeSpan.FromSeconds(5), PublishedAt = 1000 };
+        views.Sample(Group, [first], 4, confirmLevel: 5, requireContinuousSamples: true);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        var next = first with { Age = TimeSpan.FromSeconds(nextAge), PublishedAt = 9000L - nextAge * 1000 };
+
+        views.Sample(Group, [next], 4, confirmLevel: 5, requireContinuousSamples: true)
+            .Confirmed.Should().Be(TimeSpan.FromSeconds(confirmedSeconds));
+    }
+
     [Fact]
     public void The_stability_of_the_view_restarts_when_a_node_joins_or_lapses()
     {

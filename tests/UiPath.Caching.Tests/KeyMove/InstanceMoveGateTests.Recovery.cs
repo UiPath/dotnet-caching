@@ -18,7 +18,7 @@ public sealed partial class InstanceMoveGateTests
         var reads = new List<RecordSide>();
         var current = input with
         {
-            Start = input.Start with { State = prior },
+            Start = input.Start with { State = prior, Facts = new FakeGroupFacts { NoOrigin = true } },
             Caches = [new InstanceMoveCacheRequirements("a", Streams: streams)],
             Source = input.Source with { ReadView = (_, _) => Read(RecordSide.Src) },
             Destination = input.Destination with
@@ -65,7 +65,7 @@ public sealed partial class InstanceMoveGateTests
         var dst = WithDurability(input.Destination, RecordSide.Dst);
         input = input with
         {
-            Start = input.Start with { State = predecessor },
+            Start = input.Start with { State = predecessor, Facts = new FakeGroupFacts { NoOrigin = true } },
             Caches = [new InstanceMoveCacheRequirements("a", Durable: true, Streams: true)],
             Source = src with
             {

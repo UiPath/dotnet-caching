@@ -83,7 +83,9 @@ At X1, each destination primary must have room for the total source dataset mult
 
 On a slot-enforced destination, the busiest slot's estimated bytes must fit within 20% of the smallest destination shard. The estimate uses its inventory count, the average source bytes per key from `INFO keyspace` and the same growth factor. Every SCAN repeat counts toward the estimate, with zero downward allowance for repeats, so repeats consume capacity margin. A slot with unusually large keys can still exceed the estimate. The inventory reads SCAN pages and pipelines TYPE lookups for each page. It stops if Redis reports modules whose key types the inventory cannot enumerate.
 
-For instance moves, the start, producer switch and close checks authorize one group and transition identity for the lifetime of the evidence. A replacement leader reads the current evidence again for a pending transition, including after the commit marker. If either Redis generation changes, publication waits for reconciliation. The commit marker still prevents abandonment.
+For instance moves, the start, switching, copy and close checks authorize one group and transition identity for the lifetime of the evidence. A group with a NoOrigin cache enters Switching before Copying. A group backed entirely by origins enters Copying directly from Preparing.
+
+Gated state writes refuse an active operator or automatic hold. Redis enforces the approval deadline when the write executes, with a reserve for clock skew. The WATCH fallback uses a same-slot key with an absolute expiration. A replacement leader reads the current evidence again for a pending transition, including after the commit marker. If either Redis generation changes, publication waits for reconciliation. The commit marker still prevents abandonment.
 
 ### Claim and timing options
 

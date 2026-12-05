@@ -9,8 +9,116 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
 {
     [Theory]
+    [InlineData(true, false, false, StateFields.HoldOp)]
+    [InlineData(true, true, false, StateFields.HoldAuto)]
+    [InlineData(true, false, true, StateFields.HoldAuto)]
+    [InlineData(true, true, true, StateFields.HoldOp)]
+    [InlineData(false, false, false, StateFields.HoldAuto)]
+    [InlineData(false, true, false, StateFields.HoldOp)]
+    [InlineData(false, false, true, StateFields.HoldOp)]
+    [InlineData(false, true, true, StateFields.HoldAuto)]
+    public async Task A_hold_placed_after_approval_refuses_the_gated_state_write(bool scripts, bool durable, bool close, string hold)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        if (close)
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, [new HashEntry(StateFields.State, KeyMoveStates.Copied), new HashEntry(StateFields.Direction, "fwd"), new HashEntry(StateFields.NPop, 1)]);
+            prior = (await kit.ReadStateAsync())!;
+        }
+
+        var target = close ? TwoServerKit.Target(prior, KeyMoveStates.Done) with { NPop = 1 } : TwoServerKit.Target(prior);
+        var pair = (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value;
+        var approval = Approve(kit, prior, target, pair);
+        var write = durable ? "dst:durable" : "dst:transit";
+        kit.BeforeExecAsync = step => step == write ? kit.RawDst.HashSetAsync(kit.StateKey, hold, "paused") : Task.CompletedTask;
+
+        var applied = close
+            ? await ApplyGatedCloseAsync(kit, prior, target, approval.Approval!, durable)
+            : (await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()))).Outcome == TransitionOutcome.Completed;
+
+        kit.Trace.Should().Contain(write);
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Field(hold).Should().Be("paused");
+        stored.Id.Should().Be(durable ? target.Id : prior.Id);
+        stored.Durable.Should().Be(!durable);
+        applied.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, false, StateFields.CanaryAt)]
+    [InlineData(true, true, StateFields.CopiedAt)]
+    [InlineData(false, false, StateFields.CopiedAt)]
+    [InlineData(false, true, StateFields.CanaryAt)]
+    [InlineData(true, false, "res:c1")]
+    [InlineData(false, true, "res:unexpected")]
+    public async Task Close_refuses_when_approved_fields_change_before_a_state_write(bool scripts, bool durable, string field)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(
+            kit.StateKey,
+            [
+                new HashEntry(StateFields.State, KeyMoveStates.Copied),
+                new HashEntry(StateFields.Direction, "fwd"),
+                new HashEntry(StateFields.NPop, 1),
+                new HashEntry(StateFields.CanaryAt, "10"),
+                new HashEntry(StateFields.CopiedAt, "8"),
+                new HashEntry("res:c1", "0"),
+            ]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Done) with { NPop = 1 };
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var approval = Approve(kit, prior, target, generations);
+        var write = durable ? "dst:durable" : "dst:transit";
+        kit.BeforeExecAsync = step => step == write ? kit.RawDst.HashSetAsync(kit.StateKey, field, "11") : Task.CompletedTask;
+
+        var applied = await ApplyGatedCloseAsync(kit, prior, target, approval.Approval!, durable);
+
+        kit.Trace.Should().Contain(write);
+        applied.Should().BeFalse();
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Id.Should().Be(durable ? target.Id : prior.Id);
+        stored.Durable.Should().Be(!durable);
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, 0)]
+    [InlineData(KeyMoveStates.Switching, "fwd", 0, KeyMoveStates.Copying, 1)]
+    public async Task A_claim_lost_during_the_open_hook_never_crosses_the_commit_marker(string from, string direction, int population, string to, int nextPopulation)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(
+            kit.StateKey,
+            [new HashEntry(StateFields.State, from), new HashEntry(StateFields.Direction, direction), new HashEntry(StateFields.NPop, population)]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, to) with { NPop = nextPopulation };
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var open = true;
+        var approval = Approve(kit, prior, target, generations).Approval! with { ReadOpenClaims = _ => Task.FromResult(open) };
+
+        var result = await kit.RunAsync(prior, target, new SequenceOptions(BeforeCommit: _ =>
+        {
+            open = false;
+            return Task.FromResult<TransitionResult?>(null);
+        }) { GateApproval = approval });
+
+        open.Should().BeFalse();
+        kit.Trace.Should().NotContain("dst:cmt").And.NotContain("dst:durable");
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        var state = (await kit.ReadStateAsync())!;
+        state.Id.Should().Be(target.Id);
+        state.Field(StateFields.CommitBegun).Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(false, KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, 0)]
     [InlineData(true, KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, 0)]
+    [InlineData(false, KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Switching, 0)]
+    [InlineData(true, KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Switching, 0)]
     [InlineData(false, KeyMoveStates.Switching, "fwd", 0, KeyMoveStates.Copying, 1)]
     [InlineData(true, KeyMoveStates.Switching, "fwd", 0, KeyMoveStates.Copying, 1)]
     [InlineData(false, KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, 1)]
@@ -129,26 +237,119 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task A_durable_write_that_executes_after_the_approval_expired_applies_nothing()
+    [Theory]
+    [InlineData(true, false, -1000, true)]
+    [InlineData(true, true, 1000, true)]
+    [InlineData(false, false, 1000, true)]
+    [InlineData(false, true, -1000, true)]
+    [InlineData(true, false, 1000, false)]
+    [InlineData(true, true, -1000, false)]
+    [InlineData(false, false, -1000, false)]
+    [InlineData(false, true, 1000, false)]
+    public async Task A_gated_mutation_enforces_the_deadline_at_exec_with_clock_skew(bool scripts, bool durable, int skew, bool expired)
     {
-        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
         var prior = await kit.SeedAsync();
         var target = TwoServerKit.Target(prior);
-        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(TestContext.Current.CancellationToken))!.Value;
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var initial = kit.Time.GetUtcNow();
+        kit.Time.StepUtc(TimeSpan.FromMilliseconds(skew));
+        var approved = Approve(kit, prior, target, generations);
+        var write = durable ? "dst:durable" : "dst:transit";
+        kit.ScriptTimeOffset = step => step == write && expired ? 4500 : 0;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step != write || !expired)
+            {
+                return;
+            }
 
-        // The fake leader clock sees a valid approval. Its deadline is already in the destination's past.
-        kit.Time.StepUtc(TimeSpan.FromMinutes(-1));
-        var expiresAt = kit.Time.GetUtcNow().AddSeconds(6);
-        var approval = InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, expiresAt, kit.Time)
-            with { ReadOpenClaims = _ => Task.FromResult(true) };
-        var approved = new InstanceGateDecision([], approval);
+            kit.Time.Advance(TimeSpan.FromSeconds(7));
+            if (!scripts)
+            {
+                // Model the Redis deadline expiring while the already-dispatched write is waiting for EXEC.
+                kit.WriteDeadlineKey.Should().NotBeNull();
+                await kit.RawDst.KeyExpireAsync(kit.WriteDeadlineKey!.Value, initial.UtcDateTime.AddSeconds(-1));
+            }
+        };
 
         var result = await kit.RunAsync(prior, target, approved.Bind(new SequenceOptions()));
 
-        kit.Trace.Should().Contain("dst:durable");
-        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
-        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        kit.Trace.Should().Contain(write);
+        (result.Outcome == TransitionOutcome.Completed).Should().Be(!expired);
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Id.Should().Be(expired && !durable ? prior.Id : target.Id);
+        stored.Durable.Should().Be(!expired || !durable);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_repeat_reports_the_applied_write_only_while_the_destination_lease_is_held(bool scripts, bool commit)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var expected = StateExpectation.Holding(prior.Ep, prior.Id, 1);
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await lease.TryHoldAsync()).Should().BeTrue();
+        var plain = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+        (await plain.TransitAsync(kit.StateKey, expected, target)).Should().Be(MoveScripts.Written);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.CommitBegun, target.Id);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "stop");
+        var expired = new InstanceGateWrite(1, null);
+        var resend = commit
+            ? MoveScripts.CommitBeginOp(kit.StateKey, target.Id, lease.Fence, gate: expired)
+            : MoveScripts.TransitOp(kit.StateKey, expected, target, lease.Fence, bindPredecessor: true, gate: expired);
+        var before = await kit.ReadStateAsync();
+
+        (await kit.DstState.RunAsync(resend, wayBack: false)).Code.Should().Be(MoveScripts.Repeated);
+        await kit.RawDst.StringSetAsync(lease.Fence.Key, "successor");
+        (await kit.DstState.RunAsync(resend, wayBack: false)).Code.Should().Be(MoveScripts.LeaseNotHeld);
+        (await kit.ReadStateAsync()).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_shared_backward_step_within_the_bound_cannot_extend_a_queued_transit(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+        var approval = Approve(kit, prior, target, generations).Approval! with { ClockRegressionBound = TimeSpan.FromSeconds(5) };
+        var redisElapsed = TimeSpan.FromSeconds(2);
+        kit.ScriptTimeOffset = step => step == "dst:transit" ? (int)redisElapsed.TotalMilliseconds : 0;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step != "dst:transit")
+            {
+                return;
+            }
+
+            kit.BeforeExecAsync = null;
+            kit.Time.Advance(TimeSpan.FromSeconds(7));
+            kit.Time.StepUtc(TimeSpan.FromSeconds(-5));
+            if (!scripts)
+            {
+                var key = kit.WriteDeadlineKey!.Value;
+                if (await kit.RawDst.KeyTimeToLiveAsync(key) is { } ttl)
+                {
+                    await kit.RawDst.KeyExpireAsync(key, ttl - redisElapsed);
+                }
+            }
+        };
+
+        var result = await kit.RunAsync(prior, target, new SequenceOptions { GateApproval = approval });
+
+        result.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        kit.Trace.Should().Contain("dst:transit");
+        (await kit.ReadStateAsync())!.Id.Should().Be(prior.Id);
     }
 
     [Fact]
@@ -673,6 +874,75 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         kit.Trace.Should().NotContain("dst:durable");
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Switching, 1, false)]
+    [InlineData(KeyMoveStates.Copying, 0, false)]
+    [InlineData(KeyMoveStates.Switching, 1, true)]
+    [InlineData(KeyMoveStates.Copying, 0, true)]
+    public async Task Gated_forward_stage_pairs_reject_malformed_population_on_entry_and_recovery(string stage, int population, bool resume)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey, [new HashEntry(StateFields.State, KeyMoveStates.Preparing), new HashEntry(StateFields.Direction, "fwd")]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, stage) with { NPop = population };
+        var ct = TestContext.Current.CancellationToken;
+        if (resume)
+        {
+            var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+            (await scripts.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        }
+
+        var result = resume
+            ? await kit.Sequence.ResumeAsync(kit.Group, null, ct)
+            : await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, null, ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().BeEmpty();
+        (await kit.ReadStateAsync())!.Id.Should().Be(resume ? target.Id : prior.Id);
+        (await kit.ReadStateAsync())!.Durable.Should().Be(!resume);
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, "none", 1, false)]
+    [InlineData(KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, "rev", 1, false)]
+    [InlineData(KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Switching, "none", 0, false)]
+    [InlineData(KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Copying, "rev", 1, false)]
+    [InlineData(KeyMoveStates.Off, "none", 0, KeyMoveStates.Preparing, "rev", 0, false)]
+    [InlineData(KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, "none", 1, true)]
+    [InlineData(KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Copying, "rev", 1, true)]
+    public async Task A_gated_stage_pair_with_the_wrong_direction_is_refused_before_any_write(
+        string from, string fromDirection, int fromPopulation, string to, string direction, int population, bool resume)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey,
+        [
+            new HashEntry(StateFields.State, from),
+            new HashEntry(StateFields.Direction, fromDirection),
+            new HashEntry(StateFields.NPop, fromPopulation),
+        ]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, to, direction) with { NPop = population };
+        var expected = StateExpectation.Holding(prior.Ep, prior.Id, 1);
+        if (resume)
+        {
+            var scripts = new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version);
+            (await scripts.TransitAsync(kit.StateKey, expected, target)).Should().Be(MoveScripts.Written);
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var result = resume
+            ? await kit.Sequence.ResumeAsync(kit.Group, null, ct)
+            : await kit.Sequence.RunAsync(kit.Group, expected, target, null, ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Trace.Should().BeEmpty();
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Id.Should().Be(resume ? target.Id : prior.Id);
+        stored.Durable.Should().Be(!resume);
+    }
+
     [Fact]
     public async Task Abandon_ignores_a_carried_gate_approval()
     {
@@ -729,7 +999,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
             {
                 refreshes++;
                 var pair = (await read.ReadPairAsync(cancellationToken))!.Value;
-                return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow().AddSeconds(6), kit.Time)
+                return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow().AddSeconds(6), kit.Time, TimeSpan.FromSeconds(2))
                     with { ReadOpenClaims = _ => Task.FromResult(true) });
             },
         };
@@ -757,15 +1027,33 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Id.Should().Be(prior.Id);
     }
 
+    // The sequence currently refuses the two-copy exit. Exercise the close guards at the state writer.
+    private static async Task<bool> ApplyGatedCloseAsync(TwoServerKit kit, StateRecord prior, StateTarget target, InstanceGateApproval approval, bool durable)
+    {
+        var expected = StateExpectation.Holding(prior.Ep, prior.Id, 1);
+        if (durable)
+        {
+            var scripts = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
+            (await scripts.TransitAsync(kit.StateKey, expected, target)).Should().Be(MoveScripts.Written);
+        }
+
+        var time = await kit.DstState.ReadOwnerTimeAsync(TestContext.Current.CancellationToken);
+        var gate = approval.ForWrite(time!.Value)!;
+        var operation = durable
+            ? MoveScripts.DurableOp(kit.StateKey, target.Id, string.Empty, null, gate: gate)
+            : MoveScripts.TransitOp(kit.StateKey, expected, target, null, bindPredecessor: true, gate: gate);
+        return (await kit.DstState.RunAsync(operation, wayBack: false)).Code == MoveScripts.Written;
+    }
+
     private static InstanceGateDecision Approve(TwoServerKit kit, StateRecord prior, StateTarget target, GenerationPair generations) =>
-        new([], InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, kit.Time.GetUtcNow().AddSeconds(6), kit.Time) with { ReadOpenClaims = _ => Task.FromResult(true) });
+        new([], InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, kit.Time.GetUtcNow().AddSeconds(6), kit.Time, TimeSpan.FromSeconds(2)) with { ReadOpenClaims = _ => Task.FromResult(true) });
 
     private static SequenceOptions Recovery(TwoServerKit kit) => new()
     {
         RecheckInstanceGate = async (group, pending, ct) =>
         {
             var current = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
-            return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, current, kit.Time.GetUtcNow().AddSeconds(6), kit.Time) with { ReadOpenClaims = _ => Task.FromResult(true) });
+            return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, current, kit.Time.GetUtcNow().AddSeconds(6), kit.Time, TimeSpan.FromSeconds(2)) with { ReadOpenClaims = _ => Task.FromResult(true) });
         },
     };
 

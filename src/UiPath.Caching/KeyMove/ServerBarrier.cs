@@ -97,6 +97,23 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionRoster? roster = null) =>
         RunAsync([queueWrites], owner, wayBack, new Tally(), roster: roster);
 
+    public async Task<DateTimeOffset?> ReadOwnerTimeAsync(CancellationToken cancellationToken)
+    {
+        if (await database.IdentifyEndpointAsync(owner, Master).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } endpoint)
+        {
+            return null;
+        }
+
+        var time = await database.Multiplexer.GetServer(endpoint).TimeAsync(Pinned).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc));
+    }
+
+    // The state key always has a group hash tag. WATCH checks expiration of this same-slot key at EXEC.
+    public Task<bool> SetWriteDeadlineAsync(RedisKey key, long deadline) =>
+        database.StringSetAsync(key, "1", new Expiration(DateTimeOffset.FromUnixTimeMilliseconds(deadline).UtcDateTime), ValueCondition.NotExists, Pinned);
+
+    public Task<bool> ClearWriteDeadlineAsync(RedisKey key) => database.KeyDeleteAsync(key, Pinned);
+
     public Task<BarrierOutcome> WriteFencedAsync(Action<ITransaction> queueWrites, Func<IServer, Task<bool>> verifyOwner) =>
         RunAsync([queueWrites], owner, wayBack: false, new Tally(), verifyOwner);
 

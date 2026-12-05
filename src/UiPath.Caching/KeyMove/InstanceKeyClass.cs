@@ -10,6 +10,7 @@ internal enum InstanceKeyClass
     SlotControl,
     TransferRecord,
     Claim,
+    WriteDeadline,
     NodeList,
     Lock,
     ForeignSource,

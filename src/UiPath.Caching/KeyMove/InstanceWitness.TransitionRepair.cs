@@ -81,7 +81,7 @@ internal sealed partial class InstanceWitness
 
     private static bool IsGatedForwardEntry(StateRecord state) =>
         state is { State: KeyMoveStates.Copying, Direction: "fwd", NPop: 1 } && state.Field(StateFields.GatedTransit) == state.Id &&
-        state.Field(EntryCheckpoint) == state.Id && InstanceGateApproval.Transition(state.Prev, state.State, state.Direction, state.NPop) == "X3";
+        state.Field(EntryCheckpoint) == state.Id && InstanceGateApproval.Transition(state.Prev, state.State, state.Direction, state.NPop) is "X3" or "X3o";
 
     private static bool HasPendingCheckpoint(StateRecord state) =>
         !state.Durable && state.Field(StateFields.CommitBegun) == state.Id &&
@@ -145,7 +145,7 @@ internal sealed partial class InstanceWitness
         if (CanJoinGatedEntry(state))
         {
             // Carry the gate's committed predecessor across the extra epoch used to fence the repair.
-            target = target with { Prev = state.Prev, Set = [.. target.Set!, (JoinedEntry, state.Id)] };
+            target = target with { Prev = state.Prev, Set = [.. target.Set, (JoinedEntry, state.Id)] };
         }
 
         return sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, state.Durable ? 1 : 0), target, options, cancellationToken);

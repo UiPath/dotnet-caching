@@ -138,7 +138,7 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static void CheckCopyView(InstanceMoveGateInput input, StageDriverOptions options, ViewReading? sample, StateRecord? authoritative, RecordSide role, DateTimeOffset now, CopyReadiness readiness, GateWindow window, List<GateFailure> failures)
+    private static void CheckCopyView(InstanceMoveGateInput input, StageDriverOptions options, ViewReading? sample, StateRecord? authoritative, RecordSide role, DateTimeOffset now, CopyReadiness readiness, GateWindow window, List<GateFailure> failures, bool requireStableAck = true)
     {
         if (CurrentView(input, options, sample, authoritative, role, now, window, failures) is not { } current)
         {
@@ -155,7 +155,7 @@ internal static partial class InstanceMoveGates
 
         if (window.AuthorizesTransition)
         {
-            CheckCopyAuthorization(current, options, window, role, failures);
+            CheckCopyAuthorization(current, options, window, role, failures, requireStableAck);
         }
 
         bool HasBoundTokens(NodeAdvert node) =>
@@ -166,9 +166,9 @@ internal static partial class InstanceMoveGates
             (role != RecordSide.Dst || !readiness.Streams || node.Has(InstanceMoveRegistrationEvidence.ReceivingGroupsReady(group, identity)));
     }
 
-    private static void CheckCopyAuthorization(StepInput current, StageDriverOptions options, GateWindow window, RecordSide role, List<GateFailure> failures)
+    private static void CheckCopyAuthorization(StepInput current, StageDriverOptions options, GateWindow window, RecordSide role, List<GateFailure> failures, bool requireStableAck)
     {
-        if (current.State.State == KeyMoveStates.Preparing && current.ViewStable < options.AckStableWindow)
+        if (requireStableAck && current.State.State == KeyMoveStates.Preparing && current.ViewStable < options.AckStableWindow)
         {
             failures.Add(new GateFailure(DrainGate, $"{SideCapabilities.Label(role)}:ack_stable"));
         }

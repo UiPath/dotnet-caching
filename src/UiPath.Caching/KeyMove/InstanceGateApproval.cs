@@ -1,12 +1,15 @@
 using System.Globalization;
+using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Short-lived evidence for one group, predecessor, move and target identity.</summary>
 internal sealed record InstanceGateApproval(
-    string Group, string Predecessor, string State, string Direction, int NPop, long Epoch, string Id, long? MoveId, string Claim, GenerationPair Generations, DateTimeOffset ExpiresAt, TimeProvider Clock)
+    string Group, string Predecessor, string State, string Direction, int NPop, long Epoch, string Id, long? MoveId, string Claim, GenerationPair Generations, DateTimeOffset ExpiresAt, TimeProvider Clock, TimeSpan ClockRegressionBound)
 {
     public Func<CancellationToken, Task<bool>>? ReadOpenClaims { get; init; }
+
+    private HashEntry[]? CloseFields { get; init; }
 
     private StateTarget? RequestedTarget { get; init; }
 
@@ -14,26 +17,47 @@ internal sealed record InstanceGateApproval(
 
     private TimeSpan Lifetime { get; } = ExpiresAt - Clock.GetUtcNow();
 
-    public static InstanceGateApproval ForTarget(string group, StateRecord prior, StateTarget target, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock) =>
-        new(group, StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id), target.State, target.Direction, target.NPop, target.Ep, target.Id, target.MoveId ?? prior.MoveId, target.Claim ?? prior.Claim, generations, expiresAt, clock) { RequestedTarget = target };
+    public static InstanceGateApproval ForTarget(string group, StateRecord prior, StateTarget target, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
+        new(group, StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id), target.State, target.Direction, target.NPop, target.Ep, target.Id, target.MoveId ?? prior.MoveId, target.Claim ?? prior.Claim, generations, expiresAt, clock, clockRegressionBound)
+        {
+            RequestedTarget = target,
+            CloseFields = target.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(prior) : null,
+        };
 
-    public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock) =>
-        new(group, pending.Prev, pending.State, pending.Direction, pending.NPop, pending.Ep, pending.Id, pending.MoveId, pending.Claim, generations, expiresAt, clock);
+    public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
+        new(group, pending.Prev, pending.State, pending.Direction, pending.NPop, pending.Ep, pending.Id, pending.MoveId, pending.Claim, generations, expiresAt, clock, clockRegressionBound)
+        {
+            CloseFields = pending.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(pending) : null,
+        };
 
     public static string? Transition(string previous, string state, string direction, int nPop)
     {
+        var (name, validShape) = ClassifyTransition(previous, state, direction, nPop);
+        return validShape ? name : null;
+    }
+
+    public static (string? Name, bool ValidShape) ClassifyTransition(string previous, string state, string direction, int nPop)
+    {
         if (previous.Split(':') is not [var prior, var priorDirection, var population, _, _])
         {
-            return null;
+            return default;
         }
 
-        return (prior, priorDirection, population, state, direction, nPop) switch
+        (string Name, string PriorDirection, string PriorPopulation, int TargetPopulation)? transition = (prior, state) switch
         {
-            (KeyMoveStates.Off, "none", "0", KeyMoveStates.Preparing, "fwd", 0) => "X1",
-            (KeyMoveStates.Preparing or KeyMoveStates.Switching, "fwd", "0", KeyMoveStates.Copying, "fwd", 1) => "X3",
-            (KeyMoveStates.Copied, "fwd", "1", KeyMoveStates.Done, "fwd", 1) => "X5",
+            // The reverse copy uses the same stage pair as forward copy from Preparing.
+            (KeyMoveStates.Preparing or KeyMoveStates.Switching, KeyMoveStates.Copying) when priorDirection == "rev" && direction == "rev" => null,
+            (KeyMoveStates.Off, KeyMoveStates.Preparing) => ("X1", "none", "0", 0),
+            (KeyMoveStates.Preparing, KeyMoveStates.Switching) => ("X2", "fwd", "0", 0),
+            (KeyMoveStates.Switching, KeyMoveStates.Copying) => ("X3", "fwd", "0", 1),
+            (KeyMoveStates.Preparing, KeyMoveStates.Copying) => ("X3o", "fwd", "0", 1),
+            (KeyMoveStates.Copied, KeyMoveStates.Done) => ("X5", "fwd", "1", 1),
             _ => null,
         };
+
+        return transition is { } gate
+            ? (gate.Name, priorDirection == gate.PriorDirection && direction == "fwd" && population == gate.PriorPopulation && nPop == gate.TargetPopulation)
+            : default;
     }
 
     public static bool PreviousEpochMatches(StateRecord pending, StateRecord prior) =>
@@ -58,6 +82,22 @@ internal sealed record InstanceGateApproval(
         var wall = ExpiresAt - Clock.GetUtcNow();
         var monotonic = Lifetime - Clock.GetElapsedTime(IssuedAt);
         return wall < monotonic ? wall : monotonic;
+    }
+
+    public InstanceGateWrite? ForWrite(DateTimeOffset redisTime)
+    {
+        // The Redis sample predates receipt, so adding the remaining lifetime at receipt is conservative.
+        var remaining = Remaining();
+        if (ClockRegressionBound < TimeSpan.Zero || remaining <= ClockRegressionBound)
+        {
+            return null;
+        }
+
+        // Redis TIME and absolute expiry are wall-clock based. Charge the worst allowed elapsed-time
+        // shortfall through execution, even if the leader and Redis wall clocks move together.
+        // Redis expiration can still see the key in the deadline millisecond itself.
+        var deadline = (redisTime + (remaining - ClockRegressionBound)).ToUnixTimeMilliseconds() - 1;
+        return deadline > 0 ? new InstanceGateWrite(deadline, CloseFields) : null;
     }
 
     public bool Matches(string group, StateExpectation expected, StateTarget target)

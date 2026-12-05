@@ -16,8 +16,11 @@ internal sealed partial class MoveScripts
     internal const long DurableOwnerChanged = -10;
     internal const long DurableExpired = -11;
 
-    private const string TransitScript = """
+    private const string TransitLease = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
+        """ + "\n";
+
+    private const string TransitMutation = """
         local ep = redis.call('HGET', KEYS[1], 'ep')
         local id = redis.call('HGET', KEYS[1], 'id')
         if ep and tonumber(ep) == tonumber(ARGV[9]) and id == ARGV[10] then
@@ -38,8 +41,7 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    private const string BoundTransitScript = """
-        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
+    private const string BoundPredecessor = """
         local state = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep', 'id', 'dur', 'prev')
         if state[4] == ARGV[9] and state[5] == ARGV[10] then
           if state[6] == '0' and state[7] ~= ARGV[11] then return 0 end
@@ -47,7 +49,11 @@ internal sealed partial class MoveScripts
                state[1] .. ':' .. state[2] .. ':' .. state[3] .. ':' .. state[4] .. ':' .. state[5] ~= ARGV[11] then
           return 0
         end
-        """ + "\n" + TransitScript;
+        """ + "\n";
+
+    private const string TransitScript = TransitLease + TransitMutation;
+
+    private const string BoundTransitScript = TransitLease + BoundPredecessor + TransitMutation;
 
     private const string ReadGeneration = """
         local function generation()
@@ -63,7 +69,13 @@ internal sealed partial class MoveScripts
         return 0
         """;
 
-    private const string DurableScript = """
+    private const string DurableLease = """
+        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
+        """ + "\n";
+
+    private const string DurableScript = DurableChecks + DurableLease + DurableMutation;
+
+    private const string DurableChecks = """
         if ARGV[5] and ARGV[5] ~= '' then
           local info = redis.call('INFO')
           if string.match(info, '\nrun_id:([^\r\n]+)') ~= ARGV[5] or
@@ -74,7 +86,9 @@ internal sealed partial class MoveScripts
           local t = redis.call('TIME')
           if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[7]) then return -11 end
         end
-        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
+        """ + "\n";
+
+    private const string DurableMutation = """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'wr:quarantine') == ARGV[1] then return 0 end
         if ARGV[4] == '1' then
@@ -93,9 +107,14 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    private const string CommitBeginScript = ReadGeneration + """
+    private const string CommitBeginExpectation = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        """ + "\n";
+
+    private const string CommitBeginScript = CommitBeginExpectation + CommitBeginMutation;
+
+    private const string CommitBeginMutation = ReadGeneration + """
         if ARGV[3] == '1' then
           local run, repl = generation()
           if not run or not repl then return -12 end

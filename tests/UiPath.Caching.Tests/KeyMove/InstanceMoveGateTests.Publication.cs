@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
@@ -5,6 +6,99 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 public sealed partial class InstanceMoveGateTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Copy_requires_the_predecessor_for_the_group_origin_on_entry_and_recovery(bool resume, bool noOrigin)
+    {
+        foreach (var preparing in new[] { true, false })
+        {
+            var prior = PlannerKit.State(preparing ? KeyMoveStates.Preparing : KeyMoveStates.Switching, claim: OwnToken);
+            var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
+            var pending = ToPending(prior, target);
+            var input = CopyInput(prior, resume ? pending : prior);
+            input = input with { Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = noOrigin } } };
+
+            var verdict = resume
+                ? await RecoverAsync(input, pending)
+                : await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+            if (preparing != noOrigin)
+            {
+                verdict.Failures.Should().BeEmpty();
+                verdict.Approval.Should().NotBeNull();
+            }
+            else
+            {
+                verdict.Approval.Should().BeNull();
+                verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be("gate_scope_mismatch");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Switching_requires_no_origin_on_entry_and_recovery(bool resume, bool noOrigin)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior);
+        input = input with { Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = noOrigin } } };
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, target, Ct);
+
+        (verdict.Approval is not null).Should().Be(noOrigin);
+        (verdict.Failures.Count == 0).Should().Be(noOrigin);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Copy_refuses_an_occupied_destination_even_without_redis(bool resume)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior);
+        input = WithDestination(input, Inventory() with { Streams = 2, ReceivingStreams = 1 });
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "standard_keys:1"));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void The_write_deadline_uses_the_redis_clock_and_the_attested_regression_bound(int leaderSkew)
+    {
+        var redisTime = DateTimeOffset.UnixEpoch.AddDays(1);
+        var time = new ManualTimeProvider(redisTime.AddSeconds(leaderSkew));
+        var input = Ready();
+        var prior = input.Start.State with { Direction = "none" };
+        var approval = InstanceGateApproval.ForTarget(
+            Group,
+            prior,
+            TwoServerKit.Target(prior),
+            new GenerationPair(Generation, Generation),
+            time.GetUtcNow().AddSeconds(6),
+            time,
+            TimeSpan.FromSeconds(2));
+
+        approval.ForWrite(redisTime)!.Deadline.Should().Be(redisTime.AddSeconds(4).ToUnixTimeMilliseconds() - 1);
+    }
+
     [Theory]
     [InlineData(false, false, 2)]
     [InlineData(false, false, null)]
@@ -69,10 +163,11 @@ public sealed partial class InstanceMoveGateTests
         var topology = new MultiplexerTopology(mux, string.Empty, true, mux.GetServers()[0].Version);
         var scanner = new MasterScanner(mux.GetServers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
         var receivingStream = library + "stream";
+        var unrelatedStream = library + "stream-unrelated";
         var claim = names.Claim("app");
         var otherClaim = names.Claim("other");
-        var inventory = new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null, StreamPatterns: [receivingStream]), input.Time)
-            .ForDestinationClaim(claim);
+        var inventory = new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null, StreamPatterns: [receivingStream + "*"]), input.Time)
+            .ForDestinationGate(claim, [receivingStream]);
         var generation = Substitute.For<IGenerationSource>();
         generation.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(Generation);
         var foreign = library + "unregistered";
@@ -97,6 +192,12 @@ public sealed partial class InstanceMoveGateTests
             eligible.Failures.Should().BeEmpty();
             eligible.Approval.Should().NotBeNull();
 
+            await db.StreamAddAsync(unrelatedStream, "update", "value");
+            var unrelated = await DecideAsync();
+            unrelated.Approval.Should().BeNull();
+            unrelated.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "standard_keys:1"));
+            (await db.KeyDeleteAsync(unrelatedStream)).Should().BeTrue();
+
             if (type == "string")
             {
                 await db.StringSetAsync(foreign, "value");
@@ -119,7 +220,7 @@ public sealed partial class InstanceMoveGateTests
         }
         finally
         {
-            await db.KeyDeleteAsync([foreign, receivingStream, names.State(Group), claim, otherClaim]);
+            await db.KeyDeleteAsync([foreign, receivingStream, unrelatedStream, names.State(Group), claim, otherClaim]);
         }
 
         Task<InstanceGateDecision> DecideAsync() => resume
@@ -226,6 +327,59 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
+    public async Task Close_confirms_both_fleets_during_two_slow_inventory_scans()
+    {
+        var input = CloseInput(out var copied);
+        var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
+        var time = (ManualTimeProvider)input.Time;
+        var options = CloseOptions with { CloseConfirm = TimeSpan.FromSeconds(8) };
+        var samples = Channel.CreateUnbounded<bool>();
+        input = input with
+        {
+            Source = Side(input.Source, null) with { Inventory = SlowInventoryAsync },
+            Destination = Side(input.Destination, copied),
+        };
+
+        var verdict = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
+
+        verdict.Failures.Should().BeEmpty();
+        verdict.Approval.Should().NotBeNull();
+        time.TimerCount.Should().Be(0);
+
+        InstanceMoveGateSide Side(InstanceMoveGateSide side, StateRecord? state)
+        {
+            var flags = new FlagViews(options, time);
+            return side with
+            {
+                ObserveCloseFlags = (_, _) =>
+                {
+                    _ = Sample();
+                    samples.Writer.TryWrite(true);
+                    return Task.CompletedTask;
+                },
+                ReadView = (_, _) => Task.FromResult(new InstanceSideView(state, input.Start.Advertised, TimeSpan.FromDays(1), Sample())),
+            };
+
+            FlagVerdict Sample() => flags.Sample(Group, input.Start.Advertised, 4, 5, requireContinuousSamples: true);
+        }
+
+        async Task<(InstanceInventory, bool)> SlowInventoryAsync(long? _, bool refresh, CancellationToken ct)
+        {
+            for (var tick = 0; tick <= 4; tick++)
+            {
+                await samples.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+                await samples.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+                if (tick < 4)
+                {
+                    time.Advance(options.AdvertFresh / 3);
+                }
+            }
+
+            return (Inventory(), !refresh);
+        }
+    }
+
+    [Fact]
     public async Task Close_recovery_refuses_a_newer_canary_time_in_the_pending_hash()
     {
         var input = CloseInput(out var copied);
@@ -282,6 +436,27 @@ public sealed partial class InstanceMoveGateTests
         verdict.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.capabilities", "dst:destination_barrier_admin_required"));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(6)]
+    public async Task Start_refuses_without_a_clock_bound_that_fits_the_approval_window(int? seconds)
+    {
+        var input = Ready();
+        var prior = input.Start.State with { Direction = "none" };
+        input = WithViews(input with
+        {
+            Start = input.Start with { State = prior },
+            DestinationClockRegressionBound = seconds is { } bound ? TimeSpan.FromSeconds(bound) : null,
+        });
+
+        var verdict = await InstanceMoveGates.BeforeStartAsync(input, PlannerKit.Defaults, Ct, TwoServerKit.Target(prior));
+
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be(
+            seconds == 6 ? "gate_evidence_expired" : "dst:destination_clock_regression_bound_required");
+    }
+
     private static Task<InstanceGateDecision> RecoverAsync(InstanceMoveGateInput input, StateRecord pending, StageDriverOptions? options = null) =>
         InstanceMoveGates.WithRecovery(new SequenceOptions(), input, options ?? PlannerKit.Defaults).RecheckInstanceGate!(Group, pending, Ct);
 
@@ -296,7 +471,7 @@ public sealed partial class InstanceMoveGateTests
         var advert = member with { Tokens = [.. member.Tokens, InstanceMoveRegistrationEvidence.ReadsBoth(Group, prior), InstanceMoveRegistrationEvidence.ReceivingGroupsReady(Group, prior)] };
         return WithOwnClaims(input with
         {
-            Start = input.Start with { State = prior, Advertised = [advert], Fresh = [advert] },
+            Start = input.Start with { State = prior, Advertised = [advert], Fresh = [advert], Facts = new FakeGroupFacts { NoOrigin = prior.State == KeyMoveStates.Switching } },
             Caches = [new InstanceMoveCacheRequirements("a", Streams: true)],
             Source = input.Source with { ReadView = (_, _) => Task.FromResult(new InstanceSideView(null, [advert], input.Start.ViewStable)) },
             Destination = input.Destination with

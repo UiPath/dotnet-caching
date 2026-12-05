@@ -24,6 +24,11 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
         StartAsync(input, options, new GateWindow(Target: target), cancellationToken);
 
+    /// <summary>Only a group with a NoOrigin cache enters the separate switching stage.</summary>
+    public static Task<InstanceGateDecision> BeforeSwitchAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
+        SwitchAsync(input, options, new GateWindow(Target: target), cancellationToken);
+
     /// <summary>Receiving-group adverts are checked before the producers switch, after the receiving streams can be created.</summary>
     public static Task<InstanceGateDecision> BeforeCopyAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
@@ -76,9 +81,52 @@ internal static partial class InstanceMoveGates
         return Decide(input, options, window, generations, failures, "X1");
     }
 
+    private static async Task<InstanceGateDecision> SwitchAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
+    {
+        if (!HasNoOrigin(input) || input.Start.State.State != KeyMoveStates.Preparing)
+        {
+            return InvalidTransition();
+        }
+
+        if (CheckGateReaders(input, window) is { } unavailable)
+        {
+            return new InstanceGateDecision([unavailable]);
+        }
+
+        var failures = new List<GateFailure>();
+        var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+        if (generations is { } current)
+        {
+            window.IncludeClaimRead(input.Time, options);
+            if (!await ReadExactOpenClaimsAsync(input, input.Start.Group, input.Start.State.Claim, cancellationToken).ConfigureAwait(false))
+            {
+                failures.Add(new GateFailure(PriorMove, "own_claim_not_open_on_both_instances"));
+            }
+
+            var (src, dst) = await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false);
+            if (await SameGenerationsAsync(input, current, failures, cancellationToken).ConfigureAwait(false))
+            {
+                var now = input.Time.GetUtcNow();
+                var stored = dst?.View.State;
+                var readiness = new CopyReadiness(Drain: false, Streams: false);
+                CheckCopyView(input, options, src, stored, RecordSide.Src, now, readiness, window, failures, requireStableAck: false);
+                CheckCopyView(input, options, dst, stored, RecordSide.Dst, now, readiness, window, failures, requireStableAck: false);
+            }
+        }
+
+        return Decide(input, options, window, generations, failures, "X2");
+    }
+
     private static async Task<InstanceGateDecision> CopyAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
     {
+        var noOrigin = HasNoOrigin(input);
+        if (window.AuthorizesTransition && input.Start.State.State != (noOrigin ? KeyMoveStates.Switching : KeyMoveStates.Preparing))
+        {
+            return InvalidTransition();
+        }
+
         if (CheckGateReaders(input, window) is { } unavailable)
         {
             return new InstanceGateDecision([unavailable]);
@@ -101,7 +149,7 @@ internal static partial class InstanceMoveGates
             }
         }
 
-        return Decide(input, options, window, generations, failures, "X3");
+        return Decide(input, options, window, generations, failures, noOrigin ? "X3" : "X3o");
     }
 
     private static async Task<InstanceGateDecision> CloseAsync(
@@ -137,9 +185,19 @@ internal static partial class InstanceMoveGates
             return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "inconsistent_time_provider");
         }
 
-        return window.AuthorizesTransition && !input.DestinationBarrierAllowsAdmin
-            ? new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required")
-            : null;
+        if (!window.AuthorizesTransition)
+        {
+            return null;
+        }
+
+        if (!input.DestinationBarrierAllowsAdmin)
+        {
+            return new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required");
+        }
+
+        return input.DestinationClockRegressionBound is { } bound && bound >= TimeSpan.Zero
+            ? null
+            : new GateFailure(CapabilitiesGate, "dst:destination_clock_regression_bound_required");
     }
 
     private static async Task<bool> CheckStartInventoriesAsync(
@@ -286,7 +344,7 @@ internal static partial class InstanceMoveGates
     private static async Task<bool> CheckCloseInventoryAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
     {
-        var (inventory, reused) = await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
+        var (inventory, reused) = await ReadCloseInventoryAsync(input, options, window, failures, refresh, cancellationToken).ConfigureAwait(false);
         if (inventory is not null)
         {
             CheckInventoryGeneration(inventory, generations.Src, "src", failures);
@@ -303,6 +361,48 @@ internal static partial class InstanceMoveGates
         }
 
         return reused;
+    }
+
+    private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadCloseInventoryAsync(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var group = input.Start.Group;
+        var period = options.AdvertFresh / 3;
+        var source = SampleCloseFlagsAsync(input.Source, group, period, window.AuthorizesTransition, stop.Token);
+        var destination = SampleCloseFlagsAsync(input.Destination, group, period, window.AuthorizesTransition, stop.Token);
+        try
+        {
+            return await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(source, destination).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task SampleCloseFlagsAsync(InstanceMoveGateSide side, string group, TimeSpan period, bool authorizing, CancellationToken cancellationToken)
+    {
+        if (!authorizing || period < TimeSpan.FromMilliseconds(1) || side.ObserveCloseFlags is not { } observe)
+        {
+            return;
+        }
+
+        // An inventory can take longer than an advert lifetime. Keep sampling each fleet while it runs.
+        using var timer = new PeriodicTimer(period, side.TimeProvider);
+        try
+        {
+            do
+            {
+                await observe(group, cancellationToken).ConfigureAwait(false);
+            }
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The inventory finished or the caller cancelled.
+        }
     }
 
     private static void CheckCloseResidue(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory, List<GateFailure> failures)
@@ -475,7 +575,7 @@ internal static partial class InstanceMoveGates
             var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(input.Start.Group);
             var records = destination.TransferRecords + destination.SlotControls - ownSlots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
             var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
-            var drainKeys = allowStreams ? destination.Sets : destination.DrainKeys;
+            var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
             if (StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty) is { } empty)
             {
                 failures.Add(empty);

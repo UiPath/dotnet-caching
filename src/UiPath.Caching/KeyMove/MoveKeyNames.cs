@@ -12,6 +12,8 @@ internal sealed class MoveKeyNames
 
     public const string ClaimKeyspace = "mx";
 
+    internal const string WriteDeadlineSuffix = "}:state:write-deadline:";
+
     private static readonly char[] ForbiddenNameCharacters = ['+', '@', '=', '{', '}'];
 
     private readonly int? _prefixSlot;
@@ -83,6 +85,8 @@ internal sealed class MoveKeyNames
         return depth == 0;
     }
 
+    public static RedisKey WriteDeadline(RedisKey state) => state.Append(":write-deadline:" + MoveScripts.NewNonce());
+
     /// <summary>The slot of the physical key.</summary>
     public int SlotOf(string logicalKey) => HashSlot.Of(ConnectorPrefix, logicalKey);
 
@@ -110,7 +114,7 @@ internal sealed class MoveKeyNames
     /// <summary>The logical staging name of a data key on one side, in the data key's slot.</summary>
     public RedisKey InstanceStaging(RecordSide side, string dataKey, string nonce)
     {
-        if (!IsStagingNonce(nonce))
+        if (!IsNonce(nonce))
         {
             throw new ArgumentException("The staging nonce must contain 32 lowercase hexadecimal characters.", nameof(nonce));
         }
@@ -277,6 +281,24 @@ internal sealed class MoveKeyNames
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
 
+    internal static bool IsNonce(ReadOnlySpan<char> hex)
+    {
+        if (hex.Length != 32)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < hex.Length; index++)
+        {
+            if (!char.IsAsciiHexDigitLower(hex[index]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     internal RedisKey InstanceEnrollment(string group, RecordSide side) =>
         (side == RecordSide.Dst ? State(group) : Control(group, 0)).Append(":enrollment");
 
@@ -336,25 +358,6 @@ internal sealed class MoveKeyNames
         Span<byte> digest = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(key), digest);
         return Convert.ToBase64String(digest[..8]).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
-    private static bool IsStagingNonce(string nonce)
-    {
-        var hex = nonce.AsSpan();
-        if (hex.Length != 32)
-        {
-            return false;
-        }
-
-        for (var index = 0; index < hex.Length; index++)
-        {
-            if (!char.IsAsciiHexDigitLower(hex[index]))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private string UnitPrefix(string group, string unit)

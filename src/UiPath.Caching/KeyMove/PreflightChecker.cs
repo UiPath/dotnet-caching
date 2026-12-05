@@ -41,7 +41,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     }
 
     /// <summary>Reads one instance without probing WAIT, which is verified separately when a cache opts in to it.</summary>
-    public async Task<InstanceMovePreflight> CheckInstanceAsync(RecordSide side, TimeProvider clock, CancellationToken cancellationToken)
+    public async Task<InstanceMovePreflight> CheckInstanceAsync(
+        RecordSide side, TimeProvider clock, CancellationToken cancellationToken, IConnectionMultiplexer? admin = null)
     {
         var failures = new List<PreflightFailure>();
         if (await TryReadLayoutAsync(failures, cancellationToken).ConfigureAwait(false) is not { } layout)
@@ -66,9 +67,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
                     CheckReplicas(failures, master, probe);
                     CheckEviction(failures, master.Endpoint, probe, replicasOnly: false);
-                    var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-                    channels.Add(channel);
-                    var server = channel.StateDatabase.Multiplexer.GetServer(master.Endpoint);
+                    var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
                     identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
                     memory.Add(await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false));
                     await CheckClockAsync(failures, master.Endpoint, clock, cancellationToken).ConfigureAwait(false);
@@ -231,6 +230,19 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 failures.Add(new PreflightFailure(SourceLayoutInvalid, $"{server.EndPoint}: {ex.Message}"));
             }
         }
+    }
+
+    private async Task<IServer> ReadAdminServerAsync(
+        EndPoint master, IConnectionMultiplexer? admin, List<IMasterChannel> channels, CancellationToken cancellationToken)
+    {
+        if (admin is not null)
+        {
+            return admin.GetServer(master);
+        }
+
+        var channel = await topology.OpenAsync(master, cancellationToken).ConfigureAwait(false);
+        channels.Add(channel);
+        return channel.StateDatabase.Multiplexer.GetServer(master);
     }
 
     private async Task<ClusterLayout?> TryReadLayoutAsync(List<PreflightFailure> failures, CancellationToken cancellationToken)

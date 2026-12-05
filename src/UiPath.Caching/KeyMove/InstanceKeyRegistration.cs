@@ -77,6 +77,13 @@ internal sealed record InstanceKeyRegistration(
         return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
     }
 
+    private static bool IsWriteDeadline(string library, string logical)
+    {
+        var suffix = logical.IndexOf(MoveKeyNames.WriteDeadlineSuffix, StringComparison.Ordinal);
+        return suffix >= 0 && MoveKeyNames.IsNonce(logical.AsSpan(suffix + MoveKeyNames.WriteDeadlineSuffix.Length)) &&
+            TaggedGroup(library, logical[..(suffix + 1)], "}") is not null;
+    }
+
     private static string? TaggedGroup(string library, string logical, string suffix)
     {
         var prefix = library + MoveKeyNames.Keyspace + ":{";
@@ -135,6 +142,16 @@ internal sealed record InstanceKeyRegistration(
     private static bool Matches(IReadOnlyList<string>? patterns, string key) =>
         patterns is not null && patterns.Any(pattern => GlobPatterns.Matches(pattern, key));
 
+    private static InstanceKeyClass ClassifyMoveRecord(string prefix, string key, RedisType type)
+    {
+        if (type == RedisType.String && IsWriteDeadline(prefix, key))
+        {
+            return InstanceKeyClass.WriteDeadline;
+        }
+
+        return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
+    }
+
     private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
     {
         var prefix = side.LibraryPrefix;
@@ -155,7 +172,7 @@ internal sealed record InstanceKeyRegistration(
 
         if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
         {
-            return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
+            return ClassifyMoveRecord(prefix, key, type);
         }
 
         if (key.StartsWith(prefix + MoveKeyNames.ClaimKeyspace + ":", StringComparison.Ordinal))
