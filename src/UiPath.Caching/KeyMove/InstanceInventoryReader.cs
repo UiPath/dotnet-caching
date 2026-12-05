@@ -6,12 +6,15 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>Reads physical keys from every primary and preserves foreign source keys as raw bytes for the listing.</summary>
 internal sealed class InstanceInventoryReader(
-    MasterScanner scanner, InstanceSide side, IDatabase raw, InstanceKeyRegistration registration, TimeProvider time, Func<IEnumerable<IServer>>? dependencyServers = null)
+    MasterScanner scanner, InstanceSide side, IDatabase raw, InstanceKeyRegistration registration, TimeProvider time, Func<IEnumerable<IServer>>? dependencyServers = null, string? destinationClaimKey = null)
 {
     private const int PageSize = 256;
     private readonly InstanceInventoryCache _cache = new(time);
 
     public TimeProvider TimeProvider { get; } = time;
+
+    public InstanceInventoryReader ForDestinationClaim(string claimKey) =>
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey);
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -196,9 +199,54 @@ internal sealed class InstanceInventoryReader(
         };
     }
 
+    private bool IsDestinationClaimControl(string key, RedisType type) =>
+        (key == destinationClaimKey && type == RedisType.Hash) ||
+        (destinationClaimKey is not null && type == RedisType.String &&
+            (key == destinationClaimKey + ":gen:src" || key == destinationClaimKey + ":gen:dst"));
+
     private async Task<InstanceDependencyInventory> ReadServerAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
     {
+        if (dependencyServers is not null)
+        {
+            return await InspectServerAsync(primaries, layout, dependencyServers(), foreignSourceKeyListingMaxBytes, null, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        var options = ConfigurationOptions.Parse(raw.Multiplexer.Configuration);
+        options.AllowAdmin = true;
+        options.ClientName = $"instance-inventory-{Guid.NewGuid():N}";
+        options.CommandMap = CommandMap.Create(["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE"], available: false);
+        foreach (var endpoint in (layout.ReplicaEndpoints ?? []).Where(endpoint => !options.EndPoints.Contains(endpoint)))
+        {
+            options.EndPoints.Add(endpoint);
+        }
+
+        await using var connection = await SideConnections.AwaitAsync(ConnectionMultiplexer.ConnectAsync(options), cancellationToken).ConfigureAwait(false);
+        var inspectors = primaries.Select(primary => connection.GetServer(primary.EndPoint)).ToArray();
         var initial = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
+        var inventory = await InspectServerAsync(inspectors, layout, connection.GetServers(), foreignSourceKeyListingMaxBytes, options.ClientName, initial, cancellationToken).ConfigureAwait(false);
+        if (!initial.SequenceEqual(await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new InstanceEvidenceException("dependency_inventory_generation_changed");
+        }
+
+        return inventory;
+    }
+
+    private async Task<InstanceDependencyInventory> InspectServerAsync(
+        IReadOnlyList<IServer> primaries,
+        ClusterLayout layout,
+        IEnumerable<IServer> inspectors,
+        long foreignSourceKeyListingMaxBytes,
+        string? inspectorName,
+        ServerGeneration[]? expected,
+        CancellationToken cancellationToken)
+    {
+        var initial = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
+        if (expected is not null && !expected.SequenceEqual(initial))
+        {
+            throw new InstanceEvidenceException("dependency_inventory_generation_changed");
+        }
+
         var listing = new InstanceForeignSourceKeyListing(foreignSourceKeyListingMaxBytes);
         var totals = new DependencyTotals(listing);
         foreach (var primary in primaries)
@@ -218,7 +266,7 @@ internal sealed class InstanceInventoryReader(
             }
         }
 
-        var clients = await InstanceDependencyClients.ReadAsync(primaries, layout, dependencyServers?.Invoke() ?? raw.Multiplexer.GetServers(), cancellationToken).ConfigureAwait(false);
+        var clients = await InstanceDependencyClients.ReadAsync(primaries, layout, inspectors, cancellationToken, inspectorName).ConfigureAwait(false);
         var final = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
         if (!initial.SequenceEqual(final))
         {
@@ -282,6 +330,11 @@ internal sealed class InstanceInventoryReader(
         }
 
         var category = registration.Classify(side, logical, type, out var owner);
+        if (destinationClaimKey is not null && category == InstanceKeyClass.Claim && !IsDestinationClaimControl(logical, type))
+        {
+            category = InstanceKeyClass.Invalid;
+        }
+
         var group = (category, type) switch
         {
             (InstanceKeyClass.Control, RedisType.Hash) => InstanceKeyRegistration.StateGroup(side.LibraryPrefix, logical),

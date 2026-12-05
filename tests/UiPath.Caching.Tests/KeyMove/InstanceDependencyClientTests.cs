@@ -7,7 +7,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 public class InstanceDependencyClientTests
 {
-    private static readonly EndPoint Server = new DnsEndPoint("redis.invalid", 6379);
+    private static readonly EndPoint ClientEndpoint = new DnsEndPoint("redis.invalid", 6379);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -18,11 +18,11 @@ public class InstanceDependencyClientTests
     [InlineData(ClientFlags.PubSubSubscriber, 1, true)]
     [InlineData(ClientFlags.Replica, 0, false)]
     public void Only_clients_that_are_not_a_replication_link_consume_the_source(ClientFlags flags, int subscriptions, bool consumes) =>
-        new InstanceDependencyClient(Server, Client(flags, subscriptions), false).ConsumesSource.Should().Be(consumes);
+        new InstanceDependencyClient(ClientEndpoint, Client(flags, subscriptions), false).ConsumesSource.Should().Be(consumes);
 
     [Fact]
     public void The_inventory_connection_never_consumes_the_source() =>
-        new InstanceDependencyClient(Server, Client(ClientFlags.None, 0), true).ConsumesSource.Should().BeFalse();
+        new InstanceDependencyClient(ClientEndpoint, Client(ClientFlags.None, 0), true).ConsumesSource.Should().BeFalse();
 
     [Fact]
     public async Task A_replica_is_inspected_with_one_identity_read_before_and_one_after_its_clients()
@@ -87,13 +87,48 @@ public class InstanceDependencyClientTests
         await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("client_inventory_unavailable:*");
     }
 
-    private static (FakeNode Primary, FakeNode Replica, ClusterLayout Layout) Pair()
+    [Fact]
+    public async Task A_competing_subscription_between_client_reads_stays_a_dependency()
     {
+        var subscriptionCount = 1;
+        var (primary, replica, layout) = Pair(onProbeSubscription: () => subscriptionCount++);
+        var primaryReads = 0;
+        primary.ClientList = () =>
+        {
+            primaryReads++;
+            return [Client(ClientFlags.None, 0, 7), Client(ClientFlags.PubSubSubscriber, subscriptionCount, 42)];
+        };
+        replica.ClientList = () =>
+        {
+            primaryReads.Should().BePositive();
+            // The competing client's subscription changes while the inventory moves to the replica.
+            subscriptionCount++;
+            return [Client(ClientFlags.None, 0, 5), Client(ClientFlags.PubSubSubscriber, subscriptionCount, 43)];
+        };
+
+        var clients = await InstanceDependencyClients.ReadAsync([primary.Server], layout, [primary.Server, replica.Server], Ct);
+
+        clients.Where(client => client.Client.Id is 42 or 43).Should().HaveCount(2).And.OnlyContain(client => client.ConsumesSource);
+        clients.Where(client => client.InventoryConnection).Select(client => client.Client.Id).Should().BeEquivalentTo([7L, 5L]);
+        primaryReads.Should().Be(1);
+    }
+
+    private static (FakeNode Primary, FakeNode Replica, ClusterLayout Layout) Pair(Action? onProbeSubscription = null)
+    {
+        var primaryEndpoint = new DnsEndPoint("primary", 6379);
         var multiplexer = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetSubscriber)
-            ? InterceptingProxy.Wrap<ISubscriber>(null!, (call, _) => call.ReturnType == typeof(Task) ? Task.CompletedTask : null)
+            ? InterceptingProxy.Wrap<ISubscriber>(null!, (call, _) =>
+            {
+                if (call.Name == nameof(ISubscriber.SubscribeAsync))
+                {
+                    onProbeSubscription?.Invoke();
+                }
+
+                return call.Name == nameof(ISubscriber.SubscribedEndpoint) ? primaryEndpoint : Task.CompletedTask;
+            })
             : throw new NotSupportedException(method.Name));
         var replicaEndpoint = new DnsEndPoint("replica", 6380);
-        var primary = new FakeNode(new DnsEndPoint("primary", 6379), multiplexer, 7) { Replicas = [replicaEndpoint] };
+        var primary = new FakeNode(primaryEndpoint, multiplexer, 7) { Replicas = [replicaEndpoint] };
         var replica = new FakeNode(replicaEndpoint, multiplexer, 5) { IsReplica = true };
         var layout = new ClusterLayout([new MasterLayout(primary.EndPoint, [new SlotRange(0, HashSlot.Count - 1)], 1)], replicaEndpoints: [replicaEndpoint]);
         return (primary, replica, layout);
