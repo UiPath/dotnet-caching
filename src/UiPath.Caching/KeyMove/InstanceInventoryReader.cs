@@ -53,7 +53,14 @@ internal sealed class InstanceInventoryReader(
     {
         var names = new MoveKeyNames(string.Empty, side.LibraryPrefix, cluster: false);
         var entries = await raw.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return entries.Length == 0 ? null : StateRecord.Parse(entries) ?? throw new InstanceEvidenceException("raw_peer_state_unreadable");
+        try
+        {
+            return StateRecord.Parse(entries);
+        }
+        catch (FormatException)
+        {
+            throw new InstanceEvidenceException("raw_peer_state_unreadable");
+        }
     }
 
     private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
@@ -98,14 +105,37 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
-    private static Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken) =>
-        Task.WhenAll(primaries.Select(async primary =>
+    // One primary at a time, so a failure or a cancellation leaves no other INFO read in flight.
+    private static async Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken)
+    {
+        var generations = new ServerGeneration[primaries.Count];
+        for (var i = 0; i < generations.Length; i++)
         {
-            var info = await RedisGenerationInfo.ReadAsync(primary, cancellationToken).ConfigureAwait(false);
-            return ConnectionProof.InfoField(info, "role:") == "master" && RedisGenerationInfo.Parse(info) is { } generation
-                ? generation
-                : throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
-        }));
+            try
+            {
+                var info = await RedisGenerationInfo.ReadAsync(primaries[i], cancellationToken).ConfigureAwait(false);
+                generations[i] = RedisGenerationInfo.ParsePrimary(info) ?? throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
+            }
+            catch (Exception ex) when (ex is RedisCommandException or RedisServerException or TimeoutException)
+            {
+                throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
+            }
+        }
+
+        return generations;
+    }
+
+    private static async Task<bool> ListsNoModulesAsync(IServer primary, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (RedisResult[]?)await primary.ExecuteAsync("MODULE", "LIST").WaitAsync(cancellationToken).ConfigureAwait(false) is [];
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return false;
+        }
+    }
 
     private async Task CheckNativeTypesAsync(IServer primary, CancellationToken cancellationToken)
     {
@@ -115,18 +145,13 @@ internal sealed class InstanceInventoryReader(
         {
             info = await scanner.ReadPrimaryInfoAsync(primary, "modules", cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             // Some compatible servers expose the module list without the INFO section.
         }
 
         var lines = info?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (lines is [("# Modules" or "txt:# Modules")])
-        {
-            return;
-        }
-
-        if (lines is null or [] && (RedisResult[]?)await primary.ExecuteAsync("MODULE", "LIST").WaitAsync(cancellationToken).ConfigureAwait(false) is [])
+        if (lines is [("# Modules" or "txt:# Modules")] || lines is null or [] && await ListsNoModulesAsync(primary, cancellationToken).ConfigureAwait(false))
         {
             return;
         }
@@ -227,6 +252,19 @@ internal sealed class InstanceInventoryReader(
     }
 
     private InventoryEntry Classify(int database, RedisKey key, RedisType type)
+    {
+        try
+        {
+            return ClassifyKey(database, key, type);
+        }
+        catch (FormatException)
+        {
+            // A record key whose group name is not valid cannot be attributed to a group.
+            return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
+        }
+    }
+
+    private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type)
     {
         if (database != raw.Database)
         {

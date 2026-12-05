@@ -10,7 +10,7 @@ internal static class RedisGenerationInfo
         {
             try
             {
-                return (string?)await server.ExecuteAsync("INFO", "server", "replication").WaitAsync(cancellationToken).ConfigureAwait(false);
+                return await ReadInfoAsync(server, ["server", "replication"], cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
             {
@@ -18,7 +18,7 @@ internal static class RedisGenerationInfo
             }
         }
 
-        return (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadInfoAsync(server, [], cancellationToken).ConfigureAwait(false);
     }
 
     public static ServerGeneration? Parse(string? info) =>
@@ -26,4 +26,14 @@ internal static class RedisGenerationInfo
         ConnectionProof.InfoField(info, "master_replid:") is { Length: > 0 } replication
             ? new ServerGeneration(process, replication)
             : null;
+
+    public static ServerGeneration? ParsePrimary(string? info) =>
+        ConnectionProof.InfoField(info, "role:") == "master" ? Parse(info) : null;
+
+    private static async Task<string?> ReadInfoAsync(IServer server, object[] sections, CancellationToken cancellationToken)
+    {
+        var read = server.ExecuteAsync("INFO", sections);
+        read.Forget();
+        return (string?)await read.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

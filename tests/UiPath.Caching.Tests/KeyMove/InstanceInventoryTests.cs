@@ -364,8 +364,8 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         {
             "get_IsReplica" => true,
             "get_EndPoint" => addressOfReplica,
-            nameof(IServer.InfoRawAsync) when args is [RedisValue section, _] && section == (RedisValue)"server" =>
-                Task.FromResult($"# Server\r\nrun_id:{addressOfReplica}\r\n"),
+            nameof(IServer.ExecuteAsync) when args[0] is "INFO" =>
+                Task.FromResult(RedisResult.Create((RedisValue)$"# Server\r\nrun_id:{addressOfReplica}\r\n# Replication\r\nrole:slave\r\nmaster_replid:replid\r\n")),
             nameof(IServer.ExecuteAsync) when args is ["CLIENT", IEnumerable<object> arguments, _] && arguments.SequenceEqual(["INFO"]) =>
                 Task.FromResult(RedisResult.Create((RedisValue)$"id={consumerId} laddr={((System.Net.DnsEndPoint)addressOfReplica).Host}:{((System.Net.DnsEndPoint)addressOfReplica).Port}")),
             _ => InterceptingProxy.Proceed,

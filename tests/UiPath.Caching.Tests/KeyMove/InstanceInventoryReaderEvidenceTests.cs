@@ -1,0 +1,246 @@
+using System.Net;
+using System.Text;
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+public sealed class InstanceInventoryReaderEvidenceTests
+{
+    private const string Library = "lib:";
+    private const long Budget = InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes;
+
+    private static readonly EndPoint First = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 6379);
+    private static readonly EndPoint Second = new IPEndPoint(IPAddress.Parse("10.0.0.2"), 6379);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_module_header_without_modules_passes_the_native_type_check()
+    {
+        var primary = new ScriptedPrimary(First) { Info = Sections(modules: "# Modules\r\n") };
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.Movable.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("server")]
+    [InlineData("command")]
+    [InlineData("timeout")]
+    public async Task A_server_that_cannot_answer_the_modules_section_is_checked_with_an_empty_module_list(string failure)
+    {
+        Exception error = failure switch
+        {
+            "server" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown section"),
+            "command" => new RedisCommandException("INFO modules is refused"),
+            _ => new TimeoutException("no INFO"),
+        };
+        var primary = new ScriptedPrimary(First) { Info = Sections(modules: error) };
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.Movable.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("listed")]
+    [InlineData("info_timeout")]
+    [InlineData("list_refused")]
+    [InlineData("list_timeout")]
+    [InlineData("auth")]
+    public async Task A_module_state_that_cannot_be_verified_refuses_the_inventory(string scenario)
+    {
+        var primary = new ScriptedPrimary(First)
+        {
+            Info = Sections(modules: scenario switch
+            {
+                "listed" => "# Modules\r\nmodule:name=search,ver=20000\r\n",
+                "info_timeout" => new TimeoutException("no INFO"),
+                "auth" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "WRONGPASS invalid username-password pair"),
+                _ => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown section"),
+            }),
+            Modules = () => scenario switch
+            {
+                "list_refused" or "auth" => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'MODULE'"),
+                "list_timeout" or "info_timeout" => throw new TimeoutException("no MODULE LIST"),
+                _ => [RedisResult.Create((RedisValue)"search")],
+            },
+        };
+
+        var read = () => ReadAsync(primary);
+
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_native_types_unverified");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_record_key_with_an_invalid_group_name_is_counted_invalid_instead_of_aborting_the_inventory(bool source)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [$"{Library}mg:{{bad group}}:state"] = "hash",
+            [$"{Library}mg:{{ok}}:state"] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, source ? RecordSide.Src : RecordSide.Dst);
+
+        inventory.Invalid.Should().Be(1);
+        inventory.StateGroups.Should().Equal("ok");
+    }
+
+    [Fact]
+    public async Task A_leader_key_with_an_invalid_group_name_is_counted_invalid()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"{Library}mg:{{bad group}}:lead"] = "string" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.Invalid.Should().Be(1);
+        inventory.AdmissionControlsByGroup.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Admission_controls_count_the_leader_strings_and_state_hashes_of_each_group()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [$"{Library}mg:{{a}}:lead"] = "string",
+            [$"{Library}mg:{{a}}:state"] = "hash",
+            [$"{Library}mg:{{b}}:state"] = "hash",
+            [$"{Library}mg:{{c}}:state"] = "string",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.AdmissionControlsByGroup.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 2, ["b"] = 1 });
+        inventory.StateGroups.Should().BeEquivalentTo(["a", "b"]);
+    }
+
+    [Fact]
+    public async Task A_slot_control_hash_is_attributed_to_its_group()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"{Library}mg:{{x}}:ctl:g1"] = "hash" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.SlotControlsByGroup.Should().BeEquivalentTo(new Dictionary<string, long> { ["g1"] = 1 });
+    }
+
+    [Fact]
+    public async Task No_raw_peer_state_reads_as_none()
+    {
+        var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
+        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(Array.Empty<HashEntry>());
+
+        (await reader.ReadRawStateAsync("g", Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_raw_peer_state_is_read_from_the_physical_state_key()
+    {
+        var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
+        raw.HashGetAllAsync($"{Library}mg:{{g}}:state", CommandFlags.DemandMaster)
+            .Returns(new[] { new HashEntry("ep", "4"), new HashEntry("id", "mover"), new HashEntry("st", "S3") });
+
+        var state = await reader.ReadRawStateAsync("g", Ct);
+
+        state.Should().NotBeNull();
+        state!.Ep.Should().Be(4);
+        state.State.Should().Be("S3");
+    }
+
+    [Fact]
+    public async Task A_raw_peer_state_without_an_identity_is_unreadable_evidence_not_a_raw_exception()
+    {
+        var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
+        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(new[] { new HashEntry("st", "S3") });
+
+        var read = () => reader.ReadRawStateAsync("g", Ct);
+
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("raw_peer_state_unreadable");
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("command")]
+    [InlineData("server")]
+    [InlineData("replica")]
+    [InlineData("no_run_id")]
+    public async Task A_primary_generation_that_cannot_be_read_refuses_the_dependency_inventory(string kind)
+    {
+        var primary = new ScriptedPrimary(First)
+        {
+            Generation = _ => kind switch
+            {
+                "timeout" => throw new TimeoutException("no INFO"),
+                "command" => throw new RedisCommandException("INFO is refused"),
+                "server" => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM"),
+                "replica" => "role:slave\r\nrun_id:r\r\nmaster_replid:p\r\n",
+                _ => "role:master\r\nmaster_replid:p\r\n",
+            },
+        };
+
+        var read = () => Reader(primary, RecordSide.Src, out _).ReadDependenciesAsync(Budget, Ct);
+
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("dependency_inventory_generation_unavailable");
+    }
+
+    [Fact]
+    public async Task A_failed_generation_read_leaves_no_other_primary_read_in_flight()
+    {
+        var failing = new ScriptedPrimary(First) { Generation = _ => throw new TimeoutException("no INFO") };
+        var other = new ScriptedPrimary(Second);
+
+        var read = () => Reader([failing, other], RecordSide.Src, out _).ReadDependenciesAsync(Budget, Ct);
+
+        await read.Should().ThrowAsync<InstanceEvidenceException>();
+        other.GenerationReads.Should().Be(0);
+    }
+
+    private static Func<string, int, string> Sections(object? modules)
+    {
+        return (section, _) => section switch
+        {
+            "modules" => modules switch
+            {
+                string text => text,
+                Exception error => throw error,
+                _ => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown section"),
+            },
+            "keyspace" => "# Keyspace\r\n",
+            _ => throw new NotSupportedException(section),
+        };
+    }
+
+    private static Task<InstanceInventory> ReadAsync(ScriptedPrimary primary, RecordSide role = RecordSide.Src) =>
+        Reader(primary, role, out _).ReadAsync(Budget, Ct);
+
+    private static InstanceInventoryReader Reader(ScriptedPrimary primary, RecordSide role, out IDatabase raw) => Reader([primary], role, out raw);
+
+    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw)
+    {
+        var source = Substitute.For<IDatabase>();
+        var sourceMux = Substitute.For<IConnectionMultiplexer>();
+        source.Multiplexer.Returns(sourceMux);
+        source.Database.Returns(0);
+        raw = Substitute.For<IDatabase>();
+        raw.Database.Returns(0);
+        sourceMux.GetDatabase(0).Returns(raw);
+        var destination = Substitute.For<IDatabase>();
+        destination.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        var views = MoveViews.Create(source, destination, string.Empty);
+        var names = new MoveKeyNames(string.Empty, Library, cluster: false);
+        var side = new InstanceSide(views, role, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [Library]);
+        var topology = new ScriptedTopology(primaries);
+        var time = new ManualTimeProvider();
+        var scanner = new MasterScanner(() => primaries.Select(primary => primary.Server), topology, 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
+        return new InstanceInventoryReader(scanner, side, raw, new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => []);
+    }
+}

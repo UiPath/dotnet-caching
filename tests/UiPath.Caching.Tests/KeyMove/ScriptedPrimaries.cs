@@ -1,0 +1,193 @@
+using System.Net;
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+// A primary that answers INFO, CONFIG GET and the generation read from scripts, so a test can make any of them fail or change between reads.
+internal sealed class ScriptedPrimary
+{
+    public const string Memory = "# Memory\r\nused_memory:1000\r\nused_memory_startup:200\r\nmaxmemory:0\r\n";
+    public const string Persistence = "# Persistence\r\naof_enabled:1\r\naof_last_write_status:ok\r\naof_last_bgrewrite_status:ok\r\naof_rewrite_in_progress:0\r\naof_rewrite_scheduled:0\r\n";
+    public const string Keyspace = "# Keyspace\r\ndb0:keys=3,expires=0,avg_ttl=0\r\ndb2:keys=4,expires=0,avg_ttl=0\r\n";
+
+    private readonly Dictionary<string, int> _reads = [];
+    private int _generations;
+
+    public ScriptedPrimary(EndPoint endPoint)
+    {
+        EndPoint = endPoint;
+        Server = InterceptingProxy.Wrap<IServer>(null!, Intercept);
+    }
+
+    public EndPoint EndPoint { get; }
+
+    public IServer Server { get; }
+
+    // The text of an INFO section, given the section and the number of the read of that section (from 1); a throw fails the read.
+    public Func<string, int, string> Info { get; set; } = (section, _) => section switch
+    {
+        "memory" => Memory,
+        "persistence" => Persistence,
+        "keyspace" => Keyspace,
+        "modules" => "# Modules\r\n",
+        _ => throw new NotSupportedException(section),
+    };
+
+    // The keys of each database with their Redis type names; SCAN lists them in one page and TYPE answers from them.
+    public Dictionary<int, Dictionary<RedisKey, string>> Databases { get; } = [];
+
+    // The reply of MODULE LIST; a throw fails the command.
+    public Func<RedisResult[]> Modules { get; set; } = () => [];
+
+    // The value CONFIG GET maxmemory answers; a throw fails the read.
+    public Func<string> MaxMemory { get; set; } = () => "0";
+
+    // The INFO text the generation read gets, given the number of the read (from 1).
+    public Func<int, string> Generation { get; set; } = _ => "role:master\r\nrun_id:run1\r\nmaster_replid:replid1\r\n";
+
+    public int GenerationReads => Volatile.Read(ref _generations);
+
+    public int InfoReads(string section) => _reads.GetValueOrDefault(section);
+
+    public MasterLayout Layout(int configuredReplicas = 0, int from = 0, int to = HashSlot.Count - 1) =>
+        new(EndPoint, [new SlotRange(from, to)], configuredReplicas);
+
+    private static Task<T> Run<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<T>(ex);
+        }
+    }
+
+    private object? Intercept(System.Reflection.MethodInfo method, object?[] args) => method.Name switch
+    {
+        "get_EndPoint" => EndPoint,
+        "get_Version" => new Version(7, 4),
+        "get_IsConnected" => true,
+        "get_IsReplica" => false,
+        nameof(IServer.ExecuteAsync) when args[0] is "MODULE" => Run(() => Task.FromResult(RedisResult.Create(Modules()))),
+        nameof(IServer.ExecuteAsync) when args[0] is int database => Run(() => Task.FromResult(Command(database, (string)args[1]!, (ICollection<object>)args[2]!))),
+        nameof(IServer.InfoRawAsync) => Run(() => ReadInfo(((RedisValue)args[0]!).ToString())),
+        nameof(IServer.ConfigGetAsync) => Run(() => Task.FromResult(new[] { new KeyValuePair<string, string>("maxmemory", MaxMemory()) })),
+        nameof(IServer.ExecuteAsync) when args[0] is "INFO" => Run(() => Task.FromResult(RedisResult.Create((RedisValue)Generation(Interlocked.Increment(ref _generations))))),
+        _ => throw new NotSupportedException(method.Name),
+    };
+
+    private RedisResult Command(int database, string command, ICollection<object> args)
+    {
+        var keys = Databases.GetValueOrDefault(database) ?? [];
+        return command switch
+        {
+            "SCAN" => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
+            "TYPE" => RedisResult.Create((RedisValue)(keys.GetValueOrDefault((RedisKey)args.First()) ?? "none")),
+            _ => throw new NotSupportedException(command),
+        };
+    }
+
+    private Task<string?> ReadInfo(string section)
+    {
+        var number = _reads[section] = _reads.GetValueOrDefault(section) + 1;
+        return Task.FromResult<string?>(Info(section, number));
+    }
+}
+
+// The instance layouts and the dedicated connections of scripted primaries.
+internal sealed class ScriptedTopology(params ScriptedPrimary[] primaries) : IStateTopology
+{
+    private int _layouts;
+
+    // The layout of a reading (from 1); defaults to every slot given to the scripted primaries in order.
+    public Func<int, ClusterLayout>? Layout { get; set; }
+
+    public Func<EndPoint, MasterProbe> Probe { get; set; } = _ => new MasterProbe(0, "noeviction");
+
+    public Func<EndPoint, Task>? BeforeOpen { get; set; }
+
+    public int Opened { get; private set; }
+
+    public int Disposed { get; set; }
+
+    public Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken) => ReadInstanceLayoutAsync(cancellationToken);
+
+    public Task<ClusterLayout> ReadInstanceLayoutAsync(CancellationToken cancellationToken, bool includeReplicaNodeList = false)
+    {
+        try
+        {
+            var reading = Interlocked.Increment(ref _layouts);
+            return Task.FromResult(Layout?.Invoke(reading) ?? Evenly());
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<ClusterLayout>(ex);
+        }
+    }
+
+    public Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Task.FromResult(Probe(master));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<MasterProbe>(ex);
+        }
+    }
+
+    public async Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken)
+    {
+        if (BeforeOpen is { } before)
+        {
+            await before(master);
+        }
+
+        Opened++;
+        return new Channel(this, primaries.Single(primary => primary.EndPoint.Equals(master)));
+    }
+
+    public Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) => Task.FromResult<ClockReading?>(new ClockReading(TimeSpan.Zero, TimeSpan.Zero));
+
+    public ClusterLayout Evenly() =>
+        new([.. primaries.Select((primary, index) => primary.Layout(from: index * HashSlot.Count / primaries.Length, to: ((index + 1) * HashSlot.Count / primaries.Length) - 1))]);
+
+    private sealed class Channel : IMasterChannel
+    {
+        private readonly ScriptedTopology _owner;
+
+        public Channel(ScriptedTopology owner, ScriptedPrimary primary)
+        {
+            _owner = owner;
+            Endpoint = primary.EndPoint;
+            var multiplexer = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, _) =>
+                method.Name == nameof(IConnectionMultiplexer.GetServer) ? primary.Server : throw new NotSupportedException(method.Name));
+            StateDatabase = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+                method.Name == "get_Multiplexer" ? multiplexer : throw new NotSupportedException(method.Name));
+        }
+
+        public EndPoint Endpoint { get; }
+
+        public MoveScripts Control => throw new NotSupportedException();
+
+        public IDatabase ControlDatabase => throw new NotSupportedException();
+
+        public MoveScripts State => throw new NotSupportedException();
+
+        public IDatabase StateDatabase { get; }
+
+        public Task<EndPoint?> ControlOwnerAsync(RedisKey key) => throw new NotSupportedException();
+
+        public Task<EndPoint?> StateOwnerAsync(RedisKey key) => throw new NotSupportedException();
+
+        public ValueTask DisposeAsync()
+        {
+            _owner.Disposed++;
+            return ValueTask.CompletedTask;
+        }
+    }
+}

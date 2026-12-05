@@ -125,14 +125,13 @@ internal static class InstanceDependencyClients
         return ((long)await server.ExecuteAsync("CLIENT", ["ID"], CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false), null);
     }
 
-    // INFO and CLIENT LIST are admin commands. Without an admin connection to the node there is no inventory of its clients.
+    // One INFO read, so the process and replication identity come from the same instant. CLIENT LIST needs an admin connection, without which there is no client inventory.
     private static async Task<ServerGeneration> ReadReplicaGenerationAsync(IServer replica, CancellationToken cancellationToken)
     {
         try
         {
-            var server = await replica.InfoRawAsync("server", CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
-            var replication = await replica.InfoRawAsync("replication", CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
-            return RedisGenerationInfo.Parse(server + "\n" + replication) ?? throw new InstanceEvidenceException("replica_process_identity_unverified");
+            return RedisGenerationInfo.Parse(await RedisGenerationInfo.ReadAsync(replica, cancellationToken).ConfigureAwait(false))
+                ?? throw new InstanceEvidenceException("replica_process_identity_unverified");
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
