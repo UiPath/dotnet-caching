@@ -777,8 +777,10 @@ public class RedisConnectorLifecycleTests
         connector.Dispose();
     }
 
-    [Fact]
-    public async Task AMaintenanceHandoff_IsNotReportedAsAConnectionFailure()
+    [Theory]
+    [InlineData(ConnectionFailureType.MaintenanceHandoff, "Redis.MaintenanceHandoff")]
+    [InlineData(ConnectionFailureType.Reauthentication, "Redis.Reauthentication")]
+    public async Task ADeliberateDrop_IsNotReportedAsAConnectionFailure(ConnectionFailureType failureType, string eventName)
     {
         // ConnectionStateMonitorHandoffTests raises on a fake source, so it never reaches this branch.
         var telemetry = new RecordingTelemetryProvider();
@@ -788,10 +790,10 @@ public class RedisConnectorLifecycleTests
         var forwarded = 0;
         connector.OnConnectionFailed += (_, _) => forwarded++;
 
-        multiplexer.ConnectionFailed += Raise.EventWith(multiplexer, FailedArgs(ConnectionFailureType.MaintenanceHandoff));
+        multiplexer.ConnectionFailed += Raise.EventWith(multiplexer, FailedArgs(failureType));
 
         forwarded.Should().Be(1, "the connection did drop, so subscribers still need to hear about it");
-        telemetry.Events.Should().Contain(e => e.Name == "Redis.MaintenanceHandoff");
+        telemetry.Events.Should().Contain(e => e.Name == eventName);
         telemetry.Events.Should().NotContain(e => e.Name == "Redis.ConnectionFailed");
 
         multiplexer.ConnectionFailed += Raise.EventWith(multiplexer, FailedArgs(ConnectionFailureType.SocketFailure));

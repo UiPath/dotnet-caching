@@ -1141,13 +1141,13 @@ public sealed class RedisConnector : IRedisConnector
     [ExcludeFromCodeCoverage(Justification = "Handler for IConnectionMultiplexer.ConnectionFailed — fires only from a real connection-drop event.")]
     private void OnInternalConnectionFailed(object? sender, ConnectionFailedEventArgs e)
     {
-        // Still raised, since the connection did drop; only the telemetry separates a handoff from a failure,
-        // so planned maintenance does not raise the alert it exists to avoid.
+        // Still raised, since the connection did drop; only the telemetry separates a handoff or reauthentication
+        // from a failure, so a deliberate drop does not raise the alert it exists to avoid.
         OnConnectionFailed.TryRaise(_telemetryProvider, handler => handler(sender, e));
         if (_redisOptions.LogConnectionFailedEvents)
         {
             _telemetryProvider.TryTrackEvent(
-                e.FailureType == ConnectionFailureType.MaintenanceHandoff ? "Redis.MaintenanceHandoff" : "Redis.ConnectionFailed",
+                ConnectionFailedEvent.NameFor(e.FailureType),
                 GetEventProperties(e));
         }
     }

@@ -11,19 +11,21 @@ public class ConnectionStateMonitorHandoffTests
     private readonly RecordingTelemetryProvider _telemetry = new();
     private readonly FakeConnectionState _source = new();
 
-    [Fact]
-    public void A_handoff_is_forwarded_without_the_failure_event()
+    [Theory]
+    [InlineData(ConnectionFailureType.MaintenanceHandoff, "Redis.MaintenanceHandoff")]
+    [InlineData(ConnectionFailureType.Reauthentication, "Redis.Reauthentication")]
+    public void A_deliberate_drop_is_forwarded_without_the_failure_event(ConnectionFailureType failureType, string eventName)
     {
         // The monitor sees the same args again on the way to subscribers, so it has to classify them too.
         using var sut = new ConnectionStateMonitor(_telemetry, Timeout.InfiniteTimeSpan, _source);
         var forwarded = 0;
         sut.OnConnectionFailed += (_, _) => forwarded++;
 
-        _source.RaiseConnectionFailed(FailedArgs(ConnectionFailureType.MaintenanceHandoff));
+        _source.RaiseConnectionFailed(FailedArgs(failureType));
 
         forwarded.Should().Be(1, "the connection did drop, so subscribers still need to hear about it");
         _telemetry.Events.Should().NotContain(e => e.Name == "Redis.ConnectionFailed");
-        _telemetry.Events.Should().Contain(e => e.Name == "Redis.MaintenanceHandoff");
+        _telemetry.Events.Should().Contain(e => e.Name == eventName);
     }
 
     [Fact]
@@ -34,7 +36,7 @@ public class ConnectionStateMonitorHandoffTests
         _source.RaiseConnectionFailed(FailedArgs(ConnectionFailureType.SocketFailure));
 
         _telemetry.Events.Should().Contain(e => e.Name == "Redis.ConnectionFailed");
-        _telemetry.Events.Should().NotContain(e => e.Name == "Redis.MaintenanceHandoff");
+        _telemetry.Events.Should().NotContain(e => e.Name == "Redis.MaintenanceHandoff" || e.Name == "Redis.Reauthentication");
     }
 
     private static ConnectionFailedEventArgs FailedArgs(ConnectionFailureType failureType) =>
