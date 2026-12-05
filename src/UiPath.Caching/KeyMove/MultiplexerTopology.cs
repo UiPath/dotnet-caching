@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using StackExchange.Redis;
 
@@ -94,21 +93,8 @@ internal sealed class MultiplexerTopology(
         return role.Length > 2 && (string?)role[0] == "master" ? ((RedisResult[]?)role[2])?.Length ?? 0 : 0;
     }
 
-    private static long ReadEpoch(ClusterNode node)
-    {
-        var fields = node.Raw?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return fields is { Length: >= 8 } && long.TryParse(fields[6], NumberStyles.None, CultureInfo.InvariantCulture, out var epoch)
-            ? epoch
-            : throw new RedisException("Redis did not return a primary configuration epoch.");
-    }
-
-    private static bool Agrees(MasterLayout[] expected, ClusterConfiguration configuration)
-    {
-        var observed = configuration.Nodes.Where(node => !node.IsReplica && node.EndPoint is not null).ToArray();
-        return observed.Length == expected.Length && expected.All(master => observed.Any(node =>
-            node.NodeId == master.NodeId && EndPointMatch.Same(node.EndPoint!, master.Endpoint) && ReadEpoch(node) == master.ConfigEpoch &&
-            node.Slots.OrderBy(range => range.From).SequenceEqual(master.Slots.OrderBy(range => range.From))));
-    }
+    private static bool Agrees(MasterLayout[] expected, ClusterConfiguration configuration) =>
+        ObservedPrimary.Agrees(expected, [.. configuration.Nodes.Where(node => !node.IsReplica && node.EndPoint is not null).Select(ObservedPrimary.Of)]);
 
     private async Task<ClusterLayout> ReadLayoutCoreAsync(bool requireFresh, bool includeReplicaNodeList, CancellationToken cancellationToken)
     {
@@ -150,10 +136,10 @@ internal sealed class MultiplexerTopology(
         new(node.EndPoint!, [.. node.Slots], expectedReplicasPerMaster ?? nodes.Count(replica => replica.ParentNodeId == node.NodeId))
         {
             NodeId = requireFresh ? node.NodeId : null,
-            ConfigEpoch = requireFresh ? ReadEpoch(node) : null,
+            ConfigEpoch = requireFresh ? ObservedPrimary.ReadEpoch(node.Raw) : null,
         };
 
-    // Only the affected primary advertises a slot in transit. Each view also has to agree about stable ownership.
+    // Each primary shows its own slots in transit, and its view has to agree on ownership.
     private async Task<IEnumerable<int>> CheckPrimaryViewsAsync(MasterLayout[] masters, IServer[] servers, ClusterConfiguration read, CancellationToken cancellationToken)
     {
         var transitions = new List<int>();

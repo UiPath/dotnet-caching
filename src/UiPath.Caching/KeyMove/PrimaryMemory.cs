@@ -17,7 +17,7 @@ internal sealed record PrimaryMemory(EndPoint Endpoint, long? UsedBytes, long? M
     {
         var used = Bytes(info, "used_memory:");
         var startup = Bytes(info, "used_memory_startup:");
-        // Startup allocation does not grow with the dataset. Keep the per-key hashtable and other live overhead.
+        // Startup allocation is fixed; live overhead stays in the dataset size.
         return startup is not null && used >= startup ? used - startup : used;
     }
 
