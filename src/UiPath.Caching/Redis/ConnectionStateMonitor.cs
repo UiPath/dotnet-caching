@@ -6,8 +6,6 @@ namespace UiPath.Caching.Redis;
 public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
 {
     private const string EventConnectionRestored = "Redis.ConnectionRestored";
-    private const string EventConnectionFailed = "Redis.ConnectionFailed";
-    private const string EventMaintenanceHandoff = "Redis.MaintenanceHandoff";
     private const string EventReconnected = "Redis.Reconnected";
     private const string EventEvaluateConnected = "Redis.EvaluateConnected";
     private const string PropNow = "Now";
@@ -123,9 +121,9 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private void InternalOnConnectionFailed(object? sender, EventArgs e)
     {
         // Classified again here: the monitor sees the same args on the way to subscribers.
-        TrackEvent(e is ConnectionFailedEventArgs { FailureType: ConnectionFailureType.MaintenanceHandoff }
-            ? EventMaintenanceHandoff
-            : EventConnectionFailed);
+        TrackEvent(e is ConnectionFailedEventArgs failed
+            ? ConnectionFailedEvent.NameFor(failed.FailureType)
+            : ConnectionFailedEvent.Failed);
         lock (_gate)
         {
             Accept(false);
