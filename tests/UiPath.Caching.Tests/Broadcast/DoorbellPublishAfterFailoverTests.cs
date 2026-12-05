@@ -12,13 +12,16 @@ namespace UiPath.Caching.Tests.Broadcast;
 [Trait("Category", "Integration")]
 public class DoorbellPublishAfterFailoverTests(RedisContainerFixture fixture)
 {
+    // The admin timeouts must outlast the 10 s WAIT, which a full sync can start 5 s late.
+    private const string AdminOptions = ",allowAdmin=true,syncTimeout=30000,asyncTimeout=30000";
+
     [Fact(Timeout = 60000)]
     public async Task A_doorbell_published_to_the_primary_is_heard_by_a_subscription_left_on_the_demoted_node()
     {
         var (first, second) = Servers();
         var token = TestContext.Current.CancellationToken;
-        await using var firstAdmin = await ConnectionMultiplexer.ConnectAsync(first + ",allowAdmin=true");
-        await using var secondAdmin = await ConnectionMultiplexer.ConnectAsync(second + ",allowAdmin=true");
+        await using var firstAdmin = await ConnectionMultiplexer.ConnectAsync(first + AdminOptions);
+        await using var secondAdmin = await ConnectionMultiplexer.ConnectAsync(second + AdminOptions);
         var oldPrimary = firstAdmin.GetServer(firstAdmin.GetEndPoints()[0]);
         var newPrimary = secondAdmin.GetServer(secondAdmin.GetEndPoints()[0]);
         try
@@ -40,15 +43,25 @@ public class DoorbellPublishAfterFailoverTests(RedisContainerFixture fixture)
             client.GetServer(oldPrimary.EndPoint).IsReplica.Should().BeTrue();
             subscriber.SubscribedEndpoint(channel).Should().Be(oldPrimary.EndPoint);
 
+            var primaryBefore = await PublishCallsAsync(newPrimary);
             await client.GetDatabase().PublishAsync(channel, "ring", CommandFlags.DemandMaster);
 
             await heard.Task.WaitAsync(token);
+            // The primary replicates the PUBLISH to the demoted node, so only the primary's own count shows where it ran.
+            (await PublishCallsAsync(newPrimary)).Should().Be(primaryBefore + 1);
         }
         finally
         {
             await newPrimary.ExecuteAsync("REPLICAOF", "NO", "ONE");
             await oldPrimary.ExecuteAsync("REPLICAOF", "NO", "ONE");
         }
+    }
+
+    private static async Task<long> PublishCallsAsync(IServer server)
+    {
+        var stats = (string?)await server.ExecuteAsync("INFO", "commandstats") ?? string.Empty;
+        var line = stats.Split('\n').FirstOrDefault(l => l.StartsWith("cmdstat_publish:", StringComparison.Ordinal));
+        return line is null ? 0 : long.Parse(line.Split("calls=")[1].Split(',')[0]);
     }
 
     // The writes of a primary reach its replica in order, so a write the replica acknowledged shows it follows.
