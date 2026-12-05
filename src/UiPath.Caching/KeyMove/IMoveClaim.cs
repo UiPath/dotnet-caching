@@ -12,6 +12,9 @@ internal interface IMoveClaim
     /// <summary>Reconciles the claim with the state read by the leader.</summary>
     Task<ClaimOutcome> RefreshAsync(string group, StateRecord? state, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(ClaimOutcome.Done);
 
+    /// <summary>Whether a bound publication can fence the claim: the claim and the group state must share one primary.</summary>
+    Task<bool> CanBindPublicationAsync(string group, CancellationToken cancellationToken) => Task.FromResult(true);
+
     /// <summary>Returns a resumable stop when the marker proof fails the claim guard.</summary>
     Task<TransitionResult?> CommitGuardAsync(string group, string token, ConnectionProof? marker, CancellationToken cancellationToken) => Task.FromResult<TransitionResult?>(null);
 

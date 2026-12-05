@@ -241,6 +241,34 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
         (await claim.CommitGuardAsync(kit.Group, token, marker, ct)).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_router_binds_publication_only_while_the_claim_shares_the_state_primary(bool source, bool split)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct, splitPrimaries: split);
+        var local = (await kit.Generations.ReadAsync(source ? RecordSide.Src : RecordSide.Dst, ct))!.Value;
+        var marker = new ConnectionProof(1, local.RunId, local.ReplicationId);
+
+        (await claim.CanBindPublicationAsync(kit.Group, ct)).Should().Be(!split);
+        var guard = await claim.CommitGuardAsync(kit.Group, token, marker, ct);
+
+        if (split)
+        {
+            guard!.Detail.Should().Be(KeyMoveGateIds.ClaimPrimarySplit);
+        }
+        else
+        {
+            (await claim.PendAsync(kit.Group, token, "rt", fence, ct)).Should().Be(ClaimOutcome.Done);
+            (await claim.OpenAsync(kit.Group, token, false, fence, ct)).Should().Be(ClaimOutcome.Done);
+            (await claim.CommitGuardAsync(kit.Group, token, marker, ct)).Should().BeNull();
+        }
+    }
+
     [Fact]
     public async Task A_router_refresh_retires_pending_after_the_first_abandon_idle_does_not_apply()
     {
@@ -310,19 +338,24 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
         return source ? (src, dst, im, imd) : (dst, src, imd, im);
     }
 
-    private static async Task<(RouterMoveClaim Claim, StateAcquisitionTokens Tokens, LeaseFence Fence, string Token)> RouterAsync(TwoServerKit kit, bool source, CancellationToken cancellationToken)
+    private static async Task<(RouterMoveClaim Claim, StateAcquisitionTokens Tokens, LeaseFence Fence, string Token)> RouterAsync(
+        TwoServerKit kit, bool source, CancellationToken cancellationToken, bool splitPrimaries = false)
     {
         var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
         var db = source ? kit.RawSrc : kit.RawDst;
         var caps = source ? kit.SrcCapabilities : kit.DstCapabilities;
         var side = source ? RecordSide.Src : RecordSide.Dst;
+        var stateKey = kit.LibraryPrefix + "claim-state";
         var fence = new LeaseFence(kit.LibraryPrefix + "claim-lease", MoveScripts.NewNonce());
-        var tokens = new StateAcquisitionTokens(new MoveScripts(db, true, caps.Version), db, _ => kit.LibraryPrefix + "claim-state");
+        var tokens = new StateAcquisitionTokens(new MoveScripts(db, true, caps.Version), db, _ => stateKey);
         await db.StringSetAsync(fence.Key, fence.Token);
-        await db.HashSetAsync(kit.LibraryPrefix + "claim-state", StateFields.Id, MoveScripts.NewNonce());
+        await db.HashSetAsync(stateKey, StateFields.Id, MoveScripts.NewNonce());
         var evidence = new InstanceClaimEvidence(src, dst, kit.Generations);
-        var claim = new RouterMoveClaim(source ? src : dst, db, tokens, kit.Options, kit.Time, instance: (evidence, side));
+
+        // A split places the claim on the other server, as a cluster does when the claim and state slots have different owners.
+        var store = source != splitPrimaries ? src : dst;
+        var claim = new RouterMoveClaim(store, db, tokens, kit.Options, kit.Time, instance: (evidence, side), stateKey: _ => stateKey);
         var token = await claim.AcquireTokenAsync(kit.Group, fence, cancellationToken);
         token.Should().NotBeNull();
         return (claim, tokens, fence, token!);

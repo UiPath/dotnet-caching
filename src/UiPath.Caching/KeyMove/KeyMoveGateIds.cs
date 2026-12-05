@@ -26,6 +26,7 @@ internal static class KeyMoveGateIds
     public const string StartStandardEmpty = "start.standard_empty";
     public const string StartClaimAvailable = "start.claim_available";
     public const string GuardedActivationUnavailable = "guarded_activation_unavailable";
+    public const string ClaimPrimarySplit = "claim_primary_split";
     public const string TransitionBarrier = "transition.barrier";
     public const string ReverseRetire = "reverse.retire";
     public const string DrainConfirmingPass = "drain.confirming_pass";

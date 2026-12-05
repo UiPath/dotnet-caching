@@ -272,7 +272,7 @@ internal sealed class KeyMoveNode
         };
         var tokens = new StateAcquisitionTokens(scripts, database, names.State);
         var topology = BindRouterTopology(connection, database.Database, store, key);
-        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology);
+        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology, names.State);
     }
 
     private static Task<bool> HasKeysAsync(MasterScanner scanner, string pattern, CancellationToken cancellationToken) =>

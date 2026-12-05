@@ -31,7 +31,11 @@ internal sealed class FakeMoveClaim : IMoveClaim
 
     public bool GuardBlocks { get; set; }
 
+    public bool PrimarySplit { get; set; }
+
     public List<(string Token, ConnectionProof? Marker)> Guarded { get; } = [];
+
+    public Task<bool> CanBindPublicationAsync(string group, CancellationToken cancellationToken) => Task.FromResult(!PrimarySplit);
 
     public Task<TransitionResult?> CommitGuardAsync(string group, string token, ConnectionProof? marker, CancellationToken cancellationToken)
     {

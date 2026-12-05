@@ -67,6 +67,23 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_claim_on_another_primary_than_the_state_blocks_the_start_before_the_token_or_pend()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        await kit.PrepareAsync();
+        kit.Claim.PrimarySplit = true;
+
+        await kit.StepAsync();
+
+        var stored = await kit.StateAsync();
+        stored.State.Should().Be("S0");
+        stored.Field(StateFields.Blocked).Should().Be("start_blocked:start.claim_available:claim_primary_split");
+        kit.Claim.Acquired.Should().BeEmpty();
+        kit.Claim.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task A_refused_pend_starts_nothing_and_a_refused_open_abandons_X1_and_releases_the_pending_claim_idle_with_no_certificate()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
