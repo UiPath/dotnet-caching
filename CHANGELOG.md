@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
-- **Dependency floors.** `StackExchange.Redis` rises from 3.4.29 to 3.4.35. The others are unchanged from 3.1.3.
+- **Dependency floors.** `StackExchange.Redis` rises from 3.4.29 to 3.5.0. The others are unchanged from 3.1.3.
 
 ### Changed
 
