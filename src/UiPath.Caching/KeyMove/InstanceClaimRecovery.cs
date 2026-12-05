@@ -9,6 +9,7 @@ internal sealed class InstanceClaimRecovery(
     IInstanceClaimSteps claim,
     InstanceMirrorRepair mirror,
     InstanceClaimReader reader,
+    ClaimReleaseEvidence releaseEvidence,
     KeyMoveStateOptions options,
     TimeProvider time,
     Action<string, string, string>? alert = null,
@@ -41,6 +42,17 @@ internal sealed class InstanceClaimRecovery(
             return;
         }
 
+        if (!claims.MirrorKnown)
+        {
+            alert?.Invoke(group, "claim_unreadable", "the destination claim could not be read");
+            return;
+        }
+
+        if (await RecoverOffAsync(group, state, claims, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         if (claims.Src is null)
         {
             await RecreateAsync(group, state, claims, cancellationToken).ConfigureAwait(false);
@@ -62,12 +74,60 @@ internal sealed class InstanceClaimRecovery(
         }
     }
 
-    private static bool Terminal(StateRecord state) => state.Durable && (state.State == KeyMoveStates.Off || (state.State == KeyMoveStates.Done && state.Swept == state.Id));
+    private static bool Swept(StateRecord state) => state is { Durable: true, State: KeyMoveStates.Done, Id.Length: > 0 } && state.Swept == state.Id;
+
+    private static bool ReleasedOff(StateRecord state, string token, long epoch, string cert) =>
+        state is { Durable: true, State: KeyMoveStates.Off } && state.Claim == token && state.Ep == epoch && state.Release == $"{token}:{cert}";
+
+    private static bool IsPendingFor(ClaimValue? value, string token) =>
+        value is { Status: ClaimGrammar.Pending } && value.Token == token;
 
     private static (long Ep, bool Swept) ParseCert(string cert)
     {
         var colon = cert.IndexOf(':', StringComparison.Ordinal);
         return (long.Parse(cert[..colon], NumberStyles.None, CultureInfo.InvariantCulture), cert[(colon + 1)..] == KeyMoveStates.Done);
+    }
+
+    private static bool IsCertifiedOffSurvivor(ClaimValue? value, string token, string certificate) =>
+        value is { Status: ClaimGrammar.Open or ClaimGrammar.Idle } && value.Token == token && value.Cert == certificate;
+
+    // A settled pair can have a certificate only on the side that had opened. Retry baseline removal after verifying it again.
+    private static bool IsMixedIdle(InstanceClaims claims, string token, string certificate)
+    {
+        var plain = new ClaimValue(ClaimGrammar.Idle, token, InstanceMoveClaim.Descriptor, string.Empty);
+        var certified = plain with { Cert = certificate };
+        return (claims.Src == plain && claims.Mirror == certified) || (claims.Src == certified && claims.Mirror == plain);
+    }
+
+    private async Task<bool> RecoverOffAsync(string group, StateRecord? state, InstanceClaims claims, CancellationToken cancellationToken)
+    {
+        if (state is not { Durable: true, State: KeyMoveStates.Off, Claim.Length: > 0 } off || claims.MirrorMalformed)
+        {
+            return false;
+        }
+
+        var token = off.Claim;
+        var certificate = $"{off.Ep}:{KeyMoveStates.Off}";
+        var survivor = claims.Src is null || claims.Mirror is null ? claims.Src ?? claims.Mirror : null;
+        var pending = IsPendingFor(claims.Src, token) || IsPendingFor(claims.Mirror, token);
+        var publishedCertificate = ReleasedOff(off, token, off.Ep, certificate) &&
+            (pending || IsCertifiedOffSurvivor(survivor, token, certificate) || IsMixedIdle(claims, token, certificate));
+        if (!publishedCertificate && !pending && survivor is not { Status: ClaimGrammar.Idle, Cert.Length: 0 })
+        {
+            return false;
+        }
+
+        var result = await claim.RecoverIdleAsync(group, token, publishedCertificate ? certificate : string.Empty, StillOffAsync, cancellationToken).ConfigureAwait(false);
+        if (result != ClaimOutcome.Done)
+        {
+            alert?.Invoke(group, ClaimOrphan, "the published Off state and both claim records could not be reconciled");
+        }
+
+        return true;
+
+        async Task<bool> StillOffAsync(CancellationToken ct) =>
+            await AcquisitionOwnsAsync(group, token, ct).ConfigureAwait(false) == false &&
+            await releaseEvidence.IsPublishedOffAsync(group, off, ct).ConfigureAwait(false);
     }
 
     // The Src field is missing: a live group's field is recreated from ct; a settled group needs none.
@@ -95,7 +155,7 @@ internal sealed class InstanceClaimRecovery(
             return;
         }
 
-        if (Terminal(state))
+        if (Swept(state))
         {
             await CertifyFromStateAsync(group, token, state, cancellationToken).ConfigureAwait(false);
         }
@@ -114,25 +174,31 @@ internal sealed class InstanceClaimRecovery(
             case ClaimGrammar.Open:
                 await ReleaseCertifiedAsync(group, field, state, cancellationToken).ConfigureAwait(false);
                 break;
-            default:
-                await ClearBaselinesAsync(group, field.Token, cancellationToken).ConfigureAwait(false);
-                break;
         }
     }
 
     private async Task SettlePendAsync(string group, ClaimValue field, StateRecord? state, CancellationToken cancellationToken)
     {
-        if (state?.Claim == field.Token || await AcquisitionOwnsAsync(group, field.Token, cancellationToken).ConfigureAwait(false) != false)
+        if (state?.Claim == field.Token)
+        {
+            _pendSeen.TryRemove((group, field.Token), out _);
+            if (state is { Durable: true, State: not KeyMoveStates.Off } && await claim.OpenAsync(group, field.Token, restore: false, null, cancellationToken).ConfigureAwait(false) == ClaimOutcome.Done && Swept(state))
+            {
+                await CertifyFromStateAsync(group, field.Token, state, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (await AcquisitionOwnsAsync(group, field.Token, cancellationToken).ConfigureAwait(false) != false)
         {
             _pendSeen.TryRemove((group, field.Token), out _);
             return;
         }
 
-        var now = time.GetTimestamp();
-        var since = _pendSeen.GetOrAdd((group, field.Token), now);
-        if (time.GetElapsedTime(since, now) >= options.ClaimPendHold && await claim.ReleaseIdleAsync(group, field.Token, null, cancellationToken).ConfigureAwait(false) is ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed)
+        if (HoldElapsed(group, field.Token))
         {
-            _pendSeen.TryRemove((group, field.Token), out _);
+            await SettleOrphanPendAsync(group, field.Token, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -187,10 +253,23 @@ internal sealed class InstanceClaimRecovery(
             return;
         }
 
-        if (await mirror.IdleAsync(group, pend.Token, cancellationToken).ConfigureAwait(false) is ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed)
+        await SettleOrphanPendAsync(group, pend.Token, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SettleOrphanPendAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        var result = await claim.RecoverIdleAsync(group, token, string.Empty, StillOrphanAsync, cancellationToken).ConfigureAwait(false);
+        if (result == ClaimOutcome.Done)
         {
-            _pendSeen.TryRemove((group, pend.Token), out _);
+            _pendSeen.TryRemove((group, token), out _);
+            return;
         }
+
+        alert?.Invoke(group, ClaimOrphan, "the pending claim could not be released on both primaries");
+
+        async Task<bool> StillOrphanAsync(CancellationToken ct) =>
+            await AcquisitionOwnsAsync(group, token, ct).ConfigureAwait(false) == false &&
+            await releaseEvidence.IsOrphanAsync(group, token, ct).ConfigureAwait(false);
     }
 
     private bool HoldElapsed(string group, string token)
@@ -213,17 +292,17 @@ internal sealed class InstanceClaimRecovery(
             return;
         }
 
-        if (Terminal(state))
+        if (Swept(state) || ReleasedOff(state, field.Token, state.Ep, $"{state.Ep}:{KeyMoveStates.Off}"))
         {
             await CertifyFromStateAsync(group, field.Token, state, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    // REL cert from the state's terminal evidence, then idle (off) or closed (with lswept).
+    // Use the published terminal identity as evidence before certifying and settling either claim.
     private async Task CertifyFromStateAsync(string group, string token, StateRecord state, CancellationToken cancellationToken)
     {
         var swept = state.State == KeyMoveStates.Done;
-        if (await claim.CertifyAsync(group, token, state.Ep, swept ? KeyMoveStates.Done : KeyMoveStates.Off, null, cancellationToken).ConfigureAwait(false) is not (ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed))
+        if (await claim.CertifyAsync(group, token, state.Ep, swept ? KeyMoveStates.Done : KeyMoveStates.Off, null, cancellationToken).ConfigureAwait(false) != ClaimOutcome.Done)
         {
             return;
         }
@@ -240,22 +319,22 @@ internal sealed class InstanceClaimRecovery(
         if (!swept)
         {
             // A certificate can survive a failed DURABLE write. Release requires the matching published state.
-            if (state is { Durable: true, State: KeyMoveStates.Off } && state.Ep == certEp && state.Release == $"{field.Token}:{field.Cert}")
+            if (state is not null && ReleasedOff(state, field.Token, certEp, field.Cert))
             {
-                await claim.ReleaseIdleAsync(group, field.Token, null, cancellationToken).ConfigureAwait(false);
+                await CertifyFromStateAsync(group, field.Token, state, cancellationToken).ConfigureAwait(false);
             }
             else
             {
                 alert?.Invoke(group, "claim_cert_unpublished", "the claim carries an off certificate and the state does not show that identity as DURABLE with the matching rel; it is not released");
             }
         }
-        else if (state is { State: KeyMoveStates.Done })
+        else if (state is not null && state.Ep == certEp && state.Claim == field.Token && Swept(state))
         {
-            await claim.CloseAsync(group, field.Token, cancellationToken).ConfigureAwait(false);
+            await CertifyFromStateAsync(group, field.Token, state, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            alert?.Invoke(group, ClaimOrphan, "the claim carries a done certificate and the state does not show done; it is not closed");
+            alert?.Invoke(group, ClaimOrphan, "the done certificate lacks matching durable S5 sweep evidence");
         }
     }
 
@@ -324,7 +403,7 @@ internal sealed class InstanceClaimRecovery(
 
         if (held is not { Status: ClaimGrammar.Open } || await BaselineBehindAsync(src.Token, cancellationToken).ConfigureAwait(false))
         {
-            // The confirmed mirror OPEN of the claim, with its generation check; it also repeats the Src OPEN, which is idempotent. A surviving OPEN mirror takes it too once the Dst generation moved past its baseline.
+            // Read back both OPENs in their current generations before advancing the admission baseline.
             await claim.OpenAsync(group, src.Token, restore: true, null, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -376,7 +455,7 @@ internal sealed class InstanceClaimRecovery(
         }
     }
 
-    // Whether the Dst baseline of this token is of a generation other than the Dst now: the mirror was last confirmed before a promotion. Unreadable or unknown is not behind; nothing can be revalidated then.
+    // Detect a promotion since the mirror was read back for this token.
     private async Task<bool> BaselineBehindAsync(string token, CancellationToken cancellationToken)
     {
         if (baselines is null || generations is null)
@@ -401,29 +480,46 @@ internal sealed class InstanceClaimRecovery(
     private async Task RepairSettledAsync(string group, ClaimValue src, ClaimValue? held, CancellationToken cancellationToken)
     {
         var closed = src.Status == ClaimGrammar.Closed;
-        var behind = held is null ? closed : held.IsLive;
-        if (!behind || src.Cert.Length == 0)
+        if (!closed && held is null)
         {
-            return;
+            return; // A one-sided release clears its baseline only through published Off evidence.
+        }
+
+        if ((held == src || await SettleMirrorAsync(group, src, held, closed, cancellationToken).ConfigureAwait(false)) &&
+            await claim.ReadSettledAsync(group, src, cancellationToken).ConfigureAwait(false))
+        {
+            await ClearBaselinesAsync(group, src.Token, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> SettleMirrorAsync(string group, ClaimValue src, ClaimValue? held, bool closed, CancellationToken cancellationToken)
+    {
+        if (!closed && held is { Status: ClaimGrammar.Pending })
+        {
+            return await mirror.IdleAsync(group, src.Token, cancellationToken).ConfigureAwait(false) == ClaimOutcome.Done;
+        }
+
+        if (src.Cert.Length == 0 || held is { IsLive: false })
+        {
+            return false;
         }
 
         var (ep, swept) = ParseCert(src.Cert);
-        // Closing requires an OPEN field first.
-        if (held is not { Status: ClaimGrammar.Open } && (closed || held is null)
+        if (held is not { Status: ClaimGrammar.Open }
             && await mirror.RestoreOpenAsync(group, src.Token, cancellationToken).ConfigureAwait(false) is not ClaimOutcome.Done)
         {
-            return;
+            return false;
         }
 
-        if (held is not { Status: ClaimGrammar.Pending } && held?.Cert.Length is null or 0
-            && await mirror.CertifyAsync(group, src.Token, ep, swept, cancellationToken).ConfigureAwait(false) is not (ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed))
+        if (held?.Cert != src.Cert
+            && await mirror.CertifyAsync(group, src.Token, ep, swept, cancellationToken).ConfigureAwait(false) != ClaimOutcome.Done)
         {
-            return;
+            return false;
         }
 
-        _ = closed
+        var outcome = closed
             ? await mirror.CloseAsync(group, src.Token, cancellationToken).ConfigureAwait(false)
             : await mirror.IdleAsync(group, src.Token, cancellationToken).ConfigureAwait(false);
-        await ClearBaselinesAsync(group, src.Token, cancellationToken).ConfigureAwait(false);
+        return outcome == ClaimOutcome.Done;
     }
 }

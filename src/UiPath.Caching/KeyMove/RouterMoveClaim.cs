@@ -9,12 +9,16 @@ internal sealed class RouterMoveClaim(
     IAcquisitionTokens tokens,
     KeyMoveStateOptions options,
     TimeProvider time,
-    Action<KeyMoveAlert>? alert = null) : IMoveClaim
+    Action<KeyMoveAlert>? alert = null,
+    (InstanceClaimEvidence Evidence, RecordSide Side)? instance = null) : IMoveClaim
 {
     public const string ConflictReason = "claim_conflict";
 
     private const string Descriptor = "rt";
     private readonly ConcurrentDictionary<string, (string Token, long Since)> _pending = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Token, GenerationPair Generations)> _opened = new(StringComparer.Ordinal);
+
+    public bool BindsPublication => instance is not null;
 
     public async Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken)
     {
@@ -49,13 +53,26 @@ internal sealed class RouterMoveClaim(
                 return ClaimOutcome.Failed;
             }
 
-            var code = await store.PendAsync(Field(group), token, descriptor, string.Empty).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (code == ClaimCodes.TokenSpent)
+            var before = instance is { } topology ? await topology.Evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) : null;
+            if (instance is not null && before is null)
             {
-                await tokens.ClearAsync(group, fence, cancellationToken).ConfigureAwait(false);
+                return ClaimOutcome.Failed;
             }
 
-            return Map(code);
+            var pending = new ClaimValue(ClaimGrammar.Pending, token, descriptor, string.Empty);
+            var code = await PendCodeAsync(group, pending, cancellationToken).ConfigureAwait(false);
+            if (code == ClaimCodes.TokenSpent)
+            {
+                await tokens.ClearOwnedAsync(group, token, uncertaintyOnly: false, fence, cancellationToken).ConfigureAwait(false);
+            }
+
+            var outcome = Map(code);
+            if (outcome != ClaimOutcome.Done || before is not { } generation)
+            {
+                return outcome;
+            }
+
+            return await VerifyPendAsync(group, pending, generation, fence, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Unavailable(ex))
         {
@@ -63,8 +80,56 @@ internal sealed class RouterMoveClaim(
         }
     }
 
-    public Task<ClaimOutcome> OpenAsync(string group, string token, bool restore, LeaseFence? fence, CancellationToken cancellationToken) =>
-        WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken);
+    public async Task<ClaimOutcome> OpenAsync(string group, string token, bool restore, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        if (instance is not { } topology)
+        {
+            return await WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken).ConfigureAwait(false);
+        }
+
+        _opened.TryRemove(group, out _);
+        if (await topology.Evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } before)
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        var pending = await topology.Evidence.CheckSingleAsync(before, topology.Side, Field(group), token, open: false, restore, cancellationToken).ConfigureAwait(false);
+        if (pending != ClaimOutcome.Done)
+        {
+            return pending;
+        }
+
+        var outcome = await WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken).ConfigureAwait(false);
+        if (outcome != ClaimOutcome.Done)
+        {
+            return outcome;
+        }
+
+        outcome = await CheckInstanceAsync(before, group, token, open: true, cancellationToken).ConfigureAwait(false);
+        if (outcome == ClaimOutcome.Done)
+        {
+            _opened[group] = (token, before);
+        }
+
+        return outcome;
+    }
+
+    public async Task<TransitionResult?> CommitGuardAsync(string group, string token, ConnectionProof? marker, CancellationToken cancellationToken)
+    {
+        if (instance is not { } topology)
+        {
+            return null;
+        }
+
+        if (marker is { } proof && _opened.TryGetValue(group, out var opened) && opened.Token == token
+            && (topology.Side == RecordSide.Src ? opened.Generations.Src : opened.Generations.Dst).Includes(proof.RunId, proof.ReplicationId)
+            && await CheckInstanceAsync(opened.Generations, group, token, open: true, cancellationToken).ConfigureAwait(false) == ClaimOutcome.Done)
+        {
+            return null;
+        }
+
+        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the claim or cross-instance evidence changed before commit");
+    }
 
     public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         WriteAsync(fence, () => store.ReopenAsync(Field(group), token), cancellationToken);
@@ -142,6 +207,11 @@ internal sealed class RouterMoveClaim(
             }
 
             _pending.TryRemove(group, out _);
+            if (state is { Durable: true, State: KeyMoveStates.Off } && value is { Status: ClaimGrammar.Pending or ClaimGrammar.Idle, Cert.Length: 0 } && state.Claim == value.Token)
+            {
+                return await SettleAbandonedPendAsync(group, state, value, fence, cancellationToken).ConfigureAwait(false);
+            }
+
             return await ReconcileAsync(group, state, value, fence, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -166,6 +236,39 @@ internal sealed class RouterMoveClaim(
         || (state.State == KeyMoveStates.Off && value is { Status: ClaimGrammar.Open } && state.Claim == value.Token
             && state.Release == $"{value.Token}:{state.Ep}:{KeyMoveStates.Off}");
 
+    private Task<ClaimOutcome> CheckInstanceAsync(GenerationPair generation, string group, string token, bool open, CancellationToken cancellationToken)
+    {
+        var (evidence, side) = instance.GetValueOrDefault();
+        return evidence.CheckSingleAsync(generation, side, Field(group), token, open, restore: false, cancellationToken);
+    }
+
+    private async Task<long> PendCodeAsync(string group, ClaimValue pending, CancellationToken cancellationToken)
+    {
+        var field = Field(group);
+        try
+        {
+            return await store.PendAsync(field, pending.Token, pending.Descriptor, string.Empty).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (instance is not null && Unavailable(ex))
+        {
+            return await store.ReadFieldAsync(field, cancellationToken).ConfigureAwait(false) == pending.Text ? ClaimCodes.AlreadyDone : ClaimCodes.FallbackExhausted;
+        }
+    }
+
+    private async Task<ClaimOutcome> VerifyPendAsync(string group, ClaimValue pending, GenerationPair generation, LeaseFence fence, CancellationToken cancellationToken)
+    {
+        var result = await CheckInstanceAsync(generation, group, pending.Token, open: false, cancellationToken).ConfigureAwait(false);
+        // TRANSIT consumes pt. Only its current owner may retire an exact provisional PEND.
+        if (result == ClaimOutcome.Refused
+            && await tokens.HoldsAsync(group, pending.Token, fence, cancellationToken).ConfigureAwait(false) == AcquisitionHold.Owned
+            && InstanceMoveClaim.Map(await store.IdleIfAsync(Field(group), pending).ConfigureAwait(false)) == ClaimOutcome.Done)
+        {
+            await tokens.ClearOwnedAsync(group, pending.Token, uncertaintyOnly: false, fence, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
     private async Task ReleaseOrphanAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
     {
         var now = time.GetTimestamp();
@@ -179,8 +282,19 @@ internal sealed class RouterMoveClaim(
         _pending.TryRemove(group, out _);
         if (await tokens.HoldsAsync(group, token, fence, cancellationToken).ConfigureAwait(false) == AcquisitionHold.Owned)
         {
-            await tokens.ClearAsync(group, fence, cancellationToken).ConfigureAwait(false);
+            await tokens.ClearOwnedAsync(group, token, uncertaintyOnly: false, fence, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task<ClaimOutcome> SettleAbandonedPendAsync(string group, StateRecord state, ClaimValue value, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        var released = await WriteAsync(fence, () => store.IdleIfAsync(Field(group), value, confirm: true), cancellationToken).ConfigureAwait(false);
+        if (released == ClaimOutcome.Done && !await tokens.ClearReleasedAsync(group, state, fence, cancellationToken).ConfigureAwait(false))
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        return released;
     }
 
     private async Task<ClaimOutcome> ReconcileAsync(string group, StateRecord? state, ClaimValue? value, LeaseFence? fence, CancellationToken cancellationToken)

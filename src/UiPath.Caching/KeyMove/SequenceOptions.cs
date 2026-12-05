@@ -21,4 +21,5 @@ internal sealed record SequenceOptions(
     Func<CancellationToken, Task<TransitionResult?>>? BeforeCommit = null,
     Func<CancellationToken, Task<TransitionResult?>>? BeforeDurable = null,
     Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? AfterMarker = null,
-    bool? ContractJournalAvailable = null);
+    bool? ContractJournalAvailable = null,
+    bool BindClaimPublication = false);

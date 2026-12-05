@@ -24,6 +24,10 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return _useScripts ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
     }
 
+    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _useScripts
+        ? barrier.CanGuardActivationAsync(cancellationToken)
+        : Task.FromResult(false);
+
     private static async Task<long> CodeOfAsync(Task<RedisResult>? reply)
     {
         if (reply is null)

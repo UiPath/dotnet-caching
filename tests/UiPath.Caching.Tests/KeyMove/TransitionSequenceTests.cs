@@ -27,6 +27,62 @@ public class TransitionSequenceTests(RedisContainerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task A_router_generation_change_after_staging_leaves_publication_incomplete(bool useScripts)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts);
+        var ct = TestContext.Current.CancellationToken;
+        var initial = await kit.InitAsync("a");
+        var target = StateKit.TargetFrom(initial, KeyMoveStates.Preparing, "fwd", 0);
+        var markerReads = 0;
+        string PresentGeneration(System.Net.EndPoint _, string info)
+        {
+            var run = ConnectionProof.InfoField(info, "run_id:");
+            return markerReads < 2 ? info.Replace($"run_id:{run}", $"run_id:{run}#before-promotion", StringComparison.Ordinal) : info;
+        }
+
+        kit.Topology.Info = PresentGeneration;
+        kit.Topology.TransactionInfo = PresentGeneration;
+        var options = new SequenceOptions(BindClaimPublication: true, AfterMarker: async (proof, token) =>
+        {
+            proof!.Value.RunId.Should().EndWith("#before-promotion");
+            if (++markerReads == 2)
+            {
+                var staged = (await kit.Store.ReadAsync(kit.Group, token))!;
+                staged.Field(StateFields.CommitBegun).Should().Be(target.Id);
+                staged.Durable.Should().BeFalse();
+            }
+
+            return null;
+        });
+
+        TransitionResult result;
+        if (useScripts)
+        {
+            result = await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(initial), target, options, ct);
+        }
+        else
+        {
+            // A guarded move can only reach this state through a legacy marker or a later capability change.
+            (await kit.Scripts.TransitAsync(kit.StateKey, StateKit.Expecting(initial), target)).Should().Be(MoveScripts.Written);
+            (await kit.Scripts.CommitBeginAsync(kit.StateKey, target.Id)).Should().Be(MoveScripts.Written);
+            result = await kit.Sequence.ResumeAsync(kit.Group, options, ct);
+        }
+
+        markerReads.Should().Be(2);
+        result.Outcome.Should().Be(TransitionOutcome.CommitIncomplete);
+        kit.Reports.Should().ContainSingle(r => r.Kind == "barrier_stuck");
+        (await kit.Store.ReadAsync(kit.Group, ct))!.Durable.Should().BeFalse();
+
+        var topology = new MultiplexerTopology(kit.Mux, string.Empty, true, fixture.ServerVersion, expectedReplicasPerMaster: 0);
+        var restart = new TransitionSequence(topology, kit.Names, kit.Options, kit.Time);
+        var retry = options with { AfterMarker = static (_, _) => Task.FromResult<TransitionResult?>(null) };
+        (await restart.ResumeAsync(kit.Group, retry, ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.Store.ReadAsync(kit.Group, ct))!.Durable.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task A_run_writes_the_state_the_control_record_and_both_commit_markers(bool useScripts)
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0 });

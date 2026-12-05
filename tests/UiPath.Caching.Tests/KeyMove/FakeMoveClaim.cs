@@ -7,6 +7,8 @@ internal sealed class FakeMoveClaim : IMoveClaim
     private readonly Lock _gate = new();
     private bool _opened;
 
+    public bool BindsPublication => false;
+
     public List<string> Calls { get; } = [];
 
     public List<LeaseFence?> Fences { get; } = [];
@@ -71,8 +73,17 @@ internal sealed class FakeMoveClaim : IMoveClaim
         return outcome;
     }
 
-    public Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken) =>
-        Task.FromResult(ForcedStatus ?? (Calls.Contains("pend:rt") || Calls.Any(c => c.StartsWith("pend:", StringComparison.Ordinal)) ? (_opened ? ClaimStatus.Open : ClaimStatus.Pending) : ClaimStatus.Absent));
+    public Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        if (ForcedStatus is { } forced)
+        {
+            return Task.FromResult(forced);
+        }
+
+        var pended = Calls.Contains("pend:rt") || Calls.Any(c => c.StartsWith("pend:", StringComparison.Ordinal));
+        var status = _opened ? ClaimStatus.Open : ClaimStatus.Pending;
+        return Task.FromResult(pended ? status : ClaimStatus.Absent);
+    }
 
     private Task<ClaimOutcome> Record(string call, ClaimOutcome outcome, LeaseFence? fence)
     {

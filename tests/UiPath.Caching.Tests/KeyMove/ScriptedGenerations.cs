@@ -28,6 +28,12 @@ internal sealed class ScriptedGenerations(IGenerationSource real) : IGenerationS
         return shift == 0 ? proof : proof with { RunId = $"{proof.RunId}#{shift}" };
     }
 
+    public bool MatchesProof(RecordSide side, ServerGeneration generation, ConnectionProof proof)
+    {
+        var shifted = Shifted(side, proof);
+        return generation.Includes(shifted.RunId, shifted.ReplicationId);
+    }
+
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken)
     {
         var count = Interlocked.Increment(ref _reads[(int)side]);

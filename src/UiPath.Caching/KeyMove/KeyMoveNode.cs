@@ -257,6 +257,24 @@ internal sealed class KeyMoveNode
         await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
     }
 
+    internal RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection, string prefix)
+    {
+        if (_setup.RouterClaimKey is not { } key || connection is null)
+        {
+            return null;
+        }
+
+        var state = _setup.State;
+        var store = new ClaimStore(connection.GetDatabase(database.Database), prefix + key, true, version)
+        {
+            BarrierRetries = state.BarrierRetries,
+            BarrierTimeout = state.BarrierWait,
+        };
+        var tokens = new StateAcquisitionTokens(scripts, database, names.State);
+        var topology = BindRouterTopology(connection, database.Database, store, key);
+        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology);
+    }
+
     private static Task<bool> HasKeysAsync(MasterScanner scanner, string pattern, CancellationToken cancellationToken) =>
         scanner.RunAsync([pattern], AnyAsync, cancellationToken);
 
@@ -352,7 +370,7 @@ internal sealed class KeyMoveNode
         var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
             ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay)
             : scanner;
-        var claim = WireClaim(database, names, stateScripts, version, claimConnection);
+        var claim = WireClaim(database, names, stateScripts, version, claimConnection, prefix);
         return new Wiring(
             database.Multiplexer,
             store,
@@ -382,21 +400,35 @@ internal sealed class KeyMoveNode
             new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time));
     }
 
-    private RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection)
+    private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
     {
-        if (_setup.RouterClaimKey is not { } key || connection is null)
+        if (_setup.RouterClaimTopology is not { } topology)
         {
+            if (_setup.Groups.Any(group => group.InstanceMove))
+            {
+                throw new InvalidOperationException("The router in an instance move requires a claim topology.");
+            }
+
             return null;
         }
 
-        var state = _setup.State;
-        var store = new ClaimStore(connection.GetDatabase(database.Database), _connectorPrefix + key, true, version)
+        var (connections, side) = topology;
+        var configured = connections.Barrier(side);
+        var other = connections.Barrier(side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src);
+        var endpoints = local.GetEndPoints(configuredOnly: true);
+        if (database != configured.Database ||
+            !endpoints.Intersect(configured.Multiplexer.GetEndPoints(configuredOnly: true)).Any() ||
+            endpoints.Intersect(other.Multiplexer.GetEndPoints(configuredOnly: true)).Any())
         {
-            BarrierRetries = state.BarrierRetries,
-            BarrierTimeout = state.BarrierWait,
-        };
-        var tokens = new StateAcquisitionTokens(scripts, database, names.State);
-        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise);
+            throw new InvalidOperationException("The router connection does not match the local side of its claim topology.");
+        }
+
+        var peer = new ClaimStore(other, key, useScripts: true, serverVersion: null);
+        var generations = new GenerationReader(requested => requested == side ? local : other.Multiplexer);
+        var evidence = side == RecordSide.Src
+            ? new InstanceClaimEvidence(store, peer, generations)
+            : new InstanceClaimEvidence(peer, store, generations);
+        return (evidence, side);
     }
 
     private void StartDriver(Wiring wiring, string[] names, CancellationToken token)
