@@ -3,16 +3,16 @@ namespace UiPath.Caching.KeyMove;
 internal static class CloseGates
 {
     /// <summary>Checks the fleet, soak and stored residue before reading the master inventory.</summary>
-    public static async Task<List<GateFailure>> CheapAsync(StepInput i, StageDriverOptions options)
+    public static async Task<List<GateFailure>> CheapAsync(StepInput i, StageDriverOptions options, StateRecord? pending = null)
     {
         var state = i.State;
         var failures = new List<GateFailure>();
-        if (i.Fresh.Count == 0 || i.Fresh.Any(a => !a.Acknowledges(i.Group, state)))
+        if (i.Fresh.Count == 0 || i.Fresh.Any(MissingAck))
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.CloseAcks, string.Join(',', i.Fresh.Where(a => !a.Acknowledges(i.Group, state)).Select(a => a.Node))));
+            failures.Add(new GateFailure(KeyMoveGateIds.CloseAcks, string.Join(',', i.Fresh.Where(MissingAck).Select(a => a.Node))));
         }
 
-        var soak = options.CloseDelay ?? (i.Facts.LongestSourceTtl(i.Group) is { } ttl && ttl < options.CopiedSoak ? ttl : options.CopiedSoak);
+        var soak = Soak(i, options);
         var drainedAt = Moment(state.Field(StateFields.CopiedAt));
         if (drainedAt is null || i.Now - drainedAt < soak)
         {
@@ -40,6 +40,9 @@ internal static class CloseGates
         }
 
         return failures;
+
+        bool MissingAck(NodeAdvert advert) =>
+            !advert.Acknowledges(i.Group, state) && (pending is null || !advert.Acknowledges(i.Group, pending));
     }
 
     public static IEnumerable<GateFailure> AdvertFailures(IReadOnlyList<NodeAdvert> fresh, string group, IReadOnlyList<string> managed)
@@ -61,7 +64,15 @@ internal static class CloseGates
     public static async Task<GateFailure?> InventoryAsync(StepInput i)
     {
         var inventory = await i.ResidueInventory().ConfigureAwait(false);
-        var grown = i.State.CacheIds.Where(c => inventory.GetValueOrDefault(c) > (i.State.Residue is { } r && r.TryGetValue(c, out var n) ? n : 0)).ToArray();
+        return Inventory(i.State, inventory);
+    }
+
+    internal static TimeSpan Soak(StepInput i, StageDriverOptions options) =>
+        options.CloseDelay ?? (i.Facts.LongestSourceTtl(i.Group) is { } ttl && ttl < options.CopiedSoak ? ttl : options.CopiedSoak);
+
+    internal static GateFailure? Inventory(StateRecord state, IReadOnlyDictionary<string, long> inventory)
+    {
+        var grown = state.CacheIds.Where(c => inventory.GetValueOrDefault(c) > (state.Residue is { } r && r.TryGetValue(c, out var n) ? n : 0)).ToArray();
         return grown.Length == 0 ? null : new GateFailure(KeyMoveGateIds.CloseInventory, string.Join(',', grown));
     }
 

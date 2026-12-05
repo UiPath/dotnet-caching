@@ -62,16 +62,8 @@ internal static class StartGates
     }
 
     /// <summary>A start requires an empty standard keyspace for the managed caches.</summary>
-    public static async Task<GateFailure?> StandardEmptyAsync(StepInput i)
-    {
-        var (owned, blocked) = await i.StandardInventory().ConfigureAwait(false);
-        if (blocked)
-        {
-            return new GateFailure(KeyMoveGateIds.StartStandardEmpty, "unowned_standard_keys");
-        }
-
-        return owned == 0 ? null : new GateFailure(KeyMoveGateIds.StartStandardEmpty, $"standard_keys:{owned}");
-    }
+    public static async Task<GateFailure?> StandardEmptyAsync(StepInput i) =>
+        StandardEmpty(await i.StandardInventory().ConfigureAwait(false), KeyMoveGateIds.StartStandardEmpty);
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)
     {
@@ -104,6 +96,17 @@ internal static class StartGates
         }
 
         return stable < options.RequiredNodeListStability ? "view_changed" : null;
+    }
+
+    internal static GateFailure? StandardEmpty((long Owned, bool Blocked) inventory, string gate)
+    {
+        var (owned, blocked) = inventory;
+        if (blocked)
+        {
+            return new GateFailure(gate, "unowned_standard_keys");
+        }
+
+        return owned == 0 ? null : new GateFailure(gate, $"standard_keys:{owned}");
     }
 
     private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, StageDriverOptions options)

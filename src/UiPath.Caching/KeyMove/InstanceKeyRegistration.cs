@@ -145,7 +145,7 @@ internal sealed record InstanceKeyRegistration(
 
         if (key == NodeListKey)
         {
-            return InstanceKeyClass.NodeList;
+            return type == RedisType.Hash ? InstanceKeyClass.NodeList : InstanceKeyClass.Invalid;
         }
 
         if (Matches(LockPatterns, key))
