@@ -109,7 +109,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
         streams.PubSubFallback.Should().BeSameAs(standby);
         standby.Enabled.Should().BeFalse();
         services.GetServices<ITopicProvider>().Should().ContainSingle().Which.Should().BeSameAs(streams);
-        var factory = new TopicFactory(Options.Create(new CacheOptions { AppShortName = "app" }), [streams, standby]);
+        var factory = new TopicFactory(Options.Create(new CacheOptions { KeyNamespace = "app" }), [streams, standby]);
         factory.ProviderNames.Should().Equal(KnownTopicNames.RedisStreams);
         factory.Get(KnownTopicNames.RedisPubSub).Should().NotBeSameAs(standby);
     }
@@ -306,7 +306,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
             .AddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance)
             .AddSingleton(Substitute.For<IRedisProfiler>())
             .AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance)
-            .AddSingleton(Options.Create(new CacheOptions { AppShortName = "app" }));
+            .AddSingleton(Options.Create(new CacheOptions { KeyNamespace = "app" }));
         register(builder);
         return services.BuildServiceProvider();
     }
@@ -321,14 +321,14 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
         return new StreamsSupportGate(
             services,
             Options.Create(new RedisStreamsTopicOptions { StreamsUnsupported = StreamsUnsupportedAction.Fail }),
-            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new CacheOptions { KeyNamespace = "app" }),
             NullLoggerFactory.Instance,
             clock);
     }
 
     private static RedisPubSubTopicProvider PubSub(IRedisConnector connector) => new(
         Options.Create(new RedisPubSubTopicOptions()),
-        Options.Create(new CacheOptions { AppShortName = "app" }),
+        Options.Create(new CacheOptions { KeyNamespace = "app" }),
         new PerTopicOptionsRegistry<RedisPubSubTopicOptions>(new ConfigurationBuilder().Build().GetSection("Topics")),
         connector,
         Substitute.For<IEventFormatterProxy<ICacheEvent>>(),
@@ -352,7 +352,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
             .AddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance)
             .AddSingleton(Substitute.For<IRedisProfiler>())
             .AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance)
-            .AddSingleton(Options.Create(new CacheOptions { AppShortName = "app" }));
+            .AddSingleton(Options.Create(new CacheOptions { KeyNamespace = "app" }));
         extra?.Invoke(services);
         if (pubSub is not null)
         {
@@ -366,7 +366,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     private RedisStreamsTopicProvider Provider(IRedisConnector connector, RedisStreamsTopicOptions options, RedisPubSubTopicProvider? fallback)
     {
         _telemetry.EventRecorded += _ => _changes.Writer.TryWrite(true);
-        var cacheOptions = Options.Create(new CacheOptions { AppShortName = "app" });
+        var cacheOptions = Options.Create(new CacheOptions { KeyNamespace = "app" });
         var registry = new PerTopicOptionsRegistry<RedisStreamsTopicOptions>(new ConfigurationBuilder().Build().GetSection("Topics"));
         var formatter = Substitute.For<IEventFormatterProxy<ICacheEvent>>();
         var resilience = Substitute.For<IResiliencePipelineProvider>();

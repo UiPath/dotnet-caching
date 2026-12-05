@@ -27,7 +27,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Caching.AppShortName=none", "Caching.AuditEnabled=true", "Caching.BroadcastEnabled=true", "Caching.ConnectionMonitorEnabled=true",
         "Caching.DefaultCache=InMemoryRedis", "Caching.DefaultCachePolicy=none", "Caching.DefaultTopic=RedisStreams", "Caching.DisabledProviderFallback=none",
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
-        "Caching.KeyCasing=Insensitive", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
+        "Caching.KeyCasing=Insensitive", "Caching.KeyNamespace=none", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
         "Caching.TelemetryEnabled=true",
         "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
@@ -225,7 +225,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var app = $"rg{Guid.NewGuid():N}"[..10];
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = app,
+            ["Caching:KeyNamespace"] = app,
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false,connectTimeout=100",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

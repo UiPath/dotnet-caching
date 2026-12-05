@@ -644,7 +644,7 @@ public sealed class FormatSweeperTests : IDisposable
     private FormatInventory Inventory(Keyspace keys)
     {
         var factory = new DefaultRedisKeyStrategyFactory();
-        var options = new CacheOptions { AppShortName = "sweep" };
+        var options = new CacheOptions { KeyNamespace = "sweep" };
         return new FormatInventory(keys.Connector, string.Empty, _registry, factory.Create(options, typeof(RedisCache)), factory.Create(options, typeof(RedisHashCache)), options.KeyCasing);
     }
 

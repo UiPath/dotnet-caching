@@ -90,7 +90,7 @@ internal sealed class MigrateOnReadHarness : IDisposable
             },
             o =>
             {
-                o.AppShortName = app;
+                o.KeyNamespace = app;
                 o.Policies[Migrating] = Policy("fast", ["json", "fast", "other"], migrate: true);
                 o.Policies[MigratingOpen] = Policy("fast", null, migrate: true);
                 o.Policies[Narrow] = Policy("fast", ["json", "fast"], migrate: true);

@@ -28,7 +28,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
     {
         _services = new ServiceCollection().AddSingleton<TimeProvider>(_clock)
             .AddSingleton<ICachingTelemetryProvider>(_telemetry)
-            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.AppShortName = "rh")
+            .AddCaching(b => b.AddMemory(o => o.TrackStatistics = false), o => o.KeyNamespace = "rh")
             .BuildServiceProvider();
         _cache = _services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
     }
@@ -116,7 +116,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
             .AddSingleton<ICachingTelemetryProvider>(_telemetry)
             .AddSingleton(factory)
             .AddSingleton<ICacheEventFactory, CacheEventFactory>()
-            .AddCaching(b => b.AddMemory(o => o.BroadcastEnable = true), o => o.AppShortName = "rh")
+            .AddCaching(b => b.AddMemory(o => o.BroadcastEnable = true), o => o.KeyNamespace = "rh")
             .BuildServiceProvider();
         var broadcasting = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
         await broadcasting.GetOrAddAsync<string, int>(Key, 0, static (_, context, _) => Task.FromResult(context.Modified("old")), Policy, Ct);
@@ -172,7 +172,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
             .AddSingleton<TimeProvider>(_clock)
             .AddSingleton<ICachingTelemetryProvider>(_telemetry)
             .AddSingleton<IChangeTokenFactory>(new TestChangeTokenFactory((_, _) => tokens.TryDequeue(out var token) ? token : NullCacheChangeToken.Instance))
-            .AddCaching(b => b.AddMemory(o => o.BroadcastEnable = true), o => o.AppShortName = "rh")
+            .AddCaching(b => b.AddMemory(o => o.BroadcastEnable = true), o => o.KeyNamespace = "rh")
             .BuildServiceProvider();
         var cache = services.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemory);
         await cache.GetOrAddAsync<string, int>(Key, 0, static (_, context, _) => Task.FromResult(context.Modified("old", "old-tag", expiration: DateTimeOffset.MaxValue)), Policy, Ct);

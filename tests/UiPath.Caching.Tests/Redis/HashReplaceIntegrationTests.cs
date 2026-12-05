@@ -234,7 +234,7 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                 })
             .ObserveRedisSignals(_signals)

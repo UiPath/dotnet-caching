@@ -396,7 +396,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = _app,
+            ["Caching:KeyNamespace"] = _app,
             ["Caching:SourceUri"] = $"urn:router-hash-{_app}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = $"{fixture.ConnectionString},name=rh{_app}",

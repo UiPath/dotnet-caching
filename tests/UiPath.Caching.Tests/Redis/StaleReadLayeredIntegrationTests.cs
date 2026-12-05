@@ -730,7 +730,7 @@ public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixtu
         {
             Node = node;
             var options = new InMemoryRedisCacheOptions { LocalMaxExpiration = TimeSpan.FromHours(1), CacheNullValues = true };
-            var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
             var events = new CacheEventFactory(Options.Create(cacheOptions));
             var tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
             ITopicFactory topics = NullTopicFactory.Instance;

@@ -22,7 +22,7 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
     private static readonly TimeSpan TrimInterval = TimeSpan.FromHours(1);
 
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
-    private readonly CacheOptions _cacheOptions = new() { Enabled = true, AppShortName = $"rp{Guid.NewGuid():N}"[..10] };
+    private readonly CacheOptions _cacheOptions = new() { Enabled = true, KeyNamespace = $"rp{Guid.NewGuid():N}"[..10] };
     private readonly RecordingTelemetryProvider _telemetry = new();
     private RedisConnector? _connector;
     private RedisKey _stream;

@@ -15,7 +15,7 @@ public class DefaultRedisKeyStrategyFactoryTests
     {
         var options = new CacheOptions
         {
-            AppShortName = _fixture.Create<string>(),
+            KeyNamespace = _fixture.Create<string>(),
             Separator = _fixture.Create<char>(),
         };
 
@@ -32,7 +32,7 @@ public class DefaultRedisKeyStrategyFactoryTests
     {
         var options = new CacheOptions
         {
-            AppShortName = appShortName,
+            KeyNamespace = appShortName,
             Separator = separator,
         };
 

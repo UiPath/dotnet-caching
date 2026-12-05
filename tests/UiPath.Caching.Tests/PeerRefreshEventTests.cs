@@ -283,7 +283,7 @@ public class PeerRefreshEventTests
             .Returns(new ValueTask<bool>(true));
         var topics = Substitute.For<ITopicProvider>();
         topics.Create(Arg.Any<TopicKey>()).Returns(topic.Object);
-        var events = new CacheEventFactory(Options.Create(new CacheOptions { AppShortName = "test", SourceUri = new Uri("urn:node:publisher") }));
+        var events = new CacheEventFactory(Options.Create(new CacheOptions { KeyNamespace = "test", SourceUri = new Uri("urn:node:publisher") }));
         return (new CacheEventPublisher(KnownCacheProviderNames.InMemoryRedis, topics, events, NullLogger.Instance), sent, events);
     }
 

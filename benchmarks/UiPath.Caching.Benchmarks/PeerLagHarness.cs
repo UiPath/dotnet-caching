@@ -5,7 +5,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>How much later another node sees a write, per doorbell setting: a writer and a peer host, the peer holding every key in its local tier and reading them in a tight loop. Single writes and bursts of 8 concurrent writes; a sample is the time from the start of the write to the peer reading the new value. Keys live under a fresh AppShortName and are deleted afterwards.</summary>
+/// <summary>How much later another node sees a write, per doorbell setting: a writer and a peer host, the peer holding every key in its local tier and reading them in a tight loop. Single writes and bursts of 8 concurrent writes; a sample is the time from the start of the write to the peer reading the new value. Keys live under a fresh KeyNamespace and are deleted afterwards.</summary>
 internal static class PeerLagHarness
 {
     private static readonly TimeSpan RewriteWindow = TimeSpan.FromSeconds(2);
@@ -49,7 +49,7 @@ internal static class PeerLagHarness
         };
         var extra = new Dictionary<string, string?>
         {
-            { "Caching:AppShortName", app },
+            { "Caching:KeyNamespace", app },
             { "Caching:Connections:Redis:ConnectionString", connection },
             { "Caching:Broadcast:RedisStreams:Enabled", "true" },
             { "Caching:Broadcast:RedisStreams:NotifyEnabled", notify },

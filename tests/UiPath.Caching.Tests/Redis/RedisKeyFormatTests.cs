@@ -37,7 +37,7 @@ public class RedisKeyFormatTests
     [Fact]
     public void Default_factory_without_a_key_format_returns_the_existing_strategy_types()
     {
-        var options = new CacheOptions { AppShortName = App };
+        var options = new CacheOptions { KeyNamespace = App };
         new DefaultRedisKeyStrategyFactory().Create(options, "s").Should().BeOfType<PrefixRedisKeyStrategy>();
 #pragma warning disable CS0618
         options.ShardKeyEnabled = true;
@@ -207,7 +207,7 @@ public class RedisKeyFormatTests
     [Fact]
     public void T_S2_3_library_key_names_match_the_keys_the_library_builds()
     {
-        var options = new CacheOptions { AppShortName = App, Separator = '$' };
+        var options = new CacheOptions { KeyNamespace = App, Separator = '$' };
         var key = UiPath.Caching.Negotiation.NodeListStore.KeyFor(options, new RedisCacheOptions());
         RedisKeyFormatRules.IsMovable(RedisKeyFormat.Dollar, key, App, "s", '$').Should().BeFalse();
         RedisKeyFormat.Dollar.TryParse(key, App, "s", out var name).Should().BeTrue();

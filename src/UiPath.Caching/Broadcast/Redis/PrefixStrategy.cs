@@ -8,7 +8,7 @@ public class PrefixStrategy : IRedisChannelStrategy, IRedisStreamKeyStrategy
     public PrefixStrategy(string prefix, CacheOptions options)
     {
         _separator = char.ToLowerInvariant(Guard.NotWhiteSpace(options.Separator, nameof(options.Separator)));
-        _prefix = string.Join(_separator, Guard.NotNullOrWhiteSpace(options.AppShortName, nameof(options.AppShortName)), Guard.NotNullOrWhiteSpace(prefix, nameof(prefix))).ToLowerInvariant();
+        _prefix = string.Join(_separator, Guard.NotNullOrWhiteSpace(options.KeyNamespace, nameof(options.KeyNamespace)), Guard.NotNullOrWhiteSpace(prefix, nameof(prefix))).ToLowerInvariant();
     }
 
     public RedisChannel GetRedisChannel(TopicKey topicKey) =>

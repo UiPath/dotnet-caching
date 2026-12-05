@@ -233,7 +233,7 @@ public class NamedCachingTests
         using var root = Build(("Caching:Redis:KeyPrefix", "shared"), ("Caching:Connections:Redis:ConnectionStringExtraParams", "syncTimeout=1234"));
         var child = Child(root);
 
-        child.GetRequiredService<IOptions<CacheOptions>>().Value.AppShortName.Should().Be("app");
+        child.GetRequiredService<IOptions<CacheOptions>>().Value.KeyNamespace.Should().Be("app");
         child.GetRequiredService<IOptions<RedisCacheOptions>>().Value.KeyPrefix.Should().Be("shared");
         // A connection key the stack's section leaves unset keeps the primary connection's value.
         child.GetRequiredService<IOptions<RedisConnectionOptions>>().Value.ConnectionStringExtraParams.Should().Be("syncTimeout=1234");
@@ -327,12 +327,12 @@ public class NamedCachingTests
                 services.AddCaching(configuration, RootChain);
                 services.AddNamedCaching("cold", configuration, NamedChain, sectionName: "CachingCold");
             },
-            ("CachingCold:AppShortName", "cold"),
+            ("CachingCold:KeyNamespace", "cold"),
             ("CachingCold:DefaultCache", KnownCacheProviderNames.Redis),
             ("CachingCold:Connections:cold:ConnectionString", "cold:6381"));
         var child = Child(root, "cold");
 
-        child.GetRequiredService<IOptions<CacheOptions>>().Value.AppShortName.Should().Be("cold");
+        child.GetRequiredService<IOptions<CacheOptions>>().Value.KeyNamespace.Should().Be("cold");
         child.GetRequiredService<IOptions<RedisConnectionOptions>>().Value.ConnectionString.Should().Be("cold:6381");
     }
 
@@ -668,11 +668,11 @@ public class NamedCachingTests
             services.AddNamedCaching(Name, configuration, NamedChain, configureServices: (child, _) => child.AddSingleton<Marker>())
                 .Expose<Marker>()
                 .Expose<Missing>()
-                .Expose(stack => new Exposed(stack.GetRequiredService<IOptions<CacheOptions>>().Value.AppShortName!));
+                .Expose(stack => new Exposed(stack.GetRequiredService<IOptions<CacheOptions>>().Value.KeyNamespace!));
         });
 
         root.GetRequiredKeyedService<Marker>(Name).Should().NotBeNull();
-        root.GetRequiredKeyedService<Exposed>(Name).AppShortName.Should().Be("app");
+        root.GetRequiredKeyedService<Exposed>(Name).KeyNamespace.Should().Be("app");
         root.GetKeyedService<Missing>(Name).Should().BeNull();
         var act = () => root.GetRequiredKeyedService<Missing>(Name);
         act.Should().Throw<InvalidOperationException>();
@@ -802,7 +802,7 @@ public class NamedCachingTests
     {
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "primary:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
@@ -836,7 +836,7 @@ public class NamedCachingTests
     private sealed class Missing;
 #pragma warning restore S2094
 
-    private sealed record Exposed(string AppShortName);
+    private sealed record Exposed(string KeyNamespace);
 
     private sealed class HostedProbe : IHostedService
     {

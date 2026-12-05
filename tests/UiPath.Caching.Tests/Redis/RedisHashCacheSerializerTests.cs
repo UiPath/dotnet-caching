@@ -733,7 +733,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
             options.HashFieldBatchSize = batch;
         }
 
-        var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, AuditEnabled = auditThreshold > 0, LargeValueThreshold = auditThreshold };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, AuditEnabled = auditThreshold > 0, LargeValueThreshold = auditThreshold };
 
         return new RedisHashCache(
             connector,

@@ -97,7 +97,7 @@ public class RedisSubscriberSourceTests
         _multiplexer.Configuration.Returns("a:6379");
         var subscriber = Substitute.For<ISubscriber>();
         _multiplexer.GetSubscriber(Arg.Any<object?>()).Returns(subscriber);
-        var source = new RedisSubscriberSource(_connector, Clock, probeChannels: new PrefixStrategy(RedisKeyspaces.PubSub, new CacheOptions { AppShortName = "App" }));
+        var source = new RedisSubscriberSource(_connector, Clock, probeChannels: new PrefixStrategy(RedisKeyspaces.PubSub, new CacheOptions { KeyNamespace = "App" }));
 
         await source.CheckCountsAsync(Ct);
 

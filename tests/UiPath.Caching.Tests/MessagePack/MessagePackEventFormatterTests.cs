@@ -840,7 +840,7 @@ public class MessagePackEventFormatterTests
                 },
                 o =>
                 {
-                    o.AppShortName = "mp";
+                    o.KeyNamespace = "mp";
                     o.SourceUri = Source;
                 })
             .BuildServiceProvider();

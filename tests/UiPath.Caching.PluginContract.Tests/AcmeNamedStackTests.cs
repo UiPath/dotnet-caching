@@ -82,7 +82,7 @@ public sealed class AcmeNamedStackTests(RedisFixture fixture) : AcmeNodeTests(fi
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = App,
+            ["Caching:KeyNamespace"] = App,
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = Fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

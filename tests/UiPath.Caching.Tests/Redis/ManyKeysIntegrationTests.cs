@@ -178,7 +178,7 @@ public sealed class ManyKeysIntegrationTests(RedisContainerFixture fixture) : ID
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                 })
             .ObserveRedisSignals(_signals)

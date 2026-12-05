@@ -244,7 +244,7 @@ public sealed class ConditionalRefreshRehydrateIntegrationTests(RedisContainerFi
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{name}-{_app}");
                 })
             .BuildServiceProvider();

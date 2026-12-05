@@ -47,14 +47,14 @@ public sealed class RouterKeyIdentityTests : RouterTestBase
     // The shard key is obsolete but still honored, and apps use it; it is set by name through reflection, so the test makes no obsolete call; a rename fails the lookup.
     private static CacheOptions ShardKeyOptions()
     {
-        var options = new CacheOptions { AppShortName = "app", Separator = ':' };
+        var options = new CacheOptions { KeyNamespace = "app", Separator = ':' };
         typeof(CacheOptions).GetProperty("ShardKeyEnabled")!.SetValue(options, true);
         return options;
     }
 
     private static IRedisKeyStrategy StrategyOf(string name) => name switch
     {
-        "default" => new DefaultRedisKeyStrategyFactory().Create(new CacheOptions { AppShortName = "app", Separator = ':' }, RedisKeyspaces.String),
+        "default" => new DefaultRedisKeyStrategyFactory().Create(new CacheOptions { KeyNamespace = "app", Separator = ':' }, RedisKeyspaces.String),
         "default-shard" => new DefaultRedisKeyStrategyFactory().Create(ShardKeyOptions(), RedisKeyspaces.String),
         "prefix" => new PrefixRedisKeyStrategy("tenant:cache", ':'),
         "shard-prefix" => new ShardPrefixRedisKeyStrategy("tenant:cache", ':'),

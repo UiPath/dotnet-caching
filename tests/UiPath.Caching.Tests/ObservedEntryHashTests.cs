@@ -344,7 +344,7 @@ public class ObservedEntryHashTests
     private static MultilayerHashCache CapturingHashCache(IHashCache inner, IMemoryCacheFactory memory, TimeProvider clock, List<ICacheEvent> events)
     {
         var options = new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test" };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test" };
         var topic = new Mock<ITopic<ICacheEvent>>();
         topic.Setup(t => t.PublishAsync(It.IsAny<ICacheEvent>(), It.IsAny<CancellationToken>())).Returns((ICacheEvent message, CancellationToken _) =>
         {

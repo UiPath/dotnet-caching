@@ -45,7 +45,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         _redisKeyStrategy = (redisCacheOptions.KeyFormat, redisCacheOptions.RedisKeyStrategyFactory) switch
         {
             (null, var factory) => (factory ?? new DefaultRedisKeyStrategyFactory()).Create(_cacheOptions, RedisSetKeyspace),
-            (var format, null) => format.CreateStrategy(_cacheOptions.AppShortName, RedisSetKeyspace),
+            (var format, null) => format.CreateStrategy(_cacheOptions.KeyNamespace, RedisSetKeyspace),
             _ => throw new InvalidOperationException(
                 $"{nameof(RedisCacheOptions)}.{nameof(RedisCacheOptions.KeyFormat)} cannot be combined with a custom {nameof(RedisCacheOptions.RedisKeyStrategyFactory)}."),
         };

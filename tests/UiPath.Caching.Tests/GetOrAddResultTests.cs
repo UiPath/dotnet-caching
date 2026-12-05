@@ -718,7 +718,7 @@ public sealed class GetOrAddResultRedisIntegrationTests(RedisContainerFixture fi
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{_app}-{_nodes.Count}");
                 })
             .BuildServiceProvider();
@@ -801,7 +801,7 @@ public sealed class GetOrAddResultRedisAllocationTests(RedisContainerFixture fix
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{_app}-0");
                 })
             .BuildServiceProvider();

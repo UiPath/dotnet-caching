@@ -224,7 +224,7 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
-        var cacheOptions = new CacheOptions { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10], SourceUri = new Uri("urn:node") };
         var options = new RedisStreamsTopicOptions { Enabled = true, PollInterval = PollInterval, NotifyEnabled = false };
         var stream = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("orders");
         using var topic = new RedisStreamsTopic<ICacheEvent>(

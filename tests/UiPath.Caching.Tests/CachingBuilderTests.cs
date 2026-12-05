@@ -266,7 +266,7 @@ public class CachingBuilderTests
         services.AddSingleton(Substitute.For<IRedisConnector>());
         services.AddCaching(
             builder => builder.AddRedis(_ => { }).AddValueSerializer("fast", [0x10], _ => new FakeValueSerializer(0x10)),
-            options => options.AppShortName = "app");
+            options => options.KeyNamespace = "app");
         using var provider = services.BuildServiceProvider();
 
         var redis = provider.GetServices<ICacheProvider>().OfType<RedisCacheProvider>().Should().ContainSingle().Subject;

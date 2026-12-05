@@ -41,7 +41,7 @@ public static class CachingExtensions
         services.AddCaching(section, Configure, options =>
         {
             section.Bind(options);
-            options.AppShortName = "my-service";   // REQUIRED in practice — AddCaching throws on blank
+            options.KeyNamespace = "my-service";   // REQUIRED in practice — AddCaching throws on blank
         });
 
         return services;
@@ -64,7 +64,7 @@ Then call it from `Program.cs`:
 builder.Services.ConfigureCaching(builder.Configuration);
 ```
 
-**Why `AppShortName` matters:** every cache key is prefixed with this value. Without it, multiple services sharing a Redis instance step on each other's keys. Treat it as required and validate at startup.
+**Why `KeyNamespace` matters:** every cache key is prefixed with this value. Without it, multiple services sharing a Redis instance step on each other's keys. Treat it as required and validate at startup.
 
 **Why the `Configure` chain in that order:** `AddRedisConnection` must come first (the rest depend on it). `AddBroadcast` registers the topic factory (used for L1 invalidation across nodes). `AddRedis` + `AddInMemoryRedis` + `AddMemory` register the three cache providers (your `DefaultCache` setting picks one). `AddResilienceStrategies` wraps every cache call in a Polly pipeline. `AddCloudEvents` wraps broadcast events in CNCF CloudEvents envelopes.
 
@@ -73,7 +73,7 @@ builder.Services.ConfigureCaching(builder.Configuration);
 ```json
 {
   "Caching": {
-    "AppShortName": "my-service",
+    "KeyNamespace": "my-service",
     "Connections": {
       "Redis": {
         "ConnectionString": "localhost:6379",
@@ -146,7 +146,7 @@ Run your app and look for:
 
 - **Logs** — `Caching.*` log scopes; SE.Redis connection events at Information level.
 - **Telemetry** — `cache.*` activities and metrics on the `UiPath.Caching` OTel source/meter (if you wired `.AddOpenTelemetry()` + `AddSource`/`AddMeter`), `Redis.*` command spans in OpenTelemetry (if you wired the OTel multiplexer factory).
-- **RedisInsight** — keys prefixed with `my-service:user:*` (where `my-service` is your `AppShortName` and `user` is the strategy prefix).
+- **RedisInsight** — keys prefixed with `my-service:user:*` (where `my-service` is your `KeyNamespace` and `user` is the strategy prefix).
 
 If you see `my-service:user:42` after a call to `GetUserAsync(42, ct)`, the typed surface is wired correctly.
 

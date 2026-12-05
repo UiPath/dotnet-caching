@@ -235,7 +235,7 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedisConnection(o => o.ConnectionString = connectionString);
                     b.AddRedis(o => o.ReadScriptsEnabled = readScripts);
                 },
-                o => o.AppShortName = app)
+                o => o.KeyNamespace = app)
             .BuildServiceProvider();
     }
 

@@ -124,7 +124,7 @@ public sealed class SettleBoundDiTests(RedisFixture fixture)
         var app = $"sb{Guid.NewGuid():N}"[..10];
         var settings = new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = app,
+            ["Caching:KeyNamespace"] = app,
             ["Caching:SourceUri"] = $"urn:settle-{app}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = connectionString,

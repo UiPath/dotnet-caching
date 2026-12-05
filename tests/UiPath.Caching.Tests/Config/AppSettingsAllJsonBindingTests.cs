@@ -67,7 +67,7 @@ public class AppSettingsAllJsonBindingTests
         var opts = BuildConfig().GetSection("Caching").Get<CacheOptions>();
 
         opts.Should().NotBeNull();
-        opts!.AppShortName.Should().Be("app");
+        opts!.KeyNamespace.Should().Be("app");
     }
 
     [Fact]

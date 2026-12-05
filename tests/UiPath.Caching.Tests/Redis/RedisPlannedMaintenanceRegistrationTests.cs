@@ -17,7 +17,7 @@ public class RedisPlannedMaintenanceRegistrationTests
         var factory = Substitute.For<IConnectionMultiplexerFactory>();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "localhost:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
@@ -55,7 +55,7 @@ public class RedisPlannedMaintenanceRegistrationTests
         var connector = Substitute.For<IRedisConnector>();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "localhost:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
@@ -88,7 +88,7 @@ public class RedisPlannedMaintenanceRegistrationTests
     public async Task The_probe_key_is_built_like_the_cache_keys(string appShortName, char separator, string prefix)
     {
         var connector = Substitute.For<IRedisConnector>();
-        var options = Options.Create(new CacheOptions { AppShortName = appShortName, Separator = separator });
+        var options = Options.Create(new CacheOptions { KeyNamespace = appShortName, Separator = separator });
         var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), connector, new ManualTimeProvider(DateTimeOffset.UnixEpoch), options, Options.Create(new RedisCacheOptions()));
 
         (await WrittenProbeKeyAsync(sut, connector)).Should().Be(prefix + "probeRedis_" + Environment.MachineName);
@@ -102,7 +102,7 @@ public class RedisPlannedMaintenanceRegistrationTests
             Substitute.For<ICachingTelemetryProvider>(),
             connector,
             new ManualTimeProvider(DateTimeOffset.UnixEpoch),
-            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new CacheOptions { KeyNamespace = "app" }),
             Options.Create(new RedisCacheOptions { KeyFormat = RedisKeyFormat.Dollar }));
 
         (await WrittenProbeKeyAsync(sut, connector)).Should().Be("app$pm$probeRedis_" + Environment.MachineName);
@@ -113,7 +113,7 @@ public class RedisPlannedMaintenanceRegistrationTests
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "app",
+            ["Caching:KeyNamespace"] = "app",
             ["Caching:Connections:Redis:ConnectionString"] = "localhost:6379",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
         }).Build();
@@ -139,7 +139,7 @@ public class RedisPlannedMaintenanceRegistrationTests
             Substitute.For<ICachingTelemetryProvider>(),
             connector,
             new ManualTimeProvider(DateTimeOffset.UnixEpoch),
-            Options.Create(new CacheOptions { AppShortName = "app" }),
+            Options.Create(new CacheOptions { KeyNamespace = "app" }),
             Options.Create(new RedisCacheOptions { RedisKeyStrategyFactory = factory }));
 
         (await WrittenProbeKeyAsync(sut, connector)).Should().Be("custom:probeRedis_" + Environment.MachineName);
@@ -148,7 +148,7 @@ public class RedisPlannedMaintenanceRegistrationTests
     [Fact]
     public async Task Options_without_an_app_short_name_fail_at_start_instead_of_falling_back_to_the_bare_key()
     {
-        var options = Options.Create(new CacheOptions { AppShortName = " " });
+        var options = Options.Create(new CacheOptions { KeyNamespace = " " });
         var sut = new RedisPlannedMaintenance(Substitute.For<ICachingTelemetryProvider>(), Substitute.For<IRedisConnector>(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), options, Options.Create(new RedisCacheOptions()));
 
         var start = () => sut.StartAsync(TestContext.Current.CancellationToken);

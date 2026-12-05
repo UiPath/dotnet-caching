@@ -46,6 +46,6 @@ public class SpanKeyWriteRedisIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedis();
                     b.AddInMemoryRedis(_ => { });
                 },
-                o => o.AppShortName = "inmemoryredis")
+                o => o.KeyNamespace = "inmemoryredis")
             .BuildServiceProvider();
 }

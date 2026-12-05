@@ -95,7 +95,7 @@ internal sealed class FrameHarness : IAsyncDisposable
                         layered?.Invoke(o);
                     });
                 },
-                o => o.AppShortName = "fb" + Guid.NewGuid().ToString("N")[..10])
+                o => o.KeyNamespace = "fb" + Guid.NewGuid().ToString("N")[..10])
             .BuildServiceProvider();
         return new FrameHarness(provider, mux, admin, time, log, scripts == Scripts.On);
     }
@@ -215,7 +215,7 @@ internal sealed class FrameHarness : IAsyncDisposable
         {
             var options = new InMemoryRedisCacheOptions { LocalMaxExpiration = TimeSpan.FromHours(1) };
             configure?.Invoke(options);
-            var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
             _memory = new CapturingMemory(new MemoryCacheFactory(clock, NullLoggerFactory.Instance));
             Telemetry = new RecordingTelemetryProvider();
             Events = new CacheEventFactory(Options.Create(cacheOptions));
@@ -256,7 +256,7 @@ internal sealed class FrameHarness : IAsyncDisposable
         public CacheEventFactory Events { get; }
 
         /// <summary>The factory of another node, whose events this cache hears.</summary>
-        public CacheEventFactory PeerEvents { get; } = new(Options.Create(new CacheOptions { AppShortName = "test", SourceUri = new Uri("urn:node:publisher") }));
+        public CacheEventFactory PeerEvents { get; } = new(Options.Create(new CacheOptions { KeyNamespace = "test", SourceUri = new Uri("urn:node:publisher") }));
 
         public KeyedSubject<ICacheEvent> Subject { get; } = new(NullLogger.Instance);
 

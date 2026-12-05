@@ -158,7 +158,7 @@ public sealed class BridgeTests : RouterTestBase
         using var subscribe = new ManualResetEventSlim();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "brtest",
+            ["Caching:KeyNamespace"] = "brtest",
             ["Caching:SourceUri"] = "urn:bridge-host",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false,connectTimeout=100",

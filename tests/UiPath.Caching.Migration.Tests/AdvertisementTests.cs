@@ -293,7 +293,7 @@ public sealed class AdvertisementTests
     {
         var stack = new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance };
         RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), stack).Should().Be((RedisKey)"caching:nodes");
-        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { AppShortName = "App", Separator = '$' }, new RedisCacheOptions())
+        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { KeyNamespace = "App", Separator = '$' }, new RedisCacheOptions())
             .Should().Be((RedisKey)"app$s$caching$nodes");
     }
 

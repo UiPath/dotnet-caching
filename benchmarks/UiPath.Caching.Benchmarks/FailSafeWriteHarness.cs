@@ -43,7 +43,7 @@ internal static class FailSafeWriteHarness
             NullTelemetryProvider.Instance,
             options,
             options,
-            new CacheOptions { AppShortName = "bench" },
+            new CacheOptions { KeyNamespace = "bench" },
             distributedLock: NullDistributedLock.Instance,
             policyFactory: NullCachePolicyFactory.Instance,
             clock: TimeProvider.System,

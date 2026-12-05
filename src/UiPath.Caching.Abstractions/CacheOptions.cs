@@ -40,7 +40,13 @@ public class CacheOptions
 
     public char Separator { get; set; } = KeySeparator;
 
-    public string AppShortName { get; set; } = default!;
+    /// <summary>The first segment of every Redis name the library writes: <c>&lt;namespace&gt;:&lt;keyspace&gt;:&lt;key&gt;</c>.</summary>
+    public string KeyNamespace { get; set; } = default!;
+
+#pragma warning disable S1133 // removing an [Obsolete] public member is a breaking change for consumers
+    [Obsolete("Use KeyNamespace.")]
+    public string AppShortName { get => KeyNamespace; set => KeyNamespace = value; }
+#pragma warning restore S1133
 
     public int LargeValueThreshold { get; set; } = 20_000;
 

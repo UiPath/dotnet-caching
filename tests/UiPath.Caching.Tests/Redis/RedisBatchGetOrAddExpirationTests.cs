@@ -46,7 +46,7 @@ public class RedisBatchGetOrAddExpirationTests(ITestContextAccessor testContextA
             pipelines,
             NullTelemetryProvider.Instance,
             new RedisCacheOptions(),
-            new CacheOptions { AppShortName = "test" },
+            new CacheOptions { KeyNamespace = "test" },
             new DefaultCachePolicyFactory(null, null),
             new ManualTimeProvider(Start),
             NullLogger<RedisCache>.Instance);

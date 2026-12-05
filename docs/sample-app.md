@@ -144,7 +144,7 @@ Source files:
 ## Common adjustments
 
 - **Want to see cache telemetry?** Open the Aspire dashboard's traces and metrics views — the `UiPath.Caching` source/meter and `Redis.*` command spans flow there with no extra configuration.
-- **Want to inspect L1 invalidation events on the wire?** Open RedisInsight, navigate to the stream key (`<AppShortName>:st:<topic>`), and watch entries appear as you write keys via Swagger.
+- **Want to inspect L1 invalidation events on the wire?** Open RedisInsight, navigate to the stream key (`<KeyNamespace>:st:<topic>`), and watch entries appear as you write keys via Swagger.
 - **Want to run only one machine?** Set `UseSingleMachine: true`. The second machine resource is skipped.
 - **Want sharded Redis?** Set `UseShardedRedis: true`. Aspire boots a 6-node cluster (2 masters, 4 replicas) and runs `redis-trib create --replicas 1 ...` to form the cluster. Initial cluster formation takes ~10-20 seconds — the AppHost includes a `sleep 10` hedge for the race between Aspire's `WaitFor` and the Redis process actually listening.
 

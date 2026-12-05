@@ -226,7 +226,7 @@ public class MultilayerHashCacheReplaceTests
                 Substitute.For<ICachingTelemetryProvider>(),
                 options,
                 options,
-                new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = false },
+                new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = false },
                 NullDistributedLock.Instance,
                 NullCachePolicyFactory.Instance,
                 new ManualTimeProvider(),

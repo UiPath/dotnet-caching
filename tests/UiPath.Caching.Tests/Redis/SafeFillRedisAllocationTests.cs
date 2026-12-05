@@ -162,7 +162,7 @@ public sealed class SafeFillRedisAllocationTests(RedisContainerFixture fixture, 
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{_app}-{_nodes.Count}");
                 })
             .BuildServiceProvider();

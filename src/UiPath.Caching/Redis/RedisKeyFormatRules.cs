@@ -21,7 +21,7 @@ internal static class RedisKeyFormatRules
     {
         if (app.AsSpan().IndexOfAny('{', '}') >= 0 || format.Separator is '{' or '}')
         {
-            throw new InvalidOperationException($"The app short name '{app}' and the separator of key format '{format.Id}' cannot contain braces.");
+            throw new InvalidOperationException($"The key namespace '{app}' and the separator of key format '{format.Id}' cannot contain braces.");
         }
     }
 

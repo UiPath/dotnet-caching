@@ -363,7 +363,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedis(_ => { });
                     b.AddMessagePackEvents(write: false);
                 },
-                o => o.AppShortName = App())
+                o => o.KeyNamespace = App())
             .BuildServiceProvider();
 
         provider.GetService<ValueSerializerRegistry>()!.IsEmpty.Should().BeTrue();
@@ -771,7 +771,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(_ => { });
                 },
-                o => o.AppShortName = App())
+                o => o.KeyNamespace = App())
             .BuildServiceProvider();
         var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var key = Unique();
@@ -798,7 +798,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
                 },
                 o =>
                 {
-                    o.AppShortName = App();
+                    o.KeyNamespace = App();
                     o.Policies["mp"] = MigrateOnReadHarness.Policy("messagepack", null, migrate: true);
                 })
             .BuildServiceProvider();

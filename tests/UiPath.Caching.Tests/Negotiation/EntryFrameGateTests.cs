@@ -144,7 +144,7 @@ public class EntryFrameGateTests
                         b.AddValueSerializer("fast", [0x10], _ => new PassthroughValueSerializer(0x10));
                     }
                 },
-                o => o.AppShortName = "framegate")
+                o => o.KeyNamespace = "framegate")
             .BuildServiceProvider();
     }
 }

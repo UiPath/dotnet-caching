@@ -265,7 +265,7 @@ public sealed class EntryFrameRefreshEventIntegrationTests(RedisContainerFixture
         {
             Redis = new PeerRedis(redis);
             var options = new InMemoryRedisCacheOptions { LocalMaxExpiration = TimeSpan.FromHours(1), CacheNullValues = true };
-            var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
             var events = new CacheEventFactory(Options.Create(cacheOptions));
             var tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
             Topic = new PeerTopic(this, bus);

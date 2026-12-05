@@ -12,7 +12,7 @@ public class StreamSuffixChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:topicA"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixChannelStrategy(streamKeyStrategy, options, "notify");
 
@@ -28,7 +28,7 @@ public class StreamSuffixChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app$st$topicA"));
-        var options = new CacheOptions { Separator = '$', AppShortName = "app" };
+        var options = new CacheOptions { Separator = '$', KeyNamespace = "app" };
 
         var sut = new StreamSuffixChannelStrategy(streamKeyStrategy, options, "notify");
 
@@ -43,7 +43,7 @@ public class StreamSuffixChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:topicA"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixChannelStrategy(streamKeyStrategy, options, "Notify");
 
@@ -61,7 +61,7 @@ public class StreamSuffixChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:topicA"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixChannelStrategy(streamKeyStrategy, options, name);
 
@@ -81,7 +81,7 @@ public class StreamSuffixShardedChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:topicA"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixShardedChannelStrategy(streamKeyStrategy, options, "notify");
 
@@ -97,7 +97,7 @@ public class StreamSuffixShardedChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:{topicA}"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixShardedChannelStrategy(streamKeyStrategy, options, "notify");
 
@@ -116,7 +116,7 @@ public class StreamSuffixShardedChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey(streamKey));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixShardedChannelStrategy(streamKeyStrategy, options, "notify");
 
@@ -132,7 +132,7 @@ public class StreamSuffixShardedChannelStrategyTests
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
         var topicKey = _fixture.Create<TopicKey>();
         streamKeyStrategy.GetRedisKey(topicKey).Returns(new RedisKey("app:st:{topicA}"));
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = new StreamSuffixShardedChannelStrategy(streamKeyStrategy, options, name: null);
 
@@ -151,7 +151,7 @@ public class StreamSuffixChannelFactoryTests
     public void Create_returns_literal_strategy_when_sharded_is_false()
     {
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = StreamSuffixChannel.Create(streamKeyStrategy, options, "notify", sharded: false);
 
@@ -162,7 +162,7 @@ public class StreamSuffixChannelFactoryTests
     public void Create_returns_sharded_strategy_when_sharded_is_true()
     {
         var streamKeyStrategy = _fixture.Freeze<IRedisStreamKeyStrategy>();
-        var options = new CacheOptions { Separator = ':', AppShortName = "app" };
+        var options = new CacheOptions { Separator = ':', KeyNamespace = "app" };
 
         var sut = StreamSuffixChannel.Create(streamKeyStrategy, options, "notify", sharded: true);
 

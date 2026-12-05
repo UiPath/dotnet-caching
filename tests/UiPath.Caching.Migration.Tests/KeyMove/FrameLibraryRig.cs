@@ -60,7 +60,7 @@ internal sealed class FrameLibraryRig : IAsyncDisposable
                     builder.AddInMemoryRedis(o => o.LocalMaxExpiration = TimeSpan.FromHours(2));
                     builder.AddMemory(_ => { });
                 },
-                o => o.AppShortName = "fs" + run)
+                o => o.KeyNamespace = "fs" + run)
             .BuildServiceProvider();
         return new FrameLibraryRig(mux, provider, clock, $"fs{run}");
     }

@@ -1146,7 +1146,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         var strategies = Substitute.For<IRedisKeyStrategyFactory>();
         strategies.Create(Arg.Any<CacheOptions>(), Arg.Any<Type>()).Returns(strategy);
         var options = new RedisCacheOptions { RedisKeyStrategyFactory = strategies, ReadScriptsEnabled = false, CacheNullValues = cacheNullValues, RemoveUnreadable = removeUnreadable, KeyReadTelemetryEnabled = keyReadTelemetry };
-        var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true };
 
         return new RedisCache(
             connector,

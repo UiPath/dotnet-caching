@@ -358,7 +358,7 @@ public class SerializerIntegrationTests(RedisContainerFixture fixture)
                 },
                 o =>
                 {
-                    o.AppShortName = "serializerit";
+                    o.KeyNamespace = "serializerit";
                     if (registry == "fast")
                     {
                         o.Policies[FastPolicy] = new CachePolicy

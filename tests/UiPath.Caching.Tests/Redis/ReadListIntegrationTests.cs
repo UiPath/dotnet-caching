@@ -515,7 +515,7 @@ public class ReadListIntegrationTests(RedisContainerFixture fixture)
                 },
                 o =>
                 {
-                    o.AppShortName = "readlistit";
+                    o.KeyNamespace = "readlistit";
                     o.DefaultCachePolicy = defaultPolicy;
                     if (named)
                     {

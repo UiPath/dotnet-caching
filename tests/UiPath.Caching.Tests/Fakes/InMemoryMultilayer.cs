@@ -12,7 +12,7 @@ internal static class InMemoryMultilayer
     {
         clock ??= new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         options ??= new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = connectionMonitor };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = connectionMonitor };
         return RunTables.Track(new MultilayerCache(
             KnownCacheProviderNames.InMemory,
             inner ?? NullCache.Instance,
@@ -34,7 +34,7 @@ internal static class InMemoryMultilayer
     {
         clock ??= new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         options ??= new InMemoryCacheOptions();
-        var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = connectionMonitor };
+        var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = connectionMonitor };
         return RunTables.Track(new MultilayerHashCache(
             KnownCacheProviderNames.InMemory,
             inner ?? NullHashCache.Instance,

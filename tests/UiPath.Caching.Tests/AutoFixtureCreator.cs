@@ -70,7 +70,7 @@ public class CacheOptionsCustomization : ISpecimenBuilder
     {
         if (request is Type type && type == typeof(CacheOptions))
         {
-            return new CacheOptions { AppShortName = "test" };
+            return new CacheOptions { KeyNamespace = "test" };
         }
         return new NoSpecimen();
     }

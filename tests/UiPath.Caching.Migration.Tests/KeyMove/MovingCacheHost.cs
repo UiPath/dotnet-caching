@@ -654,11 +654,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = _name,
+            ["Caching:KeyNamespace"] = _name,
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = connection,
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
-            ["RouterCaching:AppShortName"] = _name,
+            ["RouterCaching:KeyNamespace"] = _name,
             ["RouterCaching:SourceUri"] = "urn:" + _name,
             ["RouterCaching:Redis:FormatNegotiation:AdvertiseInterval"] = "00:00:00.100",
             ["RouterCaching:Redis:FormatNegotiation:LivenessWindow"] = "00:00:02",

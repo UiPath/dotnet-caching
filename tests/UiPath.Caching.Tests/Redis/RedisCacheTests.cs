@@ -2353,7 +2353,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _cacheOptions.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions
         {
-            AppShortName = "test",
+            KeyNamespace = "test",
             ConnectionMonitorEnabled = true,
             DefaultCachePolicy = new CachePolicy { DistributedExpiration = defaultTtl },
         });
@@ -3060,7 +3060,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _fixture.Inject(_cacheOptions);
         _fixture.Inject<ICachingTelemetryProvider>(_telemetry);
         // Wires real ConnectionStateMonitor so disconnected-path tests can flip _isConnected.
-        _fixture.Inject(new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true });
+        _fixture.Inject(new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true });
         _connector = _fixture.Freeze<IRedisConnector>();
         _connector.Database.Returns(_ => _database);
         _connector.Version.Returns(_ => _version);
@@ -3096,7 +3096,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
     private void AuditLargeValues(bool enabled = true)
     {
-        _fixture.Inject(new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, AuditEnabled = enabled, LargeValueThreshold = 1000 });
+        _fixture.Inject(new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, AuditEnabled = enabled, LargeValueThreshold = 1000 });
         _logger = _fixture.Freeze<ILogger<RedisCache>>();
         _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }

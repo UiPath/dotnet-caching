@@ -256,7 +256,7 @@ public sealed class BackgroundWriteIntegrationTests(RedisContainerFixture fixtur
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.DefaultCachePolicy = new CachePolicy { BackgroundDistributedWrite = true };
                 })
             .ObserveRedisSignals(_signals)
@@ -312,7 +312,7 @@ public sealed class BackgroundWriteIntegrationTests(RedisContainerFixture fixtur
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                     o.DefaultCachePolicy = new CachePolicy { BackgroundDistributedWrite = background };
                 })

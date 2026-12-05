@@ -168,7 +168,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
             received.Enqueue((byte[])value!);
             delivered.Writer.TryWrite((byte[])value!);
         }
-        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = app }, new RedisCacheOptions());
         try
         {
             await a.SubscriptionConnectedAsync();
@@ -231,8 +231,8 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         var service = Service(node);
         var writes = node.GetRequiredService<IEventWrites>();
         var cache = node.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemoryRedis);
-        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { AppShortName = app }).GetRedisKey(topic);
-        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { AppShortName = app }, new RedisCacheOptions());
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = app }).GetRedisKey(topic);
+        var nodeListKey = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = app }, new RedisCacheOptions());
         try
         {
             await db.StreamAddAsync(streamKey, "f", "v");
@@ -342,7 +342,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
                 },
                 o =>
                 {
-                    o.AppShortName = app;
+                    o.KeyNamespace = app;
                     o.SourceUri = new Uri($"urn:{source}");
                     if (pubSub)
                     {

@@ -124,7 +124,7 @@ public class VerbatimKeyEndToEndTests
             NullTelemetryProvider.Instance,
             options,
             options,
-            new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = false },
+            new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = false },
             distributedLock: NullDistributedLock.Instance,
             policyFactory: NullCachePolicyFactory.Instance,
             clock: Clock,

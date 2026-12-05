@@ -45,7 +45,7 @@ internal sealed record AdvertisementSetup(
                     return connector.Database;
                 };
             var store = new RouterAdvertisementStore(database, RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }));
-            var scope = ScopeTokens.For(cacheOptions.AppShortName);
+            var scope = ScopeTokens.For(cacheOptions.KeyNamespace);
 
             // A source database adds no prefix of its own, so the key carries it; the library's connection adds it itself.
             var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;

@@ -65,7 +65,7 @@ public class RegistryBuildTests
                 },
                 o =>
                 {
-                    o.AppShortName = "contract";
+                    o.KeyNamespace = "contract";
                     o.Policies["acme"] = new CachePolicy { Serializer = new SerializerPolicy { Write = AcmeFormats.Name } };
                 })
             .BuildServiceProvider();

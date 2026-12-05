@@ -261,7 +261,7 @@ public sealed class ConformanceRedisTests(RedisFixture fixture) : IAsyncLifetime
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Caching:AppShortName"] = "cftest",
+            ["Caching:KeyNamespace"] = "cftest",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = fixture.ConnectionString,
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",

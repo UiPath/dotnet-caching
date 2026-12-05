@@ -227,7 +227,7 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
                     b.AddRedis();
                     b.AddInMemoryRedis(o => o.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(1));
                 },
-                o => o.AppShortName = _app)
+                o => o.KeyNamespace = _app)
             .ObserveRedisSignals(_signals)
             .BuildServiceProvider();
         _nodes.Add(provider);
@@ -614,7 +614,7 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.Policies["mp"] = MigrateOnReadHarness.Policy("messagepack", null, migrate: true);
                 })
             .ObserveRedisSignals(_signals)
@@ -800,7 +800,7 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                     if (pubsub)
                     {

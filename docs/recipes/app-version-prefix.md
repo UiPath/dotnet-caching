@@ -37,7 +37,7 @@ public static class MyCacheFactoryExtensions
 }
 ```
 
-Cache keys for `Orders` will now look like `<AppShortName>:s:orders:1.2.3.0:<key>` instead of `<AppShortName>:s:orders:<key>` (the `s` / `h` segment between the app name and the strategy prefix is injected by `DefaultRedisKeyStrategyFactory` to disambiguate `ICache<T>` string keys from `IHashCache<T>` hash keys; an `IHashCache<Order>` keyed by the same strategy would land at `<AppShortName>:h:orders:1.2.3.0:<key>`).
+Cache keys for `Orders` will now look like `<KeyNamespace>:s:orders:1.2.3.0:<key>` instead of `<KeyNamespace>:s:orders:<key>` (the `s` / `h` segment between the app name and the strategy prefix is injected by `DefaultRedisKeyStrategyFactory` to disambiguate `ICache<T>` string keys from `IHashCache<T>` hash keys; an `IHashCache<Order>` keyed by the same strategy would land at `<KeyNamespace>:h:orders:1.2.3.0:<key>`).
 
 ## Notes
 

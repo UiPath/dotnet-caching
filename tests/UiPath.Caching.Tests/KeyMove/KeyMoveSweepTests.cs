@@ -352,7 +352,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
     private CacheOptions Options(bool shardKeys)
     {
-        var options = new CacheOptions { AppShortName = _app };
+        var options = new CacheOptions { KeyNamespace = _app };
 
         // The setting is obsolete but still honored.
         typeof(CacheOptions).GetProperty("ShardKeyEnabled")!.SetValue(options, shardKeys);

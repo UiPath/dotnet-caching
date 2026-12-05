@@ -277,7 +277,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Caching:AppShortName"] = _app,
+                ["Caching:KeyNamespace"] = _app,
                 ["Caching:SourceUri"] = $"urn:{source}-{_app}",
                 ["Caching:DefaultTopic"] = KnownTopicNames.RedisStreams,
                 ["Caching:Connections:Redis:ConnectionString"] = fixture.ConnectionString,
@@ -322,7 +322,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
                 },
                 o =>
                 {
-                    o.AppShortName = _app;
+                    o.KeyNamespace = _app;
                     o.SourceUri = new Uri($"urn:{source}-{_app}");
                     o.DefaultTopic = transport;
                 })

@@ -20,9 +20,9 @@ public class RedisKeyBuildBenchmark
     public void Setup()
     {
         _keys = Enumerable.Range(0, Pool).Select(_ => new CacheKey($"tenant:{Guid.NewGuid():N}", CacheKeyCasing.Sensitive)).ToArray();
-        _plain = Resolve(new CacheOptions { AppShortName = "app" });
+        _plain = Resolve(new CacheOptions { KeyNamespace = "app" });
 #pragma warning disable CS0618
-        _sharded = Resolve(new CacheOptions { AppShortName = "app", ShardKeyEnabled = true });
+        _sharded = Resolve(new CacheOptions { KeyNamespace = "app", ShardKeyEnabled = true });
 #pragma warning restore CS0618
         _format = RedisKeyFormat.Dollar.CreateStrategy("app", "se");
         _shardedFormat = RedisKeyFormat.Create('$', shardKey: true).CreateStrategy("app", "se");
