@@ -60,7 +60,7 @@ jobs:
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
           REDIS_CONNECTION_STRING: 'localhost:6379'
-        run: ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests
+        run: ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -longRunning 120
 
       - name: Plugin contract tests
         timeout-minutes: 20
@@ -336,7 +336,8 @@ jobs:
       # so here they skip and the rest of the suite runs.
       - name: Test
         timeout-minutes: 20
-        run: dotnet test --solution UiPath.Caching.slnx -c Release --no-build -- --results-directory TestResults --report-xunit-trx
+        # The hang dump names the tests still running when a run stalls for 3m, and ends it before the step timeout.
+        run: dotnet test --solution UiPath.Caching.slnx -c Release --no-build -- --results-directory TestResults --report-xunit-trx --hangdump --hangdump-timeout 3m --hangdump-type Mini
 
       - name: Upload test results
         if: always()
