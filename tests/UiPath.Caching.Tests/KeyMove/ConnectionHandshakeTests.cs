@@ -25,7 +25,11 @@ public class ConnectionHandshakeTests
     [Fact]
     public async Task A_multiplexer_without_a_connected_server_is_not_waited_for()
     {
-        await ConnectionHandshake.WaitAsync(Multiplexer(new Node(false)), null, Ct);
+        var node = new Node(false);
+
+        await ConnectionHandshake.WaitAsync(Multiplexer(node), null, Ct);
+
+        node.Pings.Should().Be(0);
     }
 
     [Fact]
