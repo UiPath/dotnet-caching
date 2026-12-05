@@ -99,7 +99,7 @@ public sealed partial class InstanceWitnessTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
-    public async Task Init_cannot_replace_surviving_instance_control_evidence(bool scripts, bool sourceOnly)
+    public async Task First_enable_cannot_replace_surviving_instance_control_evidence(bool scripts, bool sourceOnly)
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
         var kit = recovery.Kit;
@@ -118,7 +118,7 @@ public sealed partial class InstanceWitnessTests
             await kit.RawDst.HashSetAsync(kit.DstRecord, InstanceWitness.RepairIdentity, dst);
         }
 
-        var result = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
 
         result.Code.Should().BeLessThan(0);
         (await kit.ReadStateAsync()).Should().BeNull();
@@ -127,12 +127,14 @@ public sealed partial class InstanceWitnessTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Init_adopts_a_fresh_off_group_through_both_controls_and_refreshes_in_place(bool scripts)
+    public async Task First_enable_consumes_both_enrollments_and_the_next_init_refreshes_off_in_place(bool scripts)
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
         var kit = recovery.Kit;
 
-        var created = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+
+        var created = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
 
         created.Code.Should().Be(MoveScripts.StateCreated);
         var stored = (await kit.ReadStateAsync())!;
@@ -140,14 +142,19 @@ public sealed partial class InstanceWitnessTests
         stored.Id.Should().Be(created.Id);
         (await kit.RecordAsync(RecordSide.Src))[StateFields.Id].Should().Be(created.Id);
         (await kit.RecordAsync(RecordSide.Dst))[StateFields.Id].Should().Be(created.Id);
+        var used = $"used:{created.Id}:{stored.CacheSet}";
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be((RedisValue)used);
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be((RedisValue)used);
         var refreshed = await recovery.Store.InitAsync(kit.Group, ["c1", "c2"], Ct);
         refreshed.Code.Should().Be(MoveScripts.StateRefreshed);
         refreshed.Id.Should().Be(created.Id);
         (await kit.ReadStateAsync())!.CacheIds.Should().Equal("c1", "c2");
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be((RedisValue)used);
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be((RedisValue)used);
     }
 
     [Fact]
-    public async Task Init_cannot_overwrite_a_control_that_reappears_after_the_freshness_read()
+    public async Task First_enable_cannot_overwrite_a_control_that_reappears_after_the_freshness_read()
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = recovery.Kit;
@@ -155,7 +162,7 @@ public sealed partial class InstanceWitnessTests
             ? kit.RawSrc.HashSetAsync(kit.SrcRecord, InstanceWitness.RepairIdentity, "surviving-repair")
             : Task.CompletedTask;
 
-        var result = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
 
         result.Code.Should().BeLessThan(0);
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
@@ -163,7 +170,7 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Fact]
-    public async Task Abandon_cannot_overwrite_a_two_copy_control_that_reappears_during_init()
+    public async Task Abandon_cannot_overwrite_a_two_copy_control_that_reappears_during_first_enable()
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = recovery.Kit;
@@ -173,7 +180,7 @@ public sealed partial class InstanceWitnessTests
             new(StateFields.Direction, "fwd"), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, "1"),
         ];
         kit.BeforeExecAsync = step => step == "dst:transit" ? kit.RawSrc.HashSetAsync(kit.SrcRecord, control) : Task.CompletedTask;
-        (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().BeLessThan(0);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().BeLessThan(0);
         kit.BeforeExecAsync = null;
         var pending = (await kit.ReadStateAsync())!;
 

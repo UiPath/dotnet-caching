@@ -18,7 +18,7 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
         var name = Registered(group);
         var cacheIds = setup.Caches.Where(c => c.Group == name).Select(c => c.Name);
         var result = await Runtime().Commands.InitAsync(name, cacheIds, cancellationToken).ConfigureAwait(false);
-        return result.Code != MoveScripts.StateNotInitial;
+        return result.Code is MoveScripts.StateCreated or MoveScripts.StateRefreshed;
     }
 
     public Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default)

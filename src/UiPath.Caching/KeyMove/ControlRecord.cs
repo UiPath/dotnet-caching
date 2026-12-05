@@ -33,4 +33,7 @@ internal sealed record ControlRecord(
     public bool RequireFreshSlot { get; init; }
 
     public RecoveryControlIdentity? RecoveryExpectation { get; init; }
+
+    /// <summary>The identity of a witness repair whose scope lives in the destination state hash.</summary>
+    public string WitnessRepairId { get; init; } = string.Empty;
 }

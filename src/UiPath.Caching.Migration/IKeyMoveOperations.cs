@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>What an operator does to a key move group: read its status, initialize it, hold and resume it, approve an exception, and inspect its dry run.</summary>
 /// <remarks>
 /// Registered by <c>UseKeyMove</c> with at least one group. A group the application did not register throws <see cref="ArgumentException"/>. Every call works on the group's state in Redis, so it gives the same answer on every node of the application;
-/// the dry run scans from the node it runs on. The stage itself follows the stage flag of <c>UseKeyMove</c>: these calls never move a group to another stage.
+/// the dry run scans from the node it runs on. Normal stage progression follows the stage flag of <c>UseKeyMove</c>.
 /// </remarks>
 public interface IKeyMoveOperations
 {
@@ -14,7 +14,7 @@ public interface IKeyMoveOperations
     Task<KeyMoveStatus?> GetStatusAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Creates the key move state of <paramref name="group"/> in <see cref="KeyMoveStage.Off"/> with the caches its registration names; a state still in that stage takes the registration's caches again.</summary>
-    /// <returns>False when the group is past <see cref="KeyMoveStage.Off"/>.</returns>
+    /// <returns>False when the group cannot initialize or refresh its Off state. An instance move group requires its registration enrollment to initialize.</returns>
     Task<bool> InitializeAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>

@@ -8,117 +8,13 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class RouterMoveClaimTests(RedisContainerFixture fixture)
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_Done_group_is_removable_after_its_sweep_settles_the_claim(bool interrupt)
-    {
-        await using var kit = await DriverKit.CreateAsync(fixture);
-        await kit.SetLeaseFenceAsync();
-        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
-        var ct = TestContext.Current.CancellationToken;
-        await kit.PrepareAsync();
-        var group = kit.Group;
-        var token = MoveScripts.NewNonce();
-        var field = $"rt:{group}";
-        var off = await kit.StateAsync();
-        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, off.Id, [(StateFields.State, KeyMoveStates.Done), (StateFields.Claim, token)], [], kit.Fence);
-        var state = await kit.StateAsync();
-        await kit.Kit.Scripts.ControlSyncAsync(kit.Kit.Names.Control(group, 0), state.ToControlRecord([]));
-        var first = $"{group}:residue:1";
-        var second = $"{group}:residue:2";
-        var db = kit.Kit.Db;
-        await db.StringSetAsync([new(first, "one"), new(second, "two")]);
-        var doneAt = kit.Kit.Time.GetTimestamp();
-        var units = new MultiplexerScanUnits(() => claimKit.Connection);
-        var sweep = new DoneSweep(units, kit.Kit.Topology, db, kit.Kit.Names, new FakeKeySpace("std", $"{group}:residue:"), kit.Kit.Options, kit.Kit.Time);
-        var unit = (await units.ListAsync(ct)).Single();
-        var initialPass = kit.Kit.Names.UnitPass(group, unit.Id, DoneSweep.Replica, state.Ep);
-        var confirmingPass = kit.Kit.Names.UnitPass(group, unit.Id, DoneSweep.Confirm, state.Ep);
-        try
-        {
-            var removal = new GroupRemoval(kit.Kit.Store, kit.Kit.Scripts, kit.Kit.Scripts, kit.Kit.Names, claimKit.Claim.DropAsync);
-            var progressed = false;
-            var lag = kit.Kit.Options.ReplicaLagMax;
-            async Task<bool> StepSweepAsync(string _, StateRecord current, LeaseFence fence, CancellationToken cancellationToken)
-            {
-                if (!progressed)
-                {
-                    await db.KeyDeleteAsync(first);
-                    progressed = true;
-                    if (interrupt)
-                    {
-                        throw new TimeoutException("the first batch completed before Redis became unavailable");
-                    }
-                }
+    [Fact]
+    public Task A_Done_group_waits_for_the_operator_to_clear_a_hold_before_removal() =>
+        CheckRemovalAfterSweepAsync(interrupt: false);
 
-                if (await sweep.WorkAsync(group, current, cancellationToken) is { Units.Count: > 0 } work)
-                {
-                    if (work.Phase == DoneSweep.Replica)
-                    {
-                        await db.KeyDeleteAsync(second);
-                    }
-
-                    var pass = work.Phase == DoneSweep.Replica ? initialPass : confirmingPass;
-                    await db.StringSetAsync(pass, PassRecord.Text(state.Id, state.Ep, kit.Kit.Time.GetElapsedTime(doneAt).Ticks, 0, "test-unit", work.Plan));
-                }
-
-                return await sweep.CompleteAsync(group, current, fence, cancellationToken);
-            }
-
-            var driver = kit.CreateDriver(claimKit.Claim, StepSweepAsync);
-            await driver.StepAsync(group, ct);
-
-            (await db.KeyExistsAsync(first)).Should().BeFalse();
-            (await db.KeyExistsAsync(second)).Should().Be(interrupt);
-            (await db.KeyExistsAsync(initialPass)).Should().Be(!interrupt);
-            (await kit.StateAsync()).Swept.Should().BeEmpty();
-            (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Open);
-            (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.NotApplicable);
-
-            if (interrupt)
-            {
-                await driver.StepAsync(group, ct);
-                (await db.KeyExistsAsync(initialPass)).Should().BeTrue();
-            }
-
-            kit.Kit.Time.Advance(lag - TimeSpan.FromTicks(1));
-            await driver.StepAsync(group, ct);
-            (await db.KeyExistsAsync(confirmingPass)).Should().BeFalse();
-            (await kit.StateAsync()).Swept.Should().BeEmpty();
-
-            kit.Kit.Time.Advance(TimeSpan.FromTicks(1));
-            if (interrupt)
-            {
-                kit.Kit.Topology.Wait = (_, _) => 0;
-                await driver.StepAsync(group, ct);
-                (await kit.StateAsync()).Swept.Should().BeEmpty("the source barrier failed");
-
-                var previousWaits = kit.Kit.Topology.Waits;
-                kit.Kit.Topology.Wait = (_, count) => count == previousWaits + 1 ? 1 : 0;
-                await driver.StepAsync(group, ct);
-                (await kit.StateAsync()).Swept.Should().Be(state.Id, "the state barrier wrote the marker before its WAIT failed");
-                await driver.StepAsync(group, ct);
-                (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Open);
-                (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.ClaimDropFailed);
-
-                kit.Kit.Topology.Wait = (_, _) => 1;
-            }
-
-            await driver.StepAsync(group, ct);
-            await driver.StepAsync(group, ct);
-
-            (await db.KeyExistsAsync(second)).Should().BeFalse();
-            (await db.KeyExistsAsync(confirmingPass)).Should().BeTrue();
-            (await kit.StateAsync()).Swept.Should().Be(state.Id);
-            (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Closed);
-            (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.Removed);
-        }
-        finally
-        {
-            await db.KeyDeleteAsync([first, second, initialPass, confirmingPass]);
-        }
-    }
+    [Fact]
+    public Task A_Done_group_can_be_removed_after_an_interrupted_sweep_confirms_and_settles_its_claim() =>
+        CheckRemovalAfterSweepAsync(interrupt: true);
 
     [Fact]
     public async Task RemoveGroup_reports_a_failed_claim_drop_when_Redis_cannot_read_the_claim()
@@ -277,6 +173,142 @@ public sealed class RouterMoveClaimTests(RedisContainerFixture fixture)
         held.Id.Should().Be(started.Id);
         held.HoldOp.Should().Be("claim_conflict");
         kit.Alerts.Should().Contain(alert => alert.Code == "claim_conflict");
+    }
+
+    private static Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>> CreateSweepStep(
+        DriverKit kit, DoneSweep sweep, string first, string second, RedisKey initialPass, RedisKey confirmingPass, long doneAt, bool interrupt)
+    {
+        var db = kit.Kit.Db;
+        var progressed = false;
+        var insertHoldAtConfirmation = !interrupt;
+        return StepAsync;
+
+        async Task<bool> StepAsync(string group, StateRecord current, LeaseFence fence, CancellationToken cancellationToken)
+        {
+            if (!progressed)
+            {
+                await db.KeyDeleteAsync(first);
+                progressed = true;
+                ThrowAfterFirstBatch(interrupt);
+            }
+
+            if (await sweep.WorkAsync(group, current, cancellationToken) is { Units.Count: > 0 } work)
+            {
+                if (work.Phase == DoneSweep.Replica)
+                {
+                    await db.KeyDeleteAsync(second);
+                }
+
+                var pass = work.Phase == DoneSweep.Replica ? initialPass : confirmingPass;
+                await db.StringSetAsync(pass, PassRecord.Text(current.Id, current.Ep, kit.Kit.Time.GetElapsedTime(doneAt).Ticks, 0, "test-unit", work.Plan));
+            }
+
+            if (insertHoldAtConfirmation && await db.KeyExistsAsync(confirmingPass))
+            {
+                (await kit.Kit.Store.SetHoldAsync(group, HoldKind.Operator, "operator note")).Should().BeTrue();
+                insertHoldAtConfirmation = false;
+            }
+
+            return await sweep.CompleteAsync(group, current, fence, cancellationToken);
+        }
+    }
+
+    private static void ThrowAfterFirstBatch(bool interrupt)
+    {
+        if (interrupt)
+        {
+            throw new TimeoutException("the first batch completed before Redis became unavailable");
+        }
+    }
+
+    private async Task CheckRemovalAfterSweepAsync(bool interrupt)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        await kit.PrepareAsync();
+        var group = kit.Group;
+        var token = MoveScripts.NewNonce();
+        var field = $"rt:{group}";
+        var off = await kit.StateAsync();
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, off.Id, [(StateFields.State, KeyMoveStates.Done), (StateFields.Claim, token)], [], kit.Fence);
+        var state = await kit.StateAsync();
+        await kit.Kit.Scripts.ControlSyncAsync(kit.Kit.Names.Control(group, 0), state.ToControlRecord([]));
+        var first = $"{group}:residue:1";
+        var second = $"{group}:residue:2";
+        var db = kit.Kit.Db;
+        await db.StringSetAsync([new(first, "one"), new(second, "two")]);
+        var doneAt = kit.Kit.Time.GetTimestamp();
+        var units = new MultiplexerScanUnits(() => claimKit.Connection);
+        var sweep = new DoneSweep(units, kit.Kit.Topology, db, kit.Kit.Names, new FakeKeySpace("std", $"{group}:residue:"), kit.Kit.Options, kit.Kit.Time);
+        var unit = (await units.ListAsync(ct)).Single();
+        var initialPass = kit.Kit.Names.UnitPass(group, unit.Id, DoneSweep.Replica, state.Ep);
+        var confirmingPass = kit.Kit.Names.UnitPass(group, unit.Id, DoneSweep.Confirm, state.Ep);
+        try
+        {
+            var removal = new GroupRemoval(kit.Kit.Store, kit.Kit.Scripts, kit.Kit.Scripts, kit.Kit.Names, claimKit.Claim.DropAsync);
+            var lag = kit.Kit.Options.ReplicaLagMax;
+            var step = CreateSweepStep(kit, sweep, first, second, initialPass, confirmingPass, doneAt, interrupt);
+            var driver = kit.CreateDriver(claimKit.Claim, step);
+            await driver.StepAsync(group, ct);
+
+            (await db.KeyExistsAsync(first)).Should().BeFalse();
+            (await db.KeyExistsAsync(second)).Should().Be(interrupt);
+            (await db.KeyExistsAsync(initialPass)).Should().Be(!interrupt);
+            (await kit.StateAsync()).Swept.Should().BeEmpty();
+            (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Open);
+            (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.NotApplicable);
+
+            if (interrupt)
+            {
+                await driver.StepAsync(group, ct);
+                (await db.KeyExistsAsync(initialPass)).Should().BeTrue();
+            }
+
+            kit.Kit.Time.Advance(lag - TimeSpan.FromTicks(1));
+            await driver.StepAsync(group, ct);
+            (await db.KeyExistsAsync(confirmingPass)).Should().BeFalse();
+            (await kit.StateAsync()).Swept.Should().BeEmpty();
+
+            kit.Kit.Time.Advance(TimeSpan.FromTicks(1));
+            if (interrupt)
+            {
+                kit.Kit.Topology.Wait = (_, _) => 0;
+                await driver.StepAsync(group, ct);
+                (await kit.StateAsync()).Swept.Should().BeEmpty("the source barrier failed");
+
+                var previousWaits = kit.Kit.Topology.Waits;
+                kit.Kit.Topology.Wait = (_, count) => count == previousWaits + 1 ? 1 : 0;
+                await driver.StepAsync(group, ct);
+                (await kit.StateAsync()).Swept.Should().Be(state.Id, "the state barrier wrote the marker before its WAIT failed");
+                await driver.StepAsync(group, ct);
+                (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Open);
+                (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.ClaimDropFailed);
+
+                kit.Kit.Topology.Wait = (_, _) => 1;
+            }
+            else
+            {
+                await driver.StepAsync(group, ct);
+                (await kit.StateAsync()).Swept.Should().BeEmpty();
+                (await kit.StateAsync()).HoldOp.Should().Be("operator note");
+                (await kit.Kit.Store.ClearHoldAsync(group, HoldKind.Operator)).Should().BeTrue();
+            }
+
+            await driver.StepAsync(group, ct);
+            await driver.StepAsync(group, ct);
+
+            (await db.KeyExistsAsync(second)).Should().BeFalse();
+            (await db.KeyExistsAsync(confirmingPass)).Should().BeTrue();
+            (await kit.StateAsync()).Swept.Should().Be(state.Id);
+            (await claimKit.Store.ReadAsync()).Moves[field].Status.Should().Be(ClaimGrammar.Closed);
+            (await removal.RemoveGroupAsync(group, kit.Fence, ct)).Should().Be(RemoveOutcome.Removed);
+        }
+        finally
+        {
+            await db.KeyDeleteAsync([first, second, initialPass, confirmingPass]);
+        }
     }
 
     private sealed class ClaimKit(ConnectionMultiplexer connection, IDatabase stateDatabase, ClaimStore store, RouterMoveClaim claim) : IAsyncDisposable

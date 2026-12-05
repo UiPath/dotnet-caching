@@ -27,6 +27,7 @@ internal static class SampleMerge
             NPop = src.NPop,
             SrcHome = true,
             SrcDurable = src.Durable,
+            HasWitnessRepairIdentity = src.HasWitnessRepairIdentity || dst.HasWitnessRepairIdentity,
         };
     }
 }

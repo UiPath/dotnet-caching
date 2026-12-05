@@ -155,7 +155,7 @@ internal sealed partial class MoveScripts
     private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence)
     {
         string[] fields = [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep];
-        if (Field(held, StateFields.Id) != id || fields.Skip(1).Any(f => !Has(held, f)))
+        if (Field(held, StateFields.Id) != id || Field(held, InstanceWitness.QuarantineIdentity) == id || fields.Skip(1).Any(f => !Has(held, f)))
         {
             return new ConditionPlan(ExpectationFailed, [], null);
         }
@@ -171,6 +171,7 @@ internal sealed partial class MoveScripts
         }
 
         var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
+        conditions.Add(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
         var clear = new List<RedisValue>(4) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId };
         foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
         {

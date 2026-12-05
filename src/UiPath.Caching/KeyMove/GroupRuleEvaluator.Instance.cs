@@ -22,7 +22,7 @@ internal static partial class GroupRuleEvaluator
 
     // A newer identity must be durable on its Src home before a node can adopt it.
     internal static bool SrcFallbackAdopts(ControlSample sample, ActedState? last) =>
-        sample is { SrcHome: true, SrcDurable: true, NPop: 0, Conflicting: false } && (last is null || sample.Ep > last.Ep);
+        sample is { SrcHome: true, SrcDurable: true, NPop: 0, Conflicting: false, HasWitnessRepairIdentity: false } && (last is null || sample.Ep > last.Ep);
 
     private static GroupRules InstanceRules(GroupView view, KeyMoveStateOptions options)
     {

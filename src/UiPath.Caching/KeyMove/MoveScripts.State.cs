@@ -37,6 +37,7 @@ internal sealed partial class MoveScripts
     private const string DurableScript = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        if redis.call('HGET', KEYS[1], 'wr:quarantine') == ARGV[1] then return 0 end
         local v = redis.call('HMGET', KEYS[1], 'st', 'dir', 'nPop', 'ep')
         if (not v[1]) or (not v[2]) or (not v[3]) or (not v[4]) then return 0 end
         redis.call('HSET', KEYS[1], 'dur', '1', 'prev', v[1] .. ':' .. v[2] .. ':' .. v[3] .. ':' .. v[4] .. ':' .. ARGV[1])
@@ -99,8 +100,8 @@ internal sealed partial class MoveScripts
     public Write DurableWrite(RedisKey state, string id, string release = "") =>
         new(this, DurableScript, [state], [id, release], async () =>
         {
-            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep], Master).ConfigureAwait(false);
-            if (held[0] != id || held.Skip(1).Any(v => v.IsNull))
+            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity], Master).ConfigureAwait(false);
+            if (held[0] != id || held[5] == id || held.Skip(1).Take(4).Any(v => v.IsNull))
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
@@ -109,6 +110,7 @@ internal sealed partial class MoveScripts
 
             return new FallbackPlan(Written, (transaction, queued) =>
             {
+                transaction.AddCondition(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
                 foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
                 {
                     transaction.AddCondition(Condition.HashEqual(state, field, value));

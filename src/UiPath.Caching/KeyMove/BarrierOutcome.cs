@@ -14,4 +14,7 @@ internal enum BarrierOutcome
 
     /// <summary>A way-back transition skipped the barrier at once: this master already failed one within the episode.</summary>
     SkippedAfterRecentFailure,
+
+    /// <summary>An eligible promotion target is unconfigured or missing from ROLE.</summary>
+    ReplicaRosterMismatch,
 }
