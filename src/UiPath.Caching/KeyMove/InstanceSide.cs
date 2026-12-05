@@ -45,11 +45,43 @@ internal sealed class InstanceSide
     /// <summary>The data view of this side. It takes logical keys, and on the source it adds the connection prefix itself.</summary>
     public IDatabase Database => _side == RecordSide.Src ? _views.SourcePrefixed : _views.Destination;
 
+    public string LibraryPrefix => _names.LibraryPrefix;
+
     /// <summary>The physical key of a logical key, with the connection prefix on the source. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
     public RedisKey ToPhysical(string logical) => _side == RecordSide.Src ? _views.ToRaw(logical) : logical;
 
     /// <summary>Returns an owned data key whose physical name round trips exactly.</summary>
     public bool TryGetOwnedLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
+    {
+        logical = null;
+        if (!TryGetLogicalKey(physical, out var candidate) || !IsOwnedLogicalKey(candidate))
+        {
+            return false;
+        }
+
+        logical = candidate;
+        return true;
+    }
+
+    public bool IsOwnedLogicalKey(string logical)
+    {
+        if (ReservedKeys.IsReserved(_names.LibraryPrefix, logical))
+        {
+            return false;
+        }
+
+        for (var index = 0; index < _ownedLibraryPrefixes.Length; index++)
+        {
+            if (logical.StartsWith(_ownedLibraryPrefixes[index], StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public bool TryGetLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
     {
         logical = null;
         ReadOnlySpan<byte> raw = (byte[]?)physical;
@@ -65,22 +97,8 @@ internal sealed class InstanceSide
             return false;
         }
 
-        var candidate = Encoding.UTF8.GetString(suffix);
-        if (ReservedKeys.IsReserved(_names.LibraryPrefix, candidate))
-        {
-            return false;
-        }
-
-        for (var index = 0; index < _ownedLibraryPrefixes.Length; index++)
-        {
-            if (candidate.StartsWith(_ownedLibraryPrefixes[index], StringComparison.Ordinal))
-            {
-                logical = candidate;
-                return true;
-            }
-        }
-
-        return false;
+        logical = Encoding.UTF8.GetString(suffix);
+        return true;
     }
 
     /// <summary>Scans a logical pattern and returns physical keys for ownership classification.</summary>

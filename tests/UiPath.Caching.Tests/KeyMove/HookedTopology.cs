@@ -77,11 +77,17 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
         return Layout is { } hook ? hook(real, Interlocked.Increment(ref _reads)) : real;
     }
 
+    public async Task<ClusterLayout> ReadInstanceLayoutAsync(CancellationToken cancellationToken, bool includeReplicaNodeList = false)
+    {
+        var real = await inner.ReadInstanceLayoutAsync(cancellationToken, includeReplicaNodeList);
+        return Layout is { } hook ? hook(real, Interlocked.Increment(ref _reads)) : real;
+    }
+
     public async Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken) =>
         Probe?.Invoke(master) ?? await inner.ProbeAsync(master, cancellationToken);
 
     public async Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) =>
-        Clock is { } hook ? hook(master) : ClockRead is { } read ? await read(master, cancellationToken) : await inner.ClockAsync(master, cancellationToken);
+        Clock is { } hook ? hook(master) : await ReadClockAsync(master, cancellationToken);
 
     public async Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken)
     {
@@ -95,6 +101,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
         _connections[master] = channel.StateDatabase.Multiplexer;
         return new HookedChannel(channel, this);
     }
+
+    private Task<ClockReading?> ReadClockAsync(EndPoint master, CancellationToken cancellationToken) =>
+        ClockRead?.Invoke(master, cancellationToken) ?? inner.ClockAsync(master, cancellationToken);
 
     private sealed class HookedChannel(IMasterChannel channel, HookedTopology owner) : IMasterChannel
     {

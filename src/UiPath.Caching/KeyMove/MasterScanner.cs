@@ -11,30 +11,36 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
 
     /// <summary>Runs <paramref name="consume"/> over the keys of every master; its result is the one of the attempt in which the slot map did not change.</summary>
     /// <param name="consume">Called afresh for each attempt, so it must start from empty state.</param>
-    public async Task<T> RunAsync<T>(IReadOnlyList<string> patterns, Func<IAsyncEnumerable<string>, Task<T>> consume, CancellationToken cancellationToken)
+    public Task<T> RunAsync<T>(IReadOnlyList<string> patterns, Func<IAsyncEnumerable<string>, Task<T>> consume, CancellationToken cancellationToken) =>
+        RunCoreAsync((Scanner: this, Patterns: patterns, Consume: consume), static (state, primaries, _, token) => state.Consume(state.Scanner.KeysAsync(primaries, state.Patterns, token)), cancellationToken);
+
+    public Task<T> RunOnPrimariesAsync<T>(Func<IReadOnlyList<IServer>, Task<T>> consume, CancellationToken cancellationToken) =>
+        RunCoreAsync(consume, static (callback, primaries, _, _) => callback(primaries), cancellationToken, freshLayout: true);
+
+    public Task<T> RunWithLayoutAsync<T>(Func<IReadOnlyList<IServer>, ClusterLayout, Task<T>> consume, CancellationToken cancellationToken, bool checkReplicaNodeList = false) =>
+        RunCoreAsync(consume, static (callback, primaries, layout, _) => callback(primaries, layout), cancellationToken, freshLayout: true, checkReplicaNodeList);
+
+    public async Task VerifyInstanceLayoutAsync(ClusterLayout before, CancellationToken cancellationToken)
     {
-        for (var attempt = 0; attempt < attempts; attempt++)
+        var after = await topology.ReadInstanceLayoutAsync(cancellationToken).ConfigureAwait(false);
+        if (!after.IsSettledAndComplete() || !SameLayout(before, after))
         {
-            if (attempt > 0)
-            {
-                // A slot map that is still moving needs time; the next read may then come from a node that has caught up.
-                await Task.Delay(retryDelay, time, cancellationToken).ConfigureAwait(false);
-            }
-
-            var before = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
-            if (before.Unsettled.Count == 0)
-            {
-                var owners = OwnersOf(before);
-                var result = await consume(KeysAsync(owners, patterns, cancellationToken)).ConfigureAwait(false);
-                var after = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
-                if (after.Unsettled.Count == 0 && after.MovedSince(before, Enumerable.Range(0, HashSlot.Count)).Count == 0)
-                {
-                    return result;
-                }
-            }
+            throw new InstanceEvidenceException("inventory_layout_changed");
         }
+    }
 
-        throw new RedisException($"The slot map kept changing through {attempts} scans, so no scan of every master could be trusted.");
+    public async Task<string?> ReadPrimaryInfoAsync(IServer primary, string section, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await primary.InfoRawAsync(section, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisCommandException || ex is RedisServerException serverError && serverError.Message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase))
+        {
+            await using var channel = await topology.OpenAsync(primary.EndPoint, cancellationToken).ConfigureAwait(false);
+            var server = channel.StateDatabase.Multiplexer.GetServer(primary.EndPoint);
+            return await server.InfoRawAsync(section, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     internal static string EscapeGlob(string text)
@@ -60,6 +66,44 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
 
     private static int[][] EarlierOverlaps(IReadOnlyList<string> patterns) =>
         [.. patterns.Select((pattern, i) => Enumerable.Range(0, i).Where(j => GlobPatterns.MayOverlap(patterns[j], pattern)).ToArray())];
+
+    private static bool SameLayout(ClusterLayout before, ClusterLayout after) =>
+        after.Unsettled.Count == 0 && after.SamePrimaries(before);
+
+    private static bool SameReplicaNodeList(ClusterLayout before, ClusterLayout after) =>
+        before.ReplicaEndpoints is { } known && after.ReplicaEndpoints is { } observed && known.ToHashSet().SetEquals(observed);
+
+    private async Task<T> RunCoreAsync<TState, T>(TState state, Func<TState, IReadOnlyList<IServer>, ClusterLayout, CancellationToken, Task<T>> consume, CancellationToken cancellationToken, bool freshLayout = false, bool checkReplicaNodeList = false)
+    {
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (attempt > 0)
+            {
+                // A slot map that is still moving needs time; the next read may then come from a node that has caught up.
+                await Task.Delay(retryDelay, time, cancellationToken).ConfigureAwait(false);
+            }
+
+            var before = await ReadLayoutAsync().ConfigureAwait(false);
+            if (freshLayout ? !before.IsSettledAndComplete() : before.Unsettled.Count != 0)
+            {
+                continue;
+            }
+
+            var result = await consume(state, OwnersOf(before), before, cancellationToken).ConfigureAwait(false);
+            var after = await ReadLayoutAsync().ConfigureAwait(false);
+            if ((!freshLayout || after.IsSettledAndComplete()) && SameLayout(before, after) &&
+                (!checkReplicaNodeList || SameReplicaNodeList(before, after)))
+            {
+                return result;
+            }
+        }
+
+        throw new RedisException($"The slot map kept changing through {attempts} scans, so no scan of every master could be trusted.");
+
+        Task<ClusterLayout> ReadLayoutAsync() => freshLayout
+            ? topology.ReadInstanceLayoutAsync(cancellationToken, checkReplicaNodeList)
+            : topology.ReadLayoutAsync(cancellationToken);
+    }
 
     // Every slot must have a master, and each master a connected server: a shard that is down is an unavailable owner, never an empty one.
     private IReadOnlyList<IServer> OwnersOf(ClusterLayout layout)

@@ -45,10 +45,11 @@ internal sealed class MoveTestEnvironment : IAsyncDisposable
 
     public bool SupportsPExpireTime => ServerVersion >= new Version(7, 0);
 
-    public static async Task<MoveTestEnvironment> CreateAsync(RedisContainerFixture fixture, bool useScripts, bool openControl = true, bool allowAdmin = false)
+    public static async Task<MoveTestEnvironment> CreateAsync(RedisContainerFixture fixture, bool useScripts, bool openControl = true, bool allowAdmin = false, string? clientName = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var mux = await ConnectionMultiplexer.ConnectAsync(allowAdmin ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString);
+        var connection = allowAdmin ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString;
+        var mux = await ConnectionMultiplexer.ConnectAsync(clientName is null ? connection : connection + ",name=" + clientName);
         var env = new MoveTestEnvironment(mux, mux.GetDatabase(), new MoveScripts(mux.GetDatabase(), useScripts, fixture.ServerVersion), fixture.ServerVersion);
         if (openControl)
         {

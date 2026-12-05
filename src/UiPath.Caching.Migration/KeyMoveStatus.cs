@@ -8,7 +8,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="OperatorHold">The reason an operator gave for a hold; null when there is none.</param>
 /// <param name="AutomaticHold">The reason the move held itself (a node without key move support, or keys written after the switch); null when there is none.</param>
 /// <param name="Approvals">The kinds of the approvals stored for the current state.</param>
-/// <param name="Residue">Per cache, the keys the last census left on the source side, for the close or release approval to acknowledge.</param>
+/// <param name="Residue">Per cache, the keys the last inventory left on the source side, for the close or release approval to acknowledge.</param>
 /// <param name="BlockingGates">Why the move's last step waited, one entry per reason as <c>code:detail</c>, where the detail names the failing gate IDs; empty once a step is taken.</param>
 /// <param name="BlockedSince">When the move first waited for <paramref name="BlockingGates"/>; null when it does not wait.</param>
 public sealed record KeyMoveStatus(
