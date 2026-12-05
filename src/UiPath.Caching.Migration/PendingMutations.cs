@@ -5,6 +5,8 @@ namespace UiPath.Caching.Migration;
 /// <summary>Keys of one cache whose last write has an unknown outcome: off the local tier until the late commit can no longer land, then evicted and announced again. One timer per key, and a key's retirement and replacement never interleave.</summary>
 internal sealed class PendingMutations(RouterCore core, string cache, Func<string, ValueTask> announceRemoval, Action<string> detach)
 {
+    private static readonly TimeSpan MaxDelay = TimeSpan.FromDays(30);
+
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private TaskCompletionSource? _empty;
@@ -144,7 +146,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
                     continue;
                 }
 
-                await Task.Delay(left, core.Clock, stopping).ConfigureAwait(false);
+                await Task.Delay(left < MaxDelay ? left : MaxDelay, core.Clock, stopping).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

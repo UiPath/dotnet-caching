@@ -1,0 +1,222 @@
+namespace UiPath.Caching.Migration;
+
+internal sealed partial class RoutedCache<T>
+{
+    private static async Task ReleaseLateClearAsync(Task<ISourceClearLease?> acquisition)
+    {
+        if (await acquisition.ConfigureAwait(false) is { } lease)
+        {
+            await lease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReleaseAfterScanAsync(ISourceClearLease lease, Task scan)
+    {
+        // The scan's caller can stop waiting, but the shared fence must outlive the scan.
+        await scan.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await lease.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private async ValueTask ClearInPlaceAsync(IInPlaceSourceCache<T> source, CancellationToken cancellationToken)
+    {
+        if (!source.CanClear)
+        {
+            throw ClearDisabled();
+        }
+
+        using var admission = new ClearAdmission(_core.Admit());
+        var lease = await EnterSourceClearAsync(source, admission, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ScanAndReleaseAsync(lease, admission, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _fence.ExitClear();
+        }
+    }
+
+    private async ValueTask<ISourceClearLease> EnterSourceClearAsync(IInPlaceSourceCache<T> source, ClearAdmission admission, CancellationToken cancellationToken)
+    {
+        using var budget = new CancellationTokenSource(_core.SourceTimeout, _core.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        var token = linked.Token;
+        try
+        {
+            await _fence.EnterClearAsync(token).ConfigureAwait(false);
+            try
+            {
+                return await AcquireSourceClearAsync(source, admission, token).ConfigureAwait(false);
+            }
+            catch
+            {
+                _fence.ExitClear();
+                throw;
+            }
+        }
+        catch (OperationCanceledException ex) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The in-place source for cache '{_registration.Name}' did not drain writers or authorize clear in time.", ex);
+        }
+    }
+
+    private async ValueTask<ISourceClearLease> AcquireSourceClearAsync(IInPlaceSourceCache<T> source, ClearAdmission admission, CancellationToken token)
+    {
+        await WhenPendingSettledAsync().WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        var acquisition = Task.Run(async () => await source.AcquireClearAsync(token).ConfigureAwait(false), token);
+        try
+        {
+            return await acquisition.WaitAsync(token).ConfigureAwait(false) ?? throw ClearDisabled();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            admission.ReleaseAsync(() => ReleaseLateClearAsync(acquisition)).Forget();
+            throw;
+        }
+    }
+
+    private async ValueTask ScanAndReleaseAsync(ISourceClearLease lease, ClearAdmission admission, CancellationToken cancellationToken)
+    {
+        using var budget = new CancellationTokenSource(_registration.ClearScanTimeout ?? TimeSpan.FromMinutes(5), _core.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        var token = linked.Token;
+        var scan = Task.Run(() => ClearAuthorizedAsync(lease, token), token);
+        var scanned = false;
+        var released = false;
+        try
+        {
+            await scan.WaitAsync(token).ConfigureAwait(false);
+            scanned = true;
+        }
+        catch (OperationCanceledException ex) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The in-place source for cache '{_registration.Name}' did not finish its clear scan in time.", ex);
+        }
+        finally
+        {
+            var release = admission.ReleaseAsync(() => ReleaseAfterScanAsync(lease, scan));
+            try
+            {
+                released = await BoundedStop.CompletesAsync(release, _core.SourceTimeout, _core.Clock).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!scanned && ex is not OutOfMemoryException)
+            {
+                // Preserve the primary scan error or cancellation.
+            }
+        }
+
+        if (!released)
+        {
+            throw new TimeoutException($"The in-place source for cache '{_registration.Name}' did not release its clear lease in time.");
+        }
+    }
+
+    private async Task ClearAuthorizedAsync(ISourceClearLease lease, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        await ClearLocalAndPublishAsync().ConfigureAwait(false);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (!await lease.TryClearAsync(token).ConfigureAwait(false))
+            {
+                throw ClearDisabled();
+            }
+        }
+        finally
+        {
+            await ClearLocalAndPublishAsync().ConfigureAwait(false);
+        }
+    }
+
+    private NotSupportedException ClearDisabled() => new($"The in-place source for cache '{_registration.Name}' has disabled clear or cannot fence its writers.");
+
+    private async ValueTask ClearLegacyAsync(CancellationToken cancellationToken)
+    {
+        if (_library.Moving)
+        {
+            throw new NotSupportedException($"Cache '{_registration.Name}' cannot be cleared by the router while its group's keys move: the move has its own clear, which closes the cache's gate on both sides.");
+        }
+
+        Route route = default;
+        var stampPending = LibraryStampPending;
+        using var admission = stampPending ? Admit(out route) : _core.Admit();
+        if (stampPending)
+        {
+            _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var started = !stampPending;
+        if (started)
+        {
+            await ClearLocalAndPublishAsync().ConfigureAwait(false);
+        }
+
+        try
+        {
+            // Writes of this cache that are under way finish first and none starts until the own clear ends, so none lands in the middle of the scan.
+            await _fence.EnterClearAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (!started)
+                {
+                    if (LibraryStampPending)
+                    {
+                        _core.RequireSourceForUnstampedClear(_cutover, route, _registration.Name);
+                    }
+
+                    started = true;
+                    await ClearLocalAndPublishAsync().ConfigureAwait(false);
+                }
+
+                await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _fence.ExitClear();
+            }
+
+            // The writes of this node reach its own version only, so the sweep of the other versions holds none of them back.
+            if (_versions?.Others is { Length: > 0 } others && _versionedKeys is { } keys)
+            {
+                await keys.SweepAsync(LibraryStampPending ? null : _sweep, others, _registration.Name, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (started)
+            {
+                await ClearLocalAndPublishAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private sealed class ClearAdmission(Admission admission) : IDisposable
+    {
+        private bool _releaseStarted;
+
+        public Task ReleaseAsync(Func<Task> release)
+        {
+            // Shutdown keeps the source connection alive until cleanup finishes, even after the caller times out.
+            var pending = Task.Run(
+                async () =>
+                {
+                    using var admitted = admission;
+                    await release().ConfigureAwait(false);
+                },
+                CancellationToken.None);
+            _releaseStarted = true;
+            return pending;
+        }
+
+        public void Dispose()
+        {
+            if (!_releaseStarted)
+            {
+                admission.Dispose();
+            }
+        }
+    }
+}

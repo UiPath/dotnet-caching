@@ -222,6 +222,11 @@ internal sealed partial class RoutedCache<T>
             keys[i] = KeyOf(cacheKeys[i]);
         }
 
+        if (_inPlaceSource is not null && await TrySourceBatchReadAsync(cacheKeys, keys, token).ConfigureAwait(false) is { } sourceBatch)
+        {
+            return sourceBatch;
+        }
+
         if (await TryPlainBatchAsync(keys, static (batch, names, ct) => batch.GetAsync(names, ct), token).ConfigureAwait(false) is { } plain)
         {
             var found = new KeyValuePair<CacheKey, T?>[cacheKeys.Length];
@@ -394,9 +399,18 @@ internal sealed partial class RoutedCache<T>
         return result;
     }
 
-    private async ValueTask<bool> StoredManyAsync(KeyValuePair<CacheKey, T?>[] keyValues, CacheExpiry expiry, CancellationToken token)
+    private ValueTask<bool> StoredManyAsync(KeyValuePair<CacheKey, T?>[] keyValues, CacheExpiry expiry, CancellationToken token) =>
+        _inPlaceSource is not null && keyValues.Length == 0 ? ValueTask.FromResult(CompleteEmptySourceWrite(token)) : StoreBatchAsync(keyValues, expiry, token);
+
+    private async ValueTask<bool> StoreBatchAsync(KeyValuePair<CacheKey, T?>[] keyValues, CacheExpiry expiry, CancellationToken token)
     {
         var deadline = Deadline(expiry);
+        if (_inPlaceSource is not null &&
+            await TrySourceBatchWriteAsync([.. keyValues.Select(pair => KeyValuePair.Create(KeyOf(pair.Key), pair.Value))], deadline, token).ConfigureAwait(false) is { } sourceBatch)
+        {
+            return sourceBatch;
+        }
+
         var sets = new List<KeyValuePair<string, T?>>(keyValues.Length);
         var removes = new List<string>();
         foreach (var (cacheKey, value) in keyValues)
@@ -458,10 +472,21 @@ internal sealed partial class RoutedCache<T>
 
     private async ValueTask<bool> RemovedManyAsync(CacheKey[] cacheKeys, CancellationToken token)
     {
+        if (_inPlaceSource is not null && cacheKeys.Length == 0)
+        {
+            return CompleteEmptySourceWrite(token);
+        }
+
         var keys = new string[cacheKeys.Length];
         for (var i = 0; i < keys.Length; i++)
         {
             keys[i] = KeyOf(cacheKeys[i]);
+        }
+
+        if (_inPlaceSource is not null &&
+            await TrySourceBatchWriteAsync([.. keys.Select(key => KeyValuePair.Create<string, T?>(key, null))], null, token).ConfigureAwait(false) is { } sourceBatch)
+        {
+            return sourceBatch;
         }
 
         if (_versions?.Others is { Length: > 0 })
@@ -576,6 +601,12 @@ internal sealed partial class RoutedCache<T>
         where TState : notnull
     {
         var keyed = KeysAndStates(entries);
+        if (_inPlaceSource is not null &&
+            await TryGetOrAddSourceBatchAsync(keyed, generator, expiry, token).ConfigureAwait(false) is { } inPlace)
+        {
+            return inPlace;
+        }
+
         var request = (Entries: keyed, Generator: generator, Owner: this, Expiry: expiry);
         if ((_cutover is null || _core.WriteFormats is null) &&
             await TryPlainBatchAsync(

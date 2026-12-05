@@ -45,6 +45,8 @@ UiPath.Caching.Migration.RouterCacheRegistration<T>.Group.get -> string!
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Group.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.LocalCap.get -> System.TimeSpan
 UiPath.Caching.Migration.RouterCacheRegistration<T>.LocalCap.init -> void
+UiPath.Caching.Migration.RouterCacheRegistration<T>.ClearScanTimeout.get -> System.TimeSpan?
+UiPath.Caching.Migration.RouterCacheRegistration<T>.ClearScanTimeout.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Name.get -> string!
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Name.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.PendingWindow.get -> System.TimeSpan
@@ -379,3 +381,42 @@ override UiPath.Caching.Migration.StandardKeyParts.GetHashCode() -> int
 static UiPath.Caching.Migration.StandardKeyParts.None.get -> UiPath.Caching.Migration.StandardKeyParts
 static UiPath.Caching.Migration.StandardKeyParts.operator !=(UiPath.Caching.Migration.StandardKeyParts left, UiPath.Caching.Migration.StandardKeyParts right) -> bool
 static UiPath.Caching.Migration.StandardKeyParts.operator ==(UiPath.Caching.Migration.StandardKeyParts left, UiPath.Caching.Migration.StandardKeyParts right) -> bool
+UiPath.Caching.Migration.IInPlaceSourceCache<T>
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.CanClear.get -> bool
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.GetManyAsync(System.Collections.Generic.IReadOnlyList<string!>! keys, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceSnapshot<T!>[]!>
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.RefreshAsync(string! key, UiPath.Caching.Migration.CacheExpiry expiry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult>
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.WriteManyAsync(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string!, T?>>! entries, UiPath.Caching.Migration.CacheExpiry expiry, UiPath.Caching.Migration.SourceBatchProgress! progress, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult[]!>
+UiPath.Caching.Migration.SourceValidity
+UiPath.Caching.Migration.SourceValidity.ComparisonToken.get -> System.ReadOnlyMemory<byte>
+UiPath.Caching.Migration.SourceValidity.ComparisonToken.init -> void
+UiPath.Caching.Migration.SourceValidity.ETag.get -> string?
+UiPath.Caching.Migration.SourceValidity.ETag.init -> void
+UiPath.Caching.Migration.SourceValidity.FreshUntil.get -> System.DateTimeOffset?
+UiPath.Caching.Migration.SourceValidity.LastModified.get -> System.DateTimeOffset?
+UiPath.Caching.Migration.SourceValidity.LastModified.init -> void
+UiPath.Caching.Migration.SourceValidity.PhysicalUntil.get -> System.DateTimeOffset?
+UiPath.Caching.Migration.SourceValidity.SourceValidity(System.DateTimeOffset? freshUntil, System.DateTimeOffset? physicalUntil) -> void
+UiPath.Caching.Migration.SourceValidity.Version.get -> string?
+UiPath.Caching.Migration.SourceValidity.Version.init -> void
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.AcquireClearAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.ISourceClearLease?>
+UiPath.Caching.Migration.ISourceClearLease
+UiPath.Caching.Migration.ISourceClearLease.TryClearAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.Migration.SourceBatchProgress
+UiPath.Caching.Migration.SourceBatchProgress.SourceBatchProgress(int count) -> void
+UiPath.Caching.Migration.SourceBatchProgress.Sending(int index, System.TimeSpan settleWithin) -> void
+UiPath.Caching.Migration.SourceBatchProgress.Complete(int index, UiPath.Caching.Migration.WriteResult result) -> void
+UiPath.Caching.Migration.IInPlaceSourceCache<T>.ReadSnapshotAsync(string! key, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceSnapshot<T!>>
+UiPath.Caching.Migration.SourceSnapshot<T>
+UiPath.Caching.Migration.SourceSnapshot<T>.Deconstruct(out UiPath.Caching.Migration.SourceRead<T!> Read, out UiPath.Caching.Migration.SourceValidity? Validity) -> void
+UiPath.Caching.Migration.SourceSnapshot<T>.Read.get -> UiPath.Caching.Migration.SourceRead<T!>
+UiPath.Caching.Migration.SourceSnapshot<T>.Read.init -> void
+UiPath.Caching.Migration.SourceSnapshot<T>.SourceSnapshot() -> void
+UiPath.Caching.Migration.SourceSnapshot<T>.SourceSnapshot(UiPath.Caching.Migration.SourceRead<T!> Read, UiPath.Caching.Migration.SourceValidity? Validity = null) -> void
+UiPath.Caching.Migration.SourceSnapshot<T>.Validity.get -> UiPath.Caching.Migration.SourceValidity?
+UiPath.Caching.Migration.SourceSnapshot<T>.Validity.init -> void
+~UiPath.Caching.Migration.SourceSnapshot<T>.Equals(UiPath.Caching.Migration.SourceSnapshot<T> other) -> bool
+override UiPath.Caching.Migration.SourceSnapshot<T>.GetHashCode() -> int
+~override UiPath.Caching.Migration.SourceSnapshot<T>.Equals(object obj) -> bool
+~override UiPath.Caching.Migration.SourceSnapshot<T>.ToString() -> string
+~static UiPath.Caching.Migration.SourceSnapshot<T>.operator !=(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
+~static UiPath.Caching.Migration.SourceSnapshot<T>.operator ==(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
