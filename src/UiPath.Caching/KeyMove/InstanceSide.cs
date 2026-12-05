@@ -13,6 +13,7 @@ internal sealed class InstanceSide
     private readonly MoveKeyNames _names;
     private readonly SideCapabilities _capabilities;
     private readonly byte[] _connectionPrefix;
+    private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
 
     public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes)
@@ -40,6 +41,7 @@ internal sealed class InstanceSide
         _names = names;
         _capabilities = capabilities;
         _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
+        _rawStatePrefix = Encoding.UTF8.GetBytes(names.LibraryPrefix + MoveKeyNames.Keyspace + ":{");
     }
 
     /// <summary>The data view of this side. It takes logical keys, and on the source it adds the connection prefix itself.</summary>
@@ -79,6 +81,14 @@ internal sealed class InstanceSide
         }
 
         return false;
+    }
+
+    public string? RawStateGroup(RedisKey physical)
+    {
+        ReadOnlySpan<byte> key = (byte[]?)physical;
+        return _side == RecordSide.Src && key.StartsWith(_rawStatePrefix) && Utf8.IsValid(key)
+            ? InstanceKeyRegistration.StateGroup(LibraryPrefix, Encoding.UTF8.GetString(key))
+            : null;
     }
 
     public bool TryGetLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)

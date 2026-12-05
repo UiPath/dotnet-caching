@@ -68,7 +68,7 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         [.. patterns.Select((pattern, i) => Enumerable.Range(0, i).Where(j => GlobPatterns.MayOverlap(patterns[j], pattern)).ToArray())];
 
     private static bool SameLayout(ClusterLayout before, ClusterLayout after) =>
-        after.Unsettled.Count == 0 && after.SamePrimaries(before);
+        after.Unsettled.Count == 0 && after.HasSamePrimaryIdentities(before) && after.SamePrimaries(before);
 
     private static bool SameReplicaNodeList(ClusterLayout before, ClusterLayout after) =>
         before.ReplicaEndpoints is { } known && after.ReplicaEndpoints is { } observed && known.ToHashSet().SetEquals(observed);

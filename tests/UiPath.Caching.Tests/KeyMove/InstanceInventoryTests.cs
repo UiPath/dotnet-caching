@@ -27,7 +27,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var side = new InstanceSide(views, RecordSide.Src, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [library]);
         var logical = library + "s:{native}:key";
         var key = side.ToPhysical(logical);
-        var state = side.ToPhysical(names.State(group).ToString());
+        var state = names.State(group);
         RedisKey foreign = (byte[])[.. System.Text.Encoding.UTF8.GetBytes(library), 0xFF];
         var old = side.ToPhysical(library + "s:legacy");
         var scan = new InstanceInventoryReader(Scanner(environment), side, db, new InstanceKeyRegistration((name, _) => name == logical ? "a" : null), TestTime());
@@ -44,7 +44,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             inventory.Movable.Should().Be(1);
             inventory.Residue.Should().Contain("a", 1);
             inventory.Invalid.Should().Be(1);
-            inventory.ForeignSourceKeys.Should().Contain(Convert.ToHexString(((byte[]?)foreign)!));
+            inventory.ForeignSourceKeys.Should().Contain(Convert.ToHexString(((byte[]?)foreign)!)).And.NotContain(Convert.ToHexString(((byte[]?)state)!));
             inventory.StateGroups.Should().Contain(group);
             inventory.SlotKeys.Keys.Should().Equal(HashSlot.Of(logical)).And.NotContain(HashSlot.Of(key.ToString()));
             inventory.SlotKeys.Values.Single().Should().BePositive();
@@ -157,6 +157,47 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         clients.Should().Contain(client => client.Endpoint.Equals(replica.EndPoint) && client.Client.Name == consumerName && client.ConsumesSource);
         var upstream = clients.Where(client => client.Endpoint.Equals(replica.EndPoint) && client.Client.Flags.HasFlag(ClientFlags.Master)).ToArray();
         upstream.Should().ContainSingle("the replica keeps one link to its primary").Which.ConsumesSource.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Dependency_inventory_discards_evidence_when_redis_identity_changes_at_the_same_endpoint(bool process)
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        var reads = 0;
+        var server = environment.Mux.GetServers().Single();
+        var noReplicas = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
+        var hooked = InterceptingProxy.Wrap(server, (method, args) =>
+        {
+            if (method.Name != nameof(IServer.ExecuteAsync))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            if (args[0] is "ROLE")
+            {
+                return Task.FromResult(noReplicas);
+            }
+
+            if (args[0] is not "INFO")
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            var generation = ++reads == 1 ? "before" : "after";
+            var text = $"role:master\nrun_id:{(process ? generation : "process")}\nmaster_replid:{(process ? "replication" : generation)}\n";
+            return Task.FromResult(RedisResult.Create((RedisValue)text));
+        });
+        using var views = MoveViews.Create(environment.Db, environment.Db, string.Empty);
+        var names = new MoveKeyNames(string.Empty, environment.KeyPrefix, cluster: false);
+        var side = new InstanceSide(views, RecordSide.Src, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var topology = new MultiplexerTopology(environment.Mux, string.Empty, true, environment.ServerVersion, expectedReplicasPerMaster: 0);
+        var scanner = new MasterScanner(() => [hooked], topology, environment.Db.Database, string.Empty, TestTime(), TimeSpan.Zero, attempts: 1);
+        var reader = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime(), dependencyServers: () => []);
+
+        var read = () => reader.ReadDependenciesAsync(DefaultBudget, Ct);
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("dependency_inventory_generation_changed");
     }
 
     [Fact]
@@ -570,6 +611,48 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         (await topology.ReadLayoutAsync(Ct)).Masters.Should().NotBeEmpty();
         var read = () => scanner.RunOnPrimariesAsync(_ => Task.FromResult(0), Ct);
         await read.Should().ThrowAsync<RedisException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Instance_layout_refuses_a_stale_third_primary_without_transition_marks(bool closing)
+    {
+        await using var kit = await StateKit.ClusterAsync(useScripts: true);
+        var servers = kit.Mux.GetServers().Where(server => !server.IsReplica).ToArray();
+        servers.Should().HaveCount(3);
+        var staleReads = 0;
+        var third = InterceptingProxy.Wrap(servers[2], (method, _) => method.Name == nameof(IServer.ClusterNodesAsync)
+            ? ChangeThirdViewAsync()
+            : InterceptingProxy.Proceed);
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.Mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServers)
+            ? new[] { servers[0], servers[1], third }
+            : InterceptingProxy.Proceed);
+        var topology = new MultiplexerTopology(mux, string.Empty, true, fixture.ServerVersion);
+        var scanner = new MasterScanner(mux.GetServers, topology, kit.Db.Database, "inventory-no-match:", kit.Time, TimeSpan.Zero, attempts: 1);
+
+        var read = () => scanner.RunOnPrimariesAsync(_ => Task.FromResult(0), Ct);
+        await read.Should().ThrowAsync<RedisException>();
+        staleReads.Should().Be(closing ? 2 : 1);
+
+        async Task<ClusterConfiguration> ChangeThirdViewAsync()
+        {
+            var view = (await servers[2].ClusterNodesAsync())!;
+            if (++staleReads == (closing ? 2 : 1))
+            {
+                var node = view.Nodes.First(node => !node.IsMyself && node.Slots.Count > 0);
+                var range = node.Slots[0];
+                var raw = string.Join('\n', view.Nodes.Select(candidate => candidate == node
+                    ? candidate.Raw!.Replace($" {range.From}-{range.To}", $" {range.From + 1}-{range.To}", StringComparison.Ordinal)
+                    : candidate.Raw));
+                // Reparse a syntactically valid reply from the same endpoint, with no transition markers.
+                const System.Reflection.BindingFlags constructor = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var strategy = typeof(ClusterConfiguration).GetField("serverSelectionStrategy", constructor)!.GetValue(view);
+                return (ClusterConfiguration)typeof(ClusterConfiguration).GetConstructors(constructor).Single().Invoke([strategy, raw, servers[2].EndPoint]);
+            }
+
+            return view;
+        }
     }
 
     [Fact]

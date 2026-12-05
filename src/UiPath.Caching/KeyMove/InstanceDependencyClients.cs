@@ -33,17 +33,18 @@ internal static class InstanceDependencyClients
             throw new InstanceEvidenceException("replica_node_list_incomplete");
         }
 
-        var inspected = new Dictionary<EndPoint, (long Id, EndPoint? Local)>();
+        var inspected = new Dictionary<EndPoint, (long Id, EndPoint? Local, ServerGeneration Generation)>();
         var processes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var replica in distinctReplicas)
         {
-            var info = await ReadReplicaInfoAsync(replica, cancellationToken).ConfigureAwait(false);
-            if (ConnectionProof.InfoField(info, "run_id:") is not { Length: > 0 } process || !processes.Add(process))
+            var generation = await ReadReplicaGenerationAsync(replica, cancellationToken).ConfigureAwait(false);
+            if (!processes.Add(generation.RunId))
             {
                 throw new InstanceEvidenceException("replica_process_identity_unverified");
             }
 
-            inspected.Add(replica.EndPoint, await ReadInspectorAsync(replica, cancellationToken).ConfigureAwait(false));
+            var (id, local) = await ReadInspectorAsync(replica, cancellationToken).ConfigureAwait(false);
+            inspected.Add(replica.EndPoint, (id, local, generation));
         }
 
         // A service address can resolve to several processes. Use the connected process's address when Redis supplies it.
@@ -59,8 +60,12 @@ internal static class InstanceDependencyClients
         var ownSubscriptions = await OwnSubscriptionsAsync(servers, cancellationToken).ConfigureAwait(false);
         foreach (var server in servers)
         {
-            var id = inspected.TryGetValue(server.EndPoint, out var identity) ? identity.Id : (long?)null;
-            clients.AddRange(await ReadClientsAsync(server, id, ownSubscriptions, cancellationToken).ConfigureAwait(false));
+            var replica = inspected.TryGetValue(server.EndPoint, out var identity);
+            clients.AddRange(await ReadClientsAsync(server, replica ? identity.Id : null, ownSubscriptions, cancellationToken).ConfigureAwait(false));
+            if (replica && await ReadReplicaGenerationAsync(server, cancellationToken).ConfigureAwait(false) != identity.Generation)
+            {
+                throw new InstanceEvidenceException("dependency_inventory_generation_changed");
+            }
         }
 
         await CheckConnectedReplicasAsync(primaries, inspectedEndpoints, matcher, cancellationToken).ConfigureAwait(false);
@@ -121,11 +126,13 @@ internal static class InstanceDependencyClients
     }
 
     // INFO and CLIENT LIST are admin commands. Without an admin connection to the node there is no inventory of its clients.
-    private static async Task<string?> ReadReplicaInfoAsync(IServer replica, CancellationToken cancellationToken)
+    private static async Task<ServerGeneration> ReadReplicaGenerationAsync(IServer replica, CancellationToken cancellationToken)
     {
         try
         {
-            return await replica.InfoRawAsync("server", CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var server = await replica.InfoRawAsync("server", CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var replication = await replica.InfoRawAsync("replication", CommandFlags.None).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return RedisGenerationInfo.Parse(server + "\n" + replication) ?? throw new InstanceEvidenceException("replica_process_identity_unverified");
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {

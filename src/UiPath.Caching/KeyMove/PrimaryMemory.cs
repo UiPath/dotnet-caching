@@ -13,6 +13,14 @@ internal sealed record PrimaryMemory(EndPoint Endpoint, long? UsedBytes, long? M
         return new PrimaryMemory(endpoint, Bytes(info, "used_memory:"), limit);
     }
 
+    internal static long? DatasetBytesFromInfo(string? info)
+    {
+        var used = Bytes(info, "used_memory:");
+        var startup = Bytes(info, "used_memory_startup:");
+        // Startup allocation does not grow with the dataset. Keep the per-key hashtable and other live overhead.
+        return startup is not null && used >= startup ? used - startup : used;
+    }
+
     private static long? Bytes(string? info, string field) =>
         long.TryParse(ConnectionProof.InfoField(info, field), NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ? bytes : null;
 }

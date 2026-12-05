@@ -57,6 +57,10 @@ internal sealed partial class ClusterLayout
         return next == HashSlot.Count;
     }
 
+    public bool HasSamePrimaryIdentities(ClusterLayout other) =>
+        Masters.Count == other.Masters.Count && Masters.All(master => other.Masters.Any(candidate =>
+            EndPointMatch.Same(master.Endpoint, candidate.Endpoint) && master.NodeId == candidate.NodeId && master.ConfigEpoch == candidate.ConfigEpoch));
+
     public EndPoint OwnerOf(int slot) =>
         _owners[slot] ?? throw new RedisException($"No master owns slot {slot}.");
 

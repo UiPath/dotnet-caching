@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -8,6 +9,75 @@ namespace UiPath.Caching.Tests.KeyMove;
 public class PreflightTests(RedisContainerFixture fixture)
 {
     private static readonly KeyMoveStateOptions Attested = new() { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true };
+
+    [Theory]
+    [InlineData("1", "ok", true)]
+    [InlineData("1", "err", false)]
+    [InlineData("0", "ok", false)]
+    public void Instance_preflight_requires_a_healthy_last_aof_write(string enabled, string write, bool healthy)
+    {
+        PreflightChecker.AppendOnlyHealthy($"aof_enabled:{enabled}\naof_last_write_status:{write}\n").Should().Be(healthy);
+    }
+
+    [Theory]
+    [InlineData("used_memory_dataset:40", null)]
+    [InlineData("used_memory:100\r\nused_memory_startup:20\r\nused_memory_overhead:40\r\nused_memory_dataset:40", 80L)]
+    [InlineData("used_memory:100\r\nused_memory_overhead:40", 100L)]
+    [InlineData("used_memory:100\r\nused_memory_startup:120", 100L)]
+    [InlineData("used_memory:100", 100L)]
+    [InlineData("used_memory_rss:100", null)]
+    public void The_source_dataset_uses_only_available_info_memory_fields(string info, long? expected) =>
+        PrimaryMemory.DatasetBytesFromInfo(info + "\r\n").Should().Be(expected);
+
+    [Fact]
+    public async Task Instance_preflight_labels_memory_at_read_time_and_checks_replica_and_layout_evidence()
+    {
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicyAttested = true };
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
+        var preflight = new PreflightChecker(kit.Topology, options, kit.Time);
+        kit.Time.Advance(TimeSpan.FromMinutes(3));
+        kit.Topology.Probe = _ => new MasterProbe(0, "noeviction");
+        var result = await preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("replica_unhealthy");
+        var sample = result.Memory.Should().ContainSingle().Subject;
+        sample.Side.Should().Be(RecordSide.Src);
+        sample.At.Should().Be(kit.Time.GetUtcNow());
+        sample.Memory.UsedBytes.Should().BePositive();
+        sample.DatasetBytes.Should().BePositive();
+        sample.DatasetKeys.Should().BeGreaterThanOrEqualTo(0);
+
+        kit.Topology.Layout = (layout, _) => layout.WithUnsettled([1]);
+        var unsettled = await preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
+        unsettled.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
+        unsettled.Memory.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(11)]
+    public async Task Instance_preflight_rejects_a_gap_or_overlap_in_complete_layout(int secondStart)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, Attested);
+        kit.Topology.Layout = (layout, _) => new ClusterLayout([layout.Masters[0] with { Slots = [new SlotRange(0, 9), new SlotRange(secondStart, HashSlot.Count - 1)] }]);
+
+        var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
+        result.Memory.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Instance_preflight_rejects_a_changed_layout_after_reading_the_evidence()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, Attested);
+        kit.Topology.Layout = (layout, read) => read == 1 ? layout : new ClusterLayout([layout.Masters[0] with { Endpoint = new System.Net.DnsEndPoint("127.0.0.1", 1) }]);
+
+        var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
+
+        result.Memory.Should().ContainSingle();
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_changed");
+    }
 
     [Theory]
     [InlineData(true)]

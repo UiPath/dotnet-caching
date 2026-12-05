@@ -49,6 +49,13 @@ internal sealed class InstanceInventoryReader(
     public Task<InstanceDependencyInventory> ReadDependenciesAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunWithLayoutAsync((primaries, layout) => ReadServerAsync(primaries, layout, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken, checkReplicaNodeList: true);
 
+    public async Task<StateRecord?> ReadRawStateAsync(string group, CancellationToken cancellationToken)
+    {
+        var names = new MoveKeyNames(string.Empty, side.LibraryPrefix, cluster: false);
+        var entries = await raw.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return entries.Length == 0 ? null : StateRecord.Parse(entries) ?? throw new InstanceEvidenceException("raw_peer_state_unreadable");
+    }
+
     private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
         await source.ReadAsync(role, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException("inventory_generation_unavailable");
 
@@ -91,15 +98,40 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
+    private static Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken) =>
+        Task.WhenAll(primaries.Select(async primary =>
+        {
+            var info = await RedisGenerationInfo.ReadAsync(primary, cancellationToken).ConfigureAwait(false);
+            return ConnectionProof.InfoField(info, "role:") == "master" && RedisGenerationInfo.Parse(info) is { } generation
+                ? generation
+                : throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
+        }));
+
     private async Task CheckNativeTypesAsync(IServer primary, CancellationToken cancellationToken)
     {
-        var info = await scanner.ReadPrimaryInfoAsync(primary, "modules", cancellationToken).ConfigureAwait(false);
-        var lines = info?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        // Loaded modules can introduce types with names Redis does not enumerate. A typed inventory cannot prove coverage there.
-        if (lines is not [("# Modules" or "txt:# Modules")])
+        // Loaded modules can introduce types outside the inventory's native type set.
+        string? info = null;
+        try
         {
-            throw new InstanceEvidenceException("inventory_native_types_unverified");
+            info = await scanner.ReadPrimaryInfoAsync(primary, "modules", cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
+        {
+            // Some compatible servers expose the module list without the INFO section.
+        }
+
+        var lines = info?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (lines is [("# Modules" or "txt:# Modules")])
+        {
+            return;
+        }
+
+        if (lines is null or [] && (RedisResult[]?)await primary.ExecuteAsync("MODULE", "LIST").WaitAsync(cancellationToken).ConfigureAwait(false) is [])
+        {
+            return;
+        }
+
+        throw new InstanceEvidenceException("inventory_native_types_unverified");
     }
 
     private async Task<HashSet<int>> DatabasesAsync(IServer primary, CancellationToken cancellationToken)
@@ -134,12 +166,14 @@ internal sealed class InstanceInventoryReader(
             Residue = inventory.Residue,
             Classes = inventory.Counts,
             SlotControlsByGroup = inventory.SlotControlsByGroup,
+            AdmissionControlsByGroup = inventory.AdmissionControlsByGroup,
             RedisTypes = inventory.Types,
         };
     }
 
     private async Task<InstanceDependencyInventory> ReadServerAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
     {
+        var initial = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
         var listing = new InstanceForeignSourceKeyListing(foreignSourceKeyListingMaxBytes);
         var totals = new DependencyTotals(listing);
         foreach (var primary in primaries)
@@ -160,6 +194,12 @@ internal sealed class InstanceInventoryReader(
         }
 
         var clients = await InstanceDependencyClients.ReadAsync(primaries, layout, dependencyServers?.Invoke() ?? raw.Multiplexer.GetServers(), cancellationToken).ConfigureAwait(false);
+        var final = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
+        if (!initial.SequenceEqual(final))
+        {
+            throw new InstanceEvidenceException("dependency_inventory_generation_changed");
+        }
+
         return new InstanceDependencyInventory(totals.Counts, totals.Types, listing.Keys, clients);
     }
 
@@ -193,21 +233,34 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
         }
 
-        var category = registration.Classify(side, key, type, out var owner);
-        string? group = null;
-        if (side.TryGetLogicalKey(key, out var logical))
+        if (type == RedisType.Hash && side.RawStateGroup(key) is { } rawGroup)
         {
-            group = category switch
-            {
-                InstanceKeyClass.Control => InstanceKeyRegistration.StateGroup(side.LibraryPrefix, logical),
-                InstanceKeyClass.SlotControl when type == RedisType.Hash => InstanceKeyRegistration.SlotControlGroup(side.LibraryPrefix, logical),
-                _ => null,
-            };
+            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
         }
-        return new InventoryEntry(key, type, category, owner, group);
+
+        if (!side.TryGetLogicalKey(key, out var logical))
+        {
+            return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
+        }
+
+        var category = registration.Classify(side, logical, type, out var owner);
+        var group = (category, type) switch
+        {
+            (InstanceKeyClass.Control, RedisType.Hash) => InstanceKeyRegistration.StateGroup(side.LibraryPrefix, logical),
+            (InstanceKeyClass.SlotControl, RedisType.Hash) => InstanceKeyRegistration.SlotControlGroup(side.LibraryPrefix, logical),
+            _ => null,
+        };
+        var admissionGroup = (category, type) switch
+        {
+            (InstanceKeyClass.Control, RedisType.Hash) => group,
+            (InstanceKeyClass.Control, RedisType.String) => InstanceKeyRegistration.LeaderGroup(side.LibraryPrefix, logical),
+            _ => null,
+        };
+
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -248,6 +301,8 @@ internal sealed class InstanceInventoryReader(
 
         public Dictionary<string, long> SlotControlsByGroup { get; } = new(StringComparer.Ordinal);
 
+        public Dictionary<string, long> AdmissionControlsByGroup { get; } = new(StringComparer.Ordinal);
+
         public HashSet<string> Groups { get; } = new(StringComparer.Ordinal);
 
         public void Add(InventoryEntry entry)
@@ -261,6 +316,11 @@ internal sealed class InstanceInventoryReader(
             else if (entry.Class == InstanceKeyClass.ForeignSource)
             {
                 listing?.Add(database, entry.Key);
+            }
+
+            if (entry.AdmissionGroup is { } admission)
+            {
+                AdmissionControlsByGroup[admission] = AdmissionControlsByGroup.GetValueOrDefault(admission) + 1;
             }
 
             if (entry.RecordGroup is { } group)
