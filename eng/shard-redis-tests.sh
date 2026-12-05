@@ -167,11 +167,12 @@ for i in "${!apps[@]}"; do
     fi
     if "$coverage"; then options+=(--coverage --coverage-output-format xml --coverage-output coverage.xml --coverage-settings "$PWD/eng/coverage.settings.xml"); fi
     # dotnet test starts the runner on the testing platform, which owns the trx, coverage and class filter.
-    # The hang dump fires before the outer timeout, and its log names the tests still running.
+    # The hang timer restarts on every test event, so it measures a stall; no test here goes quiet for 3m unless it is hung.
+    # The dump is taken well before the outer timeout, and its log names the tests still running.
     exec timeout 10m dotnet test --project "${projects[i]}" --framework "${frameworks[i]}" -c Release --no-build \
       --filter-class "${classes[@]}" \
       --results-directory "$results/${names[i]}" --report-xunit-trx --output Detailed \
-      --hangdump --hangdump-timeout 9m --hangdump-type Mini "${options[@]}"
+      --hangdump --hangdump-timeout 3m --hangdump-type Mini "${options[@]}"
   ) > "$results/${names[i]}/output.log" 2>&1 &
   pids+=("$!")
 done

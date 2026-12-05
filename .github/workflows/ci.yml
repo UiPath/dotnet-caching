@@ -79,7 +79,8 @@ jobs:
           ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class- '*.KeyMoveLifecycleTests' \
             -class- '*.KeyMoveRestoreTests' \
-            -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound'
+            -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound' \
+            -longRunning 120
 
   # Slot-sensitive tests need a real cluster: three masters, each with a replica, as eng/keymove-kit.sh starts it.
   test-redis-cluster:
