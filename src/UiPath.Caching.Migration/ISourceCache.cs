@@ -9,7 +9,8 @@ public interface ISourceCache<T>
     /// <param name="expiry">A deadline, or <see cref="CacheExpiry.Default"/> for no expiry.</param>
     ValueTask<WriteResult> SetAsync(string key, T value, CacheExpiry expiry, CancellationToken cancellationToken);
 
-    /// <summary>Writes value and expiry in one command only when the key holds nothing, as the older client's conditional create does.</summary>
+    /// <summary>Atomically writes the value and expiry if the key is absent.</summary>
+    /// <remarks>An in-place source must also treat a logically expired row as absent and replace it atomically, even while the row is still physically present. A still-valid row is protected even if its value is unreadable.</remarks>
     /// <param name="expiry">A deadline, or <see cref="CacheExpiry.Default"/> for no expiry.</param>
     ValueTask<AddResult> TryAddAsync(string key, T value, CacheExpiry expiry, CancellationToken cancellationToken);
 

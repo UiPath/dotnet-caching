@@ -7,6 +7,9 @@ internal sealed class FillBox<T>
     /// <summary>The fill lost to what the key holds, whatever that is: a value, a cached null or unreadable bytes. A lost fill is never sent to the other path.</summary>
     public bool Lost { get; set; }
 
+    /// <summary>The key or cache changed after the read, so the fill was never sent.</summary>
+    public bool GuardRejected { get; set; }
+
     /// <summary>The winner is a cached null, which is the answer for the key.</summary>
     public bool CachedNull { get; set; }
 

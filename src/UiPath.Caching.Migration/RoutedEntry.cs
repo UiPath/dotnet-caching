@@ -5,4 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="PreviousVersion">The version of the release before; null when none is declared.</param>
 /// <param name="Format">The router's standard key format of a versioned cache; null for an unversioned one.</param>
 /// <param name="Parts">The router's part values, leaving the version to <paramref name="Version"/>.</param>
-internal sealed record RoutedEntry(string Group, Func<string, string> InPlaceKey, string? Version, string? PreviousVersion = null, IStandardKeyFormat? Format = null, StandardKeyParts Parts = default);
+internal sealed record RoutedEntry(string Group, Func<string, string> InPlaceKey, string? Version, string? PreviousVersion = null, IStandardKeyFormat? Format = null, StandardKeyParts Parts = default)
+{
+    public bool SourceOwnsLayout { get; init; }
+}

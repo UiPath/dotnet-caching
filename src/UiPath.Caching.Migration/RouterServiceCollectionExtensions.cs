@@ -308,7 +308,7 @@ public static class RouterServiceCollectionExtensions
 
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();
-        var core = new RouterCore(clock, new PolledGroups<bool>(builder.Groups, builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
+        var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
         {
             BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
             SourceTimeout = builder.SourceTimeout ?? TimeSpan.FromSeconds(30),
@@ -409,9 +409,9 @@ public static class RouterServiceCollectionExtensions
                 ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
                 : null;
 
-            var cutoverWhen = new PolledGroups<bool>(builder.Groups, cutoverPredicate, builder.CutoverPollInterval, clock);
+            var cutoverWhen = new PolledGroups<bool>(builder.ListGroups(), cutoverPredicate, builder.CutoverPollInterval, clock);
             core.AddPolled(cutoverWhen);
-            var writeFormatWhen = builder.WriteFormatPredicate is { } formatPredicate ? new PolledGroups<string?>(builder.Groups, formatPredicate, builder.WriteFormatPollInterval, clock) : null;
+            var writeFormatWhen = builder.WriteFormatPredicate is { } formatPredicate ? new PolledGroups<string?>(builder.ListGroups(), formatPredicate, builder.WriteFormatPollInterval, clock) : null;
             if (writeFormatWhen is not null)
             {
                 core.AddPolled(writeFormatWhen);

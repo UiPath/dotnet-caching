@@ -7,6 +7,7 @@ public sealed class RouterCacheRegistration<T>
 
     public required string Group { get; init; }
 
+    /// <summary>An <see cref="IInPlaceSourceCache{T}"/> also supplies the library route's storage while the keys stay in place.</summary>
     public required ISourceCache<T> Source { get; init; }
 
     /// <summary>The caller key to the full Redis key text, used verbatim on the library path.</summary>
@@ -14,6 +15,9 @@ public sealed class RouterCacheRegistration<T>
 
     /// <summary>Longest a local copy lives; zero means no local copy.</summary>
     public TimeSpan LocalCap { get; init; }
+
+    /// <summary>Maximum scan time for an in-place Clear. Null uses five minutes. A caller token can cancel the scan sooner.</summary>
+    public TimeSpan? ClearScanTimeout { get; init; }
 
     /// <summary>The lifetime of a write that names none; null means no expiry.</summary>
     public TimeSpan? DefaultExpiry { get; init; }

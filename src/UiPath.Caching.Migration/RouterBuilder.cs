@@ -39,9 +39,6 @@ public sealed class RouterBuilder
 
     internal TimeSpan WriteFormatPollInterval { get; private set; } = DefaultGroupPollInterval;
 
-    /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
-    internal IReadOnlyList<string> Groups => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
-
     internal Action<ICachingBuilder>? ValueSerializers { get; private set; }
 
     internal TimeSpan? SettleBound { get; private set; }
@@ -87,7 +84,18 @@ public sealed class RouterBuilder
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
+        if (registration.ClearScanTimeout is { } scanTimeout)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(scanTimeout, TimeSpan.Zero);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(scanTimeout, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+        }
+
         var (version, previous) = ReadVersions(registration.Version, registration.PreviousVersion, registration.StandardKeyFormat, registration.Parts, registration.RedisKey, registration.Name, nameof(registration));
+        var sourceOwnsLayout = registration.Source is IInPlaceSourceCache<T>;
+        if (sourceOwnsLayout && version is not null)
+        {
+            throw new ArgumentException($"Cache '{registration.Name}' uses an in-place source and cannot register a versioned key layout.", nameof(registration));
+        }
 
         if (_excluded.ContainsKey(registration.Name))
         {
@@ -99,7 +107,7 @@ public sealed class RouterBuilder
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
-        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts);
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts) { SourceOwnsLayout = sourceOwnsLayout };
         _registrations.Add(core => (
             registration.Name,
             typeof(T),
@@ -327,6 +335,9 @@ public sealed class RouterBuilder
         return this;
     }
 
+    /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
+    internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
+
     internal RouterBuilder UseKeyMoveSetup(KeyMoveSetup setup)
     {
         KeyMove = setup ?? throw new ArgumentNullException(nameof(setup));
@@ -339,6 +350,11 @@ public sealed class RouterBuilder
         if (_keyMove is { } given)
         {
             KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames);
+        }
+
+        if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry.SourceOwnsLayout) is { } sourceCache)
+        {
+            throw new NotSupportedException($"Cache '{sourceCache.Name}' uses an in-place source and cannot join a key move.");
         }
 
         return KeyMove;
