@@ -291,13 +291,16 @@ public sealed class ConnectorKeyPrefixTests : IDisposable
         var database = Substitute.For<IDatabase>();
         database.ExecuteAsync("ECHO", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(echo.Task);
 
-        var prefix = NewPrefix();
-        prefix.Get(database, "configured:", _logger).Should().Be("configured:");
+        var logged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _logger.When(x => x.Log(level, Arg.Any<EventId>(), Arg.Any<Arg.AnyType>(), Arg.Any<Exception?>(), Arg.Any<Func<Arg.AnyType, Exception?, string>>()))
+            .Do(_ => logged.TrySetResult());
+
+        NewPrefix().Get(database, "configured:", _logger).Should().Be("configured:");
         Logged(level).Should().Be(0);
 
         echo.SetResult(Echo(connectorPrefix));
 
-        await prefix.GetAsync(database, "configured:", _logger, TestContext.Current.CancellationToken);
+        await logged.Task.WaitAsync(TestContext.Current.CancellationToken);
         Logged(level).Should().Be(1);
     }
 

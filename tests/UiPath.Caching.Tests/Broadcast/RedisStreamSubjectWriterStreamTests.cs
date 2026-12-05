@@ -453,7 +453,8 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
             }
 
             failing.Release();
-            if (i is not 4 and not 8)
+            // The recovery's ring is still pending and ends the first wait of the new streak, so a ring of the test's would end the second.
+            if (i is not 4 and not 5 and not 8)
             {
                 waiter.Signal();
             }

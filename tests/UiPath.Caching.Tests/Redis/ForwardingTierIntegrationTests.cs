@@ -15,8 +15,8 @@ namespace UiPath.Caching.Tests.Redis;
 [Trait("Category", "Integration")]
 public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture)
 {
-    private static readonly TimeSpan Passed = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan Left = TimeSpan.FromSeconds(56);
+    private static readonly TimeSpan Passed = FrameHarness.Passed;
+    private static readonly TimeSpan Left = FrameHarness.Left;
 
     public enum Lost
     {

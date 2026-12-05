@@ -941,12 +941,9 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
             ],
             null)!;
 
-    private static async Task WaitForRefusalAsync(ThrowOnMaintenanceEventProvider telemetry)
-    {
-        await telemetry.Refused.Task.WaitAsync(TestContext.Current.CancellationToken);
-
-        telemetry.RefusedAttempts.Should().Be(1, "the announcement was attempted and refused");
-    }
+    // How often a refused announcement is tried depends on which call path reaches it first, so a test waits for one and counts none.
+    private static Task WaitForRefusalAsync(ThrowOnMaintenanceEventProvider telemetry) =>
+        telemetry.Refused.Task.WaitAsync(TestContext.Current.CancellationToken);
 
     /// <summary>As the connection carrying commands sees it — the route push frames are taken from.</summary>
     private void RaiseOnCommandConnection(ServerMaintenanceEvent e, object? sender = null) =>
@@ -1040,15 +1037,11 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         private readonly List<Exception> _exceptions = [];
         private readonly List<string> _events = [];
         private int _remaining = failures;
-        private int _refused;
 
         /// <summary>Leaves the boundary with nowhere to report.</summary>
         public bool ReportingThrows { get; init; }
 
         public string FailingEvent { get; init; } = "Redis.Maintenance";
-
-        /// <summary>Counts the attempts that were refused, so a test can wait for one without racing it.</summary>
-        public int RefusedAttempts => Volatile.Read(ref _refused);
 
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1062,7 +1055,6 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         {
             if (eventName == FailingEvent && Interlocked.Decrement(ref _remaining) >= 0)
             {
-                Interlocked.Increment(ref _refused);
                 throw Failure;
             }
 

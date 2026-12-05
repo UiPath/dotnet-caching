@@ -23,7 +23,18 @@ internal sealed class FrameHarness : IAsyncDisposable
 {
     public static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan Long = TimeSpan.FromMinutes(10);
-    public static readonly TimeSpan Slack = TimeSpan.FromSeconds(2);
+
+    /// <summary>The logical life of a windowed frame: the server counts it on real time, so it is long enough that a stalled test cannot use it up, and the fake clock passes it in one step.</summary>
+    public static readonly TimeSpan Life = TimeSpan.FromMinutes(5);
+
+    /// <summary>A step of the fake clock past <see cref="Life"/> that the step back of 10 seconds in <see cref="StepBackThenAdvance"/> does not undo.</summary>
+    public static readonly TimeSpan Passed = Life + TimeSpan.FromSeconds(5);
+
+    /// <summary>The TTL the server is left to count after the step: inside the window, so the frame has no logical life.</summary>
+    public static readonly TimeSpan Left = Window - TimeSpan.FromSeconds(4);
+
+    /// <summary>Wide enough for the real time a test takes, narrower than the window.</summary>
+    public static readonly TimeSpan Slack = TimeSpan.FromSeconds(30);
 
     private readonly ServiceProvider _provider;
     private readonly ConnectionMultiplexer _mux;
@@ -144,15 +155,15 @@ internal sealed class FrameHarness : IAsyncDisposable
         return (key, RedisTestKeys.Keys(_admin, $"*{id}").Single());
     }
 
-    /// <summary>A frame with a TTL of 61 seconds and a window of 60, whose frame expiration is far ahead: one second of logical life.</summary>
-    public Task StoreWindowedAsync(RedisKey raw, string value) => StoreFrameAsync(raw, value, TimeSpan.FromHours(1), TimeSpan.FromSeconds(61));
+    /// <summary>A frame with a window of 60 seconds and a TTL of that window and <see cref="Life"/>, whose frame expiration is far ahead: <see cref="Life"/> of logical life.</summary>
+    public Task StoreWindowedAsync(RedisKey raw, string value) => StoreFrameAsync(raw, value, TimeSpan.FromHours(1), Window + Life);
 
     /// <summary>As <see cref="StoreWindowedAsync"/>, for a command hook that cannot await.</summary>
     public void StoreWindowed(RedisKey raw, string value)
     {
         var bytes = EntryFrame.Write(((IByteCodecCache)Redis).Encode(value, null), Time.GetUtcNow() + TimeSpan.FromHours(1), Window, null);
         Db.StringSet(raw, bytes).Should().BeTrue();
-        Db.KeyExpire(raw, TimeSpan.FromSeconds(61)).Should().BeTrue();
+        Db.KeyExpire(raw, Window + Life).Should().BeTrue();
     }
 
     public async Task StoreFrameAsync(RedisKey raw, string value, TimeSpan life, TimeSpan keyTtl)
