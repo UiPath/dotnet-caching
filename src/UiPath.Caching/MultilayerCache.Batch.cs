@@ -112,7 +112,22 @@ internal sealed partial class MultilayerCache
         return results;
     }
 
+    /// <summary>The probe slots the inner tier did not answer with a value.</summary>
+    private static List<int> StillMissing<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe)
+    {
+        var stillMissing = new List<int>();
+        for (var i = 0; i < probe.Length; i++)
+        {
+            if (!probe[i].Value.Found)
+            {
+                stillMissing.Add(i);
+            }
+        }
+        return stillMissing;
+    }
+
     /// <summary>The write set in two: the entries to write to the inner tier, and those whose miss it could not confirm (<see cref="IUnconfirmedMiss"/>), which are kept locally only.</summary>
+    [SuppressMessage("Major Code Smell", "S3267:Loops should be simplified with LINQ expressions", Justification = "A closure per call on the batch miss path.")]
     private static (CacheEntryValue<T>[] Fill, CacheEntryValue<T>[] Keep) SplitUnconfirmed<T>(
         List<CacheEntryValue<T>> toStore,
         CacheEntryOptions[] missOptions,
@@ -415,39 +430,16 @@ internal sealed partial class MultilayerCache
         where TState : notnull
         where TInner : struct, IInnerWriter
     {
-        var stillMissing = new List<int>();
-        for (var i = 0; i < missOptions.Length; i++)
-        {
-            if (!probe[i].Value.Found)
-            {
-                stillMissing.Add(i);
-            }
-        }
+        var stillMissing = StillMissing(probe);
         if (stillMissing.Count == 0)
         {
             return probe;
         }
 
-        var requestStates = new TState[stillMissing.Count];
-        var mappedKeys = new CacheKey[stillMissing.Count];
-        // Log-only, so it is not built for a disabled level.
-        var missedOptions = _logger.IsEnabled(LogLevel.Debug) ? new CacheEntryOptions[stillMissing.Count] : null;
-        for (var i = 0; i < stillMissing.Count; i++)
-        {
-            requestStates[i] = missStates[stillMissing[i]];
-            mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
-            if (missedOptions is not null)
-            {
-                missedOptions[i] = missOptions[stillMissing[i]];
-            }
-        }
+        var (requestStates, mappedKeys) = MapStillMissing<T, TState>(missOptions, missStates, stillMissing);
 
         // Names the batch in the timeout event only, so it is hashed only when a timeout is set.
         var telemetryKey = policy.FactoryTimeout is { } timeout && timeout > TimeSpan.Zero ? CompositeCacheKey.For(mappedKeys) : default;
-        if (missedOptions is not null)
-        {
-            LogBatchCacheMissed(Logged(missedOptions, typeof(T)), stillMissing.Count);
-        }
 
         var watched = BeginBatchFill(missOptions, stillMissing);
         try
@@ -487,6 +479,33 @@ internal sealed partial class MultilayerCache
         {
             EndBatchFill(watched);
         }
+    }
+
+    /// <summary>The generator's request and the keys it covers, one per still-missing slot; logs the misses.</summary>
+    private (TState[] RequestStates, CacheKey[] MappedKeys) MapStillMissing<T, TState>(
+        CacheEntryOptions[] missOptions,
+        TState[] missStates,
+        List<int> stillMissing)
+    {
+        var requestStates = new TState[stillMissing.Count];
+        var mappedKeys = new CacheKey[stillMissing.Count];
+        // Log-only, so it is not built for a disabled level.
+        var missedOptions = _logger.IsEnabled(LogLevel.Debug) ? new CacheEntryOptions[stillMissing.Count] : null;
+        for (var i = 0; i < stillMissing.Count; i++)
+        {
+            requestStates[i] = missStates[stillMissing[i]];
+            mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
+            if (missedOptions is not null)
+            {
+                missedOptions[i] = missOptions[stillMissing[i]];
+            }
+        }
+
+        if (missedOptions is not null)
+        {
+            LogBatchCacheMissed(Logged(missedOptions, typeof(T)), stillMissing.Count);
+        }
+        return (requestStates, mappedKeys);
     }
 
     /// <summary>The entries to keep locally, less those whose key was written or removed while the generator ran: they may be older than what that left.</summary>

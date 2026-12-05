@@ -3,8 +3,12 @@ namespace UiPath.Caching;
 internal sealed partial class MultilayerCache
 {
     /// <summary>What a caller's read of the inner tier told: <paramref name="read"/> is the entry it found, when it has one to give.</summary>
-    private static InnerRead InnerReadOf(bool innerMissed, ICacheEntry? read = null) =>
-        read is IUnconfirmedMiss ? InnerRead.Unconfirmed : innerMissed ? InnerRead.Missed : InnerRead.None;
+    private static InnerRead InnerReadOf(bool innerMissed, ICacheEntry? read = null) => read switch
+    {
+        IUnconfirmedMiss => InnerRead.Unconfirmed,
+        _ when innerMissed => InnerRead.Missed,
+        _ => InnerRead.None,
+    };
 
     /// <summary>A local hit only, never the inner tier: for a caller that has just taken a key, where the only thing that can have changed is a run of this process.</summary>
     private bool TryGetLocalEntry<T>(CacheEntryOptions options, [MaybeNullWhen(false)] out ICacheEntry<T?> entry)
