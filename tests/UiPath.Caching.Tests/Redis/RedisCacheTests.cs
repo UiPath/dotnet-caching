@@ -1039,6 +1039,160 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task GetCacheEntry_of_a_missing_key_is_a_miss_the_server_confirmed()
+    {
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)null);
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IUnconfirmedMiss>();
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_whose_read_fails_is_a_miss_the_server_did_not_confirm()
+    {
+        _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent));
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().BeAssignableTo<IUnconfirmedMiss>();
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_the_pipeline_refuses_is_a_miss_the_server_did_not_confirm()
+    {
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Read).Returns(new RefusingPipeline());
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().BeAssignableTo<IUnconfirmedMiss>();
+        await _database.DidNotReceive().StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task GetCacheEntries_whose_read_fails_are_misses_the_server_did_not_confirm()
+    {
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent));
+
+        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
+        entries.Should().AllSatisfy(e =>
+        {
+            e.Value.Found.Should().BeFalse();
+            e.Value.Should().BeAssignableTo<IUnconfirmedMiss>();
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetCacheEntry_whose_anchored_re_read_of_a_windowed_frame_fails_is_a_miss_the_server_did_not_confirm(bool refused)
+    {
+        var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
+        var pipeline = new RefusingOnceToldPipeline();
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Read).Returns(pipeline);
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(frame);
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ =>
+        {
+            // The late read answered; the anchored read that follows is the one that is refused.
+            pipeline.Refusing = refused;
+            return TimeSpan.FromMinutes(2);
+        });
+        var failed = Substitute.For<ITransaction>();
+        failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
+        _database.CreateTransaction().Returns(failed);
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().BeAssignableTo<IUnconfirmedMiss>("the frame has a window, so only the anchored read could say whether the key holds a value");
+        _database.Received(refused ? 0 : 1).CreateTransaction();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetCacheEntry_whose_anchored_read_fails_is_a_miss_the_server_did_not_confirm(bool refused)
+    {
+        _cacheOptions.EntryMetadataEnabled = true;
+        var frameWrites = Substitute.For<UiPath.Caching.Negotiation.IEntryFrameWrites>();
+        frameWrites.Configured.Returns(true);
+        frameWrites.Allowed.Returns(true);
+        typeof(RedisCache).GetProperty(nameof(RedisCache.FrameWrites), BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Sut, frameWrites);
+        var windowed = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromMinutes(1) };
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Read).Returns(new RefusingOnceToldPipeline { Refusing = refused });
+        var failed = Substitute.For<ITransaction>();
+        failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
+        _database.CreateTransaction().Returns(failed);
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, windowed, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().BeAssignableTo<IUnconfirmedMiss>("the anchored read is the only read of a windowed format");
+    }
+
+    [Fact]
+    public async Task GetCacheEntries_whose_anchored_re_read_of_windowed_frames_fails_are_misses_the_server_did_not_confirm()
+    {
+        var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame, frame });
+        _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(2));
+        var failed = Substitute.For<ITransaction>();
+        failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
+        _database.CreateTransaction().Returns(failed);
+
+        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
+        entries.Should().AllSatisfy(e =>
+        {
+            e.Value.Found.Should().BeFalse();
+            e.Value.Should().BeAssignableTo<IUnconfirmedMiss>("the frames have a window, so only the anchored read could say whether the keys hold a value");
+        });
+    }
+
+    [Fact]
+    public async Task GetCacheEntries_marks_as_unconfirmed_only_the_keys_of_the_slot_whose_read_failed()
+    {
+        GiveKeysDifferentSlots();
+        _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
+            .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent));
+        _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
+            .Returns(new RedisValue[] { RedisValue.Null });
+        _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns((TimeSpan?)null);
+
+        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
+        entries.Select(e => e.Value.Found).Should().AllBeEquivalentTo(false);
+        entries[0].Value.Should().BeAssignableTo<IUnconfirmedMiss>("its slot's read failed");
+        entries[1].Value.Should().NotBeAssignableTo<IUnconfirmedMiss>("its slot's read answered that the key is absent");
+    }
+
+    [Fact]
+    public async Task GetCacheEntries_of_missing_keys_are_misses_the_server_confirmed()
+    {
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(new RedisValue[] { RedisValue.Null, RedisValue.Null });
+        _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((TimeSpan?)null);
+
+        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entries.Should().AllSatisfy(e =>
+        {
+            e.Value.Found.Should().BeFalse();
+            e.Value.Should().NotBeAssignableTo<IUnconfirmedMiss>();
+        });
+    }
+
+    [Fact]
     public async Task GetCacheEntry_of_a_missing_key_is_not_found_on_the_get_and_pttl_read()
     {
         _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
@@ -3260,5 +3414,21 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
                 return defaultValue;
             }
         }
+    }
+
+    /// <summary>Runs the command, until <see cref="Refusing"/> is set: then it answers its default without running it, as a pipeline whose circuit has just opened.</summary>
+    private sealed class RefusingOnceToldPipeline : IResiliencePipeline
+    {
+        public bool Refusing { get; set; }
+
+        public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            Refusing ? new(defaultValue) : callback(cancellationToken);
+    }
+
+    /// <summary>Answers its default without running the command, as a pipeline whose circuit is open.</summary>
+    private sealed class RefusingPipeline : IResiliencePipeline
+    {
+        public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            new(defaultValue);
     }
 }

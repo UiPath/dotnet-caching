@@ -13,15 +13,17 @@ internal sealed partial class MultilayerCache
             return scope;
         }
 
+        // After a read the inner tier could not confirm, nothing is written to it, but the value kept locally must still yield to a write or removal made meanwhile.
         MarkInnerRead(options.CacheKey.Name, options.TopicKey);
-        return scope with { Fill = _background.BeginFill(options.CacheKey.Name, _fencedInner, independentTiming) };
+        var fill = _background.BeginFill(options.CacheKey.Name, _fencedInner, independentTiming);
+        return scope with { Fill = scope.InnerUnconfirmed ? FillTokens.MarkUnconfirmed(fill) : fill };
     }
 
     private void EndFill(string name, in GenerationScope scope) => EndFill(name, scope.Fill);
 
     private void EndFill(string name, long fill)
     {
-        if (fill != BackgroundWrites.Untracked)
+        if (FillTokens.WatchOf(fill) != BackgroundWrites.Untracked)
         {
             _background.EndFill(name, fill);
         }

@@ -18,13 +18,19 @@ internal sealed partial class RedisCache
         }
 
         var expired = false;
+        // Until the server answers, a failure says nothing about the key: the miss it leaves is unconfirmed.
+        var answered = false;
         try
         {
             var (value, life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
             if (!life.IsAnchored)
             {
+                // The pipeline gave its default: the read was refused.
+                ret = UnconfirmedMiss<T>.Instance;
                 return TShape.Of(ret, false, redisKey, operation);
             }
+
+            answered = true;
 
             (var entry, _, expired, var unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
             ret = entry ?? ret;
@@ -39,6 +45,10 @@ internal sealed partial class RedisCache
         catch (Exception ex) when (format.Handles(ex))
         {
             LogRedisCacheException(ex);
+            if (!answered)
+            {
+                ret = UnconfirmedMiss<T>.Instance;
+            }
         }
         finally
         {
