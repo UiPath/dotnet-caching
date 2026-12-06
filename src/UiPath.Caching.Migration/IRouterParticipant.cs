@@ -16,6 +16,9 @@ internal interface IRouterParticipant
     /// <summary>The cache's topic once the library is attached.</summary>
     TopicKey? Topic { get; }
 
+    /// <summary>The topic a direct cache of the value type uses, once the library is attached and the router opted into direct peer topics.</summary>
+    TopicKey? DirectTopic => null;
+
     Task WhenPendingSettledAsync();
 
     /// <summary>The cache's pending keys with the time each window ends, for the log of a stop that could not wait for them.</summary>

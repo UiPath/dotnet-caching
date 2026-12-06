@@ -6,12 +6,19 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
-internal sealed class RedisTopicSignals(string topicName, bool streams = true)
+/// <param name="topicNames">The topics the node must hear before it is ready; the first one's doorbell is the one <see cref="BarrierAsync"/> rings for the node.</param>
+internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true)
 {
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private volatile bool _groupMade;
-    private volatile bool _doorbellSubscribed;
+    private readonly HashSet<string> _groupsMade = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _doorbellsSubscribed = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
     private Func<Task>? _ring;
+
+    public RedisTopicSignals(string topicName, bool streams = true)
+        : this([topicName], streams)
+    {
+    }
 
     /// <summary>What <see cref="Add"/> sets, for a stack that takes its options from configuration, as a router's does.</summary>
     public static IReadOnlyDictionary<string, string?> SubscribeAtOnce { get; } = new Dictionary<string, string?>
@@ -56,9 +63,11 @@ internal sealed class RedisTopicSignals(string topicName, bool streams = true)
         await BarrierAsync(publisher, subscriber, token);
     }
 
-    public static void Add(IServiceCollection services, string topicName, bool streams = true)
+    public static void Add(IServiceCollection services, string topicName, bool streams = true) => Add(services, [topicName], streams);
+
+    public static void Add(IServiceCollection services, string[] topicNames, bool streams)
     {
-        var signals = new RedisTopicSignals(topicName, streams);
+        var signals = new RedisTopicSignals(topicNames, streams);
         services.AddSingleton(signals);
         services.PostConfigure<RedisConnectionOptions>(options => options.ConnectionFactory = signals.ConnectAsync);
 
@@ -75,28 +84,33 @@ internal sealed class RedisTopicSignals(string topicName, bool streams = true)
 
     internal IDatabase Observe(IDatabase db) => InterceptingProxy.Wrap(db, (method, args) => method.Name switch
     {
-        nameof(IDatabase.ExecuteAsync) when streams && args is ["XGROUP", object[] { Length: >= 3 } command] && IncludesTopic(command[1]) =>
-            CreatedAsync(db.ExecuteAsync("XGROUP", command)),
+        nameof(IDatabase.ExecuteAsync) when streams && args is ["XGROUP", object[] { Length: >= 3 } command] && TopicOf(command[1]) is { } topic =>
+            CreatedAsync(topic, db.ExecuteAsync("XGROUP", command)),
         nameof(IDatabase.StreamCreateConsumerGroupAsync)
-            when streams && args is [RedisKey key, RedisValue group, var position, bool createStream, CommandFlags flags] && IncludesTopic(key) =>
-            CreatedAsync(db.StreamCreateConsumerGroupAsync(key, group, (RedisValue?)position, createStream, flags)),
+            when streams && args is [RedisKey key, RedisValue group, var position, bool createStream, CommandFlags flags] && TopicOf(key) is { } topic =>
+            CreatedAsync(topic, db.StreamCreateConsumerGroupAsync(key, group, (RedisValue?)position, createStream, flags)),
         _ => InterceptingProxy.Proceed,
     });
 
     internal ISubscriber Observe(ISubscriber subscriber) => InterceptingProxy.Wrap(subscriber, (method, args) =>
     {
         if (streams && method.Name == nameof(ISubscriber.SubscribeAsync) &&
-            args is [RedisChannel doorbell, Action<RedisChannel, RedisValue> ring, CommandFlags ringFlags] && IncludesTopic(doorbell))
+            args is [RedisChannel doorbell, Action<RedisChannel, RedisValue> ring, CommandFlags ringFlags] && TopicOf(doorbell) is { } topic)
         {
-            _ring = () => subscriber.PublishAsync(doorbell, "urn:test-topic-barrier");
-            return SubscribedAsync(subscriber.SubscribeAsync(doorbell, ring, ringFlags));
+            if (topic == topicNames[0])
+            {
+                _ring = () => subscriber.PublishAsync(doorbell, "urn:test-topic-barrier");
+            }
+
+            return SubscribedAsync(topic, subscriber.SubscribeAsync(doorbell, ring, ringFlags));
         }
 
         if (!streams && method.Name == nameof(ISubscriber.Subscribe) &&
-            args is [RedisChannel channel, Action<RedisChannel, RedisValue> handler, CommandFlags flags] && IncludesTopic(channel))
+            args is [RedisChannel channel, Action<RedisChannel, RedisValue> handler, CommandFlags flags] && TopicOf(channel) is { } subscribed)
         {
             subscriber.Subscribe(channel, handler, flags);
-            _ready.TrySetResult();
+            Mark(_groupsMade, subscribed);
+            Mark(_doorbellsSubscribed, subscribed);
             return null;
         }
 
@@ -137,29 +151,32 @@ internal sealed class RedisTopicSignals(string topicName, bool streams = true)
         });
     }
 
-    private bool IncludesTopic(object? name) => name?.ToString()?.Contains(topicName, StringComparison.OrdinalIgnoreCase) == true;
+    private string? TopicOf(object? name) =>
+        name?.ToString() is { } text ? Array.Find(topicNames, topic => text.Contains(topic, StringComparison.OrdinalIgnoreCase)) : null;
 
-    private async Task SubscribedAsync(Task subscribing)
+    private async Task SubscribedAsync(string topic, Task subscribing)
     {
         await subscribing;
-        _doorbellSubscribed = true;
-        Listening();
+        Mark(_doorbellsSubscribed, topic);
     }
 
-    private async Task<T> CreatedAsync<T>(Task<T> creating)
+    private async Task<T> CreatedAsync<T>(string topic, Task<T> creating)
     {
         var result = await creating;
-        _groupMade = true;
-        Listening();
+        Mark(_groupsMade, topic);
         return result;
     }
 
-    // A stream is heard once its group is made and its doorbell subscribed: the reader is woken for every entry added from then on.
-    private void Listening()
+    // A stream is heard once its group is made and its doorbell subscribed: the reader is woken for every entry added from then on. A Pub/Sub channel is heard once subscribed.
+    private void Mark(HashSet<string> step, string topic)
     {
-        if (_groupMade && _doorbellSubscribed)
+        lock (_gate)
         {
-            _ready.TrySetResult();
+            step.Add(topic);
+            if (_groupsMade.Count == topicNames.Length && _doorbellsSubscribed.Count == topicNames.Length)
+            {
+                _ready.TrySetResult();
+            }
         }
     }
 

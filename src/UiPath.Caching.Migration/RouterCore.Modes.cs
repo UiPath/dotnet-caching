@@ -207,9 +207,12 @@ internal sealed partial class RouterCore
         }
 
         await StopHostedAsync(parts).ConfigureAwait(false);
+
+        // Caches of one value type share the direct topic, which is released once.
+        var released = new HashSet<TopicKey>();
         foreach (var participant in Snapshot())
         {
-            if (participant.Topic is { } topic)
+            foreach (var topic in new[] { participant.Topic, participant.DirectTopic }.OfType<TopicKey>().Where(released.Add))
             {
                 using var bound = new CancellationTokenSource(CleanupBound, Clock);
                 try

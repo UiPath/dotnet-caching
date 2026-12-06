@@ -538,7 +538,8 @@ public static class RouterServiceCollectionExtensions
             hash.Tier,
             dryRuns,
             sweep,
-            UsesSourceEnvelope: builder.Envelope is not null);
+            UsesSourceEnvelope: builder.Envelope is not null,
+            DirectTopics: builder.DirectPeerTopics ? builder.DirectTopicKeys ?? new DefaultTopicKeyStrategy(options.Separator) : null);
     }
 
     // The in-place side is the router's own library cache, so the codec cannot differ from what the library path writes, with or without an envelope; the standard side is the application's Redis cache, with its serializers and effective format.

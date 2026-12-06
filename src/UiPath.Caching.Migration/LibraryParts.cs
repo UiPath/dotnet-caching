@@ -14,6 +14,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="HashCache">The hash cache behind <paramref name="HashStore"/>, for a presence check and an expiry.</param>
 /// <param name="HashTier">The shared tier of that hash cache, which a miss fill writes through.</param>
 /// <param name="Sweep">Deletes the keys of a versioned cache's other versions when the router clears it.</param>
+/// <param name="DirectTopics">Names the topic a direct cache of a value type uses, which a string cache also publishes on and listens to; none unless the router opted in.</param>
 internal sealed record LibraryParts(
     IMigrationCache Store,
     IConnectionState Connection,
@@ -33,7 +34,8 @@ internal sealed record LibraryParts(
     ISharedHashTier? HashTier = null,
     DryRunService? DryRuns = null,
     IVersionSweep? Sweep = null,
-    bool UsesSourceEnvelope = false)
+    bool UsesSourceEnvelope = false,
+    ITopicKeyStrategy? DirectTopics = null)
 {
     public IReadOnlyList<IHostedService> Started { get; } = Started ?? [];
 

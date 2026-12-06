@@ -89,7 +89,8 @@ internal sealed class TestNode : IAsyncDisposable
         ISourceCache<Item>? sourceAdapter = null,
         TimeSpan? clearScanTimeout = null,
         int bridgeMaxPending = BridgeHost.DefaultMaxPending,
-        CachePolicy? sourcePolicy = null)
+        CachePolicy? sourcePolicy = null,
+        TopicKey? directTopic = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -135,7 +136,7 @@ internal sealed class TestNode : IAsyncDisposable
         RoutedCache<Item> cache;
         if (lazyLibrary is null && lazyLibraryAsync is null)
         {
-            cache = new RoutedCache<Item>(core, registration, library ?? libraryBackend, bus.For(source), events, source, version?.Invoke(), versionClient, sweep);
+            cache = new RoutedCache<Item>(core, registration, library ?? libraryBackend, bus.For(source), events, source, version?.Invoke(), versionClient, sweep, directTopic);
             var started = new TestNode(cacheName, source, core, cache, sourceBackend, libraryBackend, sharedCore is null, clock) { LibrarySetting = librarySetting, CutoverSetting = cutoverSetting };
             started.Router.AttachBridge();
             if (bypass is not null && sharedCore is null)

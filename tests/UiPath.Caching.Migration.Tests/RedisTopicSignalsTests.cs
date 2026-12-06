@@ -44,6 +44,23 @@ public sealed class RedisTopicSignalsTests
         ready.IsCompletedSuccessfully.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task A_node_with_two_topics_is_ready_only_once_it_hears_both()
+    {
+        var signals = new RedisTopicSignals(["router:items", "item"], streams: true);
+        var db = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+            method.Name == nameof(IDatabase.StreamCreateConsumerGroupAsync) ? Task.FromResult(true) : throw new InvalidOperationException(method.Name));
+        var ready = signals.WaitAsync(CancellationToken.None);
+        await signals.Observe(db).StreamCreateConsumerGroupAsync("test:router:items", "node", StreamPosition.NewMessages);
+        await signals.Observe(Doorbell()).SubscribeAsync(RedisChannel.Literal("test:router:items:notify"), (_, _) => { });
+
+        ready.IsCompleted.Should().BeFalse("the second topic is not heard yet");
+        await signals.Observe(db).StreamCreateConsumerGroupAsync("test:item", "node", StreamPosition.NewMessages);
+        await signals.Observe(Doorbell()).SubscribeAsync(RedisChannel.Literal("test:item:notify"), (_, _) => { });
+
+        ready.IsCompletedSuccessfully.Should().BeTrue();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

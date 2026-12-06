@@ -112,6 +112,7 @@ UiPath.Caching.Migration.IRouter.Mode.get -> UiPath.Caching.Migration.RouterMode
 UiPath.Caching.Migration.IRouter.ModeChanged -> System.Action<UiPath.Caching.Migration.RouterMode, UiPath.Caching.Migration.RouterModeReason>?
 UiPath.Caching.Migration.IRouter.ModeReason.get -> UiPath.Caching.Migration.RouterModeReason
 UiPath.Caching.Migration.RouterBuilder.UseBypassWhen(System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! flag, System.TimeSpan? pollInterval = null) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseDirectPeerTopics(UiPath.Caching.Broadcast.ITopicKeyStrategy? topicKeys = null) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseNodeIdentity(string! processId) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseSourceTimeout(System.TimeSpan timeout) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterBuilder.UseSourceConnection(System.Func<StackExchange.Redis.IDatabase!>! database) -> UiPath.Caching.Migration.RouterBuilder!
