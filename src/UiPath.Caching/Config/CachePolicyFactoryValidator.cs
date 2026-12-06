@@ -15,6 +15,10 @@ namespace UiPath.Caching.Config;
 /// </remarks>
 public static class CachePolicyFactoryValidator
 {
+    /// <summary>The rule for <see cref="CachePolicy.FailSafeDistributedReadTimeout"/> without <see cref="CachePolicy.FailSafeTimeout"/>, after the field name.</summary>
+    internal const string ReadTimeoutNeedsGeneratorTimeout =
+        "needs FailSafeTimeout: past the read timeout the generator runs, and without FailSafeTimeout nothing bounds it, so the read timeout saves no time.";
+
     /// <summary>
     /// Per-policy validation. Validates the factory's default policy (when set) and every named
     /// policy returned by <see cref="ICachePolicyFactory.Resolve"/>.
@@ -174,6 +178,7 @@ public static class CachePolicyFactoryValidator
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeMaxStaleAge), policy.FailSafeMaxStaleAge);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeCooldown), policy.FailSafeCooldown);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeTimeout), policy.FailSafeTimeout);
+        ValidateNonNegative(scope, nameof(CachePolicy.FailSafeDistributedReadTimeout), policy.FailSafeDistributedReadTimeout);
         if (policy.FailSafeDistributedMaxStaleAge is { } distributedAge && distributedAge <= TimeSpan.Zero)
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedMaxStaleAge)} must be greater than zero. Actual: {distributedAge}."));
@@ -183,6 +188,11 @@ public static class CachePolicyFactoryValidator
 
     private static void ValidateFailSafeSwitches(string scope, CachePolicy policy, InheritedFailSafeSwitches inherits)
     {
+        if (policy is { FailSafeDistributedReadTimeout.Ticks: > 0 } && policy.FailSafeTimeout is not { Ticks: > 0 })
+        {
+            Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedReadTimeout)} {ReadTimeoutNeedsGeneratorTimeout}"));
+        }
+
         if (policy is { FailSafeAllowStaleReads: true, FailSafeEnabled: not true } && !inherits.StaleReads)
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeAllowStaleReads)} needs {nameof(CachePolicy.FailSafeEnabled)}."));

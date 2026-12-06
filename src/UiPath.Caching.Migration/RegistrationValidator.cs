@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using UiPath.Caching.Config;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
@@ -55,6 +56,12 @@ internal static class RegistrationValidator
         }
 
         // The router's provider is Redis-only, passes absolute deadlines and awaits its writes, so jitter, fail-safe and background writes never reach it.
+        // The router's caches never use it, but an inherited policy the library itself would refuse is refused here too.
+        if (cacheOptions.DefaultCachePolicy is { FailSafeDistributedReadTimeout.Ticks: > 0 } inherited && inherited.FailSafeTimeout is not { Ticks: > 0 })
+        {
+            violations.Add($"{nameof(CacheOptions.DefaultCachePolicy)}.{nameof(CachePolicy.FailSafeDistributedReadTimeout)} {CachePolicyFactoryValidator.ReadTimeoutNeedsGeneratorTimeout}");
+        }
+
         if (cacheOptions.DefaultCachePolicy?.Serializer is not null)
         {
             violations.Add($"{nameof(CacheOptions.DefaultCachePolicy)}.{nameof(CachePolicy.Serializer)} is set: values are written in the source's format only (its envelope, or the library's own JSON without one).");
