@@ -24,6 +24,8 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
     private readonly Lock _liveGate = new();
     // Under _liveGate: the subscription connections reported down, and a failure that named no connection.
     private readonly HashSet<EndPoint?> _subscriptionsDown = [];
+    // Under _liveGate: failures handled once their connection was back; their restores wake the reader again (null: a failure that named none).
+    private readonly HashSet<EndPoint?> _restoresToWake = [];
     // Swapped by UseChannel, read under _liveGate: a struct is not read atomically.
     private RedisChannel _channelValue;
     // The multiplexer's timeout, read once the connection is up, unless configured.
@@ -340,6 +342,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         {
             // The retired connection will not report its restores; the resubscribe covers what it dropped.
             _subscriptionsDown.Clear();
+            _restoresToWake.Clear();
             _unnamedFailure = false;
             // Swapped in before this event, so a subscribe already on it is not mistaken for the retired one; read under the lock, so a later reconnect's wins.
             _current = CurrentMultiplexer();
@@ -365,6 +368,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
 
     private void OnConnectionFailed(object? sender, EventArgs e)
     {
+        bool over;
         lock (_liveGate)
         {
             if (IsRetired(sender))
@@ -372,20 +376,65 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
                 return;
             }
             // Only the subscription connection carries the doorbell; a failed command connection loses none of it.
-            if (e is ConnectionFailedEventArgs failed)
+            if (e is ConnectionFailedEventArgs { ConnectionType: not ConnectionType.Subscription })
             {
-                if (failed.ConnectionType != ConnectionType.Subscription)
-                {
-                    return;
-                }
-                _subscriptionsDown.Add(failed.EndPoint);
+                return;
+            }
+            Interlocked.Increment(ref _connectionFailures);
+            // StackExchange.Redis reconnects before it reports the failure and raises both events on the pool, so the restore
+            // can come first and find nothing to clear: a failure whose connection is up again would keep the doorbell down for good.
+            var failed = e as ConnectionFailedEventArgs;
+            // Over also for another server than the channel's, once that one answers: only the server that serves the channel
+            // carries the doorbell. The failed server is asked as well, as in a cluster any connected primary answers for a channel
+            // that has no current server.
+            over = UpAgain(sender, failed is null ? [] : [failed.EndPoint]);
+            if (over)
+            {
+                // The connection can read as up before the subscription is taken again on it: its restore wakes the reader once more.
+                _restoresToWake.Add(failed?.EndPoint);
             }
             else
             {
-                _unnamedFailure = true;
+                if (failed is not null)
+                {
+                    _subscriptionsDown.Add(failed.EndPoint);
+                }
+                else
+                {
+                    _unnamedFailure = true;
+                }
+                PublishLiveLocked();
             }
-            Interlocked.Increment(ref _connectionFailures);
-            PublishLiveLocked();
+        }
+
+        // A ring published while the connection was down is lost: one read covers it, as on a restore.
+        if (over)
+        {
+            _waiter.Signal();
+        }
+    }
+
+    /// <summary>
+    /// Whether the channel's subscription connection is up and so is each server a failure named. The channel alone is not enough:
+    /// in a cluster a channel with no current server is answered for by any connected primary.
+    /// </summary>
+    /// <remarks>Asked of the multiplexer that raised the event, never of the connector, whose subscriber can block until it connects.</remarks>
+    private bool UpAgain(object? sender, IEnumerable<EndPoint?> endPoints)
+    {
+        if (sender is not IConnectionMultiplexer multiplexer)
+        {
+            return false;
+        }
+
+        try
+        {
+            return multiplexer.GetSubscriber().IsConnected(_channelValue)
+                && endPoints.All(endPoint => endPoint is not null && multiplexer.GetServer(endPoint).IsConnected);
+        }
+        catch (Exception)
+        {
+            // A multiplexer that cannot say (no pub/sub, disposed, a wrapper's own error): down until a restore says otherwise.
+            return false;
         }
     }
 
@@ -399,24 +448,14 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
                 return;
             }
             var wasLive = IsLiveLocked();
-            if (e is ConnectionFailedEventArgs restored)
-            {
-                // Up again once the last subscription connection that went down is back, not on an unrelated restore.
-                if (restored.ConnectionType != ConnectionType.Subscription
-                    || !(_subscriptionsDown.Remove(restored.EndPoint) || _unnamedFailure)
-                    || _subscriptionsDown.Count > 0)
-                {
-                    return;
-                }
-                _unnamedFailure = false;
-            }
-            else
+            var owed = TakeRestoreToWakeLocked(e);
+            if (RestoreEndsFailuresLocked(sender, e))
             {
                 _unnamedFailure = false;
                 _subscriptionsDown.Clear();
+                PublishLiveLocked();
             }
-            PublishLiveLocked();
-            woke = !wasLive && IsLiveLocked();
+            woke = owed || (!wasLive && IsLiveLocked());
         }
 
         // A ring published before the subscription was taken again on the restored connection is lost: one read covers it.
@@ -424,6 +463,42 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         {
             _waiter.Signal();
         }
+    }
+
+    // Under _liveGate. Whether this restore answers a failure handled once its connection was already back.
+    private bool TakeRestoreToWakeLocked(EventArgs e)
+    {
+        switch (e)
+        {
+            case ConnectionFailedEventArgs { ConnectionType: ConnectionType.Subscription } restored:
+                return _restoresToWake.Remove(restored.EndPoint);
+            case ConnectionFailedEventArgs:
+                return false;
+            default:
+                var owed = _restoresToWake.Count > 0;
+                _restoresToWake.Clear();
+                return owed;
+        }
+    }
+
+    // Under _liveGate. Up again once the last subscription connection that went down is back, not on an unrelated restore.
+    private bool RestoreEndsFailuresLocked(object? sender, EventArgs e)
+    {
+        if (e is not ConnectionFailedEventArgs restored)
+        {
+            return true;
+        }
+
+        if (restored.ConnectionType == ConnectionType.Subscription
+            && (_subscriptionsDown.Remove(restored.EndPoint) || _unnamedFailure)
+            && _subscriptionsDown.Count == 0)
+        {
+            return true;
+        }
+
+        // The subscription restore may have been handled before the failure it answers, while the server's command connection was
+        // still down; any later restore then finds the failures it recorded over, or none is left to end them.
+        return (_unnamedFailure || _subscriptionsDown.Count > 0) && UpAgain(sender, _subscriptionsDown);
     }
 
     private void PublishLive()
