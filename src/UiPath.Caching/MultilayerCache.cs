@@ -18,7 +18,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
 
     // The local entries kept after a read the inner tier could not confirm. Refresh-ahead writes without reading first, so it skips them.
     // Weak keys: an entry that leaves the local tier leaves this table with it.
-    private readonly ConditionalWeakTable<object, object> _keptUnconfirmed = new();
+    private readonly ConditionalWeakTable<object, object> _keptUnconfirmed = [];
 
     public MultilayerCache(
         string cacheName,
