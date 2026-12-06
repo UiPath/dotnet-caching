@@ -248,6 +248,22 @@ internal sealed partial class RedisCache
         return true;
     }
 
+    /// <summary>Every key as a miss the server did not confirm.</summary>
+    private static KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetUnconfirmedEntries<T>(CacheKey[] keys) =>
+        Array.ConvertAll(keys, static k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, UnconfirmedMiss<T>.Instance));
+
+    /// <summary>Marks each key whose slot's anchored read failed or was refused as unconfirmed: the key may hold a value.</summary>
+    private static void MarkUnanchored<T>(CacheKey[] keys, int[] positions, KeyLife[] lives, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues)
+    {
+        for (var k = 0; k < positions.Length; k++)
+        {
+            if (!lives[k].IsAnchored)
+            {
+                retValues[positions[k]] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[positions[k]], UnconfirmedMiss<T>.Instance);
+            }
+        }
+    }
+
     private static KeyValuePair<CacheKey, T?>[] GetDefaultValues<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, T?>(k, default))];
 
@@ -683,6 +699,8 @@ internal sealed partial class RedisCache
         }
 
         var expired = false;
+        // Until the server answers, a failure says nothing about the key: the miss it leaves is unconfirmed.
+        var answered = false;
         try
         {
             // Per attempt; boxed so the pipeline stays bool.
@@ -699,15 +717,27 @@ internal sealed partial class RedisCache
 
             if (!committed || read.Value is not { } result)
             {
+                // The pipeline gave its default: an open circuit refused the read.
+                ret = UnconfirmedMiss<T>.Instance;
                 return TShape.Of(ret, false, redisKey, operation);
             }
 
+            answered = true;
             var (value, expiration) = result.Value;
             var (entry, readAgain, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, KeyLife.Late(expiration), expiration, format);
             if (readAgain)
             {
-                // A late read never accepts a frame with a window. The anchored read alone judges it.
+                // A late read never accepts a frame with a window. The anchored read alone judges it, so until it answers the key may hold a value.
+                answered = false;
                 (value, var life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
+                if (!life.IsAnchored)
+                {
+                    // The pipeline gave its default: the anchored read was refused.
+                    ret = UnconfirmedMiss<T>.Instance;
+                    return TShape.Of(ret, false, redisKey, operation);
+                }
+
+                answered = true;
                 (entry, _, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
             }
 
@@ -724,6 +754,10 @@ internal sealed partial class RedisCache
         catch (Exception ex) when (format.Handles(ex))
         {
             LogRedisCacheException(ex);
+            if (!answered)
+            {
+                ret = UnconfirmedMiss<T>.Instance;
+            }
         }
         finally
         {
@@ -948,6 +982,8 @@ internal sealed partial class RedisCache
         var retValues = GetDefaultEntries<T>(keys);
         var reads = InitReads(redisKeys);
         List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys = null;
+        // Until the server answers, a failure says nothing about the keys: the misses it leaves are unconfirmed.
+        var answered = false;
         try
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
@@ -968,6 +1004,7 @@ internal sealed partial class RedisCache
                 },
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
+            answered = true;
 
             List<int>? again = format.Frame.Window > TimeSpan.Zero
                 ? [.. Enumerable.Range(0, keys.Length)]
@@ -976,12 +1013,17 @@ internal sealed partial class RedisCache
             if (again is not null)
             {
                 // A late read never accepts a frame with a window: those keys again, through the anchored read, whose answers alone make the entries.
+                // Until it answers, a failure says nothing about them.
+                answered = false;
                 var positions = again.ToArray();
                 if (!TryCompleteAtomicBatchRead(Pick(redisKeys, positions), onMaster: false, out var batch, out var pending, token))
                 {
                     batch = await pending.ConfigureAwait(false);
                 }
 
+                // The server answered: a key whose slot it could not read stays unconfirmed, and a value that fails to decode is a miss, as in the plain read.
+                MarkUnanchored(keys, positions, batch.Lives, retValues);
+                answered = true;
                 RecordAnchoredEntries(keys, reads, positions, batch, retValues, format, ref unreadableKeys);
             }
 
@@ -996,7 +1038,7 @@ internal sealed partial class RedisCache
         {
             operation.Stop();
             LogRedisCacheException(ex);
-            retValues = GetDefaultEntries<T>(keys);
+            retValues = answered ? GetDefaultEntriesKeepingUnconfirmed(retValues) : GetUnconfirmedEntries<T>(keys);
             reads = InitReads(redisKeys);
         }
         finally
@@ -1018,6 +1060,12 @@ internal sealed partial class RedisCache
         for (var k = 0; k < positions.Length; k++)
         {
             var i = positions[k];
+            if (!batch.Lives[k].IsAnchored)
+            {
+                // Marked unconfirmed by MarkUnanchored.
+                continue;
+            }
+
             var (found, deserialized) = InterpretBatchRead<T, TFormat>(reads[i].Key, batch.Values[k], batch.Lives[k], format, ref unreadableKeys, out var frame);
             if (found)
             {
@@ -1033,13 +1081,18 @@ internal sealed partial class RedisCache
         List<int>? again = null;
         for (var g = 0; g < groups.Length; g++)
         {
-            // A slot whose read did not commit reads as misses; the others keep their entries.
+            // A slot whose read did not commit reads as unconfirmed misses; the others keep their entries.
+            var group = groups[g];
             if (groupReads[g] is not { } result)
             {
+                foreach (var i in group)
+                {
+                    retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], UnconfirmedMiss<T>.Instance);
+                }
+
                 continue;
             }
 
-            var group = groups[g];
             var (values, expirations) = result.Value;
             for (var j = 0; j < group.Length; j++)
             {
@@ -1069,4 +1122,8 @@ internal sealed partial class RedisCache
 
     private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntries<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, DefaultEntry<T>()))];
+
+    /// <summary>Every key as a miss, except those already marked unconfirmed: a later failure does not confirm them.</summary>
+    private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntriesKeepingUnconfirmed<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries) =>
+        Array.ConvertAll(entries, e => e.Value is IUnconfirmedMiss ? e : new KeyValuePair<CacheKey, ICacheEntry<T?>>(e.Key, DefaultEntry<T>()));
 }

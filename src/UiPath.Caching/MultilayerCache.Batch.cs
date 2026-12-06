@@ -112,6 +112,52 @@ internal sealed partial class MultilayerCache
         return results;
     }
 
+    /// <summary>The probe slots the inner tier did not answer with a value.</summary>
+    private static List<int> StillMissing<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe)
+    {
+        var stillMissing = new List<int>();
+        for (var i = 0; i < probe.Length; i++)
+        {
+            if (!probe[i].Value.Found)
+            {
+                stillMissing.Add(i);
+            }
+        }
+        return stillMissing;
+    }
+
+    /// <summary>The write set in two: the entries to write to the inner tier, and those whose miss it could not confirm (<see cref="IUnconfirmedMiss"/>), which are kept locally only.</summary>
+    [SuppressMessage("Major Code Smell", "S3267:Loops should be simplified with LINQ expressions", Justification = "A closure per call on the batch miss path.")]
+    private static (CacheEntryValue<T>[] Fill, CacheEntryValue<T>[] Keep) SplitUnconfirmed<T>(
+        List<CacheEntryValue<T>> toStore,
+        CacheEntryOptions[] missOptions,
+        KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe,
+        List<int> stillMissing)
+    {
+        HashSet<string>? unconfirmed = null;
+        foreach (var index in stillMissing)
+        {
+            if (probe[index].Value is IUnconfirmedMiss)
+            {
+                (unconfirmed ??= new HashSet<string>(StringComparer.Ordinal)).Add(missOptions[index].CacheKey.Name);
+            }
+        }
+
+        if (unconfirmed is null)
+        {
+            return (toStore.ToArray(), []);
+        }
+
+        var fill = new List<CacheEntryValue<T>>(toStore.Count);
+        var keep = new List<CacheEntryValue<T>>(unconfirmed.Count);
+        foreach (var entry in toStore)
+        {
+            (unconfirmed.Contains(entry.CacheEntry.CacheKey.Name) ? keep : fill).Add(entry);
+        }
+
+        return (fill.ToArray(), keep.ToArray());
+    }
+
     private static bool HasRepeatedStatePooled<TState>(KeyValuePair<CacheKey, TState>[] entries)
         where TState : notnull
     {
@@ -384,39 +430,16 @@ internal sealed partial class MultilayerCache
         where TState : notnull
         where TInner : struct, IInnerWriter
     {
-        var stillMissing = new List<int>();
-        for (var i = 0; i < missOptions.Length; i++)
-        {
-            if (!probe[i].Value.Found)
-            {
-                stillMissing.Add(i);
-            }
-        }
+        var stillMissing = StillMissing(probe);
         if (stillMissing.Count == 0)
         {
             return probe;
         }
 
-        var requestStates = new TState[stillMissing.Count];
-        var mappedKeys = new CacheKey[stillMissing.Count];
-        // Log-only, so it is not built for a disabled level.
-        var missedOptions = _logger.IsEnabled(LogLevel.Debug) ? new CacheEntryOptions[stillMissing.Count] : null;
-        for (var i = 0; i < stillMissing.Count; i++)
-        {
-            requestStates[i] = missStates[stillMissing[i]];
-            mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
-            if (missedOptions is not null)
-            {
-                missedOptions[i] = missOptions[stillMissing[i]];
-            }
-        }
+        var (requestStates, mappedKeys) = MapStillMissing<T, TState>(missOptions, missStates, stillMissing);
 
         // Names the batch in the timeout event only, so it is hashed only when a timeout is set.
         var telemetryKey = policy.FactoryTimeout is { } timeout && timeout > TimeSpan.Zero ? CompositeCacheKey.For(mappedKeys) : default;
-        if (missedOptions is not null)
-        {
-            LogBatchCacheMissed(Logged(missedOptions, typeof(T)), stillMissing.Count);
-        }
 
         var watched = BeginBatchFill(missOptions, stillMissing);
         try
@@ -435,7 +458,18 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
-                    adopted = await store.FillBatchAsync(this, toStore.ToArray(), watched, policy, token).ConfigureAwait(false);
+                    // A key whose read the inner tier could not confirm is kept locally only, as while it is disconnected; the others are written.
+                    var (fill, keep) = SplitUnconfirmed(toStore, missOptions, probe, stillMissing);
+                    keep = KeepIntact(keep, watched);
+                    if (keep.Length > 0)
+                    {
+                        await InternalSetAsync<T>(keep, innerCacheDisconnected: true, policy, keepRefused: true, token).ConfigureAwait(false);
+                    }
+
+                    if (fill.Length > 0)
+                    {
+                        adopted = await store.FillBatchAsync(this, fill, watched, policy, token).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -445,6 +479,58 @@ internal sealed partial class MultilayerCache
         {
             EndBatchFill(watched);
         }
+    }
+
+    /// <summary>The generator's request and the keys it covers, one per still-missing slot; logs the misses.</summary>
+    private (TState[] RequestStates, CacheKey[] MappedKeys) MapStillMissing<T, TState>(
+        CacheEntryOptions[] missOptions,
+        TState[] missStates,
+        List<int> stillMissing)
+    {
+        var requestStates = new TState[stillMissing.Count];
+        var mappedKeys = new CacheKey[stillMissing.Count];
+        // Log-only, so it is not built for a disabled level.
+        var missedOptions = _logger.IsEnabled(LogLevel.Debug) ? new CacheEntryOptions[stillMissing.Count] : null;
+        for (var i = 0; i < stillMissing.Count; i++)
+        {
+            requestStates[i] = missStates[stillMissing[i]];
+            mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
+            if (missedOptions is not null)
+            {
+                missedOptions[i] = missOptions[stillMissing[i]];
+            }
+        }
+
+        if (missedOptions is not null)
+        {
+            LogBatchCacheMissed(Logged(missedOptions, typeof(T)), stillMissing.Count);
+        }
+        return (requestStates, mappedKeys);
+    }
+
+    /// <summary>The entries to keep locally, less those whose key was written or removed while the generator ran: they may be older than what that left.</summary>
+    private CacheEntryValue<T>[] KeepIntact<T>(CacheEntryValue<T>[] keep, Dictionary<string, long> watched)
+    {
+        if (keep.Length == 0)
+        {
+            return keep;
+        }
+
+        var intact = new List<CacheEntryValue<T>>(keep.Length);
+        foreach (var entry in keep)
+        {
+            var name = entry.CacheEntry.CacheKey.Name;
+            if (_background.FillIntact(name, BatchToken(watched, name)))
+            {
+                intact.Add(entry);
+            }
+            else
+            {
+                _background.FillSuperseded();
+            }
+        }
+
+        return intact.Count == keep.Length ? keep : intact.ToArray();
     }
 
     /// <summary>The write set: the answered still-missing slots, minus the nulls this cache does not store.</summary>

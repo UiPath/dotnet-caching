@@ -71,7 +71,7 @@ internal sealed partial class MultilayerCache
             return new ValueTask<T?>(entry.Value);
         }
 
-        var generated = GetOrGenerateEntryAsync<T, (Func<CancellationToken, Task<T?>> Generator, WriteAnchor Anchor)>(miss.Options, (miss.Generator, anchor), miss.Policy, static (cache, options, g, p, scope) => cache.RunGeneratorAndStoreEntryAnchoredAsync(options, g.Anchor, g.Generator, p, scope), miss.Seen, miss.InnerMissed, token);
+        var generated = GetOrGenerateEntryAsync<T, (Func<CancellationToken, Task<T?>> Generator, WriteAnchor Anchor)>(miss.Options, (miss.Generator, anchor), miss.Policy, static (cache, options, g, p, scope) => cache.RunGeneratorAndStoreEntryAnchoredAsync(options, g.Anchor, g.Generator, p, scope), miss.Seen, InnerReadOf(miss.InnerMissed, entry), token);
         if (generated.IsCompletedSuccessfully)
         {
             return new ValueTask<T?>(((ICacheEntry<T?>)generated.Result!).Value);
@@ -132,7 +132,7 @@ internal sealed partial class MultilayerCache
             policy,
             static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAnchoredAsync(o, g.Anchor, g.Generator, p, scope),
             seen,
-            localMissed,
+            InnerReadOf(localMissed, entry),
             token).ConfigureAwait(false))!;
         return ResultOf(generated, recorder.Ran);
     }
@@ -162,7 +162,7 @@ internal sealed partial class MultilayerCache
             return entry.Value;
         }
 
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, (Func<CancellationToken, Task<GeneratedValue<T>>> Generator, WriteAnchor Anchor)>(cacheEntryOptions, (bind(source), anchor), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAnchoredAsync(options, g.Anchor, g.Generator, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, (Func<CancellationToken, Task<GeneratedValue<T>>> Generator, WriteAnchor Anchor)>(cacheEntryOptions, (bind(source), anchor), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAnchoredAsync(options, g.Anchor, g.Generator, p, scope), seen, InnerReadOf(localMissed, entry), token).ConfigureAwait(false))!;
         return result.Value;
     }
 

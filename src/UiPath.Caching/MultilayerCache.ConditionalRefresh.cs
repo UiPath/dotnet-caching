@@ -51,7 +51,7 @@ internal sealed partial class MultilayerCache
         if (localMissed && !_sharedInner)
         {
             var run = new ConditionalRefreshRun<T, TState>(this, cacheEntryOptions.CacheKey, policy, state, generator);
-            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, run, policy, static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: true), seen, localMissed, token).ConfigureAwait(false))!;
+            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, run, policy, static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: true), seen, InnerReadOf(localMissed), token).ConfigureAwait(false))!;
             return kept.Value;
         }
 
@@ -65,7 +65,7 @@ internal sealed partial class MultilayerCache
         }
 
         var miss = new ConditionalRefreshRun<T, TState>(this, cacheEntryOptions.CacheKey, policy, state, generator);
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, miss, policy, static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: false), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, ConditionalRefreshRun<T, TState>>(cacheEntryOptions, miss, policy, static (cache, options, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAsync(options, r, p, scope, localOnly: false), seen, InnerReadOf(localMissed, entry), token).ConfigureAwait(false))!;
         return result.Value;
     }
 
@@ -92,7 +92,7 @@ internal sealed partial class MultilayerCache
             policy,
             static (cache, o, r, p, scope) => cache.RunConditionalRefreshAndStoreEntryAnchoredAsync(o, r, p, scope),
             seen,
-            innerMissed: false,
+            InnerReadOf(innerMissed: false, entry),
             token).ConfigureAwait(false))!;
     }
 
@@ -265,7 +265,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<ICacheEntry<T?>> RegenerateAndStoreAsync<T>(CacheEntryOptions options, IRefreshConfirmation<T> run, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
-        var fresh = BeginFill(options, scope with { Fill = BackgroundWrites.Untracked }, localOnly, independentTiming: true);
+        var fresh = BeginFill(options, scope.Unwatched, localOnly, independentTiming: true);
         try
         {
             var again = await run.RegenerateAsync(fresh.Token).ConfigureAwait(false);

@@ -165,7 +165,7 @@ internal sealed partial class MultilayerCache
                         late = true;
 
                         // For a caller that joined the run without fail-safe; observed here, since such a caller may stop waiting for it.
-                        var finished = StartLateFinish(generation, own, options, typeof(T), policy, localOnly, replaced, _background.FillElapsed(name, scope.Fill), store);
+                        var finished = StartLateFinish(generation, own, options, typeof(T), policy, localOnly, scope.InnerUnconfirmed, replaced, _background.FillElapsed(name, scope.Fill), store);
                         var answer = LateEntryAsync(generation, finished, entryOf, options.Expiration);
                         answer.Forget();
                         return (default!, ServeStale(Logged(options, typeof(T)), current, kept, policy, ReasonTimeout, null, answer));
@@ -227,10 +227,10 @@ internal sealed partial class MultilayerCache
         return StaleOrNull?.IsCurrent(name, kept) == true ? false : null;
     }
 
-    private Task<ICacheEntry<T?>?> StartLateFinish<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, TimeSpan? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
+    private Task<ICacheEntry<T?>?> StartLateFinish<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, bool innerUnconfirmed, StaleValue replaced, TimeSpan? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
         Interlocked.Increment(ref _lateGenerations);
-        var finished = FinishLateAsync(generation, own, options.WithToken(CancellationToken.None), entryType, policy, localOnly, replaced, ran is { } elapsed ? (elapsed, _clock.GetTimestamp()) : null, store);
+        var finished = FinishLateAsync(generation, own, options.WithToken(CancellationToken.None), entryType, policy, localOnly, innerUnconfirmed, replaced, ran is { } elapsed ? (elapsed, _clock.GetTimestamp()) : null, store);
         finished.Forget();
         return finished;
     }
@@ -276,7 +276,8 @@ internal sealed partial class MultilayerCache
         return won.Token;
     }
 
-    private async Task<ICacheEntry<T?>?> FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
+    /// <param name="innerUnconfirmed">The generation followed a read the inner tier could not confirm, so its value is kept locally only, late as on time.</param>
+    private async Task<ICacheEntry<T?>?> FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, bool innerUnconfirmed, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
         var outcome = "failed";
         var shutdown = default(CancellationTokenRegistration);
@@ -298,7 +299,8 @@ internal sealed partial class MultilayerCache
             LateOf.Value = late;
             try
             {
-                var entry = await store(this, options, result, policy, new GenerationScope(null, options.Token), localOnly).ConfigureAwait(false);
+                var lateScope = new GenerationScope(null, options.Token);
+                var entry = await store(this, options, result, policy, innerUnconfirmed ? lateScope.AfterUnconfirmedRead() : lateScope, localOnly).ConfigureAwait(false);
                 outcome = late.Written ? "stored" : "discarded";
                 return late.AcceptedConfirmation ? entry : null;
             }

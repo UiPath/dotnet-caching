@@ -2,6 +2,14 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
+    /// <summary>What a caller's read of the inner tier told: <paramref name="read"/> is the entry it found, when it has one to give.</summary>
+    private static InnerRead InnerReadOf(bool innerMissed, ICacheEntry? read = null) => read switch
+    {
+        IUnconfirmedMiss => InnerRead.Unconfirmed,
+        _ when innerMissed => InnerRead.Missed,
+        _ => InnerRead.None,
+    };
+
     /// <summary>A local hit only, never the inner tier: for a caller that has just taken a key, where the only thing that can have changed is a run of this process.</summary>
     private bool TryGetLocalEntry<T>(CacheEntryOptions options, [MaybeNullWhen(false)] out ICacheEntry<T?> entry)
     {
@@ -22,25 +30,25 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         long seen,
-        bool innerMissed,
+        InnerRead innerRead,
         CancellationToken token)
     {
         return SharesRuns(policy.Lock)
-            ? RunFirstAsync<T, TGenerator>(options, generator, policy, generate, seen, innerMissed, token)
-            : GenerateGuardedAsync<T, TGenerator>(options, generator, policy, generate, new GenerationScope(null, token), innerMissed);
+            ? RunFirstAsync<T, TGenerator>(options, generator, policy, generate, seen, innerRead, token)
+            : GenerateGuardedAsync<T, TGenerator>(options, generator, policy, generate, new GenerationScope(null, token).After(innerRead), innerRead);
     }
 
     /// <summary>The generation itself: under the key's distributed lock when one is enabled, which is taken by the caller that runs it, held until the run ends, and followed by a read of both tiers that may find what another process stored; otherwise the generator at once. The frame returned ends the shared run, when the scope carries one.</summary>
-    /// <param name="innerMissed">The caller has just read the inner tier and missed, so with <c>DistributedLockSkipReread</c> a lock taken at its first attempt needs no second inner read.</param>
+    /// <param name="innerRead">What the caller's read of the inner tier just found. A miss the tier confirmed lets <c>DistributedLockSkipReread</c> take a lock got at its first attempt with no second inner read.</param>
     private ValueTask<object?> GenerateGuardedAsync<T, TGenerator>(
         CacheEntryOptions options,
         TGenerator generator,
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         GenerationScope scope,
-        bool innerMissed) =>
+        InnerRead innerRead) =>
         DistributedLockOn(policy.Lock)
-            ? GenerateUnderDistributedLockAsync<T, TGenerator>(options, generator, policy, generate, scope, innerMissed)
+            ? GenerateUnderDistributedLockAsync<T, TGenerator>(options, generator, policy, generate, scope, innerRead)
             : generate(this, options, generator, policy, scope);
 
     private async ValueTask<object?> GenerateUnderDistributedLockAsync<T, TGenerator>(
@@ -49,12 +57,13 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         GenerationScope scope,
-        bool innerMissed)
+        InnerRead innerRead)
     {
         object? result;
         try
         {
-            var maySkip = innerMissed && SkipsRereadUnderLock(policy.Lock);
+            // A read that failed told nothing, so the key is read again under the lock whatever the option says.
+            var maySkip = innerRead == InnerRead.Missed && SkipsRereadUnderLock(policy.Lock);
             var (lease, contended) = maySkip
                 ? await AcquireDistributedLeaseAsync(options.CacheKey, policy.Lock, scope.Token).ConfigureAwait(false)
                 : (await AcquireDistributedLockAsync(options.CacheKey, policy.Lock, scope.Token).ConfigureAwait(false), true);
@@ -69,7 +78,15 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
+                    // A plain miss read while the inner tier is down never reached it and confirms nothing: the caller's read still decides then.
+                    // A read that failed always marks the generation, whatever the connection did meanwhile.
+                    var connected = _connectionState.IsConnected;
                     current = await GetCacheEntryInnerAsync<T>(options with { Token = scope.Token }, policy).ConfigureAwait(false);
+                    if (current is IUnconfirmedMiss || (connected && _connectionState.IsConnected))
+                    {
+                        // The read under the lock is the newer word: whether the generation writes the inner tier follows it, not the caller's read.
+                        scope = scope.AfterRead(current);
+                    }
                 }
 
                 // This frame ends the run once the lease is released, so a peer that takes the lock next finds the value; the generation inside does not end it.
@@ -93,10 +110,10 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         long seen,
-        bool innerMissed,
+        InnerRead innerRead,
         CancellationToken token)
     {
-        var pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, innerMissed, token, out var started);
+        var pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, innerRead, token, out var started);
         // The caller that started the run awaits its own work, which is never given up; only one that joined a batch's or TryAdd's reservation can see it abandoned.
         if (started)
         {
@@ -105,12 +122,12 @@ internal sealed partial class MultilayerCache
 
         if (!pending.IsCompletedSuccessfully)
         {
-            return AwaitJoinedRunAsync<T, TGenerator>(pending, options, generator, policy, generate, seen, token);
+            return AwaitJoinedRunAsync<T, TGenerator>(pending, options, generator, policy, generate, seen, innerRead, token);
         }
 
         // Read once: a ValueTask can be consumed only once.
         var done = pending.Result;
-        return done is IStaleEntry ? AwaitJoinedRunAsync<T, TGenerator>(new(done), options, generator, policy, generate, seen, token) : new(done);
+        return done is IStaleEntry ? AwaitJoinedRunAsync<T, TGenerator>(new(done), options, generator, policy, generate, seen, innerRead, token) : new(done);
     }
 
     private async ValueTask<object?> AwaitJoinedRunAsync<T, TGenerator>(
@@ -120,8 +137,11 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         long seen,
+        InnerRead innerRead,
         CancellationToken token)
     {
+        // A generation of its own is not a reread: a caller whose read failed still keeps its value locally only.
+        var rerun = innerRead == InnerRead.Unconfirmed ? InnerRead.Unconfirmed : InnerRead.None;
         while (true)
         {
             try
@@ -144,12 +164,12 @@ internal sealed partial class MultilayerCache
                 }
 
                 // The value went while the run was ending, perhaps before this caller came: it is answered by a generation of its own.
-                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, innerMissed: false, token, out _);
+                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out _);
             }
             catch (InFlightAbandonedException)
             {
                 // The batch or TryAdd that held the key gave it up: it is up for taking again, after a wait that makes the caller's miss stale.
-                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, innerMissed: false, token, out _);
+                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out _);
             }
             catch (Exception ex) when (CanFallBack(ex, token) && TryGetStale<T>(options.CacheKey.Name, policy, out var current, out var kept))
             {
@@ -165,17 +185,17 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         Func<MultilayerCache, CacheEntryOptions, TGenerator, CachePolicy, GenerationScope, ValueTask<object?>> generate,
         long seen,
-        bool innerMissed,
+        InnerRead innerRead,
         CancellationToken token,
         out bool started) =>
         _generations.StartOrJoinAsync(
             new InFlightKey(options.CacheKey.Name, typeof(T), null, null),
-            (Cache: this, Options: options, Generator: generator, Policy: policy, Generate: generate, Seen: seen, InnerMissed: innerMissed),
+            (Cache: this, Options: options, Generator: generator, Policy: policy, Generate: generate, Seen: seen, InnerRead: innerRead),
             static (state, run) =>
                 // A write in this process since the caller read the key may have left its value in the local tier, which a run writes before it leaves the table.
                 state.Cache._localMemorySetter.Writes != state.Seen && state.Cache.TryGetLocalEntry<T>(state.Options, out var current)
                     ? new ValueTask<object?>(current)
-                    : state.Cache.GenerateGuardedAsync<T, TGenerator>(state.Options, state.Generator, state.Policy, state.Generate, new GenerationScope(run, run.Token, run), state.InnerMissed),
+                    : state.Cache.GenerateGuardedAsync<T, TGenerator>(state.Options, state.Generator, state.Policy, state.Generate, new GenerationScope(run, run.Token, run).After(state.InnerRead), state.InnerRead),
             token,
             out started);
 
@@ -283,7 +303,8 @@ internal sealed partial class MultilayerCache
             return false;
         }
 
-        disconnected = GetInnerCacheDisconnected();
+        // A tier whose read just failed is written no more than a disconnected one: the value is kept locally for the disconnected cap, and the next read after it asks the tier again.
+        disconnected = GetInnerCacheDisconnected() || scope.InnerUnconfirmed;
         if (localOnly && !disconnected)
         {
             RecordLateWrite(KeepGeneratedLocally(options, value, policy, entry));
@@ -292,7 +313,8 @@ internal sealed partial class MultilayerCache
 
         // The starter's token, unless it cancelled while callers that joined still wait for the value: then the run's, which outlives it.
         store = options.Token.IsCancellationRequested && !scope.IsAbandoned ? options with { Token = scope.Token } : options;
-        if (!disconnected && !_background.FillIntact(options.CacheKey.Name, scope.Fill))
+        // A value kept locally after an unconfirmed read is checked too: it must not cover a write or removal made while it was generated.
+        if ((!disconnected || scope.InnerUnconfirmed) && !_background.FillIntact(options.CacheKey.Name, scope.Fill))
         {
             // Written or removed since the generator started, so this value may be older than what it left: neither stored nor kept.
             _background.FillSuperseded();
@@ -361,7 +383,7 @@ internal sealed partial class MultilayerCache
 
         if (localMissed && !_sharedInner)
         {
-            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, static (f, ct) => f(ct), p, scope, localOnly: true), seen, localMissed, token).ConfigureAwait(false))!;
+            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, static (f, ct) => f(ct), p, scope, localOnly: true), seen, InnerReadOf(localMissed), token).ConfigureAwait(false))!;
             return kept.Value;
         }
 
@@ -373,7 +395,7 @@ internal sealed partial class MultilayerCache
             return entry.Value;
         }
 
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, generator, policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, InnerReadOf(localMissed, entry), token).ConfigureAwait(false))!;
         return result.Value;
     }
 
@@ -394,7 +416,7 @@ internal sealed partial class MultilayerCache
 
         if (localMissed && !_sharedInner)
         {
-            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, (TState State, Func<TState, CancellationToken, Task<GeneratedValue<T>>> Generator)>(cacheEntryOptions, (state, generator), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g.State, g.Generator, p, scope, localOnly: true), seen, localMissed, token).ConfigureAwait(false))!;
+            var kept = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, (TState State, Func<TState, CancellationToken, Task<GeneratedValue<T>>> Generator)>(cacheEntryOptions, (state, generator), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g.State, g.Generator, p, scope, localOnly: true), seen, InnerReadOf(localMissed), token).ConfigureAwait(false))!;
             return kept.Value;
         }
 
@@ -406,7 +428,7 @@ internal sealed partial class MultilayerCache
             return entry.Value;
         }
 
-        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, StatefulCacheExtensions.BindGenerated(state, generator), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, localMissed, token).ConfigureAwait(false))!;
+        var result = (ICacheEntry<T?>)(await GetOrGenerateEntryAsync<T, Func<CancellationToken, Task<GeneratedValue<T>>>>(cacheEntryOptions, StatefulCacheExtensions.BindGenerated(state, generator), policy, static (cache, options, g, p, scope) => cache.RunGeneratedAndStoreEntryAsync(options, g, p, scope), seen, InnerReadOf(localMissed, entry), token).ConfigureAwait(false))!;
         return result.Value;
     }
 
