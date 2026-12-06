@@ -8,12 +8,12 @@ internal sealed record SourceMoveValue<T>(T? Value, SourceValidity Validity)
     {
         if (snapshot.Read.Kind != ReadOutcome.Found)
         {
-            return KeyMoveSnap.Of(snapshot.Read.Kind);
+            return Nonservable(snapshot, snapshot.Read.Kind);
         }
 
         if (snapshot.Read.Value is null && !cacheNulls)
         {
-            return KeyMoveSnap.Of(ReadOutcome.Absent);
+            return Nonservable(snapshot, ReadOutcome.Absent);
         }
 
         if (snapshot.Validity is not { ComparisonToken.IsEmpty: false, StoredPayloadBytes: >= 0 and var size } validity)
@@ -22,7 +22,7 @@ internal sealed record SourceMoveValue<T>(T? Value, SourceValidity Validity)
         }
 
         var ttl = Remaining(validity, now);
-        return ttl == 0 ? KeyMoveSnap.Of(ReadOutcome.Absent)
+        return ttl == 0 ? Nonservable(snapshot, ReadOutcome.Absent)
             : new KeyMoveSnap(ReadOutcome.Found, validity.ComparisonToken.ToArray(), ttl, now)
             {
                 Atomic = true,
@@ -73,4 +73,12 @@ internal sealed record SourceMoveValue<T>(T? Value, SourceValidity Validity)
         (validity.PhysicalUntil ?? validity.FreshUntil) is { } deadline
             ? Math.Max(0, (long)Math.Floor((deadline - now).TotalMilliseconds))
             : -1;
+
+    private static KeyMoveSnap Nonservable(SourceSnapshot<T> snapshot, ReadOutcome kind)
+    {
+        var snap = KeyMoveSnap.Of(kind);
+        return kind is ReadOutcome.Absent or ReadOutcome.Unreadable && snapshot.Validity is { ComparisonToken.IsEmpty: false } validity
+            ? snap with { Bytes = validity.ComparisonToken.ToArray() }
+            : snap;
+    }
 }

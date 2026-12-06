@@ -144,66 +144,19 @@ internal sealed class KeyPromotion<T>
     /// <param name="mover">Null for a read-through.</param>
     /// <param name="attempt">How many times the fence has moved already for this key.</param>
     /// <param name="ownership">Asked before CAP, PUB and the compare-delete, the steps that write; the read-through passes <see cref="AlwaysOwned.Instance"/>.</param>
-    public async ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
+    public ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
         if (!MapsReverseTarget(key))
         {
-            return PromotionResult<T>.Of(PromotionKind.Unmappable);
+            return ValueTask.FromResult(PromotionResult<T>.Of(PromotionKind.Unmappable));
         }
 
         var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
         var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
         var run = new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
-
-        // The capture comes before the snapshot of L, never in parallel. The bound counts from before CAP is sent, so a delayed CAP reply counts.
-        var events = data.ConnectionEvents();
-        var started = _p.Clock.GetTimestamp();
-        var (capture, refused) = await CaptureAsync(run, cancellationToken).ConfigureAwait(false);
-        if (refused is { } notCaptured)
-        {
-            return notCaptured;
-        }
-
-        var snap = await SourceSnapAsync(key, cancellationToken, mover?.ObserveSourceTtl).ConfigureAwait(false);
-        var replied = _p.Clock.GetTimestamp();
-        var (served, skipped, life) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
-        var deleteStaleTarget = _reverse && mover is not null && skipped is { Kind: PromotionKind.TooLarge };
-        if (skipped is { } skip && !deleteStaleTarget)
-        {
-            return skip;
-        }
-
-        var uncached = served with { Uncached = true };
-        if (AbandonReason(data, events, started, replied, life.TtlMs) is { } reason)
-        {
-            return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: reason);
-        }
-
-        if (deleteStaleTarget)
-        {
-            return await DeleteOversizedTargetAsync(run, capture, uncached, cancellationToken).ConfigureAwait(false);
-        }
-
-        byte[] encoded;
-        WriteLease lease = default;
-        try
-        {
-            encoded = Encode(snap, served, out lease);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: "encode_failed");
-        }
-
-        using var format = lease;
-        var (drained, unpublished, sentBytes) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, snap, cancellationToken).ConfigureAwait(false);
-        if (unpublished is { } stop)
-        {
-            return stop;
-        }
-
-        var lost = await DeleteSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
-        return lost ?? await CompletePromotionAsync(run, snap, served, drained, sentBytes, cancellationToken).ConfigureAwait(false);
+        return _p.SourceLayout is IClearableKeyMoveSource<T> source
+            ? RunWithSourceFenceAsync(source, run, cancellationToken)
+            : RunCoreAsync(run, cancellationToken);
     }
 
     /// <summary>Classifies <paramref name="key"/> as the mover would meet it, reading L and asking N whether it holds the key, and writes and counts nothing.</summary>
@@ -303,6 +256,77 @@ internal sealed class KeyPromotion<T>
     private static bool IsUnreadableSource(in Decoded<T> decoded) =>
         decoded.Class == DecodeClass.Unreadable ||
         decoded is { Class: not (DecodeClass.Expired or DecodeClass.Null), Value: null };
+
+    private async ValueTask<PromotionResult<T>> RunWithSourceFenceAsync(IClearableKeyMoveSource<T> source, PromotionRun run, CancellationToken cancellationToken)
+    {
+        await using var shared = await SourceMoveWriteAdmission.TryAcquireAsync(source, _p.Clock, _p.SourceTimeout, _p.SettleWithin(), wait: run.Mover is not null, cancellationToken).ConfigureAwait(false);
+        if (shared is null)
+        {
+            return PromotionResult<T>.Of(run.Mover is null ? PromotionKind.SourceFenceBusy : PromotionKind.Unavailable);
+        }
+
+        var result = await RunCoreAsync(run, cancellationToken).ConfigureAwait(false);
+        if (!result.UnconfirmedDelete)
+        {
+            shared.Settled();
+        }
+
+        return result;
+    }
+
+    private async ValueTask<PromotionResult<T>> RunCoreAsync(PromotionRun run, CancellationToken cancellationToken)
+    {
+        // The capture comes before the snapshot of L, never in parallel. The bound counts from before CAP is sent, so a delayed CAP reply counts.
+        var events = run.Data.ConnectionEvents();
+        var started = _p.Clock.GetTimestamp();
+        var (capture, refused) = await CaptureAsync(run, cancellationToken).ConfigureAwait(false);
+        if (refused is { } notCaptured)
+        {
+            return notCaptured;
+        }
+
+        var snap = await SourceSnapAsync(run.Key, cancellationToken, run.Mover?.ObserveSourceTtl).ConfigureAwait(false);
+        var replied = _p.Clock.GetTimestamp();
+        var (served, skipped, life) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        var deleteStaleTarget = _reverse && run.Mover is not null && skipped is { Kind: PromotionKind.TooLarge };
+        if (skipped is { } skip && !deleteStaleTarget)
+        {
+            return skip;
+        }
+
+        var uncached = served with { Uncached = true };
+        if (AbandonReason(run.Data, events, started, replied, life.TtlMs) is { } reason)
+        {
+            return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: reason);
+        }
+
+        if (deleteStaleTarget)
+        {
+            return await DeleteOversizedTargetAsync(run, capture, uncached, cancellationToken).ConfigureAwait(false);
+        }
+
+        byte[] encoded;
+        WriteLease lease = default;
+        try
+        {
+            encoded = Encode(snap, served, out lease);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: "encode_failed");
+        }
+
+        using var format = lease;
+        var (drained, unpublished, sentBytes) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, snap, cancellationToken).ConfigureAwait(false);
+        if (unpublished is { } stop)
+        {
+            return stop;
+        }
+
+        var (stopped, unconfirmed) = await DeleteSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        var result = stopped ?? await CompletePromotionAsync(run, snap, served, drained, sentBytes, cancellationToken).ConfigureAwait(false);
+        return result with { UnconfirmedDelete = unconfirmed };
+    }
 
     private async ValueTask<PromotionResult<T>> CompletePromotionAsync(PromotionRun run, KeyMoveSnap snap, PathRead<T> served, bool drained, int bytes, CancellationToken token)
     {
@@ -504,10 +528,16 @@ internal sealed class KeyPromotion<T>
     private bool CanDropFromSource(PromotionRun run, DecodeClass classification, bool targetCachesNulls) =>
         !_reverse && run.Mover is null && KeyMoveValueClasses.Droppable(classification, _p.NoOrigin, targetCachesNulls);
 
-    // The source copy is gone: what the run ends with, or that the owner lost it first.
-    // A quiet run only reads, so it never drops L.
-    private async ValueTask<PromotionResult<T>> DroppedAsync(PromotionRun run, KeyMoveSnap snap, PromotionResult<T> ended, CancellationToken cancellationToken) =>
-        run.Quiet ? ended : await DropSourceAsync(run, snap, cancellationToken).ConfigureAwait(false) ?? ended;
+    private async ValueTask<PromotionResult<T>> DroppedAsync(PromotionRun run, KeyMoveSnap snap, PromotionResult<T> ended, CancellationToken cancellationToken)
+    {
+        if (run.Quiet)
+        {
+            return ended;
+        }
+
+        var (stopped, unconfirmed) = await DropSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        return (stopped ?? ended) with { UnconfirmedDelete = unconfirmed };
+    }
 
     private PromotionResult<T>? Unmoved(PromotionRun run, MovedLife life, DecodeClass decoded, PathRead<T> served)
     {
@@ -721,24 +751,24 @@ internal sealed class KeyPromotion<T>
         }
     }
 
-    // The source stays as the copy unless the target is there; the delete is a compare against the exact bytes read. Null unless ownership was lost.
-    private async ValueTask<PromotionResult<T>?> DeleteSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
+    // The source stays as the copy unless the target is there.
+    private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DeleteSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
         if (await ExistsAsync(run.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false) != true)
         {
-            return null;
+            return default;
         }
 
         return await DropSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
     }
 
-    // The delete is a compare against the exact bytes read: a key that changed since stays. Null unless ownership was lost.
-    private async ValueTask<PromotionResult<T>?> DropSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
+    // Compare against the exact bytes read and keep admission while an unconfirmed delete can still land.
+    private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DropSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
         await At(SchedulePointStep.CompareDelete).ConfigureAwait(false);
         if (!await run.Ownership.HoldsAsync(cancellationToken).ConfigureAwait(false))
         {
-            return PromotionResult<T>.Of(PromotionKind.OwnershipLost);
+            return (PromotionResult<T>.Of(PromotionKind.OwnershipLost), false);
         }
 
         try
@@ -747,15 +777,14 @@ internal sealed class KeyPromotion<T>
         }
         catch (OwnershipLostException)
         {
-            return PromotionResult<T>.Of(PromotionKind.OwnershipLost);
+            return (PromotionResult<T>.Of(PromotionKind.OwnershipLost), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
         {
-            // L stays as a copy; N outranks it and the next promotion or pass removes it.
-            _ = ex;
+            return (null, true);
         }
 
-        return null;
+        return default;
     }
 
     private async ValueTask<DryRunProbe> ProbeDecodedAsync(string key, MoverFlavor mover, KeyMoveSnap snap, CancellationToken cancellationToken)

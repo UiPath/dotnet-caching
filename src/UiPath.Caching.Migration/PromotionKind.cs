@@ -30,6 +30,9 @@ internal enum PromotionKind
     /// <summary>The gate is closed or absent.</summary>
     GateClosed,
 
+    /// <summary>The source writer fence did not grant admission for the promotion.</summary>
+    SourceFenceBusy,
+
     /// <summary>The source read or decode was unreadable.</summary>
     Unreadable,
 

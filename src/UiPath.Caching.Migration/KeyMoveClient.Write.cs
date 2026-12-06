@@ -116,7 +116,9 @@ internal sealed partial class KeyMoveClient<T>
 
             if (await WriteAttemptAsync(key, writeValue, delete, px, absolute, plan, history, lease, run++, cancellationToken).ConfigureAwait(false) is { } result)
             {
-                return result;
+                return _p.SourceLayout is not null && value is not null && delete && result.Outcome == WriteOutcome.Committed
+                    ? result with { RemovedValue = true }
+                    : result;
             }
 
             plan = PlanFor(write: true);
@@ -173,13 +175,35 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         var form = new Form(key, steps, sourceBytes, targetBytes, px, unit.Id, MoveScripts.NewNonce(), absolute) { Reverse = reverse, First = !history.Attempted, Prior = history.Applied, Lease = lease, FormatLease = formatLease };
-        var ran = await RunStepsAsync(form, 0, unit, cancellationToken).ConfigureAwait(false);
-        if (ran.Rerun)
+        return await RunAdmittedWriteAsync(form, unit, history, run, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<WriteResult?> RunAdmittedWriteAsync(Form form, AdmittedUnit unit, WriteHistory history, int run, CancellationToken cancellationToken)
+    {
+        SourceMoveWriteAdmission? shared;
+        try
         {
-            history.Record(form.MarkerValue is not null);
+            shared = await AcquireMoveWriteAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (history.Applied && ex is not OutOfMemoryException)
+        {
+            return Typed(WriteOutcome.Unknown);
         }
 
-        return WriteFinished(ran, run, history.Applied);
+        await using (shared)
+        {
+            var ran = await RunStepsAsync(form, unit, history, cancellationToken).ConfigureAwait(false);
+            if (ran.Rerun)
+            {
+                shared?.Settled();
+            }
+            else
+            {
+                shared?.Settle(ran.Result);
+            }
+
+            return WriteFinished(ran, run, history.Applied);
+        }
     }
 
     // Every moving version needs its own fence bump after deleting its source.
@@ -278,9 +302,9 @@ internal sealed partial class KeyMoveClient<T>
 
     private WriteResult? AdmissionRerunRefusal(int run, bool applied) => run < _options.MaxReruns ? null : ClosedOrUnknown(applied);
 
-    private async ValueTask<(WriteResult Result, bool Rerun)> RunStepsAsync(Form form, int from, AdmittedUnit unit, CancellationToken cancellationToken)
+    private async ValueTask<(WriteResult Result, bool Rerun)> RunStepsAsync(Form form, AdmittedUnit unit, WriteHistory history, CancellationToken cancellationToken)
     {
-        for (var i = from; i < form.Steps.Length; i++)
+        for (var i = 0; i < form.Steps.Length; i++)
         {
             var sent = await SendAsync(form, form.Steps[i], cancellationToken).ConfigureAwait(false);
             if (sent.Marker is not null)
@@ -305,7 +329,7 @@ internal sealed partial class KeyMoveClient<T>
 
             if (sent.Code == MoveScripts.IdentityMismatch)
             {
-                return IdentityChanged(form, i, unit);
+                return IdentityChanged(form, i, unit, history);
             }
         }
 
@@ -314,10 +338,11 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // The identity changed: the whole unit runs again under the new rules, never retried under the old one.
-    private (WriteResult Result, bool Rerun) IdentityChanged(Form form, int step, AdmittedUnit unit)
+    private (WriteResult Result, bool Rerun) IdentityChanged(Form form, int step, AdmittedUnit unit, WriteHistory history)
     {
         if (unit.Readmit())
         {
+            history.Record(step != 0 || form.MarkerValue is not null);
             return (default, true);
         }
 
@@ -380,11 +405,13 @@ internal sealed partial class KeyMoveClient<T>
             form.Deadline ?? _p.Clock.GetUtcNow() + _options.RetryLife,
             async token =>
             {
+                await using var shared = await AcquireMoveWriteAsync(token).ConfigureAwait(false);
                 for (var i = step; i < form.Steps.Length; i++)
                 {
                     var sent = await SendAsync(form, form.Steps[i], token, retry: true).ConfigureAwait(false);
-                    if (sent.Failed is not null)
+                    if (sent.Failed is { } failed)
                     {
+                        shared?.Settle(Typed(failed));
                         return false;
                     }
 
@@ -393,11 +420,13 @@ internal sealed partial class KeyMoveClient<T>
                     if (sent.Code is MoveScripts.Superseded or MoveScripts.IdentityMismatch)
                     {
                         Count(RetrySuperseded);
+                        shared?.Settled();
                         return true;
                     }
                 }
 
                 await FinishMarkAsync(form).ConfigureAwait(false);
+                shared?.Settled();
                 return true;
             },
             form.FormatLease.Retain());

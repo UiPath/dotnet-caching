@@ -11,6 +11,47 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBase
 {
     [Fact]
+    public async Task A_promotion_holds_clear_until_a_compare_delete_with_a_lost_reply_has_settled()
+    {
+        var bound = TimeSpan.FromSeconds(45);
+        Func<Task<RedisResult>>? pendingDelete = null;
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(
+            layout: current => adapter = new ForeignHash(current) { BeforeClear = _ => Task.CompletedTask, SettleWithin = bound },
+            interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            {
+                if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is not [string script, RedisKey[] keys, RedisValue[] values, ..] ||
+                    values.Length != 2 || !script.Contains("matches_move(", StringComparison.Ordinal))
+                {
+                    return InterceptingProxy.Proceed;
+                }
+
+                pendingDelete = () => db.ScriptEvaluateAsync(script, keys, values, CommandFlags.DemandMaster);
+                return Task.FromException<RedisResult>(new TimeoutException("The compare-delete reply was lost."));
+            }));
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        await PutAsync(kit, "k", "held");
+
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("held"));
+        var delete = pendingDelete ?? throw new InvalidOperationException("Promotion did not attempt compare-delete.");
+        var clear = source.AcquireClearAsync(Ct).AsTask();
+        var blockedAfterReply = !clear.IsCompleted;
+        var clock = (ManualTimeProvider)kit.Clock;
+        clock.Advance(bound - TimeSpan.FromSeconds(1));
+        var blockedBeforeDeadline = !clear.IsCompleted;
+        var deleted = (long)await delete();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await using var lease = await clear.WaitAsync(Ct);
+
+        blockedAfterReply.Should().BeTrue();
+        blockedBeforeDeadline.Should().BeTrue();
+        deleted.Should().Be(1);
+        lease.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task A_foreign_stale_hash_promotes_with_its_original_logical_and_physical_bounds()
     {
         await using var kit = await OpenAsync();
@@ -195,6 +236,361 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
     }
 
     [Fact]
+    public async Task A_confirmed_move_write_settles_when_releasing_its_admission_throws()
+    {
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            OnMoveWriteRelease = () => throw new InvalidOperationException("release failed"),
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await using var node = ManagedNode(kit, source, bus: Bus);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, nPop: 0);
+        await PutAsync(kit, "k", "previous");
+        var published = Bus.Published;
+
+        var result = await node.Cache.SetAsync("k", new Item("latest"), cancellationToken: Ct);
+
+        result.Should().Be(WriteOutcome.Committed);
+        Bus.Published.Should().Be(published + 1);
+        (await source.GetAsync("k", Ct)).Value.Should().Be(new Item("latest"));
+    }
+
+    [Fact]
+    public async Task A_move_write_that_applied_before_a_refused_readmission_settles_as_unknown()
+    {
+        var acquireThrows = false;
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            OnMoveWriteAdmission = () =>
+            {
+                if (acquireThrows)
+                {
+                    throw new InvalidOperationException("acquire failed");
+                }
+            },
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await using var node = ManagedNode(kit, source, bus: Bus);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        await PutAsync(kit, "k", "previous");
+        kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.Bump)
+            {
+                await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+                acquireThrows = true;
+            }
+        };
+        var published = Bus.Published;
+
+        var result = await node.Cache.SetAsync("k", new Item("latest"), cancellationToken: Ct);
+
+        acquireThrows.Should().BeTrue();
+        result.Should().Be(WriteOutcome.Unknown);
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeTrue();
+        Bus.Published.Should().Be(published + 1);
+        var settled = node.Cache.WhenPendingSettledAsync();
+        settled.IsCompleted.Should().BeFalse();
+        ((ManualTimeProvider)kit.Clock).Advance(TimeSpan.FromMinutes(5));
+        await settled.WaitAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_timed_set_that_commits_a_delete_cannot_authorize_an_older_batch_refill()
+    {
+        await using var kit = await OpenAsync();
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        await kit.PrepareAsync("expires", "missing");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, nPop: 0);
+        var clock = (ManualTimeProvider)kit.Clock;
+        var deadline = clock.GetUtcNow().AddSeconds(1);
+        await PutAsync(kit, "expires", "old", deadline, deadline.AddMinutes(1));
+        var paused = new HeldAdapterCall();
+        var waitingWrite = false;
+        kit.Schedule.Hook = (step, _) =>
+        {
+            if (waitingWrite && step == SchedulePointStep.SourceSet)
+            {
+                waitingWrite = false;
+                return paused.PauseAsync(Ct);
+            }
+
+            return Task.CompletedTask;
+        };
+        KeyValuePair<CacheKey, int>[] keys = [new("expires", 1), new("missing", 2)];
+        var calls = new List<int[]>();
+        await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            keys,
+            async (states, token) =>
+            {
+                calls.Add(states);
+                if (states.Contains(2))
+                {
+                    waitingWrite = true;
+                    var holder = node.Cache.SetAsync("expires", new Item("lock holder"), cancellationToken: token).AsTask();
+                    await paused.Entered.Task.WaitAsync(token);
+                    var timed = node.Cache.SetAsync("expires", new Item("late value"), CacheExpiry.At(deadline), token).AsTask();
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    paused.Release.TrySetResult();
+                    (await holder).Should().Be(WriteOutcome.Committed);
+                    (await timed).Should().Be(WriteOutcome.Committed);
+                }
+
+                return states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item("factory"))).ToArray();
+            },
+            Ct);
+
+        calls.Select(states => string.Join(',', states)).Should().Equal("2", "1");
+        kit.Schedule.Steps.Should().Contain(SchedulePointStep.SourceDelete);
+        (await kit.ExistsAsync(kit.L("expires"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_held_source_clear_admission_blocks_a_managed_fill_or_create(bool fill)
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            BeforeClear = _ => Task.CompletedTask,
+            OnMoveWriteAdmission = () => waiting.TrySetResult(),
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, nPop: 0);
+        Task<bool> write;
+        await using (await source.AcquireClearAsync(Ct))
+        {
+            write = CommitFillOrCreateAsync();
+            (await Task.WhenAny(waiting.Task, write).WaitAsync(Ct)).Should().BeSameAs(waiting.Task);
+            write.IsCompleted.Should().BeFalse();
+            (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        }
+
+        (await write).Should().BeTrue();
+        (await source.GetAsync("k", Ct)).Value.Should().Be(new Item("latest"));
+
+        async Task<bool> CommitFillOrCreateAsync() => fill
+            ? (await kit.Client.FillAsync("k", new Item("latest"), null, null, Ct)).Outcome == WriteOutcome.Committed
+            : (await ((IPathClient<Item>)kit.Client).TryCreateAsync("k", new Item("latest"), null, Ct)).Outcome == AddOutcome.Added;
+    }
+
+    [Fact]
+    public async Task A_refused_move_fill_still_returns_the_generated_value()
+    {
+        await using var kit = await OpenAsync(layout: active => new ForeignHash(active) { RefuseMoveWrites = true });
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, nPop: 0);
+        var generated = new Item("generated");
+
+        var result = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(generated), cancellationToken: Ct);
+
+        result.Should().Be(generated);
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_busy_source_fence_leaves_read_through_promotion_for_a_later_read()
+    {
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            BeforeClear = _ => Task.CompletedTask,
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        await PutAsync(kit, "k", "held");
+
+        await using (await source.AcquireClearAsync(Ct))
+        {
+            var read = await kit.Client.ReadAsync("k", Ct);
+            read.Value.Should().Be(new Item("held"));
+            read.Uncached.Should().BeTrue();
+            (await kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+            (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        }
+
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("held"));
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_null_or_timed_out_source_grant_leaves_a_managed_write_unsent(bool timeout)
+    {
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            BeforeClear = _ => Task.CompletedTask,
+            RefuseMoveWrites = !timeout,
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, nPop: 0);
+
+        await using var clear = await source.AcquireClearAsync(Ct);
+        var write = kit.Client.SetAsync("k", new Item("latest"), null, Ct).AsTask();
+        if (timeout)
+        {
+            var clock = (ManualTimeProvider)kit.Clock;
+            var budget = await clock.NextTimerAsync(Ct);
+            write.IsCompleted.Should().BeFalse();
+            clock.Advance(budget);
+        }
+
+        await Assert.ThrowsAsync<CacheUnavailableException>(() => write);
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_synchronously_blocking_source_fence_is_cancelled_at_source_timeout(bool promotion)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unblocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adapterReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var kit = await OpenAsync(layout: active => new ForeignHash(active)
+        {
+            BeforeMoveWriteAdmission = token =>
+            {
+                using var registered = token.Register(() => cancelled.TrySetResult());
+                entered.TrySetResult();
+                unblocked.Task.GetAwaiter().GetResult();
+                adapterReturned.TrySetResult();
+                token.ThrowIfCancellationRequested();
+            },
+        });
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(promotion ? KeyMoveStates.Copying : KeyMoveStates.Preparing, nPop: 0);
+        await PutAsync(kit, "k", "held");
+        var operation = Task.Run(OperateAsync, cancellationToken);
+
+        try
+        {
+            await entered.Task.WaitAsync(cancellationToken);
+            var clock = (ManualTimeProvider)kit.Clock;
+            var budget = await clock.NextTimerAsync(cancellationToken);
+            budget.Should().Be(TimeSpan.FromSeconds(30));
+            operation.IsCompleted.Should().BeFalse();
+            clock.Advance(budget);
+
+            await operation.WaitAsync(cancellationToken);
+            await cancelled.Task.WaitAsync(cancellationToken);
+            adapterReturned.Task.IsCompleted.Should().BeFalse();
+            await kit.MoveGateAsync();
+            kit.Gate.OlderUnits(kit.Group).Should().Be(0);
+            (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        }
+        finally
+        {
+            unblocked.TrySetResult();
+            if (entered.Task.IsCompletedSuccessfully)
+            {
+                await adapterReturned.Task;
+            }
+        }
+
+        async Task OperateAsync()
+        {
+            if (promotion)
+            {
+                var read = await kit.Client.ReadAsync("k", cancellationToken);
+                read.Value.Should().Be(new Item("held"));
+                read.Uncached.Should().BeTrue();
+            }
+            else
+            {
+                await Assert.ThrowsAsync<CacheUnavailableException>(() => kit.Client.SetAsync("k", new Item("late"), null, cancellationToken).AsTask());
+            }
+        }
+    }
+
+    [Fact]
+    public async Task An_already_completed_move_write_grant_does_not_start_a_timeout_timer()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var grant = Task.FromResult(true);
+
+        var waiting = SourceMoveWriteAdmission.WaitForGrantAsync(grant, clock, clock.After(TimeSpan.FromSeconds(30)), Ct);
+
+        waiting.Should().BeSameAs(grant);
+        (await waiting).Should().BeTrue();
+        clock.HasTimers.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_uncertain_move_holds_the_shared_fence_and_its_retry_waits_for_clear()
+    {
+        var retryWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observeRetry = false;
+        var bound = TimeSpan.FromSeconds(45);
+        ForeignHash? adapter = null;
+        await using var kit = await OpenAsync(layout: active => adapter = new ForeignHash(active)
+        {
+            BeforeClear = _ => Task.CompletedTask,
+            SettleWithin = bound,
+            OnMoveWriteAdmission = () =>
+            {
+                if (observeRetry)
+                {
+                    retryWaiting.TrySetResult();
+                }
+            },
+        });
+        var source = adapter ?? throw new InvalidOperationException("The move layout was not created.");
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        await PutAsync(kit, "k", "previous");
+        await kit.Db.StringSetAsync(kit.Names.ForwardFence(kit.N("k")), "before");
+        kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.Bump)
+            {
+                kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        var result = await kit.Client.SetAsync("k", new Item("latest"), null, Ct);
+        result.Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Client.Retries.IsPending("k").Should().BeTrue();
+
+        var clock = (ManualTimeProvider)kit.Clock;
+        var clear = source.AcquireClearAsync(Ct).AsTask();
+        clock.Advance(bound - TimeSpan.FromSeconds(1));
+        clear.IsCompleted.Should().BeFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Task retry;
+        await using (await clear.WaitAsync(Ct))
+        {
+            observeRetry = true;
+            kit.Schedule.Hook = null;
+            kit.Connected = true;
+            retry = kit.Client.Retries.RunDueAsync(all: true);
+            (await Task.WhenAny(retryWaiting.Task, retry).WaitAsync(Ct)).Should().BeSameAs(retryWaiting.Task);
+            retry.IsCompleted.Should().BeFalse();
+            (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        }
+
+        await retry;
+        kit.Client.Retries.IsPending("k").Should().BeFalse();
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("latest"));
+    }
+
+    [Fact]
     public async Task A_managed_library_batch_write_uses_point_mutations()
     {
         await using var kit = await OpenAsync();
@@ -345,6 +741,66 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         (await source.GetAsync("b", Ct)).Value.Should().Be(b);
         (await source.GetAsync("a", Ct)).Value.Should().Be(a);
+    }
+
+    [Fact]
+    public async Task A_clear_lease_outlasts_its_advert_and_still_blocks_acknowledged_preparing_writes()
+    {
+        await using var kit = await OpenAsync();
+        var scan = new HeldAdapterCall();
+        var writerWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new ForeignHash(kit)
+        {
+            BeforeClear = _ => Task.CompletedTask,
+            OnMoveWriteAdmission = () => writerWaiting.TrySetResult(),
+            ClearRows = async token =>
+            {
+                await kit.Db.KeyDeleteAsync(kit.L("b"));
+                await scan.PauseAsync(token);
+                return await kit.Db.KeyDeleteAsync(kit.L("a"));
+            },
+        };
+        await using var node = await BoundNodeAsync(kit, source);
+        await using var peer = await BoundNodeAsync(kit, source);
+        await kit.PrepareAsync("a", "b");
+        await PutAsync(kit, "a", "old a");
+        await PutAsync(kit, "b", "old b");
+        var clear = node.Cache.ClearAsync(Ct).AsTask();
+        var cache = (ICache<Item>)peer.Cache;
+        var clock = (ManualTimeProvider)kit.Clock;
+        var advertisedAt = clock.GetUtcNow();
+        Task<(bool B, bool A)> writes;
+        try
+        {
+            await scan.Entered.Task.WaitAsync(Ct);
+            await kit.MoveGateAsync();
+            var freshFor = new StageDriverOptions().AdvertFresh;
+            clock.Advance(freshFor + TimeSpan.FromSeconds(1));
+            var state = new StateRecord(KeyMoveStates.Preparing, "fwd", kit.Ep, kit.Id, true, 0, "", null, kit.Cid, "", "", "", "", "");
+            NodeAdvert[] adverts =
+            [
+                new("clearing", clock.GetUtcNow() - advertisedAt, [NodeAdvert.Identity(kit.Group, null)]),
+                new("peer", TimeSpan.Zero, [NodeAdvert.Identity(kit.Group, new AckedIdentity(kit.Ep, kit.Id, state.State, state.Direction))]),
+            ];
+            var fresh = adverts.Where(advert => advert.Age <= freshFor).ToArray();
+            fresh.Should().ContainSingle().Which.Node.Should().Be("peer");
+            SetPreparingRules(kit, fresh.All(advert => advert.Acknowledges(kit.Group, state)));
+
+            writes = WritePeerBatchInOrderAsync(cache);
+            var first = await Task.WhenAny(writes, writerWaiting.Task).WaitAsync(Ct);
+            first.Should().BeSameAs(writerWaiting.Task);
+            writes.IsCompleted.Should().BeFalse();
+            (await kit.ExistsAsync(kit.L("b"))).Should().BeFalse();
+        }
+        finally
+        {
+            scan.Release.TrySetResult();
+        }
+
+        await clear;
+        (await writes).Should().Be((true, true));
+        (await source.GetAsync("b", Ct)).Value.Should().Be(new Item("new b"));
+        (await source.GetAsync("a", Ct)).Value.Should().Be(new Item("new a"));
     }
 
     [Fact]
@@ -1161,6 +1617,168 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item(conflict ? "peer" : "created"));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Reverse_try_add_on_different_cluster_slots_requires_an_absent_source(bool sourceExists, bool arrivesAtFill)
+    {
+        await using var kit = await OpenAsync(cluster: true);
+        // The source tag is fixed. The two standard tags differ and therefore offer a cross-slot key.
+        const string first = "a{layout}";
+        var key = kit.Names.SlotOf(kit.L(first)) != kit.Names.SlotOf(kit.N(first)) ? first : "b{layout}";
+        kit.Names.SlotOf(kit.L(key)).Should().NotBe(kit.Names.SlotOf(kit.N(key)));
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        using var metrics = new MeterCollector(kit.Cid);
+        var now = kit.Clock.GetUtcNow();
+        if (arrivesAtFill)
+        {
+            kit.Schedule.Hook = (step, _) => step == SchedulePointStep.Fill
+                ? PutAsync(kit, key, "old", now, now.AddMinutes(1))
+                : Task.CompletedTask;
+        }
+        else if (sourceExists)
+        {
+            await PutAsync(kit, key, "old", now, now.AddMinutes(1));
+        }
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
+
+        result.Outcome.Should().Be(sourceExists ? AddOutcome.NotSent : AddOutcome.Added);
+        (await kit.ExistsAsync(kit.L(key))).Should().Be(sourceExists);
+        (await kit.ExistsAsync(kit.N(key))).Should().Be(!sourceExists);
+        metrics.Count("move_reverse_create_cross_slot").Should().Be(sourceExists ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reverse_try_add_replaces_a_nonservable_source_row_with_a_comparison_token(bool unreadable)
+    {
+        await using var kit = await OpenAsync(cluster: true, colocate: true);
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        if (unreadable)
+        {
+            await kit.Db.HashSetAsync(kit.L(key), "body", "unreadable");
+        }
+        else
+        {
+            var past = kit.Clock.GetUtcNow().AddSeconds(-1);
+            await PutAsync(kit, key, "old", past, past);
+        }
+
+        var before = await kit.Client.ReadAsync(key, Ct);
+        before.Kind.Should().Be(unreadable ? ReadOutcome.Unreadable : ReadOutcome.Absent);
+        before.Stale.Should().BeNull();
+        (await kit.ExistsAsync(kit.L(key))).Should().BeTrue();
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
+
+        result.Outcome.Should().Be(AddOutcome.Added);
+        (await kit.ExistsAsync(kit.L(key))).Should().BeFalse();
+        (await kit.Client.ReadAsync(key, Ct)).Value.Should().Be(new Item("created"));
+    }
+
+    [Fact]
+    public async Task Reverse_try_add_retires_a_stale_row_in_the_same_cluster_slot()
+    {
+        await using var kit = await OpenAsync(cluster: true, colocate: true);
+        const string key = "k";
+        kit.Names.SlotOf(kit.N(key)).Should().Be(kit.Names.SlotOf(kit.L(key)));
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var now = kit.Clock.GetUtcNow();
+        await PutAsync(kit, key, "old", now, now.AddMinutes(1));
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
+
+        result.Outcome.Should().Be(AddOutcome.Added);
+        (await kit.ExistsAsync(kit.L(key))).Should().BeFalse();
+        (await kit.Client.ReadAsync(key, Ct)).Value.Should().Be(new Item("created"));
+    }
+
+    [Fact]
+    public async Task Reverse_try_add_keeps_a_peer_replacement_authoritative_at_standard_create()
+    {
+        var replaced = false;
+        KeyMoveKit? active = null;
+        await using var kit = await OpenAsync(interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            active is { } current && method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, ..] &&
+            script.Contains("matches_move(", StringComparison.Ordinal) && values.Length >= 7 && !replaced
+                ? ReplaceAtCreateAsync(current, db, script, keys, values)
+                : InterceptingProxy.Proceed));
+        active = kit;
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var now = kit.Clock.GetUtcNow();
+        await PutAsync(kit, "k", "old", now, now.AddMinutes(1));
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync("k", new Item("created"), null, Ct);
+
+        replaced.Should().BeTrue();
+        result.Outcome.Should().Be(AddOutcome.Exists);
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("peer"));
+
+        async Task<RedisResult> ReplaceAtCreateAsync(KeyMoveKit current, IDatabase db, string script, RedisKey[] keys, RedisValue[] values)
+        {
+            replaced = true;
+            if (values[0] == "check")
+            {
+                var checkedRow = await db.ScriptEvaluateAsync(script, keys, values, CommandFlags.DemandMaster);
+                await PutAsync(current, "k", "peer");
+                return checkedRow;
+            }
+
+            await PutAsync(current, "k", "peer");
+            return await db.ScriptEvaluateAsync(script, keys, values, CommandFlags.DemandMaster);
+        }
+    }
+
+    [Fact]
+    public async Task Reverse_try_add_retires_the_source_before_a_stage_change_can_leave_it_to_resurface()
+    {
+        var sourceRetired = false;
+        var advanced = false;
+        KeyMoveKit? active = null;
+        await using var kit = await OpenAsync(interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, ..] &&
+            active is { } current && keys.Any(key => key == (RedisKey)current.N("k")) && values.Length >= 6 && (script.Contains("matches_move(", StringComparison.Ordinal) || script.Contains("redis.call('EXISTS', KEYS[2]) == 1 then return 2 end", StringComparison.Ordinal)) && !advanced
+                ? AdvanceAfterCreateAsync(current, db, script, keys, values)
+                : InterceptingProxy.Proceed));
+        active = kit;
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var now = kit.Clock.GetUtcNow();
+        await PutAsync(kit, "k", "old", now, now.AddMinutes(1));
+        var expires = now.AddSeconds(1);
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync("k", new Item("created"), expires, Ct);
+
+        advanced.Should().BeTrue();
+        result.Outcome.Should().Be(AddOutcome.Added);
+        ((ManualTimeProvider)kit.Clock).Advance(TimeSpan.FromSeconds(1));
+        await kit.Db.KeyExpireAsync(kit.N("k"), TimeSpan.Zero);
+        sourceRetired.Should().BeTrue();
+        (await kit.Client.ReadAsync("k", Ct)).Stale.Should().BeNull();
+
+        async Task<RedisResult> AdvanceAfterCreateAsync(KeyMoveKit current, IDatabase db, string script, RedisKey[] keys, RedisValue[] values)
+        {
+            var reply = await db.ScriptEvaluateAsync(script, keys, values, CommandFlags.DemandMaster);
+            if ((long)reply == MoveScripts.Published)
+            {
+                sourceRetired = !await current.ExistsAsync(current.L("k"));
+                advanced = true;
+                await current.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+            }
+
+            return reply;
+        }
+    }
+
     [Fact]
     public async Task An_idle_library_try_add_uses_the_adapter_when_move_scripting_is_disabled()
     {
@@ -1267,7 +1885,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await node.Time.WaitForTimerWhileRunningAsync(timeout, read, Ct);
         ((ManualTimeProvider)kit.Clock).Advance(timeout);
         (await read).Should().Be(new Item("old"));
-        caller.Cancel();
+        await caller.CancelAsync();
 
         factory.SetResult(new Item("late"));
         await published.Task.WaitAsync(Ct);
@@ -1339,6 +1957,13 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var result = await preflight.CheckAsync(replicasOnly: false, readMemoryLimit: false, Ct, sourceLayoutScripts: [script]);
 
         result.Failures.Any(failure => failure.Code is "source_layout_invalid" or "source_layout_requires_scripts").Should().Be(!valid);
+    }
+
+    private static async Task<(bool B, bool A)> WritePeerBatchInOrderAsync(ICache<Item> cache)
+    {
+        var b = await cache.SetAsync("b", new Item("new b"), Ct);
+        var a = await cache.SetAsync("a", new Item("new a"), Ct);
+        return (b, a);
     }
 
     private static KeyMoveSetup ForeignSetup(KeyMoveKit kit, ForeignHash source)
@@ -1456,7 +2081,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         return node;
     }
 
-    private async Task<KeyMoveKit> OpenAsync(KeyMoveOptions? options = null, FramedItemCache? standard = null, bool useScripts = true, Func<IDatabase, IDatabase>? interceptDb = null)
+    private async Task<KeyMoveKit> OpenAsync(KeyMoveOptions? options = null, FramedItemCache? standard = null, bool useScripts = true, Func<IDatabase, IDatabase>? interceptDb = null, Func<KeyMoveKit, ForeignHash>? layout = null, bool cluster = false, bool colocate = false)
     {
         Assert.SkipUnless(fixture.Enabled, "This test requires an isolated Redis server.");
         await using var connection = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
@@ -1464,11 +2089,13 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         return await KeyMoveKit.CreateAsync(
             fixture,
             useScripts: useScripts,
+            cluster: cluster,
             clock: clock,
             options: options,
             interceptDb: interceptDb,
             standard: standard is null ? FramedItemCache.Codec() : new LibraryKeyMoveCodec<Item>(standard, 1024 * 1024),
-            sourceLayout: kit => new ForeignHash(kit));
+            sourceLayout: layout ?? (kit => new ForeignHash(kit)),
+            colocate: colocate);
     }
 
     private sealed class HeldAdapterCall
@@ -1484,8 +2111,10 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         }
     }
 
-    private sealed class ForeignHash(KeyMoveKit kit) : IKeyMoveSource<Item>
+    private sealed class ForeignHash(KeyMoveKit kit) : IClearableKeyMoveSource<Item>
     {
+        private readonly WriteFence _clearFence = new();
+
         public Func<CancellationToken, WriteResult>? PendingWrite { get; init; }
 
         public TimeSpan? SettleWithin { get; init; }
@@ -1499,6 +2128,14 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         public Func<CancellationToken, Task>? BeforeBatchRead { get; init; }
 
         public Func<CancellationToken, Task>? BeforeClear { get; init; }
+
+        public Action? OnMoveWriteAdmission { get; init; }
+
+        public Action<CancellationToken>? BeforeMoveWriteAdmission { get; init; }
+
+        public Action? OnMoveWriteRelease { get; init; }
+
+        public bool RefuseMoveWrites { get; init; }
 
         public bool CanClear => BeforeClear is not null;
 
@@ -1531,8 +2168,30 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                 return null;
             }
 
-            await before(cancellationToken);
-            return new ForeignClear(kit, ClearRows);
+            await _clearFence.EnterClearAsync(cancellationToken);
+            try
+            {
+                await before(cancellationToken);
+                return new ForeignClear(kit, ClearRows, _clearFence);
+            }
+            catch
+            {
+                _clearFence.ExitClear();
+                throw;
+            }
+        }
+
+        public async ValueTask<IAsyncDisposable?> AcquireMoveWriteAsync(CancellationToken cancellationToken)
+        {
+            BeforeMoveWriteAdmission?.Invoke(cancellationToken);
+            OnMoveWriteAdmission?.Invoke();
+            if (RefuseMoveWrites)
+            {
+                return null;
+            }
+
+            await _clearFence.EnterWriteAsync(cancellationToken);
+            return new ForeignWriter(_clearFence, OnMoveWriteRelease);
         }
 
         public bool OwnsMoveKey(string redisKey) =>
@@ -1547,13 +2206,24 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             const string script = "return {redis.call('HGET', KEYS[1], 'body'), redis.call('PTTL', KEYS[1]), redis.call('HGET', KEYS[1], 'token')}";
             var at = kit.Clock.GetUtcNow();
             var reply = await kit.Db.ScriptEvaluateAsync(script, [kit.L(key)], flags: CommandFlags.DemandMaster);
-            var pair = (RedisResult[])reply!;
+            var pair = (RedisResult[]?)reply ?? throw new InvalidOperationException("The source snapshot script returned no result.");
             if ((byte[]?)pair[0] is not { } body)
             {
                 return new(SourceRead<Item>.Absent);
             }
 
-            var envelope = JsonSerializer.Deserialize<Envelope>(body) ?? throw new JsonException();
+            var comparison = (byte[]?)pair[2] ?? body;
+            Envelope envelope;
+            try
+            {
+                envelope = JsonSerializer.Deserialize<Envelope>(body) ?? throw new JsonException();
+            }
+            catch (JsonException)
+            {
+                return new(SourceRead<Item>.Unreadable,
+                    new SourceValidity(null, null) { ComparisonToken = comparison, StoredPayloadBytes = body.Length });
+            }
+
             var physical = envelope.PhysicalUntil;
             if ((long)pair[1] is >= 0 and var ttl && (physical is null || at.AddMilliseconds(ttl) < physical))
             {
@@ -1562,7 +2232,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
             var value = envelope.Value is { } name ? new Item(name) : null;
             return new(new SourceRead<Item>(ReadOutcome.Found, value),
-                new SourceValidity(envelope.FreshUntil, physical) { ComparisonToken = (byte[]?)pair[2] ?? body, StoredPayloadBytes = body.Length });
+                new SourceValidity(envelope.FreshUntil, physical) { ComparisonToken = comparison, StoredPayloadBytes = body.Length });
         }
 
         public ValueTask<SourceSnapshot<Item>> ReadSnapshotAsync(string key, CancellationToken cancellationToken) =>
@@ -1641,7 +2311,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         private sealed record Envelope(string? Value, DateTimeOffset? FreshUntil, DateTimeOffset? PhysicalUntil);
 
-        private sealed class ForeignClear(KeyMoveKit kit, Func<CancellationToken, Task<bool>>? scan) : ISourceClearLease
+        private sealed class ForeignClear(KeyMoveKit kit, Func<CancellationToken, Task<bool>>? scan, WriteFence fence) : ISourceClearLease
         {
             public async ValueTask<bool> TryClearAsync(CancellationToken cancellationToken)
             {
@@ -1655,7 +2325,21 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                 return true;
             }
 
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            public ValueTask DisposeAsync()
+            {
+                fence.ExitClear();
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private sealed class ForeignWriter(WriteFence fence, Action? onRelease) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync()
+            {
+                fence.ExitWrite();
+                onRelease?.Invoke();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }

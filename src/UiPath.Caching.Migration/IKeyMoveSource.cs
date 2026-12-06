@@ -3,7 +3,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>An in-place source that can move its own Redis layout. The application supplies trusted Lua for the storage operations.</summary>
-/// <remarks>A source that supplies a clear lease can clear while its key move is idle. Preparing mutations wait for the
+/// <remarks>A source implementing <see cref="IClearableKeyMoveSource{T}"/> can clear while its key move is idle. Preparing mutations wait for the
 /// group's acknowledgement of drained idle operations. Idle library calls honor the router source timeout. An adapter
 /// must stop dispatching when cancelled and bound the settlement of commands it already sent.</remarks>
 public interface IKeyMoveSource<T> : IInPlaceSourceCache<T>
@@ -35,6 +35,7 @@ public interface IKeyMoveSource<T> : IInPlaceSourceCache<T>
     /// <summary>Reads the value, deadlines, stored payload size and nonempty comparison token atomically on the primary.</summary>
     /// <remarks>Report <see cref="SourceValidity.StoredPayloadBytes"/> independently of the token. The token must change whenever a checked
     /// deletion would be unsafe. For a row with a Redis expiry, clamp <see cref="SourceValidity.PhysicalUntil"/> to the row's PEXPIRE deadline.
+    /// Include the comparison token for a row that still exists but is unreadable or past its logical deadline.
     /// Inventory also uses this snapshot to classify rows by stored size, so scanning reads the payload as well as its size.</remarks>
     ValueTask<SourceSnapshot<T>> ReadMoveSnapshotAsync(string key, CancellationToken cancellationToken);
 

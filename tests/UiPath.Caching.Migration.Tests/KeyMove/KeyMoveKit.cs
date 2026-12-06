@@ -87,7 +87,9 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     public long Ep => _ep;
 
-    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? standard = null, string? standardPrefix = null, Func<KeyMoveKit, IKeyMoveSource<Item>>? sourceLayout = null)
+    private bool Colocate { get; init; }
+
+    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? standard = null, string? standardPrefix = null, Func<KeyMoveKit, IKeyMoveSource<Item>>? sourceLayout = null, bool colocate = false)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
         var connection = fixture.ConnectionString;
@@ -102,7 +104,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         try
         {
             var version = RedisFixture.GetPrimaryVersion(mux);
-            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix, sourceLayout);
+            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix, sourceLayout) { Colocate = colocate };
         }
         catch
         {
@@ -125,6 +127,11 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         if (_standardPrefix is { } prefix)
         {
             return prefix + key;
+        }
+
+        if (Colocate)
+        {
+            return $"km4:{{{L(key)}}}:N";
         }
 
         return Names.Cluster ? $"km4:{{{Unique}.{key}}}:N" : $"km4:{Unique}:N:{key}";

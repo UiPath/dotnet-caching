@@ -4,7 +4,7 @@ namespace UiPath.Caching.Migration;
 /// <remarks>Record progress during the batch call. The router ignores reports after it has taken the final snapshot. Commands that can finish after the call exits stay unknown.</remarks>
 public sealed class SourceBatchProgress
 {
-    private readonly WriteResult[] _outcomes;
+    private readonly WriteResult?[] _outcomes;
     private readonly Lock _gate = new();
     private bool _reported;
     private bool _sealed;
@@ -13,8 +13,7 @@ public sealed class SourceBatchProgress
     public SourceBatchProgress(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        _outcomes = new WriteResult[count];
-        Array.Fill(_outcomes, WriteOutcome.NotSent);
+        _outcomes = new WriteResult?[count];
     }
 
     /// <summary>Call before dispatch can occur. The bound covers how long the command could still land after the batch exits.</summary>
@@ -44,6 +43,9 @@ public sealed class SourceBatchProgress
         }
     }
 
+    internal static bool IsSourceBatchOutcome(WriteOutcome outcome) =>
+        outcome is WriteOutcome.Committed or WriteOutcome.NotSent or WriteOutcome.Unknown;
+
     internal WriteResult[] Seal(WriteResult[]? reply = null)
     {
         lock (_gate)
@@ -53,14 +55,23 @@ public sealed class SourceBatchProgress
             {
                 for (var i = 0; i < reply.Length; i++)
                 {
-                    Record(i, reply[i]);
+                    var result = reply[i];
+                    if (IsSourceBatchOutcome(result.Outcome))
+                    {
+                        Record(i, result);
+                    }
+                    else if (_outcomes[i] is not { Outcome: WriteOutcome.Committed or WriteOutcome.NotSent })
+                    {
+                        Record(i, new WriteResult(WriteOutcome.Unknown, result.SettleWithin));
+                    }
                 }
             }
 
-            var snapshot = (WriteResult[])_outcomes.Clone();
-            if (!_reported)
+            var snapshot = new WriteResult[_outcomes.Length];
+            var unreported = _reported ? WriteOutcome.NotSent : WriteOutcome.Unknown;
+            for (var i = 0; i < snapshot.Length; i++)
             {
-                Array.Fill(snapshot, WriteOutcome.Unknown);
+                snapshot[i] = _outcomes[i] ?? unreported;
             }
 
             return snapshot;
@@ -69,7 +80,7 @@ public sealed class SourceBatchProgress
 
     private void Record(int index, WriteResult result)
     {
-        if (result.Outcome == WriteOutcome.Unknown && _outcomes[index].SettleWithin is { } sent &&
+        if (result.Outcome == WriteOutcome.Unknown && _outcomes[index]?.SettleWithin is { } sent &&
             (result.SettleWithin is null || result.SettleWithin < sent))
         {
             result = WriteResult.UnknownWithin(sent);

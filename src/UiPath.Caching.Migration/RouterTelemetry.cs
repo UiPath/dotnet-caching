@@ -18,6 +18,7 @@ internal static class RouterTelemetry
     private static readonly Counter<long> MoverPaused = RouterMeter.CreateCounter<long>("move_paused");
     private static readonly Counter<long> MoverRateChange = RouterMeter.CreateCounter<long>("move_rate_changes");
     private static readonly Counter<long> MoverHealth = RouterMeter.CreateCounter<long>("move_health");
+    private static readonly Counter<long> MoveWriteReleaseFailed = RouterMeter.CreateCounter<long>("move_write_release_failed");
     private static readonly Counter<long> LocalHit = RouterMeter.CreateCounter<long>("local_hit");
     private static readonly Counter<long> RedisHit = RouterMeter.CreateCounter<long>("redis_hit");
     private static readonly Counter<long> Stale = RouterMeter.CreateCounter<long>("stale_served");
@@ -51,6 +52,8 @@ internal static class RouterTelemetry
     public static void CountPublishFailed(string cache, string group, Route route) => Add(PublishFailed, cache, group, route.Path, route.Reason);
 
     public static void CountPending(string cache, string group, Route route) => Add(Pending, cache, group, route.Path, route.Reason);
+
+    public static void CountMoveWriteReleaseFailure() => MoveWriteReleaseFailed.Add(1);
 
     public static void CountModeChange(RouterMode mode, RouterModeReason reason)
     {

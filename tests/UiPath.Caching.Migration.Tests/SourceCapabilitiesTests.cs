@@ -37,15 +37,20 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         var deadline = Clock.GetUtcNow().AddMinutes(3);
 
         (await cache.RefreshAsync("missing", deadline, Ct)).Should().BeFalse();
-        (await node.Cache.RefreshAsync("key", CacheExpiry.At(Clock.GetUtcNow()), Ct)).Should().BeFalse();
-        Bus.Published.Should().Be(0);
+        (await node.Cache.RefreshAsync("missing", CacheExpiry.At(Clock.GetUtcNow()), Ct)).Should().BeTrue();
+        source.Rows.ContainsKey("foreign/missing").Should().BeFalse();
+        Bus.Published.Should().Be(1);
+        source.Put("expires", new Item("delete me"));
+        (await node.Cache.RefreshAsync("expires", CacheExpiry.At(Clock.GetUtcNow()), Ct)).Should().BeTrue();
+        source.Rows.ContainsKey("foreign/expires").Should().BeFalse();
+        Bus.Published.Should().Be(2);
         (await cache.GetAsync("key", Ct)).Should().Be(new Item("value"));
         (await cache.RefreshAsync("key", deadline, Ct)).Should().BeTrue();
 
         source.Refreshes.Should().Equal(("missing", deadline), ("key", deadline));
         source.Rows.Keys.Should().Equal("foreign/key");
         node.IsLocal("key").Should().BeFalse();
-        Bus.Published.Should().Be(1);
+        Bus.Published.Should().Be(3);
     }
 
     [Theory]
@@ -68,6 +73,25 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         node.IsLocal("key").Should().BeFalse();
         source.Clears.Should().Be(1);
         Bus.Published.Should().Be(2);
+    }
+
+    [Fact]
+    public void Invalid_final_entries_keep_definitive_progress_and_the_send_bound()
+    {
+        var progress = new SourceBatchProgress(4);
+        var bound = TimeSpan.FromMinutes(1);
+        progress.Complete(0, WriteOutcome.Committed);
+        progress.Complete(1, WriteOutcome.NotSent);
+        progress.Sending(2, bound);
+        var invalid = new WriteResult((WriteOutcome)99, TimeSpan.FromSeconds(1));
+
+        var sealedResults = progress.Seal([invalid, invalid, invalid, invalid]);
+
+        sealedResults.Should().Equal(
+            WriteResult.FromOutcome(WriteOutcome.Committed),
+            WriteResult.FromOutcome(WriteOutcome.NotSent),
+            WriteResult.UnknownWithin(bound),
+            WriteResult.UnknownWithin(TimeSpan.FromSeconds(1)));
     }
 
     [Fact]
@@ -192,8 +216,11 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         var bridge = new FakeChannelBridge { Changes = Changes, PublishGate = publishing };
         var node = await OpenAsync(source, bridge: bridge);
         source.Put("key", new Item("old"));
+        (await node.Cache.TryGetAsync("key", Ct)).Should().Be(new Item("old"));
+        node.IsLocal("key").Should().BeTrue();
         var clear = node.Router.ClearAsync(CacheName, Ct);
         await UntilAsync(() => bridge.Published.Count > 0);
+        node.IsLocal("key").Should().BeFalse();
 
         source.ClearEnabled = false;
         publishing.SetResult();
@@ -201,6 +228,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         await Assert.ThrowsAsync<NotSupportedException>(() => clear);
         source.Clears.Should().Be(0);
         source.Rows["foreign/key"].Read.Value.Should().Be(new Item("old"));
+        bridge.Published.Should().HaveCount(2);
     }
 
     [Fact]
@@ -283,7 +311,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(false, true)]
-    public async Task A_stalled_scan_only_keeps_the_shared_fence_after_clear_returns(bool cancel, bool canBeCanceled)
+    public async Task A_stalled_scan_keeps_the_local_and_shared_fences_after_clear_returns(bool cancel, bool canBeCanceled)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var scanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -329,10 +357,11 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
             }
 
             var write = node.Cache.SetAsync("after", new Item("new"), cancellationToken: Ct).AsTask();
-            await writeReachedSource.Task.WaitAsync(Ct);
+            writeReachedSource.Task.IsCompleted.Should().BeFalse();
             write.IsCompleted.Should().BeFalse();
 
             finishScan.TrySetResult();
+            await writeReachedSource.Task.WaitAsync(Ct);
             (await write).Should().Be(WriteOutcome.Committed);
             source.Rows["foreign/after"].Read.Value.Should().Be(new Item("new"));
         }
@@ -564,7 +593,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         source.ClearEnabled = !revoke;
         if (cancel)
         {
-            operation.Cancel();
+            await operation.CancelAsync();
         }
 
         finishWrite.SetResult();
@@ -723,6 +752,31 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_full_batch_reply_preserves_definite_outcomes_beside_an_unexpected_one()
+    {
+        var source = new InPlaceSource { ReportBatchProgress = false };
+        var node = await OpenAsync(source);
+        source.WriteFailures["invalid"] = (WriteOutcome)int.MaxValue;
+        source.WriteFailures["unsent"] = WriteOutcome.NotSent;
+        CacheKey[] keys = ["committed", "invalid", "unsent"];
+        foreach (var key in keys)
+        {
+            source.Put(key.ToString(), new Item("old"));
+            await node.Cache.TryGetAsync(key.ToString(), Ct);
+        }
+
+        (await node.Router.Get<Item>(CacheName).RemoveAsync(keys, Ct)).Should().BeFalse();
+
+        node.Cache.PendingKeys().Should().ContainSingle().Which.Key.Should().Be("invalid");
+        node.IsLocal("unsent").Should().BeTrue();
+        source.Rows.ContainsKey("foreign/committed").Should().BeFalse();
+        Bus.Published.Should().Be(2);
+        await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(30), Ct);
+        Clock.Advance(TimeSpan.FromSeconds(30));
+        await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
+    }
+
+    [Fact]
     public void Batch_progress_ignores_reports_after_taking_a_snapshot()
     {
         var bound = TimeSpan.FromMinutes(2);
@@ -796,12 +850,14 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
 
         if (inPlace)
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await cache.SetAsync(sets, operation.Token));
+            var canceledSet = cache.SetAsync(sets, operation.Token).AsTask();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledSet);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await cache.RemoveAsync(removes, operation.Token));
         }
 
         await node.StartStop(Ct);
-        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await cache.SetAsync(sets, Ct));
+        var stoppedSet = cache.SetAsync(sets, Ct).AsTask();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stoppedSet);
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await cache.RemoveAsync(removes, Ct));
     }
 
@@ -1060,6 +1116,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         public Dictionary<string, SourceRead<Item>> ReadFailures { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, WriteResult> WriteFailures { get; } = new(StringComparer.Ordinal);
         public List<(string, DateTimeOffset?)> Refreshes { get; } = [];
+
+        public bool ReportBatchProgress { get; init; } = true;
         public int Clears { get; private set; }
         public int PointReads { get; private set; }
         public int PointWrites { get; private set; }
@@ -1145,16 +1203,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
                         return ValueTask.FromResult<WriteResult[]>(malformed == "null" ? null! : []);
                     }
 
-                    var outcomes = new WriteResult[entries.Count];
-                    for (var i = 0; i < entries.Count; i++)
-                    {
-                        progress.Sending(i, TimeSpan.Zero);
-                        var (key, value) = entries[i];
-                        outcomes[i] = Write(key, value);
-                        progress.Complete(i, outcomes[i]);
-                    }
-
-                    return ValueTask.FromResult(outcomes);
+                    return ValueTask.FromResult(WriteBatch(entries, progress));
                 },
                 cancellationToken);
 
@@ -1258,6 +1307,27 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
 
         private SourceSnapshot<Item> Read(string key) =>
             ReadFailures.TryGetValue(key, out var failure) ? new(failure) : Rows.GetValueOrDefault(Physical(key), new(SourceRead<Item>.Absent));
+
+        private WriteResult[] WriteBatch(IReadOnlyList<KeyValuePair<string, Item?>> entries, SourceBatchProgress progress)
+        {
+            var outcomes = new WriteResult[entries.Count];
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (ReportBatchProgress)
+                {
+                    progress.Sending(i, TimeSpan.Zero);
+                }
+
+                var (key, value) = entries[i];
+                outcomes[i] = Write(key, value);
+                if (ReportBatchProgress)
+                {
+                    progress.Complete(i, outcomes[i]);
+                }
+            }
+
+            return outcomes;
+        }
 
         private bool IsFresh(SourceValidity? validity)
         {

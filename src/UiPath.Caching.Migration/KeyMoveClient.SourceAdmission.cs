@@ -6,6 +6,11 @@ internal sealed partial class KeyMoveClient<T>
 {
     private static TimeSpan? LongestBound(TimeSpan? first, TimeSpan? second) => first is { } bound && !(second > bound) ? first : second;
 
+    private async ValueTask<SourceMoveWriteAdmission?> AcquireMoveWriteAsync(CancellationToken cancellationToken) =>
+        _p.SourceLayout is IClearableKeyMoveSource<T> source
+            ? await SourceMoveWriteAdmission.AcquireAsync(source, _p.Clock, _p.SourceTimeout, _p.SettleWithin(), cancellationToken).ConfigureAwait(false)
+            : null;
+
     private bool SourceReadPlanIsCurrent(KeyMovePlan plan)
     {
         var current = PlanFor(write: false);
