@@ -340,11 +340,13 @@ internal sealed partial class RedisCache
                 LogCacheMissed(Logged(cacheKey, redisKey, typeof(T)));
                 var generated = await GenerateOrFillExpiringAsync(cacheKey, redisKey, state, generator, policy, format, run, token).ConfigureAwait(false);
 
-                if (_tombstoneGrace is null && !NeverFramed<TFormat>())
+                // No local tier here: a value that asks for less than both tiers is kept nowhere.
+                var stores = generated.Storage == GeneratedStorage.Both && _tombstoneGrace is null;
+                if (stores && !NeverFramed<TFormat>())
                 {
                     await StoreExpiringForWindowAsync(cacheKey, redisKey, generated, policy, format, run, token).ConfigureAwait(false);
                 }
-                else if (_tombstoneGrace is null)
+                else if (stores)
                 {
                     var duration = generated.Expiration is { } expiration ? Remaining(expiration) : PolicyDuration(policy);
                     if (duration is { } lifetime && (!IsDefault(generated.Value) || _cacheNullValues)
