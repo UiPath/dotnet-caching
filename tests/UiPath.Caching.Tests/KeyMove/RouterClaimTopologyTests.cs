@@ -269,6 +269,27 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_router_that_cannot_locate_the_state_primary_refuses_to_bind_publication(bool unreachable)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
+        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
+        var stateKey = kit.LibraryPrefix + "claim-state";
+        var tokens = new StateAcquisitionTokens(new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), kit.RawDst, _ => stateKey);
+        var db = InterceptingProxy.Wrap<IDatabase>(kit.RawDst, (method, _) =>
+            method.Name == nameof(IDatabase.IdentifyEndpointAsync)
+                ? Task.FromException<System.Net.EndPoint?>(new TimeoutException("state primary unreachable"))
+                : InterceptingProxy.Proceed);
+        var evidence = new InstanceClaimEvidence(src, dst, kit.Generations);
+        var claim = new RouterMoveClaim(dst, db, tokens, kit.Options, kit.Time, instance: (evidence, RecordSide.Dst), stateKey: unreachable ? _ => stateKey : null);
+
+        (await claim.CanBindPublicationAsync(kit.Group, ct)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_router_refresh_retires_pending_after_the_first_abandon_idle_does_not_apply()
     {

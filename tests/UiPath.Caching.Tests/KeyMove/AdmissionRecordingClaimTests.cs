@@ -119,6 +119,7 @@ public sealed class AdmissionRecordingClaimTests(TwoServerFixture fixture)
 
         (await rk.Baselines.ReadSrcAsync(TwoServerKit.App, TestContext.Current.CancellationToken))!.Token.Should().Be(Token, "the baseline stands from before the pend; an absent read neither records nor removes it");
         rk.Alerts.Should().Contain(a => a.Code == "baseline_unavailable");
+        (await blind.CanBindPublicationAsync(kit.Group, TestContext.Current.CancellationToken)).Should().BeTrue("an instance claim shares no state primary to split from");
     }
 
     [Fact]
