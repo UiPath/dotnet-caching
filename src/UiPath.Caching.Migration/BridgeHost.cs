@@ -59,12 +59,13 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         CancellationTokenSource? deadline = null;
         CancellationTokenSource? linked = null;
         Task call;
+        CancellationToken token;
         try
         {
             deadline = new CancellationTokenSource(core.SourceTimeout, core.Clock);
             linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, core.StopToken);
             var message = new BridgeMessage(kind, cacheName, key, Origin: Origin);
-            var token = linked.Token;
+            token = linked.Token;
 
             // On the thread pool, so an adapter that blocks before it returns cannot hold the caller past the deadline.
             call = Task.Run(() => bridge.PublishAsync(message, token).AsTask(), CancellationToken.None);
@@ -79,7 +80,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
             return;
         }
 
-        _ = call.ContinueWith(
+        var cleanup = call.ContinueWith(
             (finished, state) =>
             {
                 // Observed even when the caller stopped waiting first.
@@ -98,7 +99,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
             TaskScheduler.Default);
         try
         {
-            await call.WaitAsync(linked.Token).ConfigureAwait(false);
+            await call.WaitAsync(token).ConfigureAwait(false);
 
             // Logged again after the next failure, so an outage that comes back is seen.
             Volatile.Write(ref _publishFailureLogged, 0);
@@ -107,6 +108,14 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         {
             RouterTelemetry.CountBridge("publish_failed", kind);
             LogOnce(ex, "A bridge publish failed; peers on the older client may serve their copy up to the local cap. Later failures are counted only.");
+        }
+        finally
+        {
+            // Return a completed send's slot before the next batch slice can start.
+            if (call.IsCompleted)
+            {
+                await cleanup.ConfigureAwait(false);
+            }
         }
     }
 

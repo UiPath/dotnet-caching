@@ -33,13 +33,18 @@ public static class RouterConformance
         ArgumentNullException.ThrowIfNull(samples);
         var router = services.GetRequiredService<IRouter>() as Router ?? throw new InvalidOperationException("The conformance check needs the router that AddCachingRouter registers.");
         var cache = router.Find<T>(cacheName) ?? throw new ArgumentException($"No cache named '{cacheName}' of {typeof(T).Name} is registered with the router.", nameof(cacheName));
+        if (cache.Registration.Source is IInPlaceSourceCache<T>)
+        {
+            throw new NotSupportedException("The string layout conformance check requires a separate library client.");
+        }
+
         var envelope = router.Envelope ?? services.GetRequiredKeyedService<ISerializerProxy<byte[]>>(RouterServiceCollectionExtensions.StackName);
         var connector = services.GetRequiredService<IRedisConnector>();
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
         var store = services.GetRequiredKeyedService<ICacheFactory>(RouterServiceCollectionExtensions.StackName).CreateCache(KnownCacheProviderNames.Redis).AsMigrationCache();
         var library = new LibraryPathClient<T>(store, connector, cache.Registration.RedisKey, Lifetime);
-        var source = new SourcePathClient<T>(cache.Registration.Source);
         var clock = router.Clock;
+        var source = new SourcePathClient<T>(cache.Registration.Source, clock);
         var failures = new List<string>();
         var index = 0;
         foreach (var (key, value) in samples)

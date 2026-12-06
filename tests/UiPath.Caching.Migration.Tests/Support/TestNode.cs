@@ -85,7 +85,10 @@ internal sealed class TestNode : IAsyncDisposable
         SignalingTimeProvider? time = null,
         string? previousVersion = null,
         Func<string, IPathClient<Item>>? versionClient = null,
-        IVersionSweep? sweep = null)
+        IVersionSweep? sweep = null,
+        ISourceCache<Item>? sourceAdapter = null,
+        TimeSpan? clearScanTimeout = null,
+        int bridgeMaxPending = BridgeHost.DefaultMaxPending)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -102,7 +105,7 @@ internal sealed class TestNode : IAsyncDisposable
         };
         if (bridge is not null && sharedCore is null)
         {
-            core.Bridge = new BridgeHost(bridge, bridgeOrigin ?? source.ToString(), core, NullLogger.Instance);
+            core.Bridge = new BridgeHost(bridge, bridgeOrigin ?? source.ToString(), core, NullLogger.Instance) { MaxPending = bridgeMaxPending };
         }
 
         if (cutoverSetting is not null)
@@ -115,9 +118,10 @@ internal sealed class TestNode : IAsyncDisposable
         {
             Name = cacheName,
             Group = group,
-            Source = sourceBackend,
+            Source = sourceAdapter ?? sourceBackend,
             RedisKey = version is null ? key => key : key => Versions.Format(key, SegmentVersionFormat.Of(version())),
             LocalCap = localCap ?? TimeSpan.FromMinutes(1),
+            ClearScanTimeout = clearScanTimeout,
             PendingWindow = pendingWindow ?? TimeSpan.FromSeconds(30),
             DefaultExpiry = defaultExpiry,
             Version = version,

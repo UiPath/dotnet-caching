@@ -25,6 +25,9 @@ internal sealed class LocalTier : IDisposable
         _memory = new MemoryCache(options);
     }
 
+    // A null key marks a tier-wide clear. Batch readers subscribe only while collecting their snapshots.
+    internal event Action<LocalKey?>? Invalidated;
+
     public FillMark Capture(LocalKey key, CacheEpoch epoch)
     {
         var stripe = StripeOf(key);
@@ -34,9 +37,12 @@ internal sealed class LocalTier : IDisposable
         }
     }
 
-    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value)
+    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value) => TryGet(key, epoch, out value, out _);
+
+    public bool TryGet(LocalKey key, CacheEpoch epoch, out object? value, out DateTimeOffset deadline)
     {
         value = null;
+        deadline = default;
         if (!_memory.TryGetValue(key, out LocalEntry? entry) || entry is null)
         {
             return false;
@@ -49,6 +55,7 @@ internal sealed class LocalTier : IDisposable
         }
 
         value = entry.Value;
+        deadline = entry.Deadline;
         return true;
     }
 
@@ -81,6 +88,8 @@ internal sealed class LocalTier : IDisposable
             _marks[stripe]++;
             _memory.Remove(key);
         }
+
+        Invalidated?.Invoke(key);
     }
 
     /// <summary>Drops every entry and advances every mark, so a fill whose read started before is rejected; keys held pending stay pending.</summary>
@@ -95,6 +104,7 @@ internal sealed class LocalTier : IDisposable
         }
 
         _memory.Clear();
+        Invalidated?.Invoke(null);
     }
 
     public void BeginPending(LocalKey key)
