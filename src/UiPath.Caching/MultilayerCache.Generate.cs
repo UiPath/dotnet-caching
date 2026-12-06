@@ -78,10 +78,11 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
-                    // A read made while the inner tier is down never reaches it and confirms nothing: the caller's read still decides then.
+                    // A plain miss read while the inner tier is down never reached it and confirms nothing: the caller's read still decides then.
+                    // A read that failed always marks the generation, whatever the connection did meanwhile.
                     var connected = _connectionState.IsConnected;
                     current = await GetCacheEntryInnerAsync<T>(options with { Token = scope.Token }, policy).ConfigureAwait(false);
-                    if (connected && _connectionState.IsConnected)
+                    if (current is IUnconfirmedMiss || (connected && _connectionState.IsConnected))
                     {
                         // The read under the lock is the newer word: whether the generation writes the inner tier follows it, not the caller's read.
                         scope = scope.AfterRead(current);

@@ -567,6 +567,45 @@ public class InnerTierOutageTests
     }
 
     [Fact]
+    public async Task A_value_generated_under_the_distributed_lock_is_not_written_when_the_read_under_the_lock_failed_as_the_tier_dropped()
+    {
+        var inner = RedisLikeTier.For<ICache, IConnectionState>();
+        var state = (IConnectionState)inner;
+        state.IsConnected.Returns(true);
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(
+                _ => new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }),
+                _ =>
+                {
+                    // The read under the lock fails as the tier drops.
+                    state.IsConnected.Returns(false);
+                    state.OnConnectionFailed += Raise.Event<EventHandler>(state, EventArgs.Empty);
+                    return new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance);
+                });
+        inner.TryFillAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new FillResult<string>(FillOutcome.Added, null));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        var locks = new RecordingDistributedLock();
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, connectionMonitor: true, clock: Clock, distributedLock: locks);
+
+        var value = await cache.GetOrAddAsync(
+            "user:42",
+            _ =>
+            {
+                // It is back before the store: the failed read under the lock alone keeps the value local.
+                state.IsConnected.Returns(true);
+                state.OnConnectionRestored += Raise.Event<EventHandler>(state, EventArgs.Empty);
+                return Task.FromResult<string?>("fresh");
+            },
+            policy: null,
+            Ct);
+
+        value.Should().Be("fresh");
+        locks.Acquisitions.Should().Be(1);
+        await DidNotWriteAsync(inner, "fresh");
+    }
+
+    [Fact]
     public async Task A_late_value_generated_after_an_unconfirmed_read_is_kept_locally_and_not_written()
     {
         var inner = RedisLikeTier.For<ICache>();
