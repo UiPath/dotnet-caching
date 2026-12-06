@@ -11,6 +11,13 @@ internal sealed partial class InstanceWitness(
     Action<string, string, RecordSide>? reportRolled = null,
     int dedupeLimit = InstanceWitness.DefaultDedupeLimit)
 {
+    internal InstanceWitnessKeys Keys(string group, string logical, RecordSide side)
+    {
+        var names = placement.Names(side);
+        var checkpointSlots = side == RecordSide.Src && names.NeedsContractSlotIndex ? names : placement.Names(RecordSide.Dst);
+        return new InstanceWitnessKeys(names.WitnessRecords(side, group, logical), CheckpointRecords(group, checkpointSlots.SlotOfContractKey(logical), side));
+    }
+
     /// <summary>Applies a checked string effect and proves its token on the two primaries before returning success; a retry with the same operation id resumes it.</summary>
     internal async Task<CheckedMoveResult> EffectAsync(
         string group, string logical, RecordSide side, CheckedMoveExpectation expected, RedisValue value, long lifetime, string operation, CancellationToken cancellationToken)
@@ -77,8 +84,8 @@ internal sealed partial class InstanceWitness(
         }
 
         ArgumentException.ThrowIfNullOrEmpty(adopted.Id);
-        var src = placement.Names(RecordSide.Src).WitnessRecords(RecordSide.Src, group, logical);
-        var dst = placement.Names(RecordSide.Dst).WitnessRecords(RecordSide.Dst, group, logical);
+        var src = Keys(group, logical, RecordSide.Src);
+        var dst = Keys(group, logical, RecordSide.Dst);
         return await SampleForReadAsync(src, dst, adopted.Id, cancellationToken).ConfigureAwait(false) is { } pair
             ? await ConfirmReadAsync(group, logical, src, dst, adopted.Id, pair, cancellationToken).ConfigureAwait(false)
             : RedisValue.Null;
@@ -90,8 +97,8 @@ internal sealed partial class InstanceWitness(
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentException.ThrowIfNullOrEmpty(id);
-        var src = placement.Names(RecordSide.Src).WitnessRecords(RecordSide.Src, group, logical);
-        var dst = placement.Names(RecordSide.Dst).WitnessRecords(RecordSide.Dst, group, logical);
+        var src = Keys(group, logical, RecordSide.Src);
+        var dst = Keys(group, logical, RecordSide.Dst);
         if (await SamplePairAsync(src, dst, id, cancellationToken).ConfigureAwait(false) is not { } pair ||
             !pair.Src.Covers(pair.Dst) || !pair.Dst.Covers(pair.Src))
         {
@@ -99,9 +106,9 @@ internal sealed partial class InstanceWitness(
         }
 
         if (!holdsLease() ||
-            !await SettleDirectionAsync(group, dst, RecordSide.Dst, id, logical, pair.Src.Key, cancellationToken).ConfigureAwait(false) ||
+            !await SettleDirectionAsync(group, dst.Key, RecordSide.Dst, id, logical, pair.Src.Key, cancellationToken).ConfigureAwait(false) ||
             !holdsLease() ||
-            !await SettleDirectionAsync(group, src, RecordSide.Src, id, logical, pair.Dst.Key, cancellationToken).ConfigureAwait(false))
+            !await SettleDirectionAsync(group, src.Key, RecordSide.Src, id, logical, pair.Dst.Key, cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -132,8 +139,8 @@ internal sealed partial class InstanceWitness(
     private async Task<RedisValue> ConfirmReadAsync(
         string group,
         string logical,
-        InstanceKeyRecords src,
-        InstanceKeyRecords dst,
+        InstanceWitnessKeys src,
+        InstanceWitnessKeys dst,
         string id,
         (WitnessSample Src, WitnessSample Dst) pair,
         CancellationToken cancellationToken)
@@ -173,7 +180,7 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<(WitnessSample Src, WitnessSample Dst)?> ConfirmPairAsync(
-        InstanceKeyRecords src, InstanceKeyRecords dst, string id, WitnessSample source, WitnessSample destination, bool retrySrc, bool retryDst, CancellationToken cancellationToken)
+        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, WitnessSample source, WitnessSample destination, bool retrySrc, bool retryDst, CancellationToken cancellationToken)
     {
         var srcRead = retrySrc ? ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, readData: true) : Task.FromResult<WitnessSample?>(source);
         var dstRead = retryDst ? ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, readData: true) : Task.FromResult<WitnessSample?>(destination);
@@ -218,7 +225,7 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<WitnessSample?> ConfirmSampleAsync(
-        RecordSide side, InstanceKeyRecords keys, string id, CancellationToken cancellationToken, bool readData = false, bool full = true)
+        RecordSide side, InstanceWitnessKeys keys, string id, CancellationToken cancellationToken, bool readData = false, bool full = true)
     {
         try
         {
@@ -233,7 +240,7 @@ internal sealed partial class InstanceWitness(
     }
 
     // A read first compares sizes and digests, which prove that both copies cover each other when their evidence is equal; only a disagreement fetches the member sets.
-    private async Task<(WitnessSample Src, WitnessSample Dst)?> SampleForReadAsync(InstanceKeyRecords src, InstanceKeyRecords dst, string id, CancellationToken cancellationToken)
+    private async Task<(WitnessSample Src, WitnessSample Dst)?> SampleForReadAsync(InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, CancellationToken cancellationToken)
     {
         var summary = await SamplePairAsync(src, dst, id, cancellationToken, readData: true, full: false).ConfigureAwait(false);
         return summary is { } pair && pair.Src.Covers(pair.Dst) && pair.Dst.Covers(pair.Src)
@@ -242,7 +249,7 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<(WitnessSample Src, WitnessSample Dst)?> SamplePairAsync(
-        InstanceKeyRecords src, InstanceKeyRecords dst, string id, CancellationToken cancellationToken, bool readData = false, bool full = true)
+        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, CancellationToken cancellationToken, bool readData = false, bool full = true)
     {
         var source = ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, readData, full);
         var destination = ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, readData, full);

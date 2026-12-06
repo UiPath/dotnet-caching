@@ -35,7 +35,13 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
             ? await kit.Sequence.ResumeAsync(kit.Group, null, cancellation)
             : await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, null, cancellation);
 
-        result.Outcome.Should().Be(resume ? TransitionOutcome.BarrierStuck : TransitionOutcome.StateChanged);
+        var stagedExit = to == KeyMoveStates.Done;
+        result.Outcome.Should().Be(resume || stagedExit ? TransitionOutcome.BarrierStuck : TransitionOutcome.StateChanged);
+        if (stagedExit && !resume)
+        {
+            result.Detail.Should().Contain("the two-copy exit is disabled");
+        }
+
         kit.Trace.Should().NotContain("dst:transit").And.NotContain("dst:durable");
         (await kit.ReadStateAsync())!.Id.Should().Be(expected.Id);
     }

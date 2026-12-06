@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -32,6 +33,24 @@ internal sealed class ScriptedGenerations(IGenerationSource real) : IGenerationS
     {
         var shifted = Shifted(side, proof);
         return generation.Includes(shifted.RunId, shifted.ReplicationId);
+    }
+
+    public RedisValue ScriptControlProof(RecordSide side, string admitted)
+    {
+        return "|" + string.Join('|', admitted.Split('|', StringSplitOptions.RemoveEmptyEntries).Select(Project)) + "|";
+
+        string Project(string pair)
+        {
+            var fields = pair.Split(':', 2);
+            return ScriptRunId(side, fields[0], fields[1]) + ":" + fields[1];
+        }
+    }
+
+    public string ScriptRunId(RecordSide side, string admitted, string replicationId)
+    {
+        var actual = admitted.Split('#', 2)[0];
+        var live = Shifted(side, new ConnectionProof(0, actual, replicationId));
+        return admitted == live.RunId ? actual : "changed-" + actual;
     }
 
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken)

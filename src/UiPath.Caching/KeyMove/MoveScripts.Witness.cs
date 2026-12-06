@@ -35,8 +35,9 @@ internal sealed partial class MoveScripts
         if identity ~= ARGV[1] then return false end
         local value = false
         if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) end
-        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4])} end
-        return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's')}
+        local checkpoints = {redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])}
+        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), checkpoints[1], checkpoints[2]} end
+        return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
         """;
 
     private const string WitnessScript = WitnessDigestLua + """
@@ -58,6 +59,11 @@ internal sealed partial class MoveScripts
     private const string CheckWitnessTokenScript = """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
         return redis.call('SISMEMBER', KEYS[2], ARGV[2])
+        """;
+
+    private const string ReadCheckpointScript = """
+        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or redis.call('HGET', KEYS[1], 'dur') ~= '1' then return false end
+        return {redis.call('SMEMBERS', KEYS[2]), redis.call('SMEMBERS', KEYS[3])}
         """;
 
     private const string RepairWitnessScript = WitnessDigestLua + """
@@ -123,16 +129,18 @@ internal sealed partial class MoveScripts
         }
     }
 
-    /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns.</summary>
-    internal async Task<WitnessSample?> SampleWitnessAsync(InstanceKeyRecords local, string id, bool readData, bool full = true)
+    /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns. The checkpoint sets are always read in full.</summary>
+    internal async Task<WitnessSample?> SampleWitnessAsync(InstanceWitnessKeys keys, string id, bool readData, bool full = true)
     {
+        var local = keys.Key;
+        var checkpoints = keys.Checkpoints;
         var reply = await EvaluateAsync(
             SampleWitnessScript,
-            [local.Effect.Control, local.Effect.Data, local.Effect.Tokens, local.PeerWitnesses, local.TokenDigest, local.PeerDigest],
+            [local.Effect.Control, local.Effect.Data, local.Effect.Tokens, local.PeerWitnesses, local.TokenDigest, local.PeerDigest, checkpoints.Tokens, checkpoints.PeerWitnesses],
             [id, readData ? "1" : "0", full ? "1" : "0"]).ConfigureAwait(false);
         if (reply is null)
         {
-            return await SampleWitnessWatchedAsync(local, id, readData, full).ConfigureAwait(false);
+            return await SampleWitnessWatchedAsync(local, checkpoints, id, readData, full).ConfigureAwait(false);
         }
 
         if (reply.IsNull || (RedisResult[]?)reply is not { } parts)
@@ -141,8 +149,8 @@ internal sealed partial class MoveScripts
         }
 
         return full
-            ? new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], ReadWitnessSets(parts, 2))
-            : new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], default, ReadWitnessSummary(parts));
+            ? new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], ReadWitnessSets(parts, 2), ReadWitnessSets(parts, 4))
+            : new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], default, ReadWitnessSets(parts, 6), ReadWitnessSummary(parts));
     }
 
     internal async Task<bool> WriteWitnessAsync(RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index = null)
@@ -217,6 +225,27 @@ internal sealed partial class MoveScripts
         return await present.ConfigureAwait(false);
     }
 
+    internal async Task<WitnessSets?> ReadCheckpointAsync(CheckpointKeys keys, string id)
+    {
+        var reply = await EvaluateAsync(ReadCheckpointScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], [id]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return !reply.IsNull && (RedisResult[]?)reply is { } parts ? ReadWitnessSets(parts, 0) : null;
+        }
+
+        var transaction = _db.CreateTransaction();
+        var identity = transaction.HashGetAsync(keys.Control, [StateFields.Id, StateFields.Durable], Master);
+        var tokens = transaction.SetMembersAsync(keys.Tokens, Master);
+        var peer = transaction.SetMembersAsync(keys.PeerWitnesses, Master);
+        if (!await ExecuteAllAsync(transaction, [identity, tokens, peer]).ConfigureAwait(false) ||
+            await identity.ConfigureAwait(false) is not [var held, var durable] || held != id || durable != "1")
+        {
+            return null;
+        }
+
+        return new WitnessSets(await tokens.ConfigureAwait(false), await peer.ConfigureAwait(false));
+    }
+
     internal async Task<bool> ApplyWitnessRepairAsync(
         RedisKey control, RedisKey receipt, StateRecord state, string tokenPrefix, RedisKey[] remove, RedisValue replacement, RedisKey? digest = null)
     {
@@ -267,7 +296,7 @@ internal sealed partial class MoveScripts
     private static WitnessSummary ReadWitnessSummary(RedisResult[] parts) =>
         new((long)parts[2], ParseDigest((RedisValue[]?)parts[4]), (long)parts[3], ParseDigest((RedisValue[]?)parts[5]));
 
-    private async Task<WitnessSample?> SampleWitnessWatchedAsync(InstanceKeyRecords local, string id, bool readData, bool full)
+    private async Task<WitnessSample?> SampleWitnessWatchedAsync(InstanceKeyRecords local, CheckpointKeys checkpoints, string id, bool readData, bool full)
     {
         var transaction = _db.CreateTransaction();
         var identity = transaction.HashGetAsync(local.Effect.Control, StateFields.Id, Master);
@@ -278,7 +307,9 @@ internal sealed partial class MoveScripts
         var peerCount = full ? Task.FromResult(0L) : transaction.SetLengthAsync(local.PeerWitnesses, Master);
         var tokenDigest = full ? Task.FromResult(Array.Empty<RedisValue>()) : transaction.HashGetAsync(local.TokenDigest, DigestFields, Master);
         var peerDigest = full ? Task.FromResult(Array.Empty<RedisValue>()) : transaction.HashGetAsync(local.PeerDigest, DigestFields, Master);
-        if (!await ExecuteAllAsync(transaction, [identity, value, tokens, peer, tokenCount, peerCount, tokenDigest, peerDigest]).ConfigureAwait(false))
+        var checkpointTokens = transaction.SetMembersAsync(checkpoints.Tokens, Master);
+        var checkpointPeer = transaction.SetMembersAsync(checkpoints.PeerWitnesses, Master);
+        if (!await ExecuteAllAsync(transaction, [identity, value, tokens, peer, tokenCount, peerCount, tokenDigest, peerDigest, checkpointTokens, checkpointPeer]).ConfigureAwait(false))
         {
             return null;
         }
@@ -289,12 +320,14 @@ internal sealed partial class MoveScripts
             return null;
         }
 
+        var checkpointSets = new WitnessSets(await checkpointTokens.ConfigureAwait(false), await checkpointPeer.ConfigureAwait(false));
         return full
-            ? new WitnessSample(held, await value.ConfigureAwait(false), new WitnessSets(await tokens.ConfigureAwait(false), await peer.ConfigureAwait(false)))
+            ? new WitnessSample(held, await value.ConfigureAwait(false), new WitnessSets(await tokens.ConfigureAwait(false), await peer.ConfigureAwait(false)), checkpointSets)
             : new WitnessSample(
                 held,
                 await value.ConfigureAwait(false),
                 default,
+                checkpointSets,
                 new WitnessSummary(
                     await tokenCount.ConfigureAwait(false),
                     ParseDigest(await tokenDigest.ConfigureAwait(false)),
