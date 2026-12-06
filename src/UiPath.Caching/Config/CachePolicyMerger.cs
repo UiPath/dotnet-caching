@@ -83,6 +83,7 @@ public static class CachePolicyMerger
             FailSafeMaxStaleAge = primary.FailSafeMaxStaleAge ?? fallback.FailSafeMaxStaleAge,
             FailSafeCooldown = primary.FailSafeCooldown ?? fallback.FailSafeCooldown,
             FailSafeTimeout = primary.FailSafeTimeout ?? fallback.FailSafeTimeout,
+            FailSafeDistributedReadTimeout = primary.FailSafeDistributedReadTimeout ?? fallback.FailSafeDistributedReadTimeout,
             FailSafeDistributedEnabled = primary.FailSafeDistributedEnabled ?? fallback.FailSafeDistributedEnabled,
             FailSafeDistributedMaxStaleAge = primary.FailSafeDistributedMaxStaleAge ?? fallback.FailSafeDistributedMaxStaleAge,
             FailSafeAllowStaleReads = primary.FailSafeAllowStaleReads ?? fallback.FailSafeAllowStaleReads,

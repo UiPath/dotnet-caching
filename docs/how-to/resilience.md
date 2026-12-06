@@ -555,6 +555,7 @@ can use it after its generator fails
       "FailSafeMaxStaleAge": "1.00:00:00",   // default 1 day, counted from the local expiry
       "FailSafeCooldown": "0:00:30",         // default 30 s
       "FailSafeTimeout": "0:00:02",          // soft timeout; default none (wait)
+      "FailSafeDistributedReadTimeout": "0:00:00.5", // soft timeout of the Redis read; default none (wait)
       "FactoryTimeout": "0:00:10"            // hard timeout; cancels the generator
     }
   }
@@ -582,6 +583,12 @@ How it behaves:
   A removal whose Redis delete races the late value's Redis write still in flight can lose to it, as
   it can to any generator's write: writes and removals of a key are ordered only once the cache has
   taken a background write.
+- **Slow Redis read.** With `FailSafeDistributedReadTimeout`, a miss whose Redis read runs that long
+  returns the kept value and starts the cooldown, without running the generator. The read is not
+  cancelled: a late hit still fills the local tier, so the next call hits locally. A key with no kept
+  value, and a call whose token is cancelled, wait for the read, which keeps the bounds of the cache
+  `Timeout` and the resilience pipeline. Telemetry tags the fallback `reason=distributed_timeout`.
+  Batch `GetOrAdd`, hash caches and plain reads do not use it.
 - **Distributed lock.** With the lock on, `FailSafeTimeout` does not apply: the lease would end while
   the generator still runs, and its late write could overwrite the value a peer generated under the
   lock next. A generator that throws still falls back.

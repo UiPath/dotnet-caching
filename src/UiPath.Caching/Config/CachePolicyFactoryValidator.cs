@@ -174,6 +174,7 @@ public static class CachePolicyFactoryValidator
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeMaxStaleAge), policy.FailSafeMaxStaleAge);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeCooldown), policy.FailSafeCooldown);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeTimeout), policy.FailSafeTimeout);
+        ValidateNonNegative(scope, nameof(CachePolicy.FailSafeDistributedReadTimeout), policy.FailSafeDistributedReadTimeout);
         if (policy.FailSafeDistributedMaxStaleAge is { } distributedAge && distributedAge <= TimeSpan.Zero)
         {
             Throw(ValidateOptionsResult.Fail($"{scope}.{nameof(CachePolicy.FailSafeDistributedMaxStaleAge)} must be greater than zero. Actual: {distributedAge}."));

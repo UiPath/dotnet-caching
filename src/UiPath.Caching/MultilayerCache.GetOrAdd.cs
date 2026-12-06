@@ -361,7 +361,7 @@ internal sealed partial class MultilayerCache
                 return new ValueTask<T?>(cooling.Value);
             }
 
-            var fetch = localMissed ? Layered<T>().FetchInnerAsync(options, policy) : GetCacheEntryInnerAsync<T>(options, policy);
+            var fetch = ReadForMissAsync<T>(options, policy, localMissed);
             var miss = new Miss<T>(cacheKey, options, generator, effectiveDuration, rehydrateJitter, policy, seen, localMissed);
             if (fetch.IsCompletedSuccessfully)
             {
@@ -380,7 +380,12 @@ internal sealed partial class MultilayerCache
     {
         if (entry.Found)
         {
-            Layered<T>().TryRehydrate(miss.Key, entry.Expiration, entry.Value, miss.Generator, miss.Policy, miss.Duration, miss.RehydrateJitter);
+            // A kept value fail-safe returned has no deadline to refresh against.
+            if (entry is not IStaleEntry)
+            {
+                Layered<T>().TryRehydrate(miss.Key, entry.Expiration, entry.Value, miss.Generator, miss.Policy, miss.Duration, miss.RehydrateJitter);
+            }
+
             return new ValueTask<T?>(entry.Value);
         }
 

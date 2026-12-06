@@ -95,6 +95,9 @@ public sealed class CachePolicy
     /// <summary>With fail-safe and a value to fall back to, how long the generator runs before that value is returned; the generator then finishes in the background and its value is stored. <see cref="FactoryTimeout"/> still cancels it. <c>null</c> or zero waits for the generator (default).</summary>
     public TimeSpan? FailSafeTimeout { get; init; }
 
+    /// <summary>With fail-safe and a value to fall back to, how long a <c>GetOrAdd</c> miss waits for its read of the distributed tier before that value is returned, without running the generator. The read is not cancelled: a late hit still fills the local tier. A key with no kept value waits for the read as before. Single-key calls of multilayer caches only. <c>null</c> or zero waits for the read (default).</summary>
+    public TimeSpan? FailSafeDistributedReadTimeout { get; init; }
+
     /// <summary>With <see cref="FailSafeEnabled"/>, writes keep an expired copy in Redis for <see cref="FailSafeDistributedMaxStaleAge"/>. Needs <c>RedisCacheOptions.EntryMetadataEnabled</c>. <c>null</c> inherits (default off).</summary>
     public bool? FailSafeDistributedEnabled { get; init; }
 
