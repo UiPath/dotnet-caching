@@ -65,7 +65,7 @@ internal sealed partial class MultilayerCache
                     : EntryValidators.CreateEntry(o._cacheEntryFactory, entry.Value, options.Expiration, validators);
                 InheritRead(held.CacheEntity, item);
                 LinkRefresh(held.CacheEntity, item);
-                if (!o.MemorySet(options, entry.Value, o.LocalLifetime(policy), item, policy, read: false))
+                if (!o.MemorySet(options, entry.Value, o.ReadLifetime(policy), item, policy, read: false))
                 {
                     failed = true;
                     return false;

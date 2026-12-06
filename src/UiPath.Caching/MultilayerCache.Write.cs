@@ -185,7 +185,7 @@ internal sealed partial class MultilayerCache
             return new ValueTask<bool>(false);
         }
 
-        var localMaxExpiration = policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        var localMaxExpiration = ConnectedLifetime(policy);
         if (localMaxExpiration is { } max && max <= TimeSpan.Zero)
         {
             LogTryAddSkippedNonPositiveLocalRetention(Logged(options, typeof(T)), max);

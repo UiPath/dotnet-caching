@@ -171,6 +171,8 @@ public static class CachePolicyFactoryValidator
         {
             ValidateRehydrate($"{scope}.Rehydrate: ", rehydrate);
         }
+        ValidateNonNegative(scope, nameof(CachePolicy.LocalExpirationOnRead), policy.LocalExpirationOnRead);
+        ValidateNonNegative(scope, nameof(CachePolicy.LocalJitterMaxDuration), policy.LocalJitterMaxDuration);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeMaxStaleAge), policy.FailSafeMaxStaleAge);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeCooldown), policy.FailSafeCooldown);
         ValidateNonNegative(scope, nameof(CachePolicy.FailSafeTimeout), policy.FailSafeTimeout);

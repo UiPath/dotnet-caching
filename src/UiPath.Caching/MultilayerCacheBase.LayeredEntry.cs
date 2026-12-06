@@ -90,7 +90,7 @@ public abstract partial class MultilayerCacheBase
         /// <returns>Whether the value was kept locally; a fill an inner read lost the race for is not.</returns>
         public bool FillFromInnerRead(TOptions options, long mark, TValue value, CachePolicy policy, bool advance = false)
         {
-            var state = (Cache: cache, Shape: shape, Options: options, Value: value, Max: cache.LocalLifetime(policy), Policy: policy);
+            var state = (Cache: cache, Shape: shape, Options: options, Value: value, Max: cache.ReadLifetime(policy), Policy: policy);
             var kept = advance
                 ? cache._background.FillAdvancing(options.CacheKey.Name, mark, state, static s => s.Shape.KeepLocal(s.Options, s.Value, s.Max, s.Policy))
                 : cache._background.Fill(options.CacheKey.Name, mark, state, static s => s.Shape.KeepLocal(s.Options, s.Value, s.Max, s.Policy));
@@ -107,7 +107,7 @@ public abstract partial class MultilayerCacheBase
         public bool FillObserved(TOptions options, long mark, ICacheEntry<TValue> fetched, CachePolicy policy, bool advance = false)
         {
             var observed = ((ObservedEntry)fetched).Observed;
-            var state = (Cache: cache, Shape: shape, Options: options, Value: shape.Present(fetched.Value), Observed: observed, Max: cache.LocalLifetime(policy), Policy: policy);
+            var state = (Cache: cache, Shape: shape, Options: options, Value: shape.Present(fetched.Value), Observed: observed, Max: cache.ReadLifetime(policy), Policy: policy);
             var kept = advance
                 ? cache._background.FillAdvancing(options.CacheKey.Name, mark, state, static s => s.Shape.KeepObserved(s.Options, s.Value, s.Observed, s.Max, s.Policy))
                 : cache._background.Fill(options.CacheKey.Name, mark, state, static s => s.Shape.KeepObserved(s.Options, s.Value, s.Observed, s.Max, s.Policy));
@@ -231,7 +231,7 @@ public abstract partial class MultilayerCacheBase
 
         private async ValueTask<ICacheEntry<TValue>> FetchSharedInnerAsync(TOptions options, CachePolicy policy) =>
             (ICacheEntry<TValue>)(await cache._innerReads.RunAsync(
-                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpiration, policy.LocalExpirationDisconnected),
+                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpirationOnRead ?? policy.LocalExpiration, policy.LocalExpirationDisconnected),
                 (Entry: this, Options: options, Policy: policy),
                 static (state, run) => state.Entry.FetchAndKeepAsync(state.Options.Token == run.Token ? state.Options : state.Options.WithToken(run.Token), state.Policy, run),
                 options.Token).ConfigureAwait(false))!;
@@ -251,7 +251,7 @@ public abstract partial class MultilayerCacheBase
 
         private async ValueTask<ICacheEntry<TValue>> FetchSharedStaleAwareAsync(TOptions options, CachePolicy policy) =>
             (ICacheEntry<TValue>)(await cache._staleInnerReads.RunAsync(
-                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpiration, policy.LocalExpirationDisconnected),
+                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpirationOnRead ?? policy.LocalExpiration, policy.LocalExpirationDisconnected),
                 (Entry: this, Options: options, Policy: policy),
                 static (state, run) => state.Entry.FetchAndKeepStaleAwareAsync(state.Options.Token == run.Token ? state.Options : state.Options.WithToken(run.Token), state.Policy, run),
                 options.Token).ConfigureAwait(false))!;
