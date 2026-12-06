@@ -867,6 +867,182 @@ public class RedisStreamNotifyChannelTests
     }
 
     [Fact]
+    public async Task A_subscription_failure_handled_after_its_restore_keeps_the_doorbell_live_and_wakes_the_reader()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        await rig.DrainAsync();
+        var wait = rig.Waiter.WaitAsync(CancellationToken.None);
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(endPoint, true);
+
+        // StackExchange.Redis reconnects before it reports the failure and raises both events on the pool, so a fast reconnect's restore can be handled first.
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+        (await rig.WaitsLongAsync()).Should().BeTrue("the subscription connection is up again and no restore is left to come");
+    }
+
+    [Fact]
+    public async Task A_subscription_failure_whose_connection_is_still_down_keeps_the_poll_interval_until_its_restore()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(false);
+
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        (await rig.PollsAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_failure_handled_once_the_connection_is_back_wakes_the_reader_and_its_restore_wakes_it_again()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        await rig.DrainAsync();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(endPoint, true);
+
+        // The usual order, but the client had reconnected before the failure was handled.
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        rig.WakePending.Should().BeTrue("rings sent while the connection was down are lost");
+        await rig.DrainAsync();
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        rig.WakePending.Should().BeTrue("the connection could read as up before the subscription was taken again, so a ring in between is covered only by a read after the restore");
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_restore_handled_before_its_failure_wakes_the_reader_once_the_failure_arrives()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        await rig.DrainAsync();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(endPoint, true);
+
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        rig.WakePending.Should().BeFalse("nothing was down yet");
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        rig.WakePending.Should().BeTrue("the failure comes last, after the subscription was taken again");
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_failure_of_another_server_that_answers_leaves_the_doorbell_live()
+    {
+        var other = new IPEndPoint(IPAddress.Loopback, 7001);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(other, true);
+
+        RaiseConnectionEvent(rig.Redis, failed: true, other, ConnectionType.Subscription, rig.Multiplexer);
+
+        rig.Waiter.NotifyLive.Should().BeTrue("only the server that serves the channel carries the doorbell");
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_command_connection_restore_ends_a_subscription_failure_handled_after_the_subscription_restore()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(endPoint, false);
+
+        // Both connections of the server dropped: the subscription restore was handled first, and the failure while the command connection was still down.
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        rig.Waiter.NotifyLive.Should().BeFalse("the server's command connection is still down");
+        rig.ServerUp(endPoint, true);
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Interactive, rig.Multiplexer);
+
+        (await rig.WaitsLongAsync()).Should().BeTrue("the last restore found both connections up and no subscription restore is left to come");
+    }
+
+    [Fact]
+    public async Task A_subscription_failure_counts_while_its_server_is_down_though_the_channel_has_another_connected_server()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        // In a cluster a channel with no current server is answered for by any connected primary.
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        rig.ServerUp(endPoint, false);
+
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        rig.Waiter.NotifyLive.Should().BeFalse("the server that failed is still down");
+        (await rig.PollsAsync()).Should().BeTrue();
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_failure_naming_no_connection_from_a_multiplexer_whose_subscription_is_up_keeps_the_doorbell_live_and_wakes_the_reader()
+    {
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        await rig.DrainAsync();
+        var wait = rig.Waiter.WaitAsync(CancellationToken.None);
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+
+        rig.Redis.OnConnectionFailed += Raise.Event<EventHandler>(rig.Multiplexer, EventArgs.Empty);
+
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_subscription_failure_counts_when_the_multiplexer_cannot_say_whether_it_is_up(bool redisError)
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        // A proxy without pub/sub refuses the subscriber; a wrapper may throw anything.
+        Exception refusal = redisError ? new RedisConnectionException(ConnectionFailureType.SocketClosed, CommandFlags.None, "closed") : new NotSupportedException("no pub/sub");
+        rig.Multiplexer.GetSubscriber(Arg.Any<object?>()).Returns(_ => throw refusal);
+
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        rig.Waiter.NotifyLive.Should().BeFalse();
+        (await rig.PollsAsync()).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_subscription_failure_before_a_reconnect_does_not_outlive_the_resubscribe()
     {
         using var rig = new LiveRig(_fixture, clock: NewClock());
@@ -1142,9 +1318,10 @@ public class RedisStreamNotifyChannelTests
             Channel = RedisChannel.Literal("notify:test");
             Redis = Substitute.For<IRedisConnector>();
             Subscriber = Substitute.For<ISubscriber>();
-            var multiplexer = Substitute.For<IConnectionMultiplexer>();
-            multiplexer.TimeoutMilliseconds.Returns(5000);
-            Subscriber.Multiplexer.Returns(multiplexer);
+            Multiplexer = Substitute.For<IConnectionMultiplexer>();
+            Multiplexer.TimeoutMilliseconds.Returns(5000);
+            Multiplexer.GetSubscriber(Arg.Any<object?>()).Returns(Subscriber);
+            Subscriber.Multiplexer.Returns(Multiplexer);
             Redis.Subscriber.Returns(Subscriber);
             if (subscribe is not null)
             {
@@ -1163,6 +1340,9 @@ public class RedisStreamNotifyChannelTests
 
         public ISubscriber Subscriber { get; }
 
+        /// <summary>The multiplexer behind <see cref="Subscriber"/>, the sender of StackExchange.Redis's connection events.</summary>
+        public IConnectionMultiplexer Multiplexer { get; }
+
         public SignalingFetchWaiter Waiter { get; }
 
         /// <summary>The manual clock the waiter runs on; the timing helpers need the rig built with one.</summary>
@@ -1171,6 +1351,18 @@ public class RedisStreamNotifyChannelTests
         public TimeSpan DueTime { get; }
 
         public RedisStreamNotifyChannel Bell { get; }
+
+        /// <summary>Whether a wake is waiting for the reader's next wait.</summary>
+        public bool WakePending =>
+            ((SemaphoreSlim)typeof(SignalingFetchWaiter).GetField("_semaphore", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Waiter)!).CurrentCount > 0;
+
+        /// <summary>Sets what the multiplexer says of <paramref name="endPoint"/>'s command connection.</summary>
+        public void ServerUp(EndPoint endPoint, bool up)
+        {
+            var server = Substitute.For<IServer>();
+            server.IsConnected.Returns(up);
+            Multiplexer.GetServer(endPoint, Arg.Any<object?>()).Returns(server);
+        }
 
         public void Subscribe()
         {
