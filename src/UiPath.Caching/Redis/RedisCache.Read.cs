@@ -166,9 +166,6 @@ internal sealed partial class RedisCache
     private static bool StartsLikeFrame(in RedisValue value) =>
         !value.IsNull && value.Length() > 0 && ((ReadOnlyMemory<byte>)value).Span[0] == EntryFrame.Header;
 
-    private static KeyLife FirstReadLife(TimeSpan window) =>
-        window > TimeSpan.Zero ? KeyLife.Judged : KeyLife.Unknown;
-
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private static async ValueTask<bool> ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
@@ -426,24 +423,37 @@ internal sealed partial class RedisCache
         return (found, deserialized);
     }
 
-    private ValueTask<RedisValue> ReadStringAsync(RedisKey redisKey, CancellationToken token) =>
+    /// <summary>One GET. A read that the client's clock judges goes to the primary only: SE.Redis sends a <c>PreferMaster</c> read to a replica while the primary is unreachable, and a lagging replica could answer a frame the primary has removed or replaced.</summary>
+    private ValueTask<RedisValue> ReadStringAsync(RedisKey redisKey, bool demandMaster, CancellationToken token) =>
         _read.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            return s.Self.Database.StringGetAsync(s.Key, s.Self.ReadFlagsFor(s.Key)).AsValueTask();
+            var flags = s.DemandMaster ? CommandFlags.DemandMaster : s.Self.ReadFlagsFor(s.Key);
+            return s.Self.Database.StringGetAsync(s.Key, flags).AsValueTask();
         },
-        (Self: this, Key: redisKey),
+        (Self: this, Key: redisKey, DemandMaster: demandMaster),
         RedisValue.Null,
         token);
 
+    /// <summary>What the first read of a value knows of its key: with the client's clock, nothing but the frame's own expiration.</summary>
+    private KeyLife FirstReadLife(TimeSpan window)
+    {
+        if (_clientFrameClock)
+        {
+            return KeyLife.Client;
+        }
+
+        return window > TimeSpan.Zero ? KeyLife.Judged : KeyLife.Unknown;
+    }
+
     private ValueTask<RedisValue> ReadValueForWindowAsync(RedisKey redisKey, TimeSpan window, CancellationToken token)
     {
-        if (window > TimeSpan.Zero)
+        if (window > TimeSpan.Zero && !_clientFrameClock)
         {
             return ReadJudgedAsync(redisKey, token);
         }
 
-        return ReadStringAsync(redisKey, token);
+        return ReadStringAsync(redisKey, _clientFrameClock, token);
     }
 
     // GenerateAndStoreAsync carries an inlined copy of this read; a change to one goes in both.
@@ -464,7 +474,7 @@ internal sealed partial class RedisCache
         var windowed = false;
         try
         {
-            // Under a format with a window the first read is the judged one, so a hit costs one round trip.
+            // Under a format with a window the first read is the judged one, so a hit costs one round trip. Under the client's clock it is one GET to the primary, whatever the window.
             var value = await ReadValueForWindowAsync(redisKey, format.Frame.Window, token).ConfigureAwait(false);
             (found, deserialized, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, FirstReadLife(format.Frame.Window), format, out _, out var frame);
             if (frame.ReadAgain)
@@ -515,7 +525,7 @@ internal sealed partial class RedisCache
 
         try
         {
-            // Under a format with a window the first read is the judged one, so a hit costs one round trip.
+            // Under a format with a window the first read is the judged one, so a hit costs one round trip. Under the client's clock it is one GET to the primary, whatever the window.
             var value = await ReadValueForWindowAsync(redisKey, format.Frame.Window, token).ConfigureAwait(false);
             (found, ret, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, FirstReadLife(format.Frame.Window), format, out _, out var frame);
             if (frame.ReadAgain)

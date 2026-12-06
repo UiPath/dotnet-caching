@@ -641,11 +641,9 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
 
         MarkWindowedFrame();
-        if (life.IsEmbedded)
+        if (life.IsEmbedded || life.IsClient)
         {
-            var fresh = entry.Expiration > Clock.GetUtcNow();
-            frame = new FrameRead(true, true, false, !fresh, entry.Expiration, validators);
-            return fresh;
+            return JudgeByOwnExpiration(entry, life.IsClient, validators, out frame);
         }
 
         if (life.IsJudged)
@@ -665,6 +663,14 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         var expired = life.IsLate && entry.LogicalExpiration(life.Deadline) <= Clock.GetUtcNow();
         frame = new FrameRead(true, true, !expired, expired, null, validators);
         return false;
+    }
+
+    /// <summary>Judges a frame with a window by its own expiration on this node's clock. Under the client's clock the Never sentinel is no instant to judge by: the server misses a windowed frame on a key without a TTL, so the client misses it too. A framed point read keeps the sentinel as an expiration that is never reached.</summary>
+    private bool JudgeByOwnExpiration(in EntryFrame entry, bool clientClock, EntryValidators? validators, out FrameRead frame)
+    {
+        var fresh = entry.Expiration > Clock.GetUtcNow() && !(clientClock && entry.Expiration == DateTimeOffset.MaxValue);
+        frame = new FrameRead(true, true, false, !fresh, entry.Expiration, validators);
+        return fresh;
     }
 
     private void MarkWindowedFrame()
