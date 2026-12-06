@@ -178,7 +178,7 @@ internal sealed partial class MultilayerCache
         var innerRead = InnerReadOf(localMissed);
         if (!localOnly)
         {
-            var entry = localMissed ? await Layered<T>().FetchInnerAsync(options, policy).ConfigureAwait(false) : await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+            var entry = await ReadForMissAsync<T>(options, policy, localMissed).ConfigureAwait(false);
             if (entry.Found)
             {
                 Layered<T>().TryRehydrate(cacheKey, entry.Expiration, entry.Value, generator, policy, effectiveDuration, rehydrateJitter);

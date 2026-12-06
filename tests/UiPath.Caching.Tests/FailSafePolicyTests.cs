@@ -137,7 +137,7 @@ public class FailSafePolicyTests
             FactoryTimeout = TimeSpan.FromSeconds(1), BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = true, RefreshLocalRetryWindow = TimeSpan.FromSeconds(1),
             JitterMaxDuration = TimeSpan.FromSeconds(1), RehydrateEnabled = true, Rehydrate = new RehydrateOptions(), Lock = new LockProfile(),
             FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.FromSeconds(1), FailSafeCooldown = TimeSpan.FromSeconds(1), FailSafeTimeout = TimeSpan.FromSeconds(1),
-            FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(1),
+            FailSafeDistributedReadTimeout = TimeSpan.FromSeconds(1), FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(1),
             FailSafeAllowStaleReads = true, Serializer = new SerializerPolicy(),
         });
 
@@ -152,6 +152,7 @@ public class FailSafePolicyTests
     [InlineData(nameof(CachePolicy.FailSafeMaxStaleAge))]
     [InlineData(nameof(CachePolicy.FailSafeCooldown))]
     [InlineData(nameof(CachePolicy.FailSafeTimeout))]
+    [InlineData(nameof(CachePolicy.FailSafeDistributedReadTimeout))]
     public void A_negative_fail_safe_duration_is_refused(string field)
     {
         var negative = TimeSpan.FromSeconds(-1);
@@ -159,12 +160,33 @@ public class FailSafePolicyTests
         {
             nameof(CachePolicy.FailSafeMaxStaleAge) => new CachePolicy { FailSafeMaxStaleAge = negative },
             nameof(CachePolicy.FailSafeCooldown) => new CachePolicy { FailSafeCooldown = negative },
+            nameof(CachePolicy.FailSafeDistributedReadTimeout) => new CachePolicy { FailSafeDistributedReadTimeout = negative },
             _ => new CachePolicy { FailSafeTimeout = negative },
         };
 
         var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
 
         act.Should().Throw<OptionsValidationException>().WithMessage($"*Policies['p'].{field}*");
+    }
+
+    [Fact]
+    public void FailSafeDistributedReadTimeout_needs_FailSafeTimeout()
+    {
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedReadTimeout = TimeSpan.FromMilliseconds(500) };
+
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = policy }, null);
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Policies['p'].FailSafeDistributedReadTimeout needs FailSafeTimeout*");
+    }
+
+    [Fact]
+    public void FailSafeDistributedReadTimeout_takes_FailSafeTimeout_from_the_default_policy()
+    {
+        var defaults = new CachePolicy { FailSafeEnabled = true, FailSafeTimeout = TimeSpan.FromSeconds(2) };
+
+        var act = () => new DefaultCachePolicyFactory(new Dictionary<string, CachePolicy> { ["p"] = new() { FailSafeDistributedReadTimeout = TimeSpan.FromMilliseconds(500) } }, defaults);
+
+        act.Should().NotThrow();
     }
 
     [Fact]

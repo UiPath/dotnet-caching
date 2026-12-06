@@ -41,7 +41,7 @@ internal sealed partial class MultilayerCache
                 return new ValueTask<T?>(cooling.Value);
             }
 
-            var fetch = localMissed ? Layered<T>().FetchInnerAsync(options, policy) : GetCacheEntryInnerAsync<T>(options, policy);
+            var fetch = ReadForMissAsync<T>(options, policy, localMissed);
             var miss = new Miss<T>(cacheKey, options, generator, effectiveDuration, rehydrateJitter, policy, seen, localMissed);
             if (fetch.IsCompletedSuccessfully)
             {
@@ -118,7 +118,7 @@ internal sealed partial class MultilayerCache
             return ResultOf(cooling, generated: false);
         }
 
-        var entry = localMissed ? await Layered<T>().FetchInnerAsync(options, policy).ConfigureAwait(false) : await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        var entry = await ReadForMissAsync<T>(options, policy, localMissed).ConfigureAwait(false);
         if (entry.Found)
         {
             Layered<T>().TryRehydrate(cacheKey, entry.Expiration, entry.Value, generator, policy, effectiveDuration, rehydrateJitter);
@@ -154,9 +154,7 @@ internal sealed partial class MultilayerCache
             return cooling.Value;
         }
 
-        var entry = localMissed
-            ? await Layered<T>().FetchInnerAsync(cacheEntryOptions, policy).ConfigureAwait(false)
-            : await GetCacheEntryInnerAsync<T>(cacheEntryOptions, policy).ConfigureAwait(false);
+        var entry = await ReadForMissAsync<T>(cacheEntryOptions, policy, localMissed).ConfigureAwait(false);
         if (entry.Found)
         {
             return entry.Value;

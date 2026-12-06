@@ -29,7 +29,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
         "Caching.KeyCasing=Insensitive", "Caching.KeyNamespace=none", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
         "Caching.TelemetryEnabled=true",
-        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none",
+        "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none", "Policy.FailSafeDistributedReadTimeout=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
         "Policy.LocalExpirationDisconnected=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",
         "Policy.Rehydrate=none", "Policy.RehydrateEnabled=none", "Policy.Serializer=none",
@@ -165,6 +165,20 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var act = () => provider.GetRequiredService<IRouter>();
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*Serializer*envelope*");
+    }
+
+    [Fact]
+    public void An_inherited_read_timeout_without_FailSafeTimeout_is_a_violation()
+    {
+        var cache = new CacheOptions { DefaultCachePolicy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedReadTimeout = TimeSpan.FromMilliseconds(500) } };
+        var withTimeout = new CacheOptions { DefaultCachePolicy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedReadTimeout = TimeSpan.FromMilliseconds(500), FailSafeTimeout = TimeSpan.FromSeconds(2) } };
+
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack);
+
+        RegistrationValidator.Violations(cache, stack).Should().ContainSingle()
+            .Which.Should().Contain($"{nameof(CachePolicy.FailSafeDistributedReadTimeout)} needs {nameof(CachePolicy.FailSafeTimeout)}");
+        RegistrationValidator.Violations(withTimeout, stack).Should().BeEmpty();
     }
 
     [Fact]

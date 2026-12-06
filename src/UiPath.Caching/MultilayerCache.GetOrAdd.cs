@@ -361,7 +361,7 @@ internal sealed partial class MultilayerCache
                 return new ValueTask<T?>(cooling.Value);
             }
 
-            var fetch = localMissed ? Layered<T>().FetchInnerAsync(options, policy) : GetCacheEntryInnerAsync<T>(options, policy);
+            var fetch = ReadForMissAsync<T>(options, policy, localMissed);
             var miss = new Miss<T>(cacheKey, options, generator, effectiveDuration, rehydrateJitter, policy, seen, localMissed);
             if (fetch.IsCompletedSuccessfully)
             {
