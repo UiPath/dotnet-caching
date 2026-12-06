@@ -56,6 +56,13 @@ public class RedisCacheOptions : ICacheOptions
     /// </summary>
     public TimeSpan MasterReadWindow { get; set; } = RecentTouches.DefaultWindow;
 
+    /// <summary>
+    /// Whose clock judges an entry frame with a stale window (see <see cref="EntryMetadataEnabled"/>) on a value read. <see cref="FrameClock.Server"/> by default: the read asks the server for the key's TTL in the same step.
+    /// <see cref="FrameClock.Client"/> sends one <c>GET</c> with no <c>PTTL</c> and judges the frame by its own expiration against this node's UTC clock, which is faster and allocates less but trusts the clocks of the writing and reading nodes to agree.
+    /// A reader behind the writer by some skew serves a value that long past its expiration, never past the key's own TTL; a reader ahead misses that long early. A <c>GET</c> answered just before the key ends can arrive after it, so a frame can be served for up to one round trip plus the skew after its key has expired, never past the frame's own expiration. The Never sentinel is a miss; a finite frame on a key without a TTL is served until its own expiration. A <c>Client</c> read is sent to the primary only (<c>DemandMaster</c>), so it fails while the primary is unreachable and never reads a replica. With <see cref="ReadFrom"/> set to <see cref="RedisReadFrom.Replica"/> the option is ignored, with one warning when the cache is built. <c>ContainsAsync</c>, the TTL commands, entry reads, batch reads and a single-key <c>GetAsync</c> under <c>FailSafeAllowStaleReads</c> keep the server's clock either way, and so does a layered cache over this provider.
+    /// </summary>
+    public FrameClock FrameClock { get; set; } = FrameClock.Server;
+
     /// <summary>How many fields of one hash a single Redis command carries; a hash call over more is split into commands of this size, so none blocks the server for long.</summary>
     /// <remarks>Each subset hash read includes the tags field. At a limit of 1, each command carries two fields, the requested field and the tag.</remarks>
     public int HashFieldBatchSize { get; set; } = 1000;

@@ -18,7 +18,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     private static readonly string[] Defaults =
     [
         "Redis.AwaitRefresh=false", "Redis.CacheKeyStrategy=none", "Redis.CacheNullValues=false", "Redis.ConnectionMonitorEnabled=none",
-        "Redis.DefaultExpiration=01:00:00", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions",
+        "Redis.DefaultExpiration=01:00:00", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions", "Redis.FrameClock=Server",
         "Redis.HashFieldBatchSize=1000", "Redis.KeyFormat=none", "Redis.KeyPrefix=", "Redis.KeyReadTelemetryEnabled=false", "Redis.MasterReadWindow=00:00:01",
         "Redis.ReadFrom=Master", "Redis.ReadScriptsEnabled=false", "Redis.RedisKeyStrategyFactory=none", "Redis.RemoveTombstone=none", "Redis.RemoveUnreadable=true",
         "Redis.FormatNegotiation.AdvertiseInterval=00:00:15", "Redis.FormatNegotiation.AssumeAllNodesCanRead=false", "Redis.FormatNegotiation.LivenessWindow=00:02:00",
@@ -66,6 +66,18 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var act = () => RegistrationValidator.ThrowIfInvalid(new CacheOptions(), stack);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*Redis.EntryMetadataEnabled*");
+    }
+
+    [Fact]
+    public void FrameClock_Client_is_refused_on_the_router_stack()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack);
+        stack.FrameClock = FrameClock.Client;
+
+        var act = () => RegistrationValidator.ThrowIfInvalid(new CacheOptions(), stack);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Redis.FrameClock is Client*");
     }
 
     [Fact]
