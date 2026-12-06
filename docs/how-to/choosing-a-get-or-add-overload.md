@@ -208,6 +208,26 @@ its own name because a `GetOrAddAsync` overload taking `Func<CancellationToken, 
 every generator that only throws or returns `default` — `_ => throw new InvalidOperationException()`, common in tests —
 ambiguous against the closure overload.
 
+The generator also chooses where its value is kept, with `Storage`. `GeneratedStorage.Both` (the default) keeps it in the
+local tier and Redis and tells the other nodes. `GeneratedStorage.MemoryOnly` keeps it in this node's local tier only, with
+no Redis write and no event, for a short placeholder such as a not-found answer. `GeneratedStorage.None` returns it to the
+caller and keeps it nowhere, for an answer that must not be cached. Calls that joined the run get the value either way.
+
+```csharp
+var route = await _cache.GetOrAddWithExpirationAsync(key, async c =>
+{
+    var found = await _routes.FindAsync(c);
+    return found is null
+        ? new GeneratedValue<Route?>(null, DateTimeOffset.UtcNow.AddSeconds(30)) { Storage = GeneratedStorage.MemoryOnly, SkipFailSafe = true }
+        : new GeneratedValue<Route?>(found);
+}, ct);
+```
+
+A `MemoryOnly` value is kept like a local write: under fail-safe it becomes the kept value unless `SkipFailSafe` is set. A
+`None` value leaves the kept value as it is, unless `SkipFailSafe` is set, which drops it. A `MemoryOnly` value is not kept
+when the key was written or removed while the generator ran. The Redis provider has no local tier, so it stores only
+`Both`. The key move router stores the value as before.
+
 ## Conditional refresh with `GetOrAddAsync`
 
 Use the `GetOrAddAsync` overloads that take a `GeneratorContext<T>` when the source can confirm that a value is unchanged. Calls on `ICache` must supply a `CachePolicy`.

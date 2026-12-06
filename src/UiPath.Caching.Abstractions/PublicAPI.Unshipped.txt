@@ -36,6 +36,12 @@ UiPath.Caching.CachePolicy.FailSafeTimeout.get -> System.TimeSpan?
 UiPath.Caching.CachePolicy.FailSafeTimeout.init -> void
 UiPath.Caching.GeneratedValue<T>.SkipFailSafe.get -> bool
 UiPath.Caching.GeneratedValue<T>.SkipFailSafe.init -> void
+UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.Both = 0 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.MemoryOnly = 1 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.None = 2 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedValue<T>.Storage.get -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedValue<T>.Storage.init -> void
 UiPath.Caching.ICacheEntry.IsStale.get -> bool
 const UiPath.Caching.Broadcast.CacheEventPropertyNames.Expiration = "_expiration_" -> string!
 const UiPath.Caching.Broadcast.CacheEventPropertyNames.Metadata = "_metadata_" -> string!

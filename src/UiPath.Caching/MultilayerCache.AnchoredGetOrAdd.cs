@@ -268,6 +268,11 @@ internal sealed partial class MultilayerCache
             }
         }
 
+        if (generated.Storage != GeneratedStorage.Both)
+        {
+            return new(StoreScoped(cacheEntryOptions, generated, policy, scope));
+        }
+
         // Its task as it is: a frame here would cost a state machine whenever the inner write is not complete.
         return StoreGeneratedEntryAnchoredAsync(cacheEntryOptions, anchor, generated.Value, generated.SkipFailSafe ? WithoutFailSafe(policy) : policy, scope, localOnly);
     }
