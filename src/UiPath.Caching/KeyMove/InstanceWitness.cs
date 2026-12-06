@@ -29,48 +29,7 @@ internal sealed partial class InstanceWitness(
             throw new ArgumentException($"An operation id may not start with '{RepairProof}', which names the proofs of a repair.", nameof(operation));
         }
 
-        var records = placement.Names(side).WitnessRecords(side, group, logical);
-        var effect = records.Effect;
-        var local = scripts(side);
-        var token = WitnessTokenPrefix(expected.Id) + operation;
-        var result = await local.PersistentCheckedEffectAsync(effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken).ConfigureAwait(false);
-        if (result.BusyReason is { } busyReason)
-        {
-            KeyMoveTelemetry.CountCheckedBusy(group, side, busyReason);
-        }
-
-        if (result.Outcome is not (CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied))
-        {
-            return result;
-        }
-
-        var other = Other(side);
-        var peer = placement.Names(other).WitnessRecords(other, group, logical);
-        try
-        {
-            if (!await scripts(other).WriteWitnessAsync(peer.Effect.Control, peer.PeerWitnesses, expected.Id, [token], Index(group, logical, other, peer.PeerDigest)).WaitAsync(cancellationToken).ConfigureAwait(false))
-            {
-                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The peer witness could not be verified.");
-            }
-
-            var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, expected.Id, token).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (present == true)
-            {
-                return result;
-            }
-
-            if (present == false)
-            {
-                reportRolled?.Invoke(group, logical, side);
-            }
-
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The local effect token could not be verified.");
-        }
-        catch (Exception ex) when (ex is RedisException or TimeoutException or OperationCanceledException)
-        {
-            // The local effect has landed and its index entry with it, so a cancellation here is an unknown outcome, not a refusal.
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
-        }
+        return await CheckedStepAsync(group, logical, side, expected, value, lifetime, WitnessTokenPrefix(expected.Id) + operation, null, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Returns a value only under a state the destination has adopted.</summary>
@@ -87,7 +46,7 @@ internal sealed partial class InstanceWitness(
         var src = Keys(group, logical, RecordSide.Src);
         var dst = Keys(group, logical, RecordSide.Dst);
         return await SampleForReadAsync(src, dst, adopted.Id, cancellationToken).ConfigureAwait(false) is { } pair
-            ? await ConfirmReadAsync(group, logical, src, dst, adopted.Id, pair, cancellationToken).ConfigureAwait(false)
+            ? await ConfirmReadAsync(group, logical, src, dst, adopted, pair, cancellationToken).ConfigureAwait(false)
             : RedisValue.Null;
     }
 
@@ -119,10 +78,29 @@ internal sealed partial class InstanceWitness(
             final.Dst.Key.Tokens.Length == final.Src.Key.PeerWitnesses.Length;
     }
 
-    private static RedisValue SelectValue(WitnessSample src, WitnessSample dst, bool sourceRolled, bool destinationRolled)
+    private static async Task WaitForReplicaAsync(Func<RecordSide, RedisKey, CancellationToken, Task>? wait, RecordSide side, RedisKey data, CancellationToken cancellationToken)
     {
-        // A destination that holds effects but no value deleted it, or lost it to a repair or an expiry, so the source copy is stale.
-        if (!destinationRolled && (!dst.Value.IsNull || dst.HasEffects))
+        if (wait is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await wait(side, data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            // A replica wait only shortens the window of a loss, so any failure of the hook, its own cancellation included, goes on to WIT and CHK.
+            // Only the caller's cancellation ends the step. One that fails leaves the default tier, and the witness still proves the effect.
+        }
+    }
+
+    private static RedisValue SelectValue(WitnessSample src, WitnessSample dst, bool sourceRolled, bool destinationRolled, bool reverse)
+    {
+        // Forward, a destination that holds effects but no value deleted it, or lost it to a repair or an expiry, so the source copy is stale.
+        // In reverse the source is the new side: every reverse write and promotion deletes the destination copy first, so the source copy is the answer.
+        if (!destinationRolled && (!dst.Value.IsNull || (!reverse && dst.HasEffects)))
         {
             return dst.Value;
         }
@@ -136,16 +114,83 @@ internal sealed partial class InstanceWitness(
 
     private static bool Unreachable(Exception exception) => exception is RedisException or TimeoutException;
 
+    // The effect, an optional replica wait, then the witness on the peer and the check of the token on this side.
+    private async Task<CheckedMoveResult> CheckedStepAsync(
+        string group,
+        string logical,
+        RecordSide side,
+        CheckedMoveExpectation expected,
+        RedisValue value,
+        long lifetime,
+        string token,
+        Func<RecordSide, RedisKey, CancellationToken, Task>? wait,
+        CancellationToken cancellationToken,
+        Func<bool>? abandons = null)
+    {
+        var records = placement.Names(side).WitnessRecords(side, group, logical);
+        var local = scripts(side);
+        Func<bool>? owned = abandons is null ? null : () => !abandons();
+        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned)
+            .ConfigureAwait(false);
+        if (result.BusyReason is { } busyReason)
+        {
+            KeyMoveTelemetry.CountCheckedBusy(group, side, busyReason);
+        }
+
+        if (result.Outcome is not (CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied))
+        {
+            return result;
+        }
+
+        await WaitForReplicaAsync(wait, side, records.Effect.Data, cancellationToken).ConfigureAwait(false);
+        return await ProveAsync(group, logical, side, local, records.Effect, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
+    }
+
+    // WIT and CHK of a landed effect: success only once the peer holds the token and this side still does.
+    private async Task<CheckedMoveResult> ProveAsync(
+        string group, string logical, RecordSide side, MoveScripts local, CheckedMoveKeys effect, string id, string token, CheckedMoveResult applied, CancellationToken cancellationToken)
+    {
+        var other = Other(side);
+        var peer = placement.Names(other).WitnessRecords(other, group, logical);
+        try
+        {
+            if (!await scripts(other).WriteWitnessAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest)).WaitAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The peer witness could not be verified.");
+            }
+
+            var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, id, token).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (present == true)
+            {
+                return applied;
+            }
+
+            if (present == false)
+            {
+                reportRolled?.Invoke(group, logical, side);
+            }
+
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The local effect token could not be verified.");
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException or OperationCanceledException)
+        {
+            // The local effect has landed and its index entry with it, so a cancellation here is an unknown outcome, not a refusal.
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+        }
+    }
+
     private async Task<RedisValue> ConfirmReadAsync(
         string group,
         string logical,
         InstanceWitnessKeys src,
         InstanceWitnessKeys dst,
-        string id,
+        StateRecord adopted,
         (WitnessSample Src, WitnessSample Dst) pair,
         CancellationToken cancellationToken)
     {
         const int maxConfirmations = 3;
+        var id = adopted.Id;
+        var reverse = adopted.Direction == MoverPasses.Reverse;
         var (source, destination) = pair;
         var sourceRolled = false;
         var destinationRolled = false;
@@ -155,7 +200,7 @@ internal sealed partial class InstanceWitness(
             var retryDst = !destinationRolled && !destination.Covers(source);
             if (!retrySrc && !retryDst)
             {
-                return SelectValue(source, destination, sourceRolled, destinationRolled);
+                return SelectValue(source, destination, sourceRolled, destinationRolled, reverse);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
