@@ -15,7 +15,9 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
     private static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(1);
 
     private IDisposable? _subscription;
+    private TaskCompletionSource? _capacityChanged;
     private int _pending;
+    private int _waiters;
     private int _publishFailureLogged;
     private int _detached;
 
@@ -46,23 +48,135 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         }
     }
 
-    public async ValueTask PublishAsync(BridgeMessageKind kind, string cacheName, string? key)
+    public ValueTask PublishAsync(BridgeMessageKind kind, string cacheName, string? key, long? batchStarted = null)
     {
-        if (Interlocked.Increment(ref _pending) > MaxPending)
+        if (batchStarted is { } started)
         {
-            Interlocked.Decrement(ref _pending);
-            RouterTelemetry.CountBridge("publish_dropped", kind);
-            LogOnce(null, "A bridge publish was dropped: the adapter already has the most calls in flight. Later failures are counted only.");
+            return PublishBatchAsync(kind, cacheName, key, started);
+        }
+
+        return TryTakeSlot() ? SendAsync(kind, cacheName, key, core.SourceTimeout) : DropPublish(kind);
+    }
+
+    private ValueTask DropPublish(BridgeMessageKind kind)
+    {
+        RouterTelemetry.CountBridge("publish_dropped", kind);
+        LogOnce(null, "A bridge publish was dropped: the adapter already has the most calls in flight. Later failures are counted only.");
+        return ValueTask.CompletedTask;
+    }
+
+    private bool TryTakeSlot()
+    {
+        var pending = Volatile.Read(ref _pending);
+        while (pending < MaxPending)
+        {
+            var held = Interlocked.CompareExchange(ref _pending, pending + 1, pending);
+            if (held == pending)
+            {
+                return true;
+            }
+
+            pending = held;
+        }
+
+        return false;
+    }
+
+    private void ReleaseSlot()
+    {
+        Interlocked.Decrement(ref _pending);
+        if (Volatile.Read(ref _waiters) != 0)
+        {
+            Interlocked.Exchange(ref _capacityChanged, null)?.TrySetResult();
+        }
+    }
+
+    private ValueTask PublishBatchAsync(BridgeMessageKind kind, string cacheName, string? key, long started)
+    {
+        if (TryTakeSlot())
+        {
+            return SendAsync(kind, cacheName, key, core.SourceTimeout);
+        }
+
+        var remaining = core.SourceTimeout - core.Clock.GetElapsedTime(started);
+        return remaining <= TimeSpan.Zero ? DropPublish(kind) : WaitAndSendAsync(kind, cacheName, key, started, remaining);
+    }
+
+    private async ValueTask WaitAndSendAsync(BridgeMessageKind kind, string cacheName, string? key, long started, TimeSpan budget)
+    {
+        using var deadline = new CancellationTokenSource(budget, core.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, core.StopToken);
+        if (!await WaitForSlotAsync(linked.Token).ConfigureAwait(false))
+        {
+            await DropPublish(kind).ConfigureAwait(false);
             return;
         }
 
+        if (linked.IsCancellationRequested || core.Clock.GetElapsedTime(started) >= core.SourceTimeout)
+        {
+            ReleaseSlot();
+            await DropPublish(kind).ConfigureAwait(false);
+            return;
+        }
+
+        await SendAsync(kind, cacheName, key, core.SourceTimeout).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> WaitForSlotAsync(CancellationToken token)
+    {
+        Interlocked.Increment(ref _waiters);
+        try
+        {
+            return await WaitForSlotCoreAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _waiters) == 0)
+            {
+                Interlocked.Exchange(ref _capacityChanged, null)?.TrySetResult();
+            }
+        }
+    }
+
+    private async ValueTask<bool> WaitForSlotCoreAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            var signal = Volatile.Read(ref _capacityChanged);
+            if (signal is null)
+            {
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                signal = Interlocked.CompareExchange(ref _capacityChanged, ready, null) ?? ready;
+            }
+
+            // Close the race with a release that happened before the waiter registered.
+            if (TryTakeSlot())
+            {
+                return true;
+            }
+
+            try
+            {
+                await signal.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private async ValueTask SendAsync(BridgeMessageKind kind, string cacheName, string? key, TimeSpan budget)
+    {
         CancellationTokenSource? deadline = null;
         CancellationTokenSource? linked = null;
         Task call;
         CancellationToken token;
         try
         {
-            deadline = new CancellationTokenSource(core.SourceTimeout, core.Clock);
+            deadline = new CancellationTokenSource(budget, core.Clock);
             linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, core.StopToken);
             var message = new BridgeMessage(kind, cacheName, key, Origin: Origin);
             token = linked.Token;
@@ -74,7 +188,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         {
             linked?.Dispose();
             deadline?.Dispose();
-            Interlocked.Decrement(ref _pending);
+            ReleaseSlot();
             RouterTelemetry.CountBridge("publish_failed", kind);
             LogOnce(ex, "A bridge publish could not start.");
             return;
@@ -91,7 +205,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
                     source.Dispose();
                 }
 
-                Interlocked.Decrement(ref owner._pending);
+                owner.ReleaseSlot();
             },
             (new[] { linked, deadline }, this),
             CancellationToken.None,

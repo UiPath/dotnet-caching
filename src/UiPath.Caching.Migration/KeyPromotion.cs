@@ -1,5 +1,6 @@
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
@@ -16,27 +17,34 @@ internal sealed class KeyPromotion<T>
     private readonly ISupersessionHandler? _readThrough;
     private readonly bool _reverse;
     private readonly IKeyMoveCodec<T> _target;
+    private readonly IMoveSide<T>? _reverseTarget;
 
     /// <param name="readThrough">Told when a read-through's capture meets a live supersession marker; the mover's handler comes with its <see cref="MoverFlavor"/>.</param>
     /// <param name="reverse">The source is N, reached through <paramref name="source"/>, and the target is L.</param>
-    public KeyPromotion(KeyMoveClientParts<T> parts, IMoveSide<T> source, ISupersessionHandler? readThrough = null, bool reverse = false)
+    public KeyPromotion(KeyMoveClientParts<T> parts, IMoveSide<T> source, ISupersessionHandler? readThrough = null, bool reverse = false, IMoveSide<T>? reverseTarget = null)
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _options = parts.Options;
         _readThrough = readThrough;
         _reverse = reverse;
-        _target = reverse ? parts.InPlace : parts.Standard;
+        _target = reverse ? reverseTarget?.Codec ?? parts.InPlace : parts.Standard;
+        _reverseTarget = reverseTarget;
     }
 
     private long FenceTtlMs => (long)_options.FenceTtl.TotalMilliseconds;
 
     // A cached null on the standard side is the answer when that side caches nulls; on the in-place side it is a miss.
-    public static PathRead<T> Interpret(KeyMoveSnap snap, IKeyMoveCodec<T> codec, bool authoritativeNull = false)
+    public static PathRead<T> Interpret(KeyMoveSnap snap, IKeyMoveCodec<T> codec, bool authoritativeNull = false, bool movedSource = false)
     {
         if (snap.Kind != ReadOutcome.Found)
         {
             return PathRead<T>.Of(snap.Kind);
+        }
+
+        if (snap.SourceValue is SourceMoveValue<T> source)
+        {
+            return WithMoveToken(InterpretValidity(source.Value, source.Validity, snap.At), MoveSide.InPlace, snap.Bytes);
         }
 
         Decoded<T> decoded;
@@ -55,11 +63,19 @@ internal sealed class KeyPromotion<T>
             return PathRead<T>.Of(ReadOutcome.Unavailable);
         }
 
+        var cachedNull = decoded.Class == DecodeClass.Null && authoritativeNull && codec.EncodeNull() is not null;
+        if (movedSource && decoded.StaleWindow is not null && (decoded.Value is not null || cachedNull) &&
+            SourceMoveValue<T>.StandardValidity(snap, decoded) is { } validity)
+        {
+            return WithMoveToken(InterpretValidity(decoded.Value, validity, snap.At), MoveSide.Standard, snap.Bytes);
+        }
+
         var life = MovedLife.Of(snap.TtlMs, snap.At, decoded);
         return decoded.Class switch
         {
             _ when life.Expired => PathRead<T>.Of(ReadOutcome.Absent),
-            DecodeClass.Null when authoritativeNull && codec.EncodeNull() is not null => new PathRead<T>(ReadOutcome.Absent, null, null) { Stops = true },
+            DecodeClass.Null when cachedNull && movedSource => new PathRead<T>(ReadOutcome.Found, null, Deadline(snap, life)),
+            DecodeClass.Null when cachedNull => new PathRead<T>(ReadOutcome.Absent, null, null) { Stops = true },
             DecodeClass.Expired or DecodeClass.Null => PathRead<T>.Of(ReadOutcome.Absent),
             DecodeClass.Unreadable => PathRead<T>.Of(ReadOutcome.Unreadable),
             _ when decoded.Value is null => PathRead<T>.Of(ReadOutcome.Unreadable),
@@ -130,6 +146,11 @@ internal sealed class KeyPromotion<T>
     /// <param name="ownership">Asked before CAP, PUB and the compare-delete, the steps that write; the read-through passes <see cref="AlwaysOwned.Instance"/>.</param>
     public async ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
+        if (!MapsReverseTarget(key))
+        {
+            return PromotionResult<T>.Of(PromotionKind.Unmappable);
+        }
+
         var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
         var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
         var run = new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
@@ -167,7 +188,7 @@ internal sealed class KeyPromotion<T>
         WriteLease lease = default;
         try
         {
-            encoded = served.Value is null ? _target.EncodeNull()! : _target.Encode(served.Value, out lease);
+            encoded = Encode(snap, served, out lease);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -175,14 +196,14 @@ internal sealed class KeyPromotion<T>
         }
 
         using var format = lease;
-        var (drained, unpublished) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, cancellationToken).ConfigureAwait(false);
+        var (drained, unpublished, sentBytes) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, snap, cancellationToken).ConfigureAwait(false);
         if (unpublished is { } stop)
         {
             return stop;
         }
 
         var lost = await DeleteSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
-        return lost ?? new PromotionResult<T>(drained ? PromotionKind.Drained : PromotionKind.Promoted, served, Bytes: encoded.Length);
+        return lost ?? await CompletePromotionAsync(run, snap, served, drained, sentBytes, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Classifies <paramref name="key"/> as the mover would meet it, reading L and asking N whether it holds the key, and writes and counts nothing.</summary>
@@ -214,8 +235,38 @@ internal sealed class KeyPromotion<T>
     // Null for an always-owned caller, so the read-through's operations run exactly as they did.
     internal static Func<bool>? StillHeld(IMoveOwnership ownership) => ReferenceEquals(ownership, AlwaysOwned.Instance) ? null : () => ownership.StillHeld;
 
+    private static PathRead<T> WithMoveToken(PathRead<T> read, MoveSide side, byte[]? token) =>
+        read.Stale is { } stale ? read with { Stale = stale with { MoveSide = side, MoveToken = token } } : read;
+
+    private static PathRead<T> InterpretValidity(T? value, SourceValidity validity, DateTimeOffset now) =>
+        SourceStaleCandidate<T>.Interpret(new PathRead<T>(ReadOutcome.Found, value, null, Uncached: true), validity, now, allowStale: true);
+
+    private static MovedLife LayoutLife(KeyMoveSnap snap, SourceValidity validity)
+    {
+        var remaining = SourceMoveValue<T>.Remaining(validity, snap.At);
+        var bounded = snap.TtlMs >= 0 && remaining >= 0 ? Math.Min(snap.TtlMs, remaining) : remaining;
+        return new MovedLife(bounded == 0, bounded);
+    }
+
+    private static PathRead<T> PromotionRead(KeyMoveSnap snap, Decoded<T> decoded, MovedLife life, SourceValidity? validity)
+    {
+        if (validity is not null)
+        {
+            var side = snap.SourceValue is SourceMoveValue<T> ? MoveSide.InPlace : MoveSide.Standard;
+            return WithMoveToken(InterpretValidity(decoded.Value, validity, snap.At), side, snap.Bytes);
+        }
+
+        return decoded.Class == DecodeClass.Null ? PathRead<T>.Of(ReadOutcome.Absent)
+            : new PathRead<T>(ReadOutcome.Found, decoded.Value, Deadline(snap, life), decoded.StaleWindow is not null);
+    }
+
     private static Decoded<T> Decode(IKeyMoveCodec<T> codec, KeyMoveSnap snap)
     {
+        if (snap.SourceValue is SourceMoveValue<T> source)
+        {
+            return source.Value is { } value ? Decoded<T>.Of(value) : new Decoded<T>(DecodeClass.Null, null);
+        }
+
         try
         {
             return codec.Decode(snap.Bytes ?? []);
@@ -253,9 +304,41 @@ internal sealed class KeyPromotion<T>
         decoded.Class == DecodeClass.Unreadable ||
         decoded is { Class: not (DecodeClass.Expired or DecodeClass.Null), Value: null };
 
+    private async ValueTask<PromotionResult<T>> CompletePromotionAsync(PromotionRun run, KeyMoveSnap snap, PathRead<T> served, bool drained, int bytes, CancellationToken token)
+    {
+        if (snap.SourceValue is SourceMoveValue<T> source)
+        {
+            served = InterpretValidity(source.Value, source.Validity, _p.Clock.GetUtcNow());
+            if (served.Stale is not null && run.Mover is null)
+            {
+                // Capture the standard row that a subsequent checked factory fill can replace.
+                served = await ReadStandardAsync(run.Target, token).ConfigureAwait(false);
+            }
+        }
+
+        return new PromotionResult<T>(drained ? PromotionKind.Drained : PromotionKind.Promoted, served, Bytes: bytes);
+    }
+
+    private bool MapsReverseTarget(string key) => _reverseTarget is not { Layout: not null } target || target.Maps(key);
+
+    private byte[] Encode(KeyMoveSnap snap, PathRead<T> read, out WriteLease lease)
+    {
+        lease = default;
+        var value = read.Stale?.Value ?? read.Value;
+        if (_reverse && _p.SourceLayout is { } layout)
+        {
+            var decoded = Decode(_source.Codec, snap);
+            var validity = SourceMoveValue<T>.StandardValidity(snap, decoded);
+            return layout.EncodeMove(value, validity?.FreshUntil, decoded.PhysicalUntil ?? validity?.PhysicalUntil)
+                ?? throw new InvalidOperationException("The move source could not encode the promoted value.");
+        }
+
+        return value is null ? _target.EncodeNull()! : _target.Encode(value, out lease);
+    }
+
     private DryRunProbe ProbeStored(string key, MoverFlavor mover, KeyMoveSnap snap)
     {
-        var bytes = snap.Bytes?.Length ?? 0;
+        var bytes = snap.StoredBytes;
         var classification = bytes switch
         {
             var length when length > _options.MaxValueBytes => DryRunClasses.TooLarge,
@@ -344,8 +427,9 @@ internal sealed class KeyPromotion<T>
             return (default, Unfound(ReadOutcome.Unavailable), default);
         }
 
+        var validity = ValidityOf(snap, decoded);
         // A frame past its logical expiration is expired before it is unreadable, so a read-through never drops it within its stale window.
-        var life = MovedLife.Of(snap.TtlMs, snap.At, decoded);
+        var life = validity is null ? MovedLife.Of(snap.TtlMs, snap.At, decoded) : LayoutLife(snap, validity);
         if (decoded.Class == DecodeClass.Expired || life.Expired)
         {
             return (default, PromotionResult<T>.Of(PromotionKind.Expired, ReadOutcome.Absent), default);
@@ -359,22 +443,32 @@ internal sealed class KeyPromotion<T>
         // Only forward read-through can drop an oversized value or a null the target cannot store.
         var isNull = decoded.Class == DecodeClass.Null;
         var canPublishNull = isNull && _target.EncodeNull() is not null;
-        var droppable = !_reverse && run.Mover is null && KeyMoveValueClasses.Droppable(decoded.Class, _p.NoOrigin, canPublishNull);
         if (isNull && !canPublishNull)
         {
-            return (default, droppable
+            return (default, CanDropFromSource(run, decoded.Class, canPublishNull)
                 ? await DroppedAsync(run, snap, PromotionResult<T>.Of(PromotionKind.SourceAbsent), cancellationToken).ConfigureAwait(false)
                 : PromotionResult<T>.Of(PromotionKind.NullNotCached), life);
         }
 
-        var served = isNull ? PathRead<T>.Of(ReadOutcome.Absent) : new PathRead<T>(ReadOutcome.Found, decoded.Value, Deadline(snap, life), decoded.StaleWindow is not null);
-        var unmoved = Unmoved(run, life, decoded.Class, served);
-        if (unmoved is { } stop && droppable)
+        var served = PromotionRead(snap, decoded, life, validity);
+        var classification = snap.SourcePayloadBytes > _options.MaxValueBytes ? DecodeClass.TooLarge : decoded.Class;
+        var unmoved = Unmoved(run, life, classification, served);
+        if (unmoved is { } stop && CanDropFromSource(run, classification, canPublishNull))
         {
             unmoved = await DroppedAsync(run, snap, stop, cancellationToken).ConfigureAwait(false);
         }
 
         return (served, unmoved, life);
+    }
+
+    private SourceValidity? ValidityOf(KeyMoveSnap snap, Decoded<T> decoded)
+    {
+        if (snap.SourceValue is SourceMoveValue<T> source)
+        {
+            return source.Validity;
+        }
+
+        return _reverse && _p.SourceLayout is not null ? SourceMoveValue<T>.StandardValidity(snap, decoded) : null;
     }
 
     private PromotionResult<T> Unfound(ReadOutcome kind)
@@ -402,10 +496,13 @@ internal sealed class KeyPromotion<T>
         var unreadable = PromotionResult<T>.Of(PromotionKind.Unreadable, ReadOutcome.Unreadable);
 
         // Forward read-through follows the inventory's length rule even when decoding fails.
-        return !_reverse && run.Mover is null && (snap.Bytes?.Length ?? 0) > _options.MaxValueBytes && KeyMoveValueClasses.Droppable(DecodeClass.TooLarge, _p.NoOrigin, false)
+        return snap.StoredBytes > _options.MaxValueBytes && CanDropFromSource(run, DecodeClass.TooLarge, false)
             ? await DroppedAsync(run, snap, unreadable, cancellationToken).ConfigureAwait(false)
             : unreadable;
     }
+
+    private bool CanDropFromSource(PromotionRun run, DecodeClass classification, bool targetCachesNulls) =>
+        !_reverse && run.Mover is null && KeyMoveValueClasses.Droppable(classification, _p.NoOrigin, targetCachesNulls);
 
     // The source copy is gone: what the run ends with, or that the owner lost it first.
     // A quiet run only reads, so it never drops L.
@@ -458,28 +555,118 @@ internal sealed class KeyPromotion<T>
         return new Publication(capture.Token ?? throw new InvalidOperationException("A captured fence requires a token."), capture.Gate ?? throw new InvalidOperationException("A captured fence requires a gate."), _p.CacheId, MoveScripts.NewNonce(), FenceTtlMs, px, px == MoveScripts.NoExpiry ? MoveScripts.NoExpiry : capture.Tcap, !_reverse);
     }
 
-    private async ValueTask<(bool Drained, PromotionResult<T>? Stopped)> PublishAsync(PromotionRun run, Capture capture, byte[] encoded, long ttlMs, PathRead<T> uncached, CancellationToken cancellationToken)
+    private async ValueTask<(bool Drained, PromotionResult<T>? Stopped, int Bytes)> PublishAsync(PromotionRun run, Capture capture, byte[] encoded, long ttlMs, PathRead<T> uncached, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
-        var publication = PublicationOf(capture, ttlMs);
         await At(SchedulePointStep.Publish).ConfigureAwait(false);
         if (!await run.Ownership.HoldsAsync(cancellationToken).ConfigureAwait(false))
         {
-            return (false, PromotionResult<T>.Of(PromotionKind.OwnershipLost));
+            return (false, PromotionResult<T>.Of(PromotionKind.OwnershipLost), 0);
         }
 
+        var payload = (encoded, ttlMs);
         long published;
+        int bytes;
         try
         {
-            published = await run.Data.Scripts.PublishAsync(run.Keys, run.Unit.Id, encoded, publication, StillHeld(run.Ownership)).ConfigureAwait(false);
+            var (pending, encodedBytes, remaining) = snap.SourceValue is SourceMoveValue<T> source && SourceMoveValue<T>.Windowed(source.Validity)
+                ? SubmitWindowedPublication(run, capture, payload, snap)
+                : SubmitPublication(run, capture, payload, snap, precise: false);
+            if (pending is null)
+            {
+                if (remaining == 0)
+                {
+                    return (false, PromotionResult<T>.Of(PromotionKind.Expiring, ExpiringRead(snap, uncached)), 0);
+                }
+
+                return (false, await OversizedPublicationAsync(run, capture, snap, uncached, cancellationToken).ConfigureAwait(false), 0);
+            }
+
+            bytes = encodedBytes;
+            published = await pending.ConfigureAwait(false);
         }
         catch (OwnershipLostException)
         {
-            return (false, PromotionResult<T>.Of(PromotionKind.OwnershipLost));
+            return (false, PromotionResult<T>.Of(PromotionKind.OwnershipLost), 0);
         }
 
-        // The bytes went over the wire: they are recorded now, with no wait, and the runner pays them before the next key. A retry or an out-of-memory second try of the same key records nothing more.
-        run.Ownership.Published(encoded.Length);
-        return await PublishOutcomeAsync(run, published, uncached, cancellationToken).ConfigureAwait(false);
+        // The mover pays for the bytes actually sent before its next key.
+        run.Ownership.Published(bytes);
+        var read = published == MoveScripts.PastDeadline ? ExpiringRead(snap, uncached) : uncached;
+        var (drained, stopped) = await PublishOutcomeAsync(run, published, read, cancellationToken).ConfigureAwait(false);
+        return (drained, stopped, bytes);
+    }
+
+    private (Task<long>? Pending, int Bytes, long TtlMs) SubmitWindowedPublication(PromotionRun run, Capture capture, (byte[] Encoded, long TtlMs) payload, KeyMoveSnap snap) =>
+        _target.WithPreciseFrameWrite(precise =>
+            SubmitPublication(run, capture, payload, snap, precise && run.Data.Scripts.UsesScripts));
+
+    private (Task<long>? Pending, int Bytes, long TtlMs) SubmitPublication(PromotionRun run, Capture capture, (byte[] Encoded, long TtlMs) payload, KeyMoveSnap snap, bool precise)
+    {
+        var (encoded, ttlMs) = PublicationBytes(snap, payload.Encoded, payload.TtlMs, precise);
+        if (ttlMs == 0 || (_p.SourceLayout is not null && encoded.Length > _options.MaxValueBytes))
+        {
+            return (null, encoded.Length, ttlMs);
+        }
+
+        var publication = PublicationOf(capture, ttlMs);
+        var pending = run.Data.Scripts.PublishAsync(run.Keys, run.Unit.Id, encoded, publication, StillHeld(run.Ownership), _reverseTarget?.Layout, allowWatchedFallback: !precise);
+        return (pending, encoded.Length, ttlMs);
+    }
+
+    private PathRead<T> ExpiringRead(KeyMoveSnap snap, PathRead<T> read)
+    {
+        if (_p.SourceLayout is null)
+        {
+            return read;
+        }
+
+        var now = _p.Clock.GetUtcNow();
+        var stale = snap.SourceValue is SourceMoveValue<T> source
+            ? WithMoveToken(InterpretValidity(source.Value, source.Validity, now), MoveSide.InPlace, snap.Bytes).Stale
+            : read.Stale;
+        return PathRead<T>.Of(ReadOutcome.Absent) with { Stale = stale is { } candidate && now < candidate.PhysicalUntil ? candidate : null };
+    }
+
+    private async ValueTask<PromotionResult<T>> OversizedPublicationAsync(PromotionRun run, Capture capture, KeyMoveSnap snap, PathRead<T> read, CancellationToken token)
+    {
+        var oversized = PromotionResult<T>.Of(PromotionKind.TooLarge, read);
+        if (_reverse && run.Mover is not null)
+        {
+            return await DeleteOversizedTargetAsync(run, capture, read, token).ConfigureAwait(false);
+        }
+
+        return CanDropFromSource(run, DecodeClass.TooLarge, false)
+            ? await DroppedAsync(run, snap, oversized, token).ConfigureAwait(false)
+            : oversized;
+    }
+
+    private (byte[] Encoded, long TtlMs) PublicationBytes(KeyMoveSnap snap, byte[] inner, long ttlMs, bool precise)
+    {
+        if (snap.SourceValue is not SourceMoveValue<T> source)
+        {
+            return (inner, ttlMs);
+        }
+
+        var validity = source.Validity;
+        if (SourceMoveValue<T>.Remaining(validity, _p.Clock.GetUtcNow()) == 0)
+        {
+            return (inner, 0);
+        }
+
+        if (!SourceMoveValue<T>.Windowed(validity))
+        {
+            return (inner, ttlMs);
+        }
+
+        var fresh = validity.FreshUntil!.Value;
+        if (precise)
+        {
+            return (EntryFrame.WritePrecise(inner, fresh, validity.PhysicalUntil!.Value), ttlMs);
+        }
+
+        // The destination may still have readers that do not support this frame. Publish only its fresh life.
+        var left = fresh - snap.At;
+        return fresh <= _p.Clock.GetUtcNow() ? (inner, 0) : (inner, Math.Max(0, (long)Math.Floor(left.TotalMilliseconds)));
     }
 
     // The oversized standard value stays until the release sweep. Its older in-place copy must be gone before the pass can count the skip.
@@ -514,7 +701,7 @@ internal sealed class KeyPromotion<T>
                 return (false, null);
             case MoveScripts.DestinationExists when run.Mover is null:
                 var found = await ReadStandardAsync(run.Target, cancellationToken).ConfigureAwait(false);
-                return (false, PromotionResult<T>.Of(PromotionKind.PublishFoundStandard, found.Kind == ReadOutcome.Found || found.Stops ? found : uncached));
+                return (false, PromotionResult<T>.Of(PromotionKind.PublishFoundStandard, found.Kind == ReadOutcome.Found || found.Stops || found.Stale is not null ? found : uncached));
             case MoveScripts.DestinationExists:
                 // The duplicate runs its compare-delete anyway, so L drains.
                 return (true, null);
@@ -575,8 +762,8 @@ internal sealed class KeyPromotion<T>
     {
         // Only the mover and the key of the run are read on this path: it never fences, publishes or deletes.
         var run = new PromotionRun(key, _p.StandardKey(key), default, mover, null!, null!, 0, AlwaysOwned.Instance, Quiet: true);
-        var bytes = snap.Bytes?.Length ?? 0;
-        var (served, skipped, _) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
+        var bytes = snap.StoredBytes;
+        var (served, skipped, life) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
         if (skipped is { } stop)
         {
             return new DryRunProbe(SkippedClass(stop.Kind), bytes, null, Decoded: true);
@@ -584,8 +771,16 @@ internal sealed class KeyPromotion<T>
 
         try
         {
-            var encoded = served.Value is null ? _p.Standard.EncodeNull()! : _p.Standard.Encode(served.Value);
-            return new DryRunProbe(DryRunClasses.Movable, bytes, encoded.Length, Decoded: true);
+            var encoded = Encode(snap, served, out var lease);
+            using var format = lease;
+            var (payload, ttl) = PublicationBytes(snap, encoded, life.TtlMs, _target.WritesPreciseFrames);
+            var result = ttl switch
+            {
+                0 => DryRunClasses.Expired,
+                _ when _p.SourceLayout is not null && payload.Length > _options.MaxValueBytes => DryRunClasses.TooLarge,
+                _ => DryRunClasses.Movable,
+            };
+            return new DryRunProbe(result, bytes, result == DryRunClasses.Movable ? payload.Length : null, Decoded: true);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -594,7 +789,7 @@ internal sealed class KeyPromotion<T>
     }
 
     private async ValueTask<PathRead<T>> ReadStandardAsync(string n, CancellationToken cancellationToken) =>
-        Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        Interpret(await SnapAsync(n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true, movedSource: _p.SourceLayout is not null);
 
     private async ValueTask<KeyMoveSnap> SourceSnapAsync(string key, CancellationToken cancellationToken, Action<long, long>? observeSourceTtl = null)
     {

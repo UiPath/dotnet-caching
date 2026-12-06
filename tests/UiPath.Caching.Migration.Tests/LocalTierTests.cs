@@ -5,6 +5,27 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class LocalTierTests : RouterTestBase
 {
     [Fact]
+    public void Eviction_only_notifies_observers_of_the_affected_cache()
+    {
+        using var tier = new LocalTier(Clock);
+        var first = new List<string?>();
+        var second = new List<string?>();
+        tier.Subscribe("first", first.Add);
+        tier.Subscribe("second", second.Add);
+
+        tier.Evict(new LocalKey("first", "key"));
+        first.Should().Equal("key");
+        second.Should().BeEmpty();
+
+        tier.Clear();
+        first.Should().Equal("key", null);
+        second.Should().ContainSingle().Which.Should().BeNull();
+        tier.Unsubscribe("first", first.Add);
+        tier.Evict(new LocalKey("first", "once more"));
+        first.Should().Equal("key", null);
+    }
+
+    [Fact]
     public async Task A_fill_started_before_an_eviction_of_its_key_is_not_installed()
     {
         var node = NewNode();

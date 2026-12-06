@@ -7,4 +7,9 @@ internal interface IEntryFrameWrites
     bool Configured { get; }
 
     bool Allowed { get; }
+
+    bool PreciseAllowed => false;
+
+    /// <summary>Starts a write with the frame decision in force when the command is submitted.</summary>
+    TResult WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) => submit(false);
 }

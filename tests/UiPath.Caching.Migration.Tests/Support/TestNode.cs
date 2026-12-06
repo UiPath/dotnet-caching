@@ -88,7 +88,8 @@ internal sealed class TestNode : IAsyncDisposable
         IVersionSweep? sweep = null,
         ISourceCache<Item>? sourceAdapter = null,
         TimeSpan? clearScanTimeout = null,
-        int bridgeMaxPending = BridgeHost.DefaultMaxPending)
+        int bridgeMaxPending = BridgeHost.DefaultMaxPending,
+        CachePolicy? sourcePolicy = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -128,6 +129,7 @@ internal sealed class TestNode : IAsyncDisposable
             StandardKeyFormat = version is null ? null : Versions,
             PreviousVersion = previousVersion,
             CacheNulls = cacheNulls,
+            SourcePolicy = sourcePolicy,
         };
         var events = new CacheEventFactory(Options.Create(new CacheOptions { SourceUri = source }));
         RoutedCache<Item> cache;

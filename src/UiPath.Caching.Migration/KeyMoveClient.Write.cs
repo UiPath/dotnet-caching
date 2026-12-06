@@ -9,7 +9,7 @@ internal sealed partial class KeyMoveClient<T>
     public ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.SetAsync(key, value, deadline, cancellationToken) : WriteManagedAsync(key, value, deadline, plan, null, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _plain.SetAsync(key, value, deadline, cancellationToken) : WriteManagedAsync(key, value, deadline, plan, null, cancellationToken);
     }
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => RemoveAsync(key, null, cancellationToken);
@@ -17,7 +17,7 @@ internal sealed partial class KeyMoveClient<T>
     internal ValueTask<WriteResult> RemoveAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
-        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, null, null, plan, standards, cancellationToken);
+        return plan.Mode == KeyMoveMode.Plain ? _plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, null, null, plan, standards, cancellationToken);
     }
 
     /// <summary>The ordered write steps for a state, or null when the cache is closed.</summary>
@@ -54,6 +54,17 @@ internal sealed partial class KeyMoveClient<T>
     };
 
     private static long BooleanCode(bool result) => result ? 1 : 0;
+
+    private static byte[] EncodeForMove(IKeyMoveCodec<T> codec, T value, DateTimeOffset? deadline, out WriteLease lease)
+    {
+        if (codec is SourceMoveCodec<T> source)
+        {
+            lease = default;
+            return source.Encode(value, deadline);
+        }
+
+        return codec.Encode(value, out lease);
+    }
 
     private static TimeSpan? Expiry(long px) => px < 0 ? null : TimeSpan.FromMilliseconds(px);
 
@@ -121,7 +132,7 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
-        if (!TryEncodeWrite(writeValue, steps, reverse, out var sourceBytes, out var targetBytes, out var formatLease))
+        if (!TryEncodeWrite(writeValue, steps, reverse, absolute, out var sourceBytes, out var targetBytes, out var formatLease))
         {
             return WriteOutcome.NotSent;
         }
@@ -176,7 +187,7 @@ internal sealed partial class KeyMoveClient<T>
         steps[^1] == WriteStep.StandardDel && !standards.Include(Standard(key), identity, ref reservation) ? steps[..^1] : steps;
 
     private ValueTask<WriteResult> WritePlain(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
-        value is null ? _p.Plain.RemoveAsync(key, cancellationToken) : _p.Plain.SetAsync(key, value, deadline, cancellationToken);
+        value is null ? _plain.RemoveAsync(key, cancellationToken) : _plain.SetAsync(key, value, deadline, cancellationToken);
 
     private WriteResult? WriteFinished((WriteResult Result, bool Rerun) ran, int run, bool applied)
     {
@@ -226,7 +237,7 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // Forward, Src is L and the target N; reverse, Src is N and the target L in its own format.
-    private bool TryEncodeWrite(T? value, WriteStep[] steps, bool reverse, out byte[]? sourceBytes, out byte[]? targetBytes, out WriteLease lease)
+    private bool TryEncodeWrite(T? value, WriteStep[] steps, bool reverse, DateTimeOffset? deadline, out byte[]? sourceBytes, out byte[]? targetBytes, out WriteLease lease)
     {
         sourceBytes = null;
         targetBytes = null;
@@ -239,11 +250,11 @@ internal sealed partial class KeyMoveClient<T>
                 var targetCodec = reverse ? Source.Codec : _p.Standard;
                 if (steps.Contains(WriteStep.SrcSet))
                 {
-                    sourceBytes = sourceCodec.Encode(value, out lease);
+                    sourceBytes = EncodeForMove(sourceCodec, value, deadline, out lease);
                 }
                 else
                 {
-                    targetBytes = targetCodec.Encode(value, out lease);
+                    targetBytes = EncodeForMove(targetCodec, value, deadline, out lease);
                 }
             }
 
@@ -285,6 +296,11 @@ internal sealed partial class KeyMoveClient<T>
             if (MarkedSetRefused(form.Steps[i], sent))
             {
                 return (Unsent(form.Prior), false);
+            }
+
+            if (sent.Code == MoveScripts.Superseded)
+            {
+                return (Unsent(form.Prior || i != 0), false);
             }
 
             if (sent.Code == MoveScripts.IdentityMismatch)
@@ -402,7 +418,7 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         var px = RetryLifetime(form, retry);
-        if (ExpiredSet(step, px, retry && form.Deadline is not null))
+        if (ExpiredSet(step, px, (retry || _p.SourceLayout is not null) && form.Deadline is not null))
         {
             return new StepSent(MoveScripts.Superseded);
         }
@@ -417,8 +433,8 @@ internal sealed partial class KeyMoveClient<T>
             var code = step switch
             {
                 WriteStep.SrcDel or WriteStep.SrcSet => await SendSourceAsync(data, form, step, px).ConfigureAwait(false),
-                WriteStep.BumpSet when retry => await data.Scripts.BumpIfFenceAsync(TargetOf(data, form), form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px).ConfigureAwait(false),
-                WriteStep.BumpSet => await data.Scripts.BumpAsync(TargetOf(data, form), form.Id, form.Nonce, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px).ConfigureAwait(false),
+                WriteStep.BumpSet when retry => await data.Scripts.BumpIfFenceAsync(TargetOf(data, form), form.Id, form.Nonce, form.Observed, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px, layout: ReverseLayout(form.Reverse)).ConfigureAwait(false),
+                WriteStep.BumpSet => await data.Scripts.BumpAsync(TargetOf(data, form), form.Id, form.Nonce, FenceTtlMs, BumpOperation.Set, form.TargetBytes ?? throw MissingWriteValue(), px, layout: ReverseLayout(form.Reverse)).ConfigureAwait(false),
                 WriteStep.BumpDel => await SendBumpDeleteAsync(data, form, retry).ConfigureAwait(false),
                 WriteStep.StandardSet => BooleanCode(await data.Db.StringSetAsync(Key(Standard(form.CallerKey)), form.TargetBytes ?? throw MissingWriteValue(), Expiry(px), When.Always, Master).ConfigureAwait(false)),
                 _ => BooleanCode(await data.Db.KeyDeleteAsync(Key(Standard(form.CallerKey)), Master).ConfigureAwait(false)),
@@ -462,7 +478,7 @@ internal sealed partial class KeyMoveClient<T>
 
     // A retry keeps the original deadline.
     private long RetryLifetime(Form form, bool retry) =>
-        retry && form.Deadline is { } deadline ? MillisecondsLeft(deadline) : form.Px;
+        (retry || _p.SourceLayout is not null) && form.Deadline is { } deadline ? MillisecondsLeft(deadline) : form.Px;
 
     private FencedKeys Fenced(KeyMoveData data, string n) => new(data.Names.ForwardFence(n), Key(n), ControlOf(data, n));
 

@@ -4,6 +4,8 @@ namespace UiPath.Caching.Migration;
 internal sealed class FillBox<T>
     where T : class
 {
+    public SourceStaleCandidate<T>? ObservedStale { get; init; }
+
     /// <summary>The fill lost to what the key holds, whatever that is: a value, a cached null or unreadable bytes. A lost fill is never sent to the other path.</summary>
     public bool Lost { get; set; }
 

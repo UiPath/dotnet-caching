@@ -261,7 +261,7 @@ internal sealed partial class RoutedCache<T>
             }
         }
 
-        return await TryGetAsync(key, token).ConfigureAwait(false) is not null;
+        return await TryGetCoreAsync(key, allowStale: false, token).ConfigureAwait(false) is not null;
     }
 
     // A null removes unless the library stores it and the keys do not move; a failed or unknown write is false, as the library's.
@@ -650,7 +650,7 @@ internal sealed partial class RoutedCache<T>
             for (var i = 0; i < keyed.Length; i++)
             {
 #pragma warning disable CA2012 // Every read starts here and is awaited exactly once by CollectRoutedReadsAsync.
-                reads[i] = TryGetAsync(keyed[i].Key, token);
+                reads[i] = TryGetCoreAsync(keyed[i].Key, allowStale: false, token);
 #pragma warning restore CA2012
             }
 

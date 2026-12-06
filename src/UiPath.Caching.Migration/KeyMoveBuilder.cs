@@ -146,8 +146,11 @@ public sealed class KeyMoveBuilder
         ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern);
         var inPlace = InPlaceKeysOf(cache, router);
 
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, cache.OwnsInPlaceKey, cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
         {
+            InPlaceKind = router.SourceKeyKind,
+            SourceLayoutValidation = router.SourceLayoutValidation,
+            ReadSourcePayloadBytes = router.ReadSourcePayloadBytes,
             StandardBinding = BindFormat(format, keys),
             HasStandardParts = format.Parts.Count != 0,
             // Only a versioned router cache has a version set: a version in the standard parts alone names its keys and nothing more.
@@ -165,6 +168,9 @@ public sealed class KeyMoveBuilder
             RegisteredStandardAnchorOf = nameOf,
         };
     }
+
+    private static Func<string, bool>? InPlaceOwnership(Func<string, bool>? registered, Func<string, bool>? source) =>
+        source is null ? registered : key => source(key) && registered?.Invoke(key) != false;
 
     private static RoutedEntry RequireRoutedCache(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed)
     {

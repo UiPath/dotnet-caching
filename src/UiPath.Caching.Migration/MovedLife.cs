@@ -16,6 +16,13 @@ internal readonly record struct MovedLife(bool Expired, long TtlMs)
             return new(false, keyTtlMs < 0 ? -1 : keyTtlMs);
         }
 
+        if (decoded.PhysicalUntil is not null && decoded.ExpiresAt is { } exact)
+        {
+            var freshLife = (long)Math.Floor((exact - at).TotalMilliseconds);
+            var remaining = Math.Min(keyTtlMs, freshLife);
+            return remaining < 1 ? Over : new MovedLife(false, remaining);
+        }
+
         // L2, L4: a windowed frame on a key with no expiry is never fresh.
         if (keyTtlMs < 0)
         {

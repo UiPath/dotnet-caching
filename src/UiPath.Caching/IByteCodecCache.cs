@@ -6,6 +6,10 @@ internal interface IByteCodecCache
     /// <summary>Whether the cache stores a null as an empty value.</summary>
     bool CachesNulls { get; }
 
+    bool WritesPreciseFrames => false;
+
+    TResult WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) => submit(false);
+
     /// <summary>The bytes <c>WriteAsync</c> stores for <paramref name="value"/> under <paramref name="policy"/> (null: the default policy); expiry is not part of them.</summary>
     byte[] Encode<T>(T value, CachePolicy? policy);
 

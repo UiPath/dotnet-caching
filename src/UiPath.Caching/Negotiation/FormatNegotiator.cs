@@ -25,6 +25,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private readonly Slot[] _slots;
     private readonly int _eventSlot;
     private readonly int _frameSlot;
+    private readonly int _preciseFrameSlot;
     private readonly FormatNegotiationOptions _options;
     private readonly TimeProvider _clock;
     private readonly ICachingTelemetryProvider _telemetry;
@@ -53,7 +54,8 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         ILogger? logger = null,
         IReadOnlyList<string>? eventTokens = null,
         IFormatWriteGate? writeGate = null,
-        IReadOnlyList<string>? frameTokens = null)
+        IReadOnlyList<string>? frameTokens = null,
+        IReadOnlyList<string>? preciseFrameTokens = null)
     {
         options.Validate();
         _writeGate = writeGate;
@@ -62,13 +64,12 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
             .. desired.Select(d => new Slot(d.Writer, d.Tokens, d.Policies, d.Others)),
             .. eventTokens is null ? [] : new[] { new Slot(null, eventTokens, [], []) },
             .. frameTokens is null ? [] : new[] { new Slot(null, frameTokens, [], [], IsFrame: true) },
+            .. preciseFrameTokens is null ? [] : new[] { new Slot(null, preciseFrameTokens, [], [], IsFrame: true) },
         ];
-        _frameSlot = frameTokens is null ? -1 : _slots.Length - 1;
-        _eventSlot = -1;
-        if (eventTokens is not null)
-        {
-            _eventSlot = (frameTokens is null ? _slots.Length : _frameSlot) - 1;
-        }
+        var next = _slots.Length;
+        _preciseFrameSlot = preciseFrameTokens is null ? -1 : --next;
+        _frameSlot = frameTokens is null ? -1 : --next;
+        _eventSlot = eventTokens is null ? -1 : next - 1;
         _options = options;
         _clock = clock;
         _telemetry = telemetry ?? NullTelemetryProvider.Instance;
@@ -91,21 +92,24 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         }
     }
 
-    public bool WritesFrames
-    {
-        get
-        {
-            var snapshot = _snapshot;
-            return _frameSlot >= 0 && snapshot.Writers[_frameSlot].Allowed &&
-                _clock.GetElapsedTime(snapshot.Stamp) <= _options.MaxViewAge && GateOpen(_frameSlot, snapshot.Generation);
-        }
-    }
+    public bool WritesFrames => FrameAllowed(_frameSlot);
 
     public bool Gated => _writeGate is not null;
 
     bool IEntryFrameWrites.Configured => _frameSlot >= 0;
 
     bool IEntryFrameWrites.Allowed => WritesFrames;
+
+    bool IEntryFrameWrites.PreciseAllowed => WritesFrames && FrameAllowed(_preciseFrameSlot);
+
+    TResult IEntryFrameWrites.WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit)
+    {
+        // Observe and submission share a lock. The callback starts the send without waiting for its reply.
+        lock (_gate)
+        {
+            return submit(WritesFrames && FrameAllowed(_preciseFrameSlot));
+        }
+    }
 
     public bool Allows(ICacheValueSerializer writer)
     {
@@ -228,6 +232,13 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     }
 
     // A closure seen here lasts until a view restarts the hold and publishes its snapshot, so reopening before that never resumes the write: the closure is recorded against the newest snapshot, under the lock the view takes, so it is either counted by that view or stands for the snapshot it publishes.
+    private bool FrameAllowed(int slot)
+    {
+        var snapshot = _snapshot;
+        return slot >= 0 && snapshot.Writers[slot].Allowed &&
+            _clock.GetElapsedTime(snapshot.Stamp) <= _options.MaxViewAge && GateOpen(slot, snapshot.Generation);
+    }
+
     private bool GateOpen(int slot, long generation)
     {
         if (_writeGate is null)
@@ -357,6 +368,12 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     {
         for (var i = 0; i < allowed.Length; i++)
         {
+            // The precise slot extends ordinary frame writes, whose slot owns the fallback to JSON.
+            if (i == _preciseFrameSlot)
+            {
+                continue;
+            }
+
             var slot = _slots[i];
             var kind = slot.Kind;
             var format = string.Join('+', slot.Tokens);

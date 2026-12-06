@@ -135,11 +135,11 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
             batch.Add(key);
             if (batch.Count == LifeBatch)
             {
-                await FlushAsync(scope, residue, totals, batch).ConfigureAwait(false);
+                await FlushAsync(scope, residue, totals, batch, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        await FlushAsync(scope, residue, totals, batch).ConfigureAwait(false);
+        await FlushAsync(scope, residue, totals, batch, cancellationToken).ConfigureAwait(false);
         var inventory = new InventoryResult(residue, totals.Movable, totals.Canary, totals.Ambiguous, totals.Invalid, totals.Droppable, totals.ExpectedUnmapped, totals.Blocking, totals.DeadVersion)
         {
             UnconfirmedVersions = totals.UnconfirmedVersions,
@@ -188,10 +188,10 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
         }
     }
 
-    private async Task FlushAsync(ScanScope scope, Dictionary<string, long> residue, AttemptTotals totals, List<string> batch)
+    private async Task FlushAsync(ScanScope scope, Dictionary<string, long> residue, AttemptTotals totals, List<string> batch, CancellationToken cancellationToken)
     {
         var types = await Task.WhenAll(batch.Select(key => database.KeyTypeAsync(connectorPrefix + key, CommandFlags.DemandMaster))).ConfigureAwait(false);
-        var owned = new List<(string Key, string Cache, KeyInspection Inspection)>(batch.Count);
+        var owned = new List<(string Key, string Cache, KeyInspection Inspection, KeyMoveKind Kind)>(batch.Count);
         for (var n = 0; n < batch.Count; n++)
         {
             var key = batch[n];
@@ -210,20 +210,20 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
             {
                 totals.ObsoleteStandardKeys++;
             }
-            else if (!scope.BlockersOnly && kind is not null)
+            else if (!scope.BlockersOnly && kind is { } sourceKind)
             {
-                CountSource(scope, key, inspection, residue, totals, owned);
+                CountSource(scope, key, inspection, sourceKind, residue, totals, owned);
             }
         }
 
         batch.Clear();
         if (owned.Count > 0)
         {
-            await CountValuesAsync(scope, totals, owned).ConfigureAwait(false);
+            await CountValuesAsync(scope, totals, owned, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private void CountSource(ScanScope scope, string key, KeyInspection inspection, Dictionary<string, long> residue, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection)> owned)
+    private void CountSource(ScanScope scope, string key, KeyInspection inspection, KeyMoveKind kind, Dictionary<string, long> residue, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection, KeyMoveKind Kind)> owned)
     {
         if (inspection.Owners.Count == 0 && inspection.Blockers.Count == 0)
         {
@@ -232,18 +232,18 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
 
         if (CountOwners(scope.Group, key, inspection.Owners, residue, totals) is { } cache && !scope.Space.HasMissingAnchor(cache))
         {
-            owned.Add((key, cache, inspection));
+            owned.Add((key, cache, inspection, kind));
         }
     }
 
-    private async Task CountValuesAsync(ScanScope scope, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection)> batch)
+    private async Task CountValuesAsync(ScanScope scope, AttemptTotals totals, List<(string Key, string Cache, KeyInspection Inspection, KeyMoveKind Kind)> batch, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow().ToUnixTimeMilliseconds();
         var lives = await Task.WhenAll(batch.Select(b => database.KeyTimeToLiveAsync(connectorPrefix + b.Key, CommandFlags.DemandMaster))).ConfigureAwait(false);
-        var lengths = values is null ? null : await Task.WhenAll(batch.Select(b => LengthOfAsync(connectorPrefix + b.Key, space.KindOf(scope.Group, b.Cache)))).ConfigureAwait(false);
+        var lengths = values is null ? null : await Task.WhenAll(batch.Select(b => LengthOfAsync(connectorPrefix + b.Key, b.Kind, b.Inspection.ReadPayloadBytes, cancellationToken))).ConfigureAwait(false);
         for (var n = 0; n < batch.Count; n++)
         {
-            var (_, cache, inspection) = batch[n];
+            var (_, cache, inspection, _) = batch[n];
             var mapping = inspection.Map(lives[n]);
             if (!mapping.Valid)
             {
@@ -271,15 +271,20 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
     }
 
     // The key can change type between TYPE and the length read. Keep it movable if the length cannot be verified.
-    private async Task<long?> LengthOfAsync(string key, KeyMoveKind kind)
+    private async Task<long?> LengthOfAsync(string key, KeyMoveKind kind, Func<CancellationToken, ValueTask<long?>>? readPayloadBytes, CancellationToken token)
     {
         try
         {
+            if (readPayloadBytes is not null)
+            {
+                return await readPayloadBytes(token).ConfigureAwait(false);
+            }
+
             return kind == KeyMoveKind.Hash
                 ? await database.HashLengthAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false)
                 : await database.StringLengthAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false);
         }
-        catch (RedisServerException)
+        catch (Exception ex) when (ex is RedisServerException || (readPayloadBytes is not null && ex is not OutOfMemoryException && !token.IsCancellationRequested))
         {
             return null;
         }

@@ -26,7 +26,7 @@ internal sealed partial class MoveScripts
     /// </summary>
     /// <param name="markerField">For a delete, the marker field the delete also removes.</param>
     /// <returns>-1 identity, -6 superseded, for a delete the delete count, otherwise 1.</returns>
-    public async Task<long> BumpIfFenceAsync(FencedKeys keys, string id, string nonce, string? observed, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null)
+    public async Task<long> BumpIfFenceAsync(FencedKeys keys, string id, string nonce, string? observed, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
         var op = operation == BumpOperation.Delete ? "del" : "set";
@@ -34,6 +34,11 @@ internal sealed partial class MoveScripts
         // An unknown observed token is a value no fence holds, so only the nonce can match.
         var other = observed ?? string.Empty;
         var field = operation == BumpOperation.Delete ? markerField ?? string.Empty : string.Empty;
+        if (layout is not null)
+        {
+            return await LayoutAsync(layout.BumpIf, [keys.Fence, keys.Data, keys.Control], [fenceTtlMilliseconds, op, value.IsNull ? RedisValue.EmptyString : value, Ttl(px), nonce, id, other, field]).ConfigureAwait(false);
+        }
+
         var reply = await EvaluateAsync(BumpIfScript, [keys.Fence, keys.Data, keys.Control], [fenceTtlMilliseconds, op, value.IsNull ? RedisValue.EmptyString : value, Ttl(px), nonce, id, other, field]).ConfigureAwait(false);
         if (reply is not null)
         {

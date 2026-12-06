@@ -16,19 +16,22 @@ internal readonly struct EntryFrame
     private const byte WindowFlag = 1;
     private const byte LastModifiedFlag = 2;
     private const byte ETagFlag = 4;
-    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag;
+    private const byte PreciseFlag = 8;
+    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag;
+    private const int PreciseHeadLength = ExpirationOffset + 2 * sizeof(long);
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly long MinUnixMilliseconds = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
     private static readonly long MaxUnixMilliseconds = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
-    private EntryFrame(DateTimeOffset expiration, TimeSpan window, string? etag, DateTimeOffset? lastModified, ReadOnlyMemory<byte> inner)
+    private EntryFrame(DateTimeOffset expiration, TimeSpan window, string? etag, DateTimeOffset? lastModified, ReadOnlyMemory<byte> inner, DateTimeOffset? physicalUntil)
     {
         Expiration = expiration;
         Window = window;
         ETag = etag;
         LastModified = lastModified;
         Inner = inner;
+        PhysicalUntil = physicalUntil;
     }
 
     public bool HasWindow => Window > TimeSpan.Zero;
@@ -42,6 +45,8 @@ internal readonly struct EntryFrame
     public DateTimeOffset? LastModified { get; }
 
     public ReadOnlyMemory<byte> Inner { get; }
+
+    public DateTimeOffset? PhysicalUntil { get; }
 
     public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame) =>
         TryRead(stored, out frame, decodeETag: true);
@@ -57,7 +62,7 @@ internal readonly struct EntryFrame
 
         var flags = bytes[2];
         var offset = ExpirationOffset;
-        if (!TryReadWindow(bytes, flags, ref offset, out var expiration, out var window) ||
+        if (!TryReadWindow(bytes, flags, ref offset, out var expiration, out var window, out var physicalUntil) ||
             !TryReadLastModified(bytes, flags, ref offset, out var lastModified) ||
             !TryReadETag(bytes, flags, ref offset, out var etag) ||
             StartsWithReservedHeader(bytes[offset..]))
@@ -65,7 +70,7 @@ internal readonly struct EntryFrame
             return false;
         }
 
-        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..]);
+        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..], physicalUntil);
         return true;
     }
 
@@ -82,7 +87,7 @@ internal readonly struct EntryFrame
             return false;
         }
 
-        info = frame.HasWindow ? new FrameInfo(frame.Inner.ToArray(), frame.Expiration, frame.Window) : new FrameInfo(frame.Inner.ToArray(), null, null);
+        info = frame.HasWindow ? new FrameInfo(frame.Inner.ToArray(), frame.Expiration, frame.Window, frame.PhysicalUntil) : new FrameInfo(frame.Inner.ToArray(), null, null);
         return true;
     }
 
@@ -161,6 +166,24 @@ internal readonly struct EntryFrame
         return result;
     }
 
+    // Precise move frames carry both original UTC deadlines. The precise-write gate admits only readers that advertise this extension.
+    public static byte[] WritePrecise(ReadOnlySpan<byte> inner, DateTimeOffset freshUntil, DateTimeOffset physicalUntil)
+    {
+        if (StartsWithReservedHeader(inner) || physicalUntil <= freshUntil)
+        {
+            throw new ArgumentException("A precise frame needs an inner value and an increasing validity window.");
+        }
+
+        var result = new byte[checked(PreciseHeadLength + inner.Length)];
+        result[0] = Header;
+        result[1] = Version;
+        result[2] = WindowFlag | PreciseFlag;
+        BinaryPrimitives.WriteInt64LittleEndian(result.AsSpan(ExpirationOffset), freshUntil.UtcTicks);
+        BinaryPrimitives.WriteInt64LittleEndian(result.AsSpan(WindowOffset), physicalUntil.UtcTicks);
+        inner.CopyTo(result.AsSpan(PreciseHeadLength));
+        return result;
+    }
+
     public static int MeasureETag(string? etag, out bool oversized)
     {
         oversized = etag?.Length > MaxETagBytes;
@@ -195,6 +218,11 @@ internal readonly struct EntryFrame
             return DateTimeOffset.MinValue;
         }
 
+        if (PhysicalUntil is not null)
+        {
+            return deadline < Expiration ? deadline : Expiration;
+        }
+
         var keyBound = Math.Max(0, deadline.UtcTicks - Window.Ticks);
         return new DateTimeOffset(Math.Min(Expiration.UtcTicks, keyBound), TimeSpan.Zero);
     }
@@ -206,14 +234,25 @@ internal readonly struct EntryFrame
             return DateTimeOffset.MinValue;
         }
 
+        if (PhysicalUntil is { } physical)
+        {
+            return physical < deadline ? physical : deadline;
+        }
+
         var until = LogicalExpiration(deadline).UtcTicks + Window.Ticks;
         return new DateTimeOffset(Math.Min(until, deadline.UtcTicks), TimeSpan.Zero);
     }
 
-    private static bool TryReadWindow(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out DateTimeOffset expiration, out TimeSpan window)
+    private static bool TryReadWindow(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out DateTimeOffset expiration, out TimeSpan window, out DateTimeOffset? physicalUntil)
     {
         expiration = DateTimeOffset.MaxValue;
         window = TimeSpan.Zero;
+        physicalUntil = null;
+        if ((flags & PreciseFlag) != 0)
+        {
+            return TryReadPrecise(bytes, flags, ref offset, out expiration, out window, out physicalUntil);
+        }
+
         if ((flags & WindowFlag) == 0)
         {
             return true;
@@ -239,6 +278,30 @@ internal readonly struct EntryFrame
         }
 
         offset = HeadLength;
+        return true;
+    }
+
+    private static bool TryReadPrecise(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out DateTimeOffset expiration, out TimeSpan window, out DateTimeOffset? physicalUntil)
+    {
+        expiration = default;
+        window = default;
+        physicalUntil = null;
+        if ((flags & WindowFlag) == 0 || bytes.Length < PreciseHeadLength)
+        {
+            return false;
+        }
+
+        var fresh = BinaryPrimitives.ReadInt64LittleEndian(bytes[ExpirationOffset..]);
+        var physical = BinaryPrimitives.ReadInt64LittleEndian(bytes[WindowOffset..]);
+        if (fresh < 0 || physical <= fresh || physical > DateTimeOffset.MaxValue.UtcTicks)
+        {
+            return false;
+        }
+
+        expiration = new DateTimeOffset(fresh, TimeSpan.Zero);
+        window = TimeSpan.FromTicks(physical - fresh);
+        physicalUntil = new DateTimeOffset(physical, TimeSpan.Zero);
+        offset = PreciseHeadLength;
         return true;
     }
 

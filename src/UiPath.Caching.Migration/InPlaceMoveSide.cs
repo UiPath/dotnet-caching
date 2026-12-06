@@ -13,18 +13,26 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
     private readonly Func<string, string> _key;
     private readonly Func<string, bool>? _mappable;
     private readonly TimeProvider _clock;
+    private readonly IKeyMoveSource<T>? _layout;
+    private readonly bool _cacheNulls;
 
-    public InPlaceMoveSide(IKeyMovePlane plane, string group, Func<string, string> key, IKeyMoveCodec<T> codec, Func<string, bool>? mappable, TimeProvider clock)
+    public InPlaceMoveSide(IKeyMovePlane plane, string group, Func<string, string> key, IKeyMoveCodec<T> codec, Func<string, bool>? mappable, TimeProvider clock, IKeyMoveSource<T>? layout = null, bool cacheNulls = false)
     {
         _plane = plane ?? throw new ArgumentNullException(nameof(plane));
         _group = group;
         _key = key ?? throw new ArgumentNullException(nameof(key));
-        Codec = codec ?? throw new ArgumentNullException(nameof(codec));
+        ArgumentNullException.ThrowIfNull(codec);
+        _layout = layout;
+        _cacheNulls = cacheNulls;
+        Codec = layout is null ? codec : new SourceMoveCodec<T>(layout, cacheNulls);
+        Layout = layout is null ? null : new MoveScripts.SourceLayout(layout.MoveWriteScript, layout.MoveMatchScript);
         _mappable = mappable;
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
     }
 
     public IKeyMoveCodec<T> Codec { get; }
+
+    public MoveScripts.SourceLayout? Layout { get; }
 
     public bool IsAvailable => _plane.Data is { } data && data.IsConnected();
 
@@ -33,12 +41,17 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
 
     public string Key(string logical) => _key(logical);
 
-    public bool Maps(string logical) => _mappable?.Invoke(logical) != false;
+    public bool Maps(string logical) => _mappable?.Invoke(logical) != false && _layout?.OwnsMoveKey(Key(logical)) != false;
 
     public async ValueTask<KeyMoveSnap> SnapshotAsync(string logical, CancellationToken cancellationToken)
     {
         try
         {
+            if (_layout is { } layout)
+            {
+                return await ReadLayoutAsync(layout, logical, cancellationToken).ConfigureAwait(false);
+            }
+
             var data = Data;
             var read = await data.Db.StringGetWithExpiryAsync(Key(logical), Master).ConfigureAwait(false);
             if (read.Value.IsNull)
@@ -89,7 +102,7 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
     {
         var data = Data;
         var key = Key(logical);
-        return data.Scripts.SourceSetAsync(key, ControlOf(data, key), id, bytes, px, onlyIfAbsent);
+        return data.Scripts.SourceSetAsync(key, ControlOf(data, key), id, bytes, px, onlyIfAbsent, Layout);
     }
 
     public Task<long> DeleteAsync(string logical, string id)
@@ -103,11 +116,19 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
     {
         var data = Data;
         var key = Key(logical);
-        return data.Scripts.CompareDeleteAsync(key, ControlOf(data, key), id, expected, owned);
+        return data.Scripts.CompareDeleteAsync(key, ControlOf(data, key), id, expected, owned, Layout);
     }
 
     public Task<bool> CreateAsync(string logical, RedisValue bytes, long px) =>
         Data.Db.StringSetAsync(Key(logical), bytes, px < 0 ? null : TimeSpan.FromMilliseconds(px), When.NotExists, Master);
+
+    private async ValueTask<KeyMoveSnap> ReadLayoutAsync(IKeyMoveSource<T> layout, string logical, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var snapshot = await layout.ReadMoveSnapshotAsync(logical, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return SourceMoveValue<T>.Capture(snapshot, _clock.GetUtcNow(), _cacheNulls);
+    }
 
     private RedisKey ControlOf(KeyMoveData data, string key) => data.Names.ControlFor(_group, key);
 }

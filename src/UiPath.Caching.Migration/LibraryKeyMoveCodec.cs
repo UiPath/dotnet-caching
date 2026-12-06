@@ -5,6 +5,10 @@ namespace UiPath.Caching.Migration;
 internal sealed class LibraryKeyMoveCodec<T>(IByteCodecCache cache, int maxValueBytes, Func<WriteLease>? policy = null) : IKeyMoveCodec<T>
     where T : class
 {
+    public bool WritesPreciseFrames => cache.WritesPreciseFrames;
+
+    public TResult WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit) => cache.WithPreciseFrameWrite(submit);
+
     public byte[] Encode(T value)
     {
         var bytes = Encode(value, out var lease);
@@ -44,7 +48,7 @@ internal sealed class LibraryKeyMoveCodec<T>(IByteCodecCache cache, int maxValue
                 (SnapshotOutcome.Found or SnapshotOutcome.Absent, _) when inner.Length == 0 => new Decoded<T>(DecodeClass.Null, null),
                 _ => new Decoded<T>(DecodeClass.Unreadable, null),
             };
-            return framed ? decoded with { ExpiresAt = frame.Expiration, StaleWindow = frame.Window } : decoded;
+            return framed ? decoded with { ExpiresAt = frame.Expiration, StaleWindow = frame.Window, PhysicalUntil = frame.PhysicalUntil } : decoded;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

@@ -48,7 +48,7 @@ internal interface IGroupKeySpace
     /// <summary>A cache of the group that stores strings, or none at all, owns <paramref name="pattern"/>, so the mover scans it for strings.</summary>
     bool HoldsStrings(string group, MoveSide side, string pattern);
 
-    /// <summary>What the cache stores under each key, so the inventory asks for the right length without guessing from an error.</summary>
+    /// <summary>The cache's standard key kind.</summary>
     KeyMoveKind KindOf(string group, string cacheId);
 
     /// <summary>The longest <c>MaxSourceTtl</c> of the cache, for the canary; null when unknown.</summary>

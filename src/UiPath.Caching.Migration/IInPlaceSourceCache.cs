@@ -15,6 +15,7 @@ public interface IInPlaceSourceCache<T> : ISourceCache<T>
     ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken);
 
     /// <summary>Reads the value and optional validity in one source snapshot.</summary>
+    /// <remarks>A source enabling fail-safe must read from the primary so a stale candidate reflects the current stored entry.</remarks>
     ValueTask<SourceSnapshot<T>> ReadSnapshotAsync(string key, CancellationToken cancellationToken);
 
     /// <summary>Returns a snapshot result for each caller key in input order, including repeated keys.</summary>

@@ -127,6 +127,7 @@ internal sealed class FormatNegotiation
         IReadOnlyList<string>? frameTokens = redisOptions.EntryMetadataEnabled ? [NodeAdvertisement.Frame1] : null;
         var decides = options.Mode != FormatNegotiationMode.Force &&
             (!registry.IsEmpty || eventTokens is not null || frameTokens is not null);
+        IReadOnlyList<string>? preciseFrameTokens = decides && frameTokens is not null ? [NodeAdvertisement.PreciseFrame] : null;
         var writeGate = decides || frameTokens is not null ? services.GetService<IFormatWriteGate>() : null;
         var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
         return new()
@@ -140,7 +141,8 @@ internal sealed class FormatNegotiation
                     loggers.CreateLogger<FormatNegotiator>(),
                     eventTokens: eventTokens,
                     writeGate: writeGate,
-                    frameTokens: frameTokens)
+                    frameTokens: frameTokens,
+                    preciseFrameTokens: preciseFrameTokens)
                 : null,
             Advertisement = NegotiationPlan.Advertisement(
                 registry,

@@ -35,6 +35,8 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public AdmittedUnit? Enter(string group, bool promotion) => RefuseEntry ? null : gate.Enter(registeredGroup, promotion);
 
+    public AdmittedUnit EnterIdle(string group) => gate.EnterIdle(registeredGroup);
+
     public void Alert(string group, string code, string detail) => Alerts.Add(new KeyMoveAlert(group, code, detail));
     public IReadOnlyList<string>? VersionsOf(string cacheId) => Versions.TryGetValue(cacheId, out var versions) ? versions : null;
 }

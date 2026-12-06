@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace UiPath.Caching.Migration;
@@ -13,6 +14,8 @@ internal sealed class LocalTier : IDisposable
     private readonly object[] _locks = Enumerable.Range(0, Stripes).Select(_ => new object()).ToArray();
     private readonly HashSet<LocalKey>[] _pending = Enumerable.Range(0, Stripes).Select(_ => new HashSet<LocalKey>()).ToArray();
 
+    private readonly ConcurrentDictionary<string, Action<string?>> _observers = new(StringComparer.Ordinal);
+
     public LocalTier(TimeProvider clock)
     {
         _clock = clock;
@@ -24,9 +27,6 @@ internal sealed class LocalTier : IDisposable
 
         _memory = new MemoryCache(options);
     }
-
-    // A null key marks a tier-wide clear. Batch readers subscribe only while collecting their snapshots.
-    internal event Action<LocalKey?>? Invalidated;
 
     public FillMark Capture(LocalKey key, CacheEpoch epoch)
     {
@@ -59,6 +59,15 @@ internal sealed class LocalTier : IDisposable
         return true;
     }
 
+    public bool IsCurrent(LocalKey key, FillMark mark, CacheEpoch epoch)
+    {
+        var stripe = StripeOf(key);
+        lock (_locks[stripe])
+        {
+            return _marks[stripe] == mark.Stripe && epoch.Value == mark.Epoch && !_pending[stripe].Contains(key);
+        }
+    }
+
     public bool TryFill(LocalKey key, FillMark mark, CacheEpoch epoch, object value, DateTimeOffset deadline)
     {
         var lifetime = deadline - _clock.GetUtcNow();
@@ -89,7 +98,10 @@ internal sealed class LocalTier : IDisposable
             _memory.Remove(key);
         }
 
-        Invalidated?.Invoke(key);
+        if (_observers.TryGetValue(key.Cache, out var observe))
+        {
+            observe(key.Key);
+        }
     }
 
     /// <summary>Drops every entry and advances every mark, so a fill whose read started before is rejected; keys held pending stay pending.</summary>
@@ -104,7 +116,10 @@ internal sealed class LocalTier : IDisposable
         }
 
         _memory.Clear();
-        Invalidated?.Invoke(null);
+        foreach (var (_, observe) in _observers)
+        {
+            observe(null);
+        }
     }
 
     public void BeginPending(LocalKey key)
@@ -126,6 +141,31 @@ internal sealed class LocalTier : IDisposable
     }
 
     public void Dispose() => _memory.Dispose();
+
+    // A null key marks a tier-wide clear.
+    internal void Subscribe(string cache, Action<string?> observer)
+    {
+        lock (_observers)
+        {
+            _observers[cache] = _observers.GetValueOrDefault(cache) + observer;
+        }
+    }
+
+    internal void Unsubscribe(string cache, Action<string?> observer)
+    {
+        lock (_observers)
+        {
+            var remaining = _observers[cache] - observer;
+            if (remaining is null)
+            {
+                _observers.TryRemove(cache, out _);
+            }
+            else
+            {
+                _observers[cache] = remaining;
+            }
+        }
+    }
 
     private static int StripeOf(LocalKey key) => (int)((uint)key.Hash() % Stripes);
 }

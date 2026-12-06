@@ -5,12 +5,14 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveClient<T>
 {
+    internal const int SourceBatchWidth = 16;
+
     /// <summary>Probes N with <c>MGET</c> per slot. Reverse read-through probes the master directly. Other reads check replica misses on the master. Each promotion captures its own fence before reading the source value.</summary>
     public async ValueTask<IReadOnlyDictionary<string, PathRead<T>>> ReadManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, PathRead<T>>(keys.Count, StringComparer.Ordinal);
         var plan = PlanFor(write: false);
-        if (plan.Mode is KeyMoveMode.Plain or KeyMoveMode.Preparing or KeyMoveMode.Switching || Data is not { } data)
+        if (_p.SourceLayout is not null || plan.Mode is KeyMoveMode.Plain or KeyMoveMode.Preparing or KeyMoveMode.Switching || Data is not { } data)
         {
             var each = await Task.WhenAll(keys.Select(k => ReadAsync(k, cancellationToken).AsTask())).ConfigureAwait(false);
             for (var i = 0; i < keys.Count; i++)
@@ -63,6 +65,13 @@ internal sealed partial class KeyMoveClient<T>
     public async ValueTask<WriteResult[]> RemoveManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken) =>
         await Task.WhenAll(keys.Select(k => Reported(RemoveAsync(k, cancellationToken)))).ConfigureAwait(false);
 
+    internal ValueTask<PathRead<T>[]?> ReadLibrarySourceBatchAsync(IInPlaceSourceCache<T> source, Func<SourceSnapshot<T>, PathRead<T>> interpret, string[] keys, bool confirm, CancellationToken token) =>
+        ReadAdmittedSourceAsync(
+            (Source: source, Interpret: interpret, Keys: keys, Confirm: confirm),
+            static (self, request, plan, ct) => self.ReadLibrarySourceBatchForPlanAsync(request.Source, request.Interpret, request.Keys, request.Confirm, plan, ct),
+            unavailable: null,
+            token);
+
     private static async Task<WriteResult> Reported(ValueTask<WriteResult> write)
     {
         try
@@ -73,6 +82,150 @@ internal sealed partial class KeyMoveClient<T>
         {
             // A key the form closes is reported failed, as NotSent.
             return WriteOutcome.NotSent;
+        }
+    }
+
+    private async ValueTask<PathRead<T>[]?> ReadLibrarySourceBatchForPlanAsync(IInPlaceSourceCache<T> source, Func<SourceSnapshot<T>, PathRead<T>> interpret, string[] keys, bool confirm, KeyMovePlan plan, CancellationToken token)
+    {
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            var snapshots = await source.GetManyAsync(keys, token).ConfigureAwait(false);
+            return snapshots?.Length == keys.Length ? Array.ConvertAll(snapshots, snapshot => interpret(snapshot)) : null;
+        }
+
+        var reads = new PathRead<T>[keys.Length];
+        var offset = 0;
+        foreach (var slice in keys.Chunk(SourceBatchWidth))
+        {
+            var results = await ReadLibrarySourceSliceForPlanAsync(slice, confirm, plan, token).ConfigureAwait(false);
+            if (results is null)
+            {
+                return null;
+            }
+
+            results.CopyTo(reads, offset);
+            offset += results.Length;
+        }
+
+        return reads;
+    }
+
+    private async ValueTask<PathRead<T>[]?> ReadLibrarySourceSliceForPlanAsync(string[] keys, bool confirm, KeyMovePlan plan, CancellationToken token)
+    {
+        if (plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.Switching)
+        {
+            return await Task.WhenAll(keys.Select(key => ReadInPlaceForBatchAsync(key, plan, confirm, token))).ConfigureAwait(false);
+        }
+
+        if (Data is not { } data || !data.IsConnected())
+        {
+            return null;
+        }
+
+        var result = new Dictionary<string, PathRead<T>>(keys.Length, StringComparer.Ordinal);
+        var missing = await ProbePrimaryStandardAsync(data, keys.Distinct(StringComparer.Ordinal).ToList(), result, token).ConfigureAwait(false);
+        await CompleteMovedSourceSliceAsync(data, missing, result, plan, confirm, token).ConfigureAwait(false);
+        return confirm ? Array.ConvertAll(keys, key => result[key])
+            : await Task.WhenAll(keys.Select(key => ObserveStaleForFillAsync(key, result[key], plan, token).AsTask())).ConfigureAwait(false);
+    }
+
+    private async Task<PathRead<T>> ReadInPlaceForBatchAsync(string key, KeyMovePlan plan, bool confirm, CancellationToken token)
+    {
+        if (confirm)
+        {
+            return Interpret(await SourceSnapAsync(key, SchedulePointStep.ReadSource, token).ConfigureAwait(false), Source.Codec);
+        }
+
+        var step = await ReadInPlaceOnlyAsync(key, plan, token).ConfigureAwait(false);
+        var read = step.Rerun ? await ReadManagedAsync(key, PlanFor(write: false), token).ConfigureAwait(false) : step.Read;
+        return await ObserveStaleForFillAsync(key, read, plan, token).ConfigureAwait(false);
+    }
+
+    private async Task CompleteMovedSourceSliceAsync(KeyMoveData data, List<string> missing, Dictionary<string, PathRead<T>> result, KeyMovePlan plan, bool confirm, CancellationToken token)
+    {
+        if (!confirm && KeyMovePlanning.PromotesReverse(plan))
+        {
+            var reverse = await Task.WhenAll(result.Select(async entry =>
+                (entry.Key, (await ReadReverseFromStandardAsync(entry.Key, plan, entry.Value, token).ConfigureAwait(false)).Read))).ConfigureAwait(false);
+            foreach (var (key, read) in reverse)
+            {
+                result[key] = read;
+            }
+        }
+        else if (!confirm && plan.Mode == KeyMoveMode.Copying)
+        {
+            await ReadMissingWithPromotionAsync(missing, plan, result, token, batchFinal: data).ConfigureAwait(false);
+        }
+        else if (plan.Mode != KeyMoveMode.Done && missing.Count > 0)
+        {
+            await ReadUnionSourceSliceAsync(data, missing, result, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReadUnionSourceSliceAsync(KeyMoveData data, List<string> missing, Dictionary<string, PathRead<T>> result, CancellationToken token)
+    {
+        var inPlace = await Task.WhenAll(missing.Select(async key =>
+            Interpret(await SourceSnapAsync(key, SchedulePointStep.ReadSource, token).ConfigureAwait(false), Source.Codec))).ConfigureAwait(false);
+        var recheck = new List<string>();
+        for (var i = 0; i < missing.Count; i++)
+        {
+            var key = missing[i];
+            result[key] = inPlace[i];
+            if (inPlace[i].Kind == ReadOutcome.Absent)
+            {
+                recheck.Add(key);
+            }
+        }
+
+        var latest = new Dictionary<string, PathRead<T>>(recheck.Count, StringComparer.Ordinal);
+        await ProbePrimaryStandardAsync(data, recheck, latest, token).ConfigureAwait(false);
+        foreach (var (key, read) in latest)
+        {
+            if (!read.FallsThrough || read.Stale is not null || result[key].Stale is null)
+            {
+                result[key] = read;
+            }
+        }
+    }
+
+    private async Task<List<string>> ProbePrimaryStandardAsync(KeyMoveData data, List<string> keys, Dictionary<string, PathRead<T>> result, CancellationToken token)
+    {
+        if (keys.Count == 0)
+        {
+            return [];
+        }
+
+        await At(SchedulePointStep.ReadDestinationOnMaster).ConfigureAwait(false);
+        var groups = keys.GroupBy(key => data.Names.SlotOf(Standard(key)));
+        var slices = await Task.WhenAll(groups.Select(group => ReadPrimarySlotAsync(data, group.ToArray(), token))).ConfigureAwait(false);
+        var missing = new List<string>();
+        foreach (var (group, snapshots) in slices)
+        {
+            for (var i = 0; i < group.Length; i++)
+            {
+                var read = snapshots is null ? PathRead<T>.Of(ReadOutcome.Unavailable) : Interpret(snapshots[i], _p.Standard, authoritativeNull: true);
+                result[group[i]] = read;
+                if (read.FallsThrough)
+                {
+                    missing.Add(group[i]);
+                }
+            }
+        }
+
+        return missing;
+    }
+
+    private async Task<(string[] Keys, KeyMoveSnap[]? Snapshots)> ReadPrimarySlotAsync(KeyMoveData data, string[] keys, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var snapshots = await KeyMoveFrameRead.AtomicSlotAsync(data.Db, Array.ConvertAll(keys, key => Key(Standard(key))), _p.Clock).ConfigureAwait(false);
+            return (keys, snapshots);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !token.IsCancellationRequested)
+        {
+            return (keys, null);
         }
     }
 
@@ -224,14 +377,14 @@ internal sealed partial class KeyMoveClient<T>
         return (values, failed);
     }
 
-    private async Task ReadMissingWithPromotionAsync(List<string> missing, KeyMovePlan plan, Dictionary<string, PathRead<T>> result, CancellationToken cancellationToken)
+    private async Task ReadMissingWithPromotionAsync(List<string> missing, KeyMovePlan plan, Dictionary<string, PathRead<T>> result, CancellationToken cancellationToken, KeyMoveData? batchFinal = null)
     {
         // Only the source existence probe is batched, using one pipeline of EXISTS on the masters.
         var identity = plan.Identity;
         var candidates = missing.Where(k => !_hints.Has(k, identity, MoveSide.InPlace)).ToList();
         foreach (var hinted in missing.Except(candidates))
         {
-            result[hinted] = PathRead<T>.Of(ReadOutcome.Absent);
+            result.TryAdd(hinted, PathRead<T>.Of(ReadOutcome.Absent));
         }
 
         await At(SchedulePointStep.ProbeSource).ConfigureAwait(false);
@@ -247,16 +400,33 @@ internal sealed partial class KeyMoveClient<T>
             }
         })).ConfigureAwait(false);
 
-        var work = ResolveSourceProbes(candidates, probes, plan, identity, result, cancellationToken);
-        foreach (var (key, read) in await Task.WhenAll(work).ConfigureAwait(false))
+        var final = batchFinal is null ? null : new List<string>();
+        var work = ResolveSourceProbes(candidates, probes, plan, identity, result, final, cancellationToken);
+        foreach (var (key, step) in await Task.WhenAll(work).ConfigureAwait(false))
         {
-            result[key] = read;
+            if (step.ConfirmStandard)
+            {
+                final!.Add(key);
+            }
+            else
+            {
+                result[key] = step.Read;
+            }
+        }
+
+        if (batchFinal is not null && final is { Count: > 0 })
+        {
+            var absent = await ProbePrimaryStandardAsync(batchFinal, final, result, cancellationToken).ConfigureAwait(false);
+            foreach (var key in absent)
+            {
+                RememberSourceMiss(key, identity, result[key]);
+            }
         }
     }
 
-    private List<Task<(string Key, PathRead<T> Read)>> ResolveSourceProbes(List<string> candidates, bool?[] probes, KeyMovePlan plan, string identity, Dictionary<string, PathRead<T>> result, CancellationToken cancellationToken)
+    private List<Task<(string Key, ReadStep<T> Step)>> ResolveSourceProbes(List<string> candidates, bool?[] probes, KeyMovePlan plan, string identity, Dictionary<string, PathRead<T>> result, List<string>? final, CancellationToken cancellationToken)
     {
-        var work = new List<Task<(string Key, PathRead<T> Read)>>();
+        var work = new List<Task<(string Key, ReadStep<T> Step)>>();
         for (var i = 0; i < candidates.Count; i++)
         {
             var key = candidates[i];
@@ -266,24 +436,31 @@ internal sealed partial class KeyMoveClient<T>
             }
             else if (probes[i] == false)
             {
-                work.Add(MissOfAsync(key, identity, cancellationToken));
+                if (final is null)
+                {
+                    work.Add(MissOfAsync(key, identity, cancellationToken));
+                }
+                else
+                {
+                    final.Add(key);
+                }
             }
             else
             {
-                work.Add(PromoteKeyAsync(key, plan, cancellationToken));
+                work.Add(PromoteKeyAsync(key, plan, deferFinalCheck: final is not null, cancellationToken));
             }
         }
 
         return work;
     }
 
-    private async Task<(string Key, PathRead<T> Read)> MissOfAsync(string key, string identity, CancellationToken cancellationToken) =>
-        (key, await MissAsync(key, Standard(key), identity, cancellationToken).ConfigureAwait(false));
+    private async Task<(string Key, ReadStep<T> Step)> MissOfAsync(string key, string identity, CancellationToken cancellationToken) =>
+        (key, ReadStep<T>.Of(await MissAsync(key, Standard(key), identity, cancellationToken).ConfigureAwait(false)));
 
     // Capture each key before taking its source snapshot.
-    private async Task<(string Key, PathRead<T> Read)> PromoteKeyAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async Task<(string Key, ReadStep<T> Step)> PromoteKeyAsync(string key, KeyMovePlan plan, bool deferFinalCheck, CancellationToken cancellationToken)
     {
-        var step = await PromoteAsync(key, plan, cancellationToken, probed: true).ConfigureAwait(false);
-        return (key, step.Rerun ? await ReadManagedAsync(key, PlanFor(write: false), cancellationToken).ConfigureAwait(false) : step.Read);
+        var step = await PromoteAsync(key, plan, cancellationToken, probed: true, deferFinalCheck).ConfigureAwait(false);
+        return (key, step.Rerun ? ReadStep<T>.Of(await ReadManagedAsync(key, PlanFor(write: false), cancellationToken).ConfigureAwait(false)) : step);
     }
 }

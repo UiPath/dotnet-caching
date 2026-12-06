@@ -92,6 +92,16 @@ public sealed class RouterBuilder
 
         var (version, previous) = ReadVersions(registration.Version, registration.PreviousVersion, registration.StandardKeyFormat, registration.Parts, registration.RedisKey, registration.Name, nameof(registration));
         var sourceOwnsLayout = registration.Source is IInPlaceSourceCache<T>;
+        var moveSource = registration.Source as IKeyMoveSource<T>;
+        var sourceKeyKind = moveSource?.MoveKeyType switch
+        {
+            null => (KeyMoveKind?)null,
+            RedisType.String => KeyMoveKind.String,
+            RedisType.Hash => KeyMoveKind.Hash,
+            _ => throw new ArgumentException("A key move source must store strings or hashes.", nameof(registration)),
+        };
+        var validation = moveSource is null ? null : SourceLayoutValidation(moveSource.MoveWriteScript, moveSource.MoveMatchScript, nameof(registration));
+
         if (sourceOwnsLayout && version is not null)
         {
             throw new ArgumentException($"Cache '{registration.Name}' uses an in-place source and cannot register a versioned key layout.", nameof(registration));
@@ -107,14 +117,23 @@ public sealed class RouterBuilder
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
-        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts) { SourceOwnsLayout = sourceOwnsLayout };
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts)
+        {
+            SourceOwnsLayout = sourceOwnsLayout,
+            SourceKeyKind = sourceKeyKind,
+            SourceLayoutValidation = validation,
+            ReadSourcePayloadBytes = moveSource is null ? null : async (key, token) =>
+                (await moveSource.ReadMoveSnapshotAsync(key, token).ConfigureAwait(false)).Validity?.StoredPayloadBytes,
+            SourceOwnership = moveSource is null ? null : moveSource.OwnsMoveKey,
+        };
         _registrations.Add(core => (
             registration.Name,
             typeof(T),
             new RoutedCache<T>(
                 core,
                 registration,
-                version)));
+                version,
+                moveManaged: KeyMove?.Caches.Any(cache => cache.Name == registration.Name) == true)));
         return this;
     }
 
@@ -352,12 +371,32 @@ public sealed class RouterBuilder
             KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames);
         }
 
-        if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry.SourceOwnsLayout) is { } sourceCache)
+        if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
         {
             throw new NotSupportedException($"Cache '{sourceCache.Name}' uses an in-place source and cannot join a key move.");
         }
 
         return KeyMove;
+    }
+
+    private static string SourceLayoutValidation(string write, string match, string parameterName)
+    {
+        ValidateSourceScript(write, parameterName);
+        ValidateSourceScript(match, parameterName);
+        return MoveScripts.SourceLayout.ValidationScript(write, match);
+    }
+
+    private static void ValidateSourceScript(string script, string parameterName)
+    {
+        if (script is null)
+        {
+            throw new ArgumentNullException(parameterName);
+        }
+
+        if (string.IsNullOrWhiteSpace(script))
+        {
+            throw new ArgumentException("The value cannot be an empty string or composed entirely of whitespace.", parameterName);
+        }
     }
 
     private static string KeyOf(string template, string group) => template.Replace(RouterFlagKeys.GroupPlaceholder, group, StringComparison.Ordinal);

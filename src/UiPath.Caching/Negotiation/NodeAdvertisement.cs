@@ -21,6 +21,7 @@ internal sealed record NodeAdvertisement(
     public const string Json = "json";
 
     public const string Frame1 = "frame1";
+    public const string PreciseFrame = "frame-precise";
 
     /// <summary>Marks a read list of a policy whose reads do not look for a header: it reads JSON only, whatever it lists.</summary>
     public const string NoSniff = "nosniff";

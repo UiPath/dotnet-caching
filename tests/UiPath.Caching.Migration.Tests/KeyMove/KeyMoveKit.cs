@@ -14,7 +14,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     private long _ep;
     private long? _limit;
 
-    private KeyMoveKit(ConnectionMultiplexer mux, bool useScripts, bool noOrigin, TimeProvider clock, KeyMoveOptions options, string unique, Version version, Func<KeyMoveKit, IMoveSide<Item>>? source, Func<IDatabase, IDatabase>? interceptDb, IKeyMoveCodec<Item>? inPlace, IKeyMoveCodec<Item>? standard, string? standardPrefix)
+    private KeyMoveKit(ConnectionMultiplexer mux, bool useScripts, bool noOrigin, TimeProvider clock, KeyMoveOptions options, string unique, Version version, Func<KeyMoveKit, IMoveSide<Item>>? source, Func<IDatabase, IDatabase>? interceptDb, IKeyMoveCodec<Item>? inPlace, IKeyMoveCodec<Item>? standard, string? standardPrefix, Func<KeyMoveKit, IKeyMoveSource<Item>>? sourceLayout)
     {
         _standardPrefix = standardPrefix;
         Mux = mux;
@@ -35,6 +35,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
             Schedule = Schedule,
             RunRetriesInBackground = false,
             Source = source?.Invoke(this),
+            SourceLayout = sourceLayout?.Invoke(this),
         });
     }
 
@@ -86,7 +87,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     public long Ep => _ep;
 
-    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? standard = null, string? standardPrefix = null)
+    public static async Task<KeyMoveKit> CreateAsync(RedisFixture fixture, bool useScripts = true, bool noOrigin = false, bool cluster = false, TimeProvider? clock = null, KeyMoveOptions? options = null, Func<KeyMoveKit, IMoveSide<Item>>? source = null, Func<IDatabase, IDatabase>? interceptDb = null, int? database = null, IKeyMoveCodec<Item>? inPlace = null, IKeyMoveCodec<Item>? standard = null, string? standardPrefix = null, Func<KeyMoveKit, IKeyMoveSource<Item>>? sourceLayout = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
         var connection = fixture.ConnectionString;
@@ -101,7 +102,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         try
         {
             var version = RedisFixture.GetPrimaryVersion(mux);
-            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix);
+            return new KeyMoveKit(mux, useScripts, noOrigin, clock ?? new ObservedClock(await ServerTimeAsync(mux.GetDatabase())), options ?? new KeyMoveOptions(), unique, version, source, interceptDb, inPlace, standard, standardPrefix, sourceLayout);
         }
         catch
         {
@@ -163,7 +164,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     }
 
     public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
-        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, _ep, Id, nPop, swept), null, false, true, [], new HashSet<string> { Cid });
+        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, _ep, Id, nPop, swept) { AllAcknowledged = true }, null, false, true, [], new HashSet<string> { Cid });
 
     // The control records of a key's two sides, as a transition leaves them.
     public async Task PrepareAsync(params string[] keys)

@@ -9,5 +9,7 @@ internal readonly record struct Decoded<T>(DecodeClass Class, T? Value)
     /// <summary>The stale window of a windowed frame; null for a value that is not framed or a frame without a window.</summary>
     public TimeSpan? StaleWindow { get; init; }
 
+    public DateTimeOffset? PhysicalUntil { get; init; }
+
     public static Decoded<T> Of(T value) => new(DecodeClass.Ok, value);
 }

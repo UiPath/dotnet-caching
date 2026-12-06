@@ -5,5 +5,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="ObsoleteStandardOf">The cache of an old standard-key name that its live version no longer uses.</param>
 internal readonly record struct KeyInspection(IReadOnlyList<string> Owners, IReadOnlyList<KeyBlocker> Blockers, Func<TimeSpan?, KeyMapping>? MapOwner = null, string? Version = null, string? DeadVersionOf = null, string? ObsoleteStandardOf = null)
 {
+    public Func<CancellationToken, ValueTask<long?>>? ReadPayloadBytes { get; init; }
+
     public KeyMapping Map(TimeSpan? timeToLive = null) => MapOwner?.Invoke(timeToLive) ?? default;
 }

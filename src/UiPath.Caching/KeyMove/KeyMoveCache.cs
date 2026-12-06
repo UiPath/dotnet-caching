@@ -29,6 +29,12 @@ internal sealed record KeyMoveCache(
     TimeSpan? MoveMinTtl = null,
     KeyMoveKind Kind = KeyMoveKind.String)
 {
+    public KeyMoveKind? InPlaceKind { get; init; }
+
+    public string? SourceLayoutValidation { get; init; }
+
+    public Func<string, CancellationToken, ValueTask<long?>>? ReadSourcePayloadBytes { get; init; }
+
     public StandardKeyBinding? StandardBinding { get; init; }
 
     public bool HasStandardParts { get; init; }
@@ -68,6 +74,8 @@ internal sealed record KeyMoveCache(
 
     /// <summary>The version of a key the router wrote in place, or null for a key that is not one of the cache's router keys.</summary>
     public Func<string, string?>? InPlaceVersionOf { get; init; }
+
+    public KeyMoveKind KindOf(MoveSide side) => side == MoveSide.InPlace ? InPlaceKind ?? Kind : Kind;
 
     public string PatternOf(MoveSide side) => side == MoveSide.Standard ? StandardPattern : InPlacePattern;
 

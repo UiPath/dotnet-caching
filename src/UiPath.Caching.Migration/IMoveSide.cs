@@ -1,4 +1,5 @@
 using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -7,6 +8,8 @@ internal interface IMoveSide<T>
     where T : class
 {
     IKeyMoveCodec<T> Codec { get; }
+
+    MoveScripts.SourceLayout? Layout => null;
 
     bool IsAvailable { get; }
 
