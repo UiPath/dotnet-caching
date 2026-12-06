@@ -15,6 +15,8 @@ public class InnerTierOutageTests
     // A waiter past the lock timeout runs the generator itself, which a loaded machine would otherwise reach.
     private static InMemoryCacheOptions WaitingOutTheGenerator => new() { LocalSingleFlightTimeout = TimeSpan.FromSeconds(30) };
 
+    private static DateTimeOffset Start => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     [Fact]
     public async Task Concurrent_cold_reads_of_one_key_share_one_inner_read()
     {
@@ -482,6 +484,257 @@ public class InnerTierOutageTests
     public void The_connection_monitor_is_on_by_default() =>
         new CacheOptions().ConnectionMonitorEnabled.Should().BeTrue();
 
+    [Fact]
+    public async Task A_value_generated_after_a_read_the_inner_tier_could_not_confirm_is_kept_locally_and_not_written()
+    {
+        var inner = UnconfirmedReadsTier();
+        var clock = new ManualTimeProvider(Start);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { LocalMaxExpirationDisconnected = TimeSpan.FromSeconds(30), LocalMaxExpiration = TimeSpan.FromHours(1) }, inner, clock: clock);
+        var generated = 0;
+        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>($"fresh{Interlocked.Increment(ref generated)}");
+
+        var first = await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct);
+        var second = await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct);
+
+        (first, second).Should().Be(("fresh1", "fresh1"), "the value is kept locally, so the failing tier does not send every call to the generator");
+        await DidNotWriteAsync(inner);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        inner.ClearReceivedCalls();
+        (await cache.GetOrAddAsync("user:42", Generate, policy: null, Ct)).Should().Be("fresh2", "the local copy lasts the disconnected cap, not the connected one");
+        await inner.Received(1).GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        await DidNotWriteAsync(inner);
+    }
+
+    [Fact]
+    public async Task A_value_generated_after_a_confirmed_miss_is_written_to_the_inner_tier()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(ConfirmedMiss()));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        using var cache = InMemoryMultilayer.Cache(inner: inner);
+
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("fresh"), policy: null, Ct)).Should().Be("fresh");
+
+        await inner.Received(1).SetAsync<string>(Arg.Any<CacheKey>(), "fresh", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_value_with_its_own_expiration_generated_after_an_unconfirmed_read_is_not_written()
+    {
+        var inner = UnconfirmedReadsTier();
+        var clock = new ManualTimeProvider(Start);
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: clock);
+        var generated = 0;
+        Task<GeneratedValue<string>> Generate(CancellationToken token) =>
+            Task.FromResult(new GeneratedValue<string>($"fresh{Interlocked.Increment(ref generated)}", clock.GetUtcNow().AddMinutes(5)));
+
+        var first = await cache.GetOrAddWithExpirationAsync("user:42", Generate, policy: null, Ct);
+        var second = await cache.GetOrAddWithExpirationAsync("user:42", Generate, policy: null, Ct);
+
+        (first, second).Should().Be(("fresh1", "fresh1"));
+        await DidNotWriteAsync(inner);
+    }
+
+    [Fact]
+    public async Task A_result_generated_after_an_unconfirmed_read_is_kept_locally_and_not_written()
+    {
+        var inner = UnconfirmedReadsTier();
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: new ManualTimeProvider(Start));
+        var generated = 0;
+        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>($"fresh{Interlocked.Increment(ref generated)}");
+
+        var first = await cache.GetOrAddResultAsync<string>("user:42", Generate, (CachePolicy?)null, Ct);
+        var second = await cache.GetOrAddResultAsync<string>("user:42", Generate, (CachePolicy?)null, Ct);
+
+        (first.Value, first.WasGenerated, second.Value, second.WasGenerated).Should().Be(("fresh1", true, "fresh1", false));
+        await DidNotWriteAsync(inner);
+    }
+
+    [Fact]
+    public async Task A_batch_writes_the_keys_the_inner_tier_missed_and_keeps_locally_those_it_could_not_confirm()
+    {
+        var inner = UnconfirmedBatchTier(out var writes);
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: new ManualTimeProvider(Start));
+        var generated = 0;
+        Task<KeyValuePair<int, string?>[]> Generate(int[] states, CancellationToken token)
+        {
+            Interlocked.Increment(ref generated);
+            return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}")));
+        }
+
+        var first = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], Generate, policy: null, Ct);
+        var second = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], Generate, policy: null, Ct);
+
+        first.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        second.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        generated.Should().Be(1, "both values are kept locally");
+        writes.Should().ContainSingle().Which.Should().ContainSingle().Which.Key.Name.Should().EndWith(":2", "only the key the tier answered for is written to it");
+    }
+
+    [Fact]
+    public async Task A_batch_keeps_a_key_the_inner_tier_could_not_confirm_for_the_disconnected_cap_only()
+    {
+        var inner = UnconfirmedBatchTier(out _);
+        var clock = new ManualTimeProvider(Start);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { LocalMaxExpirationDisconnected = TimeSpan.FromSeconds(30), LocalMaxExpiration = TimeSpan.FromHours(1) }, inner, clock: clock);
+        var asked = new List<int[]>();
+        Task<KeyValuePair<int, string?>[]> Generate(int[] states, CancellationToken token)
+        {
+            asked.Add(states);
+            return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}")));
+        }
+        KeyValuePair<CacheKey, int>[] Keys() => [new("user:1", 1), new("user:2", 2)];
+
+        await cache.GetOrAddAsync<string, int>(Keys(), Generate, policy: null, Ct);
+        await cache.GetOrAddAsync<string, int>(Keys(), Generate, policy: null, Ct);
+        asked.Should().ContainSingle("both values are kept locally for now");
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await cache.GetOrAddAsync<string, int>(Keys(), Generate, policy: null, Ct);
+
+        asked.Should().HaveCount(2);
+        asked[1].Should().Equal([1], "only the key kept for the disconnected cap expired");
+    }
+
+    [Fact]
+    public async Task A_value_generated_under_the_distributed_lock_is_written_when_the_read_under_the_lock_confirmed_the_miss()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance), new ValueTask<ICacheEntry<string?>>(ConfirmedMiss()));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        var locks = new RecordingDistributedLock();
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, distributedLock: locks);
+
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("fresh"), policy: null, Ct)).Should().Be("fresh");
+
+        locks.Acquisitions.Should().Be(1);
+        await inner.Received(1).SetAsync<string>(Arg.Any<CacheKey>(), "fresh", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_value_generated_under_the_distributed_lock_is_not_written_when_the_read_under_the_lock_could_not_confirm_the_miss()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(ConfirmedMiss()), new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        var locks = new RecordingDistributedLock();
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, distributedLock: locks);
+
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("fresh"), policy: null, Ct)).Should().Be("fresh");
+
+        locks.Acquisitions.Should().Be(1);
+        await DidNotWriteAsync(inner);
+    }
+
+    [Fact]
+    public async Task A_failed_read_is_read_again_under_the_distributed_lock_even_when_the_reread_is_skipped()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance), new ValueTask<ICacheEntry<string?>>(ConfirmedMiss()));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true, DistributedLockSkipReread = true }, inner, distributedLock: new ContentionReportingDistributedLock(contended: false));
+
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("fresh"), policy: null, Ct)).Should().Be("fresh");
+
+        await inner.Received(2).GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        await inner.Received(1).SetAsync<string>(Arg.Any<CacheKey>(), "fresh", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_value_generated_under_the_distributed_lock_is_not_written_when_the_read_under_the_lock_never_reached_the_inner_tier()
+    {
+        var inner = Substitute.For<ICache, IConnectionState>();
+        var state = (IConnectionState)inner;
+        state.IsConnected.Returns(true);
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(
+                _ => new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance),
+                _ =>
+                {
+                    // The tier drops before the read under the lock, which answers a plain miss without reaching it.
+                    state.IsConnected.Returns(false);
+                    state.OnConnectionFailed += Raise.Event<EventHandler>(state, EventArgs.Empty);
+                    return new ValueTask<ICacheEntry<string?>>(ConfirmedMiss());
+                });
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        var locks = new RecordingDistributedLock();
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, connectionMonitor: true, distributedLock: locks);
+
+        var value = await cache.GetOrAddAsync(
+            "user:42",
+            _ =>
+            {
+                // It is back before the store: only the reads decide whether the value is written.
+                state.IsConnected.Returns(true);
+                state.OnConnectionRestored += Raise.Event<EventHandler>(state, EventArgs.Empty);
+                return Task.FromResult<string?>("fresh");
+            },
+            policy: null,
+            Ct);
+
+        value.Should().Be("fresh");
+        locks.Acquisitions.Should().Be(1);
+        await DidNotWriteAsync(inner);
+    }
+
+    [Fact]
+    public async Task A_batch_under_the_distributed_lock_writes_what_the_read_under_the_lock_confirmed()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(
+                ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(
+                    ci.Arg<CacheKey[]>(),
+                    k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, k.Name.EndsWith(":1", StringComparison.Ordinal) ? UnconfirmedMiss<string>.Instance : ConfirmedMiss()))),
+                ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(ci.Arg<CacheKey[]>(), k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, ConfirmedMiss()))));
+        var writes = RecordBatchWrites(inner);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, distributedLock: new RecordingDistributedLock());
+
+        var values = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], (states, _) => Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}"))), policy: null, Ct);
+
+        values.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        writes.Should().ContainSingle().Which.Select(w => w.Value).Should().Equal("fresh1", "fresh2");
+    }
+
+    [Fact]
+    public async Task A_batch_under_the_distributed_lock_keeps_a_key_unconfirmed_when_the_read_under_the_lock_never_reached_the_inner_tier()
+    {
+        var inner = Substitute.For<ICache, IConnectionState>();
+        var state = (IConnectionState)inner;
+        state.IsConnected.Returns(true);
+        inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(
+                ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(
+                    ci.Arg<CacheKey[]>(),
+                    k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, k.Name.EndsWith(":1", StringComparison.Ordinal) ? UnconfirmedMiss<string>.Instance : ConfirmedMiss()))),
+                ci =>
+                {
+                    // The tier drops before the read under the lock, which answers plain misses without reaching it.
+                    state.IsConnected.Returns(false);
+                    state.OnConnectionFailed += Raise.Event<EventHandler>(state, EventArgs.Empty);
+                    return new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(ci.Arg<CacheKey[]>(), k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, ConfirmedMiss())));
+                });
+        var writes = RecordBatchWrites(inner);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { DistributedLockEnabled = true }, inner, connectionMonitor: true, distributedLock: new RecordingDistributedLock());
+        Task<KeyValuePair<int, string?>[]> Generate(int[] states, CancellationToken token)
+        {
+            // It is back before the store: only the reads decide which keys are written.
+            state.IsConnected.Returns(true);
+            state.OnConnectionRestored += Raise.Event<EventHandler>(state, EventArgs.Empty);
+            return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}")));
+        }
+
+        var values = await cache.GetOrAddAsync<string, int>([new("user:1", 1), new("user:2", 2)], Generate, policy: null, Ct);
+
+        values.Select(v => v.Value).Should().Equal("fresh1", "fresh2");
+        writes.Should().ContainSingle().Which.Should().ContainSingle().Which.Key.Name.Should().EndWith(":2", "the read under the lock never reached the tier, so the first read still decides for the key it could not confirm");
+    }
+
     private static async Task IgnoreCancellation(Func<Task> call)
     {
         try
@@ -528,6 +781,52 @@ public class InnerTierOutageTests
     {
         cts.Cancel();
         return answersFalse ? new ValueTask<bool>(false) : throw new OperationCanceledException(cts.Token);
+    }
+
+    private static TestCacheEntry<string?> ConfirmedMiss() => new() { Expiration = DateTimeOffset.MinValue };
+
+    private static ICache UnconfirmedReadsTier()
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(UnconfirmedMiss<string>.Instance));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        return inner;
+    }
+
+    private static async Task DidNotWriteAsync(ICache inner)
+    {
+        await inner.DidNotReceive().SetAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        await inner.DidNotReceive().SetAsync<string>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>A tier whose batch read fails for the keys ending in <c>:1</c> and answers the others as absent.</summary>
+    private static ICache UnconfirmedBatchTier(out List<KeyValuePair<CacheKey, string?>[]> writes)
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(ci => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(Array.ConvertAll(
+                ci.Arg<CacheKey[]>(),
+                k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, k.Name.EndsWith(":1", StringComparison.Ordinal) ? UnconfirmedMiss<string>.Instance : ConfirmedMiss()))));
+        writes = RecordBatchWrites(inner);
+        return inner;
+    }
+
+    /// <summary>Every batch write the tier takes, each accepted.</summary>
+    private static List<KeyValuePair<CacheKey, string?>[]> RecordBatchWrites(ICache inner)
+    {
+        var writes = new List<KeyValuePair<CacheKey, string?>[]>();
+        inner.SetAsync(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                lock (writes)
+                {
+                    writes.Add(ci.Arg<KeyValuePair<CacheKey, string?>[]>());
+                }
+
+                return new ValueTask<bool>(true);
+            });
+        return writes;
     }
 
     private static ICache BatchMissInner()
