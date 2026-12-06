@@ -21,10 +21,22 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return ops.Count == 1 ? RunAsync(ops[0], wayBack) : RunManyAsync(ops, wayBack);
     }
 
+    public async Task<DateTimeOffset?> ReadOwnerTimeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await barrier.ReadOwnerTimeAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return null;
+        }
+    }
+
     public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack, PromotionRoster? roster = null)
     {
         ArgumentNullException.ThrowIfNull(op);
-        return _useScripts ? ScriptAsync([op], wayBack, many: false, roster: roster) : ConditionAsync([op], wayBack, many: false, roster: roster);
+        return _useScripts ? ScriptAsync([op], wayBack, many: false, roster: roster) : RunConditionAsync(op, wayBack, roster: roster);
     }
 
     public Task<RecordWrite> RunFencedAsync(RecordOp op, Func<IServer, Task<bool>> verifyOwner)
@@ -32,7 +44,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         ArgumentNullException.ThrowIfNull(op);
         return _useScripts
             ? ScriptAsync([op], wayBack: false, many: false, verifyOwner)
-            : ConditionAsync([op], wayBack: false, many: false, verifyOwner);
+            : RunConditionAsync(op, wayBack: false, verifyOwner);
     }
 
     public Task<RecordWrite> RunManyAsync(IReadOnlyList<RecordOp> ops, bool wayBack)
@@ -86,7 +98,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return b.All(e => left.TryGetValue(e.Name.ToString(), out var value) && value == (string?)e.Value);
     }
 
-    private static List<KeyedWrite> ConditionQueues(IReadOnlyList<RecordOp> ops, ConditionPlan[] plans)
+    private static List<KeyedWrite> ConditionQueues(IReadOnlyList<RecordOp> ops, ConditionPlan[] plans, RedisKey? deadlineKey)
     {
         var queues = new List<KeyedWrite>(plans.Length);
         for (var i = 0; i < plans.Length; i++)
@@ -102,6 +114,11 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
                 foreach (var condition in plan.Conditions)
                 {
                     t.AddCondition(condition);
+                }
+
+                if (deadlineKey is { } key)
+                {
+                    t.AddCondition(Condition.StringEqual(key, "1"));
                 }
 
                 writes(t);
@@ -187,7 +204,45 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
             : await barrier.WriteAndWaitAsync(queues[0].Queue, wayBack, roster).ConfigureAwait(false);
     }
 
-    private async Task<RecordWrite> ConditionAsync(IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, PromotionRoster? roster = null)
+    private async Task<RecordWrite> RunConditionAsync(RecordOp op, bool wayBack, Func<IServer, Task<bool>>? verifyOwner = null, PromotionRoster? roster = null)
+    {
+        if (op.Deadline == 0)
+        {
+            return await ConditionAsync([op], wayBack, many: false, verifyOwner, roster: roster).ConfigureAwait(false);
+        }
+
+        var key = MoveKeyNames.WriteDeadline(op.Key);
+        try
+        {
+            return await ConditionAsync([op], wayBack, many: false, verifyOwner, key, roster).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await barrier.ClearWriteDeadlineAsync(key).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+            {
+                // The key expires at the original deadline even if this cleanup cannot reach Redis.
+            }
+        }
+    }
+
+    private async Task<bool> TrySetDeadlineAsync(RedisKey key, long deadline)
+    {
+        try
+        {
+            return await barrier.SetWriteDeadlineAsync(key, deadline).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<RecordWrite> ConditionAsync(
+        IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, RedisKey? deadlineKey = null, PromotionRoster? roster = null)
     {
         var before = barrier.LastError;
         var outcome = BarrierOutcome.NotConfirmed;
@@ -206,7 +261,12 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
                 return Combine(BarrierOutcome.Confirmed, [.. plans.Select(static p => p.Code)], null, 0);
             }
 
-            var queues = ConditionQueues(ops, plans);
+            if (round == 0 && deadlineKey is { } deadline && !await TrySetDeadlineAsync(deadline, ops[0].Deadline).ConfigureAwait(false))
+            {
+                return new RecordWrite(BarrierOutcome.NotConfirmed, MoveScripts.GateExpired, null, 0);
+            }
+
+            var queues = ConditionQueues(ops, plans, deadlineKey);
             outcome = await WriteAsync(queues, wayBack, many, verifyOwner, roster).ConfigureAwait(false);
             var codes = plans.Select(static p => p.Code).ToArray();
             if (outcome is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica)

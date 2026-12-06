@@ -26,6 +26,7 @@ internal static partial class StepPlanner
             && agreed is { Count: > 0 }
             && sets.All(s => s is not null && s.SequenceEqual(agreed, StringComparer.Ordinal))
             && agreed.All(IsValidCacheName)
+            && (state.State != KeyMoveStates.Switching || i.Facts.HasNoOrigin(i.Group, agreed))
             && i.Flag.Lowered is not <= 2;
         return rebuildable
             ? (new StepPlan(StepKind.RebuildCaches, Caches: StateRecord.EncodeCaches(agreed!)), [alert])

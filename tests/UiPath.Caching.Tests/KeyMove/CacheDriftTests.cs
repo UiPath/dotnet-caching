@@ -19,11 +19,30 @@ public class CacheDriftTests(RedisContainerFixture fixture)
         var state = State(stage, caches: "a", prev: prev);
         var fresh = new[] { Advert("n1", ca: "a,b", acks: state), Advert("n2", ca: "b,a", acks: state) };
 
-        var plan = await StepPlanner.DecideAsync(Input(state, fresh), Defaults);
+        var plan = await StepPlanner.DecideAsync(Input(state, fresh, facts: new FakeGroupFacts { NoOrigin = true }), Defaults);
 
         plan.Kind.Should().Be(StepKind.RebuildCaches);
         plan.Caches.Should().Be("a+b");
         plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("cache_set_drift", "n1,n2"));
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing, "origin", true)]
+    [InlineData(KeyMoveStates.Switching, "origin", false)]
+    [InlineData(KeyMoveStates.Switching, "other,refill", true)]
+    public async Task Switching_only_rebuilds_to_a_cache_set_that_keeps_a_NoOrigin_cache(string stage, string proposed, bool rebuild)
+    {
+        var state = State(stage, caches: "origin+refill");
+        var fleet = new[] { Advert("n1", ca: proposed, acks: state) };
+        var facts = new RegisteredGroupFacts(
+        [
+            new KeyMoveCache("refill", Group, true, false, false, null, "*", key => key, key => key, "*", key => key, key => key),
+        ]);
+
+        var plan = await StepPlanner.DecideAsync(Input(state, fleet, facts: facts), Defaults);
+
+        (plan.Kind == StepKind.RebuildCaches).Should().Be(rebuild);
+        plan.AlertList.Should().Contain(new StageAlert("cache_set_drift", "n1"));
     }
 
     [Fact]

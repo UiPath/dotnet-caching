@@ -28,11 +28,15 @@ internal static partial class InstanceMoveGates
         return InstanceGateApproval.Transition(pending.Prev, pending.State, pending.Direction, pending.NPop) switch
         {
             "X1" => StartAsync(evidence, options, window, cancellationToken),
-            "X3" => CopyAsync(evidence, options, window, cancellationToken),
+            "X2" => SwitchAsync(evidence, options, window, cancellationToken),
+            "X3" or "X3o" => CopyAsync(evidence, options, window, cancellationToken),
             "X5" => CloseAsync(evidence, options, window, cancellationToken),
             _ => Task.FromResult(InvalidTransition()),
         };
     }
+
+    private static bool HasNoOrigin(InstanceMoveGateInput input) =>
+        input.Start.Facts.HasNoOrigin(input.Start.Group, input.Start.State.CacheIds);
 
     private static InstanceGateDecision InvalidTransition() => new([new GateFailure(GenerationGate, ScopeMismatch)]);
 
@@ -47,7 +51,8 @@ internal static partial class InstanceMoveGates
         var now = input.Time.GetUtcNow();
         window.Include(now + options.AdvertFresh);
         var expiresAt = window.ExpiresAt;
-        if (expiresAt <= now)
+        var clockRegressionBound = input.DestinationClockRegressionBound!.Value;
+        if (expiresAt - now <= clockRegressionBound)
         {
             return new InstanceGateDecision([new GateFailure(GenerationGate, EvidenceExpired)]);
         }
@@ -55,13 +60,13 @@ internal static partial class InstanceMoveGates
         var prior = input.Start.State;
         if (window.Pending is { } pending)
         {
-            return Approved(input, InstanceGateApproval.ForPending(input.Start.Group, pending, pair, expiresAt, input.Time));
+            return Approved(input, InstanceGateApproval.ForPending(input.Start.Group, pending, pair, expiresAt, input.Time, clockRegressionBound));
         }
 
         return window.Target is { } target && prior is { Durable: true, HoldAuto.Length: 0, HoldOp.Length: 0 } &&
             InstanceGateApproval.Transition(target.Prev, target.State, target.Direction, target.NPop) == transition && target.Ep - 1 == prior.Ep &&
             target.Prev == StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id)
-            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time))
+            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time, clockRegressionBound))
             : InvalidTransition();
     }
 

@@ -136,6 +136,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public Func<RecordSide, Role>? ReplicaRole { get; set; }
 
+    /// <summary>Adjusts script TIME at a selected test transaction without adjusting the shared Redis server clock.</summary>
+    public Func<string, int>? ScriptTimeOffset { get; set; }
+
+    public RedisKey? WriteDeadlineKey { get; private set; }
+
     /// <summary>Called with the count of three-field record reads so far, before each one goes through.</summary>
     public Action<int>? OnVerify { get; set; }
 
@@ -205,7 +210,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
         var generations = await ((IGenerationSource)Generations).ReadPairAsync(TestContext.Current.CancellationToken);
         return generations is { } pair
-            ? options with { GateApproval = InstanceGateApproval.ForTarget(Group, from, target, pair, Time.GetUtcNow().AddMinutes(1), Time) with { ReadOpenClaims = _ => Task.FromResult(true) } }
+            ? options with { GateApproval = InstanceGateApproval.ForTarget(Group, from, target, pair, Time.GetUtcNow().AddMinutes(1), Time, TimeSpan.FromSeconds(2)) with { ReadOpenClaims = _ => Task.FromResult(true) } }
             : options;
     }
 
@@ -292,6 +297,17 @@ internal sealed class TwoServerKit : IAsyncDisposable
         _ => "claim",
     };
 
+    private static string StateWriteKind(HashEntry[] entries)
+    {
+        var durable = entries.FirstOrDefault(entry => entry.Name == StateFields.Durable).Value;
+        return (string?)durable switch
+        {
+            "0" => "TRANSIT",
+            "1" => "DURABLE",
+            _ => string.Empty,
+        };
+    }
+
     private static async Task<bool> LostReplyAsync(ITransaction real)
     {
         await real.ExecuteAsync(CommandFlags.DemandMaster | CommandFlags.NoRedirect);
@@ -328,7 +344,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     {
         var generations = await ((IGenerationSource)Generations).ReadPairAsync(cancellationToken);
         return generations is { } pair
-            ? new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, Time.GetUtcNow().AddMinutes(1), Time) with { ReadOpenClaims = _ => Task.FromResult(true) })
+            ? new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, Time.GetUtcNow().AddMinutes(1), Time, TimeSpan.FromSeconds(2)) with { ReadOpenClaims = _ => Task.FromResult(true) })
             : new InstanceGateDecision([new GateFailure("test.generation", "unavailable")]);
     }
 
@@ -348,6 +364,12 @@ internal sealed class TwoServerKit : IAsyncDisposable
             if (method.Name == "get_Multiplexer" && WaitAcknowledgments is not null)
             {
                 return WithReplicaProof(real.Multiplexer, side, Kit.ExpectedReplicas ?? 0);
+            }
+
+            if (method.Name == nameof(IDatabase.StringSetAsync) && args[0] is RedisKey deadlineKey &&
+                deadlineKey.ToString().StartsWith(StateKey.ToString() + ":write-deadline:", StringComparison.Ordinal))
+            {
+                WriteDeadlineKey = deadlineKey;
             }
 
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
@@ -413,14 +435,26 @@ internal sealed class TwoServerKit : IAsyncDisposable
         onRead?.Invoke();
     }
 
-    private string KindOfQueuedCommand(string method, object?[] args) => (method, args) switch
+    private string KindOfQueuedCommand(string method, object?[] args, RecordSide side) => (method, args) switch
     {
-        (nameof(ITransaction.ScriptEvaluateAsync), [string script, ..]) => KindOf(script),
+        (nameof(ITransaction.ScriptEvaluateAsync), [string script, ..]) => KindOfTimedScript(script, args, side),
         (nameof(ITransaction.HashSetAsync), [_, HashEntry[] fields, _]) when BeforeExecAsync is not null && fields.Any(field => field.Name == StateFields.RecordNPop) => "ctlsync",
-        (nameof(ITransaction.HashSetAsync), [var key, HashEntry[] fields, _]) when BeforeExecAsync is not null && Equals(key, StateKey) && fields.Any(field => field.Name == StateFields.Durable && field.Value == "1") => "durable",
         (nameof(ITransaction.HashSetAsync), [_, RedisValue field, ..]) when AfterCommitBeginAsync is not null && field == StateFields.CommitBegun => "cmt",
+        (nameof(ITransaction.HashSetAsync), [RedisKey key, HashEntry[] entries, _]) when BeforeExecAsync is not null && key == StateKey => StateWriteKind(entries),
         _ => string.Empty,
     };
+
+    private string KindOfTimedScript(string script, object?[] args, RecordSide side)
+    {
+        var kind = KindOf(script);
+        var offset = ScriptTimeOffset?.Invoke($"{side}:{kind}".ToLowerInvariant()) ?? 0;
+        if (offset != 0)
+        {
+            args[0] = script.Replace("now[1] * 1000", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"now[1] * 1000 + {offset}"), StringComparison.Ordinal);
+        }
+
+        return kind;
+    }
 
     private async Task<RecoveryWatchConnection> OpenRecoveryWatchAsync(RecordSide side, EndPoint endpoint, CancellationToken cancellationToken)
     {
@@ -480,7 +514,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         {
             if (kind.Length == 0)
             {
-                kind = KindOfQueuedCommand(method.Name, args);
+                kind = KindOfQueuedCommand(method.Name, args, side);
             }
 
             if (DeferredScript(method.Name, args) is { } control)

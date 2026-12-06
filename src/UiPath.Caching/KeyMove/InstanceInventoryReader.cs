@@ -6,15 +6,22 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>Reads physical keys from every primary and preserves foreign source keys as raw bytes for the listing.</summary>
 internal sealed class InstanceInventoryReader(
-    MasterScanner scanner, InstanceSide side, IDatabase raw, InstanceKeyRegistration registration, TimeProvider time, Func<IEnumerable<IServer>>? dependencyServers = null, string? destinationClaimKey = null)
+    MasterScanner scanner,
+    InstanceSide side,
+    IDatabase raw,
+    InstanceKeyRegistration registration,
+    TimeProvider time,
+    Func<IEnumerable<IServer>>? dependencyServers = null,
+    string? destinationClaimKey = null,
+    IReadOnlySet<string>? receivingStreamKeys = null)
 {
     private const int PageSize = 256;
     private readonly InstanceInventoryCache _cache = new(time);
 
     public TimeProvider TimeProvider { get; } = time;
 
-    public InstanceInventoryReader ForDestinationClaim(string claimKey) =>
-        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey);
+    public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal));
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -180,6 +187,10 @@ internal sealed class InstanceInventoryReader(
                 if ((entry.Class is InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) && side.TryGetLogicalKey(entry.Key, out var logical))
                 {
                     inventory.AddSlot(HashSlot.Of(logical));
+                    if (entry.Class == InstanceKeyClass.Stream && receivingStreamKeys?.Contains(logical) == true)
+                    {
+                        inventory.ReceivingStreams++;
+                    }
                 }
             }
         }
@@ -189,6 +200,7 @@ internal sealed class InstanceInventoryReader(
         {
             Sets = inventory.Sets,
             Streams = inventory.Streams,
+            ReceivingStreams = inventory.ReceivingStreams,
             ForeignSourceKeysCollected = listing is not null,
             TransferRecords = inventory.TransferRecords,
             Residue = inventory.Residue,
@@ -290,7 +302,11 @@ internal sealed class InstanceInventoryReader(
             {
                 if (types[i] is { } type)
                 {
-                    yield return Classify(database, keys[i], type);
+                    var entry = Classify(database, keys[i], type);
+                    if (entry.Class != InstanceKeyClass.WriteDeadline)
+                    {
+                        yield return entry;
+                    }
                 }
             }
         }
@@ -383,6 +399,8 @@ internal sealed class InstanceInventoryReader(
         public long Sets => Counts.GetValueOrDefault(InstanceKeyClass.Set);
 
         public long Streams => Counts.GetValueOrDefault(InstanceKeyClass.Stream);
+
+        public long ReceivingStreams { get; set; }
 
         public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
 

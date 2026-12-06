@@ -15,6 +15,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public long TransferRecords { get; init; }
 
+    // Counts the subset whose exact logical keys were supplied for this destination move.
+    public long ReceivingStreams { get; init; }
+
     public long DrainKeys => Sets + Streams;
 
     public IReadOnlyDictionary<string, long> SlotControlsByGroup { get; init; } = new Dictionary<string, long>();

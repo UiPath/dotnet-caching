@@ -119,7 +119,29 @@ public sealed class InstanceInventoryReaderEvidenceTests
         var inventory = await ReadAsync(primary, RecordSide.Dst);
 
         inventory.AdmissionControlsByGroup.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 2, ["b"] = 1 });
-        inventory.StateGroups.Should().BeEquivalentTo(["a", "b"]);
+        inventory.StateGroups.Should().BeEquivalentTo("a", "b");
+    }
+
+    [Fact]
+    public async Task Only_a_same_slot_library_write_deadline_string_is_ignored()
+    {
+        var names = new MoveKeyNames(string.Empty, Library, cluster: true);
+        var state = names.State("a");
+        var deadline = MoveKeyNames.WriteDeadline(state).ToString();
+        HashSlot.Of(deadline).Should().Be(HashSlot.Of(state.ToString()));
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [deadline] = "string",
+            [deadline + ":other"] = "string",
+            [MoveKeyNames.WriteDeadline(state).ToString()] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.Classes.Should().ContainSingle().Which.Should().Be(new KeyValuePair<InstanceKeyClass, long>(InstanceKeyClass.Control, 2));
+        inventory.RedisTypes[RedisType.String].Should().Be(1);
+        inventory.RedisTypes[RedisType.Hash].Should().Be(1);
     }
 
     [Fact]

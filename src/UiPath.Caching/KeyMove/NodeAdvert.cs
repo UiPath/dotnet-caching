@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<string> Tokens)
+internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<string> Tokens, long? PublishedAt = null)
 {
     public const string Km = "km";
     public const string ReleaseFloor = "km_floor";

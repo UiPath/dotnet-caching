@@ -37,6 +37,7 @@ public sealed partial class InstanceMoveGateTests
         adverts.ReadAsync(Ct).Returns(Task.FromResult<IReadOnlyList<NodeAdvert>>([advert with { Tokens = [.. advert.Tokens, .. tokens] }]));
         var generations = Substitute.For<IGenerationSource>();
         generations.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(Generation);
+        await using var admin = await SettledConnections.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
         var baseline = Ready();
         var input = baseline with
         {
@@ -55,7 +56,7 @@ public sealed partial class InstanceMoveGateTests
             var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, destination.Time, TimeSpan.Zero);
             var side = new InstanceSide(views, role, kit.Names, caps, [StateKit.Library]);
             var inventory = new InstanceInventoryReader(scanner, side, kit.Db, new InstanceKeyRegistration((_, _) => null), destination.Time);
-            return InstanceMoveGateSide.FromReaders(role, new ClaimStore(kit.Db, kit.Names.Claim("app"), true, fixture.ServerVersion), kit.Store, adverts, (_, _) => TimeSpan.FromDays(1), inventory, generations, kit.Preflight, caps, Generation, primaryOnly: true)
+            return InstanceMoveGateSide.FromReaders(role, new ClaimStore(kit.Db, kit.Names.Claim("app"), true, fixture.ServerVersion), kit.Store, adverts, (_, _) => TimeSpan.FromDays(1), inventory, generations, kit.Preflight, caps, Generation, primaryOnly: true, preflightAdmin: admin, requiredReceivingStreams: [])
                 with
                 {
                     Inventory = (_, _, _) => Task.FromResult((Inventory(), false)),

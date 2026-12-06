@@ -279,7 +279,7 @@ internal sealed partial class InstanceTransitionSequence
             var witness = placement.Witnesses(generations, time);
             if (repair && await CompleteRepairAsync(group, state, episode, witness, CheckLease, cancellationToken).ConfigureAwait(false) is { } blocked)
             {
-                return lost ?? blocked;
+                return Volatile.Read(ref lost) ?? blocked;
             }
 
             if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))

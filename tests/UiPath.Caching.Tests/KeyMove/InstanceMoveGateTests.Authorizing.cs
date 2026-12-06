@@ -255,7 +255,7 @@ public sealed partial class InstanceMoveGateTests
         var advert = PlannerKit.Advert("node", fl: 3, acks: prior);
         input = input with
         {
-            Start = input.Start with { State = prior, Advertised = [advert], Fresh = [advert] },
+            Start = input.Start with { State = prior, Advertised = [advert], Fresh = [advert], Facts = new FakeGroupFacts { NoOrigin = true } },
             Destination = input.Destination with { ReadState = (_, _) => Task.FromResult<StateRecord?>(prior) },
         };
         return (WithViews(WithOwnClaims(input)), target);

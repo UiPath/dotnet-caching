@@ -12,13 +12,13 @@ public sealed partial class InstanceWitnessTests
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = recovery.Kit;
-        var adopted = await PrepareAsync(kit);
+        var adopted = await EnterCopyingAsync(kit);
         var source = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
         await kit.RawDst.KeyDeleteAsync(kit.DstRecord);
         kit.BeforeExecAsync = step => step == cut ? kit.RawSrc.HashSetAsync(kit.SrcRecord, source) : Task.CompletedTask;
 
-        var result = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", (KeyMoveStates.Switching, "fwd"), ["c1"], null, Ct);
+        var result = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", (KeyMoveStates.Copied, "fwd"), ["c1"], null, Ct);
 
         result.Transition!.Outcome.Should().NotBe(TransitionOutcome.Completed);
         (await kit.RecordAsync(RecordSide.Src))[StateFields.Id].Should().Be(adopted.Id);
@@ -30,7 +30,7 @@ public sealed partial class InstanceWitnessTests
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = recovery.Kit;
-        var adopted = await PrepareAsync(kit);
+        var adopted = await EnterCopyingAsync(kit);
         var source = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
         await kit.RawDst.KeyDeleteAsync(kit.DstRecord);
@@ -43,7 +43,7 @@ public sealed partial class InstanceWitnessTests
             }
         };
 
-        var refused = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", (KeyMoveStates.Switching, "fwd"), ["c1"], null, Ct);
+        var refused = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", (KeyMoveStates.Copied, "fwd"), ["c1"], null, Ct);
 
         refused.Transition!.Outcome.Should().Be(TransitionOutcome.StateChanged);
         (await kit.RecordAsync(RecordSide.Src))[StateFields.Id].Should().Be(adopted.Id);
@@ -51,7 +51,7 @@ public sealed partial class InstanceWitnessTests
         var reselected = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", (adopted.State, adopted.Direction), ["c1"], null, Ct);
 
         reselected.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
-        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Durable && state.State == KeyMoveStates.Preparing);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Durable && state.State == KeyMoveStates.Copying);
     }
 
     [Theory]
@@ -422,7 +422,7 @@ public sealed partial class InstanceWitnessTests
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = recovery.Kit;
         var seed = await kit.SeedAsync();
-        (await kit.RunAsync(seed, TwoServerKit.Target(seed, prior, direction) with { NPop = 1 }))
+        (await kit.RunAsync(seed, TwoServerKit.Target(seed, prior, direction) with { NPop = prior == KeyMoveStates.Preparing ? 0 : 1 }))
             .Outcome.Should().Be(TransitionOutcome.Completed);
         var adopted = (await kit.ReadStateAsync())!;
         var target = TwoServerKit.Target(adopted, stage, targetDirection) with { NPop = 1 };
@@ -674,7 +674,7 @@ public sealed partial class InstanceWitnessTests
         (await kit.RunAsync(state, TwoServerKit.Target(state, prior, direction) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
         var copied = (await kit.ReadStateAsync())!;
         kit.Reports.Clear();
-        var exit = TwoServerKit.Target(copied, target, targetDirection);
+        var exit = TwoServerKit.Target(copied, target, targetDirection) with { NPop = target == KeyMoveStates.Done ? 1 : 0 };
         (await kit.RunAsync(copied, exit)).Outcome.Should().Be(TransitionOutcome.BarrierStuck);
         (await kit.ReadStateAsync())!.Id.Should().Be(copied.Id);
 
@@ -945,13 +945,19 @@ public sealed partial class InstanceWitnessTests
         return (await kit.ReadStateAsync())!;
     }
 
+    private static async Task<StateRecord> EnterCopyingAsync(TwoServerKit kit)
+    {
+        var state = await PrepareAsync(kit);
+        (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+        return (await kit.ReadStateAsync())!;
+    }
+
     private async Task<TwoServerKit> OpenCheckpointedAsync(bool scripts)
     {
         var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
         try
         {
-            var state = await PrepareAsync(kit);
-            (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+            await EnterCopyingAsync(kit);
             return kit;
         }
         catch

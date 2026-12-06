@@ -5,21 +5,30 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class MoveScripts
 {
-    internal static Task<RedisResult> QueueTransit(ITransaction transaction, RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false)
+    internal static Task<RedisResult> QueueTransit(ITransaction transaction, RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false, InstanceGateWrite? gate = null)
     {
         var (args, _, _) = TransitArguments(expected, target, fence);
-        return transaction.ScriptEvaluateAsync(bindPredecessor ? BoundTransitScript : TransitScript, KeysOf(state, fence), args, Master);
+        var script = (gate is not null, bindPredecessor) switch
+        {
+            (true, _) => GatedTransitScript,
+            (_, true) => BoundTransitScript,
+            _ => TransitScript,
+        };
+        return transaction.ScriptEvaluateAsync(script, KeysOf(state, fence), GateArguments(args, gate), Master);
     }
 
-    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false) =>
-        transaction.ScriptEvaluateAsync(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, guarded ? "1" : "0"], Master);
-
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null) =>
+    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false) =>
         transaction.ScriptEvaluateAsync(
-            DurableScript,
+            gate is null ? CommitBeginScript : GatedCommitBeginScript,
             KeysOf(state, fence),
-            DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline),
+            GateArguments([id, fence?.Token ?? string.Empty, guarded ? "1" : "0", refreshMarkerProof ? "1" : "0"], gate),
             Master);
+
+    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null)
+    {
+        var arguments = DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline);
+        return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, KeysOf(state, fence), GateArguments(arguments, gate), Master);
+    }
 
     internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
         transaction.ScriptEvaluateAsync(CtlSyncScript, [control], ControlSyncArguments(record), Master);
@@ -27,7 +36,7 @@ internal sealed partial class MoveScripts
     internal static Task<RedisResult> QueueControlCommit(ITransaction transaction, RedisKey control, long ep, string id) =>
         transaction.ScriptEvaluateAsync(CtlCommitScript, [control], [ep, id], Master);
 
-    internal static RecordOp TransitOp(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false)
+    internal static RecordOp TransitOp(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false, InstanceGateWrite? gate = null)
     {
         if (bindPredecessor && (target.Clear?.Contains(StateFields.Prev) == true || target.Set?.Any(field => field.Field == StateFields.Prev) == true))
         {
@@ -37,29 +46,32 @@ internal sealed partial class MoveScripts
         _ = TransitArguments(expected, target, fence);
         return new RecordOp(
             state,
-            t => QueueTransit(t, state, expected, target, fence, bindPredecessor),
-            held => PlanTransit(state, held, expected, target, fence, bindPredecessor),
+            t => QueueTransit(t, state, expected, target, fence, bindPredecessor, gate),
+            held => GuardStateWrite(PlanTransit(state, held, expected, target, fence, bindPredecessor), state, held, gate),
             held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id &&
                 (!bindPredecessor || Field(held, StateFields.Durable) == "1" || Field(held, StateFields.Prev) == target.Prev),
-            fence);
+            fence,
+            Deadline: gate?.Deadline ?? 0);
     }
 
-    internal static RecordOp CommitBeginOp(RedisKey state, string id, LeaseFence? fence, bool guarded = false) =>
+    internal static RecordOp CommitBeginOp(RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false) =>
         new(
             state,
-            t => QueueCommitBegin(t, state, id, fence, guarded),
-            held => PlanCommitBegin(state, held, id, fence, guarded),
+            t => QueueCommitBegin(t, state, id, fence, guarded, gate, refreshMarkerProof),
+            held => GuardStateWrite(PlanCommitBegin(state, held, id, fence, guarded, allowRepeat: gate is not null && !refreshMarkerProof), state, held, gate),
             held => Field(held, StateFields.CommitBegun) == id,
-            fence);
+            fence,
+            Deadline: gate?.Deadline ?? 0);
 
-    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null) =>
+    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation),
-            held => stage ? CommitBeginOp(state, id, fence).Plan(held) : PlanDurable(state, held, id, release, fence, generation),
+            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation, gate),
+            held => GuardStateWrite(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation), state, held, gate),
             held => Field(held, StateFields.Id) == id && (stage ? Field(held, StateFields.CommitBegun) == id :
                 Field(held, StateFields.Durable) == "1" && (release.Length == 0 || Field(held, StateFields.Release) == release)),
-            fence);
+            fence,
+            Deadline: gate?.Deadline ?? 0);
 
     internal static RecordOp ControlSyncOp(RedisKey control, ControlRecord record) =>
         new(
@@ -104,8 +116,13 @@ internal sealed partial class MoveScripts
         Has(held, idField) ? Condition.HashEqual(key, idField, Field(held, idField)) : Condition.HashNotExists(key, idField),
     ];
 
-    private static ConditionPlan PlanCommitBegin(RedisKey state, HashEntry[] held, string id, LeaseFence? fence, bool guarded)
+    private static ConditionPlan PlanCommitBegin(RedisKey state, HashEntry[] held, string id, LeaseFence? fence, bool guarded, bool allowRepeat = false)
     {
+        if (allowRepeat && Field(held, StateFields.Id) == id && Field(held, StateFields.CommitBegun) == id)
+        {
+            return new ConditionPlan(Repeated, [], null);
+        }
+
         if (guarded)
         {
             return new ConditionPlan(DurableGenerationUnverified, [], null);
