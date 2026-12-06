@@ -244,6 +244,20 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     }
 
     [Fact]
+    public async Task Settling_waits_for_a_doorbell_whose_first_subscribe_failed()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        Assert.SkipUnless(fixture.CountsSubscribersPerClient, "Counts the subscribers of a channel from PUBSUB NUMSUB, which this server does not answer with a client count.");
+        var connector = new KeyPrefixingConnector(_connector!, null) { FailSubscribes = 1 };
+        var (a, _) = Topic("urn:a", FarPoll, connector: connector);
+
+        await SettledAsync();
+
+        a.NotifyLive.Should().BeTrue("the retry subscribed before the count was read");
+    }
+
+    [Fact]
     public async Task A_server_that_refuses_sharded_pubsub_gets_the_doorbell_over_the_literal_channel()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -338,6 +352,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         // The client takes the subscription again fire-and-forget before it raises the restore, and a PING on the subscription connection is answered after it.
         await _connector.Subscriber.PingAsync();
         await ReadyAsync();
+        // A subscribe that failed on a cold connection retries on the topic's clock, so the count is read only once every doorbell is live.
+        await LiveAsync([.. _runs.Keys]);
         (await SubscribersAsync()).Should().Be(1, "the subscription is taken again");
 
         (await a.PublishAsync(Event("urn:a", "1"), TestContext.Current.CancellationToken)).Should().BeTrue();
@@ -690,6 +706,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     {
         SkipOnCluster();
         await ReadyAsync();
+        // A subscribe that failed on a cold connection retries on the topic's clock, so the count is read only once every doorbell is live.
+        await LiveAsync([.. _runs.Keys]);
         (await SubscribersAsync()).Should().Be(1, "one multiplexer carries both nodes' subscriptions");
     }
 
