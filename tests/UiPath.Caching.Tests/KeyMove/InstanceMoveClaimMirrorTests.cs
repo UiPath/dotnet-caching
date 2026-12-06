@@ -1248,7 +1248,7 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         await db.StringSetAsync(fence.Key, fence.Token);
         await db.HashSetAsync(State(group), StateFields.PendToken, token);
         var tokens = new StateAcquisitionTokens(new MoveScripts(db, true, caps.Version), db, State);
-        var claim = new RouterMoveClaim(store, db, tokens, kit.Options, kit.Time, instance: (evidence, side));
+        var claim = new RouterMoveClaim(store, db, tokens, kit.Options, kit.Time, instance: (evidence, side), stateKey: State);
         return await claim.PendAsync(group, token, "rt", fence, cancellationToken);
     }
 

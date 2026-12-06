@@ -184,6 +184,12 @@ internal sealed partial class StageDriver
             return null;
         }
 
+        if (!await services.Claim.CanBindPublicationAsync(group, cancellationToken).ConfigureAwait(false))
+        {
+            await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.StartClaimAvailable}:{KeyMoveGateIds.ClaimPrimarySplit}").ConfigureAwait(false);
+            return null;
+        }
+
         // Persist the token before PEND so a retry recognizes a write whose reply was lost.
         if (await services.Claim.AcquireTokenAsync(group, Fence(group), cancellationToken).ConfigureAwait(false) is not { } token)
         {

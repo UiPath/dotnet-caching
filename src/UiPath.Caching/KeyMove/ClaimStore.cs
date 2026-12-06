@@ -59,6 +59,10 @@ internal sealed class ClaimStore
     public async Task<string?> ReadFieldAsync(string field, CancellationToken cancellationToken) =>
         (string?)await _db.HashGetAsync(Key, field, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
 
+    /// <summary>The master endpoint that currently owns the claim key.</summary>
+    public async Task<System.Net.EndPoint?> MasterEndpointAsync(CancellationToken cancellationToken) =>
+        await _db.IdentifyEndpointAsync(Key, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
+
     public async Task<string> ReadPendRevisionAsync(CancellationToken cancellationToken) =>
         await ReadFieldAsync(ClaimGrammar.PendRevision, cancellationToken).ConfigureAwait(false) ?? ClaimGrammar.NoPointer;
 

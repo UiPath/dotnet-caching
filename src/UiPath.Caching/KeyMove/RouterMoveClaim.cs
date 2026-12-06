@@ -10,7 +10,8 @@ internal sealed class RouterMoveClaim(
     KeyMoveStateOptions options,
     TimeProvider time,
     Action<KeyMoveAlert>? alert = null,
-    (InstanceClaimEvidence Evidence, RecordSide Side)? instance = null) : IMoveClaim
+    (InstanceClaimEvidence Evidence, RecordSide Side)? instance = null,
+    Func<string, RedisKey>? stateKey = null) : IMoveClaim
 {
     public const string ConflictReason = "claim_conflict";
 
@@ -127,6 +128,12 @@ internal sealed class RouterMoveClaim(
             return null;
         }
 
+        // DURABLE pins only the state primary, so the claim must live on that primary.
+        if (!await CanBindPublicationAsync(group, cancellationToken).ConfigureAwait(false))
+        {
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: KeyMoveGateIds.ClaimPrimarySplit);
+        }
+
         if (marker is { } proof && _opened.TryGetValue(group, out var opened) && opened.Token == token
             && (topology.Side == RecordSide.Src ? opened.Generations.Src : opened.Generations.Dst).Includes(proof.RunId, proof.ReplicationId)
             && await CheckInstanceAsync(opened.Generations, group, token, open: true, cancellationToken).ConfigureAwait(false) == ClaimOutcome.Done)
@@ -135,6 +142,30 @@ internal sealed class RouterMoveClaim(
         }
 
         return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the claim or cross-instance evidence changed before commit");
+    }
+
+    public async Task<bool> CanBindPublicationAsync(string group, CancellationToken cancellationToken)
+    {
+        if (instance is null)
+        {
+            return true;
+        }
+
+        if (stateKey is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var claim = await store.MasterEndpointAsync(cancellationToken).ConfigureAwait(false);
+            var state = await stateDatabase.IdentifyEndpointAsync(stateKey(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return claim is not null && EndPointMatch.Same(claim, state);
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return false;
+        }
     }
 
     public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>

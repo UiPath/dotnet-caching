@@ -15,6 +15,8 @@ internal sealed class AdmissionRecordingClaim(
     // The default members of IMoveClaim are forwarded, not inherited: a decorator that left them out would give every acquisition a new token that is stored nowhere and let a marker pass unguarded.
     public Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken) => inner.AcquireTokenAsync(group, fence, cancellationToken);
 
+    public Task<bool> CanBindPublicationAsync(string group, CancellationToken cancellationToken) => ((IMoveClaim)inner).CanBindPublicationAsync(group, cancellationToken);
+
     public Task<TransitionResult?> CommitGuardAsync(string group, string token, ConnectionProof? marker, CancellationToken cancellationToken) => inner.CommitGuardAsync(group, token, marker, cancellationToken);
 
     public async Task<ClaimOutcome> PendAsync(string group, string token, string descriptor, LeaseFence? fence, CancellationToken cancellationToken)
