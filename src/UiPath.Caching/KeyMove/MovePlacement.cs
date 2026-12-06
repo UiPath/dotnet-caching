@@ -48,6 +48,28 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public IDatabase Adverts(RecordSide side) => Database(side);
 
+    /// <summary>The optional replica wait of a promotion: WAIT 1 on each side whose probe proved WAIT, nothing on the others; null when neither did.</summary>
+    /// <remarks>
+    /// The timeout is clamped to 1 ms through <see cref="MoveScripts.MaxReplicaWaitMilliseconds"/>, since WAIT 0 never returns. WAIT counts the writes of the
+    /// connection that sends it, so it runs on the connection that sent the effect, and calls sharing that connection queue behind it for at most the timeout.
+    /// </remarks>
+    public Func<RecordSide, RedisKey, CancellationToken, Task>? ReplicaWait(TimeSpan timeout)
+    {
+        if (!src.Wait && !dst.Wait)
+        {
+            return null;
+        }
+
+        var milliseconds = Math.Clamp((long)Math.Ceiling(timeout.TotalMilliseconds), 1, MoveScripts.MaxReplicaWaitMilliseconds);
+        return WaitAsync;
+
+        Task WaitAsync(RecordSide side, RedisKey key, CancellationToken cancellationToken)
+        {
+            var proven = side == RecordSide.Src ? src.Wait : dst.Wait;
+            return proven ? WitnessScripts(side).ReplicaWaitAsync(key, milliseconds).WaitAsync(cancellationToken) : Task.CompletedTask;
+        }
+    }
+
     internal MoveScripts WitnessScripts(RecordSide side) =>
         (side == RecordSide.Src ? src : dst).MoveScriptsOn(Database(side), SideCapabilities.Label(side));
 
