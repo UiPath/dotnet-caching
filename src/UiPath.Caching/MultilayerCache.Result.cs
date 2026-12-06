@@ -131,7 +131,10 @@ internal sealed partial class MultilayerCache
             var probe = ProbeLocal<T?>(cacheKey, token, out var local);
             if (probe == LocalProbe.Hit && local!.Found)
             {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                if (MayRehydrate(local, policy))
+                {
+                    Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                }
                 return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
             }
 
@@ -170,6 +173,7 @@ internal sealed partial class MultilayerCache
         var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration ?? _clock.ToDateTimeOffset(ApplyJitter(effectiveDuration, rehydrateJitter)), token);
         // A local miss with no inner tier has nothing to read: the run generates at once and keeps the value locally.
         var localOnly = localMissed && !_sharedInner;
+        var innerRead = InnerReadOf(localMissed);
         if (!localOnly)
         {
             var entry = localMissed ? await Layered<T>().FetchInnerAsync(options, policy).ConfigureAwait(false) : await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
@@ -178,6 +182,8 @@ internal sealed partial class MultilayerCache
                 Layered<T>().TryRehydrate(cacheKey, entry.Expiration, entry.Value, generator, policy, effectiveDuration, rehydrateJitter);
                 return ResultOf(entry, generated: false);
             }
+
+            innerRead = InnerReadOf(localMissed, entry);
         }
 
         var recorder = GeneratorRecorder<T>.For(generator);
@@ -189,7 +195,7 @@ internal sealed partial class MultilayerCache
                 ? static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, static (f, ct) => f(ct), p, scope, localOnly: true)
                 : static (cache, o, g, p, scope) => cache.RunGeneratorAndStoreEntryAsync(o, g, p, scope),
             seen,
-            localMissed,
+            innerRead,
             token).ConfigureAwait(false))!;
         return ResultOf(generated, recorder.Ran);
     }

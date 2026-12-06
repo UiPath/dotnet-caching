@@ -168,6 +168,33 @@ that arrive meanwhile join the run and share its value. When L2 refuses the
 write, the generated value is kept in L1 for `LocalMaxExpirationDisconnected`, so
 callers that come after reuse it instead of each running the generator again.
 
+A miss is one of two kinds. Redis answered that the key is absent, or the read
+failed: it threw, timed out, or an open circuit refused it. After a failed read
+the key may well hold a value, and Redis is in no state to take another, so the
+value the generator returns is kept in L1 only, for
+`LocalMaxExpirationDisconnected`, and is not written to L2. This is what happens
+while L2 is disconnected, applied to the one key whose read failed; it needs no
+connection monitor. The next read after the L1 copy expires asks L2 again. A
+batch `GetOrAddAsync` decides per key: on a cluster, the keys of a slot whose read
+failed are kept in L1 and the others are written. A stored value that cannot be
+deserialized is not a failed read: it is a miss, and the generated value replaces
+it.
+
+Under a distributed lock the read made after the lock is taken decides, not the
+read before it, and a failed read is always read again under the lock, even with
+`DistributedLockSkipReread`. A read under the lock made while the connection
+monitor reports L2 down never reached it, so the read before it still decides,
+unless that read failed itself. Refresh-ahead (`RehydrateEnabled`) skips an L1
+copy kept after a failed read, because it writes L2 without reading it first.
+Hash cache reads still treat a failure as a plain miss, and an explicit
+`SetAsync` writes L2 as it always did.
+
+The L1 copy is not checked against changes made while the generator ran: when
+this node writes or removes the key, or a peer's event for it arrives, before the
+generator returns, the generated value can still replace the local entry and
+outlive the newer value until it expires, at most
+`LocalMaxExpirationDisconnected` later.
+
 Why split into two tiers at all? L1 eliminates Redis latency and bandwidth on
 the hot path — for a busy service, removing the network hop from cache reads can
 have a measurable throughput impact. L2 makes the cache survive a process
