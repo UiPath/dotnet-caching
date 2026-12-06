@@ -307,6 +307,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected static TimeSpan BoundedTimeout(TimeSpan timeout) =>
         timeout.TotalMilliseconds > int.MaxValue ? TimeSpan.FromMilliseconds(int.MaxValue) : timeout;
 
+    /// <summary>A positive connected cap plus the policy's local jitter; any other cap as it is.</summary>
+    private protected static TimeSpan? WithLocalJitter(TimeSpan? cap, CachePolicy policy) =>
+        policy.LocalJitterMaxDuration is { Ticks: > 0 } jitter && cap is { Ticks: > 0 } positive ? ApplyJitter(positive, jitter) : cap;
+
     /// <summary>Whether an entry a hash lookup returned is an observed one, which the hash cache never answers from; reads no clock.</summary>
     private protected static bool Foreign(object? entry) => entry is ObservedEntry;
 
@@ -337,11 +341,11 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected int NowSeconds() =>
         _systemClock ? (int)(Environment.TickCount64 / 1000) + 1 : (int)(_clock.GetTimestamp() / _clock.TimestampFrequency) + 1;
 
-    /// <summary>How long a hit read from the inner tier stays local: the disconnected cap while the tier reads as down, perhaps only its broadcast.</summary>
-    private protected TimeSpan? LocalLifetime(CachePolicy policy) =>
+    /// <summary>How long a hit read from the inner tier stays local: the disconnected cap while the tier reads as down, perhaps only its broadcast; otherwise <see cref="CachePolicy.LocalExpirationOnRead"/> when set, jittered.</summary>
+    private protected TimeSpan? ReadLifetime(CachePolicy policy) =>
         GetInnerCacheDisconnected()
-            ? policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected
-            : policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+            ? DisconnectedLifetime(policy)
+            : WithLocalJitter(policy.LocalExpirationOnRead ?? policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration, policy);
 
     private protected Task DrainBackgroundAsync() => _background.DrainAsync();
 
@@ -527,7 +531,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected;
 
     private protected TimeSpan? ConnectedLifetime(CachePolicy policy) =>
-        policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        WithLocalJitter(policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration, policy);
 
     /// <summary>Whether a newer write, a removal or an invalidation has not replaced the entry since.</summary>
     private protected bool IsLocalEntry(string name, object entry) =>
@@ -579,7 +583,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     {
         if (written)
         {
-            return memorySet(state, policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration);
+            return memorySet(state, ConnectedLifetime(policy));
         }
 
         // A custom inner tier may answer a canceled write with false, so the caller token tells a refusal from a cancellation.

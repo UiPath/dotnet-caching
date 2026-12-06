@@ -21,6 +21,10 @@ UiPath.Caching.SerializerPolicy.SerializerPolicy() -> void
 UiPath.Caching.SerializerPolicy.Write.get -> string?
 UiPath.Caching.SerializerPolicy.Write.init -> void
 UiPath.Caching.CachePolicy.FailSafeAllowStaleReads.get -> bool?
+UiPath.Caching.CachePolicy.LocalExpirationOnRead.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.LocalExpirationOnRead.init -> void
+UiPath.Caching.CachePolicy.LocalJitterMaxDuration.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.LocalJitterMaxDuration.init -> void
 UiPath.Caching.CachePolicy.FailSafeAllowStaleReads.init -> void
 UiPath.Caching.CachePolicy.FailSafeCooldown.get -> System.TimeSpan?
 UiPath.Caching.CachePolicy.FailSafeCooldown.init -> void

@@ -160,8 +160,8 @@ expires every local entry it invalidates, whatever `ClearLocalOnReconnect` says.
 Below Redis 7.0, which does not count the entries a group read, any trim past this
 node's last delivery counts as a loss, even one that removed only entries it had
 read. Concurrent single-key reads of one key share a single L2
-read when they read the same value type with the same `LocalExpiration` and
-`LocalExpirationDisconnected`, so the refill after a clear costs one read per key
+read when they read the same value type with the same `LocalExpiration` (or
+`LocalExpirationOnRead`) and `LocalExpirationDisconnected`, so the refill after a clear costs one read per key
 per node for each such combination; reads that differ in any of them, and
 multi-key reads, read L2 themselves.
 
@@ -383,7 +383,12 @@ inherits. Setting `RehydrateEnabled = false` turns it off for that cache only.
 TTLs are layered across policy and per-call arguments. `LocalExpiration` is a
 per-policy L1 cap analogous to `LocalMaxExpiration` on the provider options but
 applied narrowly to one cache instance. `LocalExpirationDisconnected` does the
-same for the disconnected scenario. `DistributedExpiration` is the L2 lifetime
+same for the disconnected scenario. A copy kept from an L2 read lives for the
+entry's remaining L2 life, capped by `LocalExpirationOnRead` when set and by
+`LocalExpiration` otherwise, so a policy can keep written copies briefly and read
+copies for as long as L2 does. `LocalJitterMaxDuration` adds a random offset from
+`[0, LocalJitterMaxDuration)` to the L1 cap each time a copy is kept while L2 is
+connected. `DistributedExpiration` is the L2 lifetime
 used when the caller of `GetOrAddAsync` or `SetAsync` does not supply an explicit
 `expiration:` argument. A caller-supplied expiration always wins over the policy
 value; use per-call overrides for one-off needs without declaring a dedicated
