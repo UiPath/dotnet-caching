@@ -8,12 +8,17 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISpanKeyCache, IResultCache
 {
+    private static readonly object KeptUnconfirmedMark = new();
     private readonly ICache _innerCache;
     private readonly bool _sharedInner;
     private readonly InFlight<InFlightKey, object?> _generations = new();
     private readonly Lock _batchReserveGate = new();
     private readonly CacheEntryBuilder _entryBuilder;
     private readonly LocalMemorySetter _localMemorySetter;
+
+    // The local entries kept after a read the inner tier could not confirm. Refresh-ahead writes without reading first, so it skips them.
+    // Weak keys: an entry that leaves the local tier leaves this table with it.
+    private readonly ConditionalWeakTable<object, object> _keptUnconfirmed = new();
 
     public MultilayerCache(
         string cacheName,
@@ -726,7 +731,10 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             var probe = ProbeLocal<T?>(cacheKey, token, out var local);
             if (probe == LocalProbe.Hit && local!.Found)
             {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                if (MayRehydrate(local, policy))
+                {
+                    Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                }
                 return new ValueTask<T?>(local.Value);
             }
 
@@ -1170,12 +1178,34 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             var store = cacheEntryOptions.Token.IsCancellationRequested && !scope.IsAbandoned ? cacheEntryOptions with { Token = scope.Token } : cacheEntryOptions;
             // A peer that takes the distributed lock next must find the value.
             var detached = !innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && _background.TryReserve(cacheEntryOptions.CacheKey.Name, false) && FillInBackground(store, ret, policy, entry);
+            if (scope.InnerUnconfirmed)
+            {
+                // Marked before it is visible, so no hit can refresh it ahead first.
+                _keptUnconfirmed.AddOrUpdate(entry, KeptUnconfirmedMark);
+            }
+
             if (!detached)
             {
                 await Layered<T>().InternalSetAsync(store, ret, innerCacheDisconnected, policy, keepRefused: true, entry).ConfigureAwait(false);
             }
         }
         return entry;
+    }
+
+    /// <summary>False for a local entry kept after a read the inner tier could not confirm: refreshing it ahead would write the inner tier without reading it. Looked up only when the policy refreshes ahead.</summary>
+    private bool MayRehydrate(ICacheEntry entry, CachePolicy policy) =>
+        policy.RehydrateEnabled != true || !_keptUnconfirmed.TryGetValue(entry, out _);
+
+    /// <summary>Marks the entries a batch just kept locally after reads the inner tier could not confirm. A write that replaced one meanwhile is marked instead, which only forgoes its refresh-ahead.</summary>
+    private void MarkKeptUnconfirmed<T>(CacheEntryValue<T>[] kept)
+    {
+        foreach (var entry in kept)
+        {
+            if (_memoryCache.TryGetValue(entry.CacheEntry.CacheKey.Name, out var local) && local is ICacheEntry)
+            {
+                _keptUnconfirmed.AddOrUpdate(local, KeptUnconfirmedMark);
+            }
+        }
     }
 
     /// <summary>Keeps a generated value as a written one is kept, for the connected lifetime; a failure is logged and the caller still gets the value.</summary>
@@ -1328,7 +1358,10 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             if (entry.Found)
             {
                 values[i] = entry.Value;
-                hits.Add((callerKeys[i], states[firstStateOfKey[i]], options[i], entry.Expiration, entry.Value));
+                if (MayRehydrate(entry, policy))
+                {
+                    hits.Add((callerKeys[i], states[firstStateOfKey[i]], options[i], entry.Expiration, entry.Value));
+                }
                 continue;
             }
             missIndices.Add(i);
@@ -1562,6 +1595,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
                 if (keep.Length > 0)
                 {
                     await InternalSetAsync<T>(keep, innerCacheDisconnected: true, policy, keepRefused: true, token).ConfigureAwait(false);
+                    MarkKeptUnconfirmed(keep);
                 }
 
                 if (fill.Length > 0)

@@ -719,6 +719,75 @@ public class InnerTierOutageTests
         await DidNotWriteAsync(inner);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_value_kept_after_an_unconfirmed_read_is_not_refreshed_ahead_into_the_inner_tier(bool confirmed)
+    {
+        var inner = Substitute.For<ICache>();
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<ICacheEntry<string?>>(confirmed ? ConfirmedMiss() : UnconfirmedMiss<string>.Instance));
+        inner.SetAsync(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        var clock = new ManualTimeProvider(Start);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { LocalMaxExpirationDisconnected = TimeSpan.FromSeconds(30), LocalMaxExpiration = TimeSpan.FromHours(1) }, inner, clock: clock);
+        var policy = new CachePolicy
+        {
+            DistributedExpiration = TimeSpan.FromSeconds(10),
+            RehydrateEnabled = true,
+            Rehydrate = new RehydrateOptions { Threshold = 0.75, BaseCooldown = TimeSpan.FromSeconds(1), MaxCooldown = TimeSpan.FromMinutes(5), TimeoutFraction = 0.5, Name = "test-profile" },
+        };
+        (await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>("v1"), policy, Ct)).Should().Be("v1");
+        clock.Advance(TimeSpan.FromSeconds(8));
+        var refreshed = 0;
+
+        var hit = await cache.GetOrAddAsync("user:42", _ => Task.FromResult<string?>($"v{1 + Interlocked.Increment(ref refreshed)}"), policy, Ct);
+
+        hit.Should().Be("v1");
+        if (confirmed)
+        {
+            refreshed.Should().Be(1, "a hit past the threshold refreshes the entry ahead");
+            await inner.Received(1).SetAsync<string>(Arg.Any<CacheKey>(), "v2", Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            refreshed.Should().Be(0, "refreshing a value kept after a failed read would write the tier without reading it");
+            await DidNotWriteAsync(inner);
+        }
+    }
+
+    [Fact]
+    public async Task A_batch_refreshes_ahead_only_the_keys_the_inner_tier_confirmed()
+    {
+        var inner = UnconfirmedBatchTier(out var writes);
+        var clock = new ManualTimeProvider(Start);
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { LocalMaxExpirationDisconnected = TimeSpan.FromSeconds(30), LocalMaxExpiration = TimeSpan.FromHours(1) }, inner, clock: clock);
+        var policy = new CachePolicy
+        {
+            DistributedExpiration = TimeSpan.FromSeconds(10),
+            RehydrateEnabled = true,
+            Rehydrate = new RehydrateOptions { Threshold = 0.75, BaseCooldown = TimeSpan.FromSeconds(1), MaxCooldown = TimeSpan.FromMinutes(5), TimeoutFraction = 0.5, Name = "test-profile" },
+        };
+        var asked = new List<int[]>();
+        Task<KeyValuePair<int, string?>[]> Generate(int[] states, CancellationToken token)
+        {
+            lock (asked)
+            {
+                asked.Add(states);
+            }
+
+            return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<int, string?>(s, $"fresh{s}")));
+        }
+        KeyValuePair<CacheKey, int>[] Keys() => [new("user:1", 1), new("user:2", 2)];
+        await cache.GetOrAddAsync<string, int>(Keys(), Generate, policy, Ct);
+        clock.Advance(TimeSpan.FromSeconds(8));
+
+        await cache.GetOrAddAsync<string, int>(Keys(), Generate, policy, Ct);
+
+        asked.Should().HaveCount(2);
+        asked[1].Should().Equal([2], "the key kept after a failed read is not refreshed ahead");
+        writes.SelectMany(w => w).Select(e => e.Key.Name).Should().NotContain("user:1");
+    }
+
     [Fact]
     public async Task A_batch_under_the_distributed_lock_writes_what_the_read_under_the_lock_confirmed()
     {

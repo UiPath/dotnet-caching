@@ -183,7 +183,9 @@ it.
 Under a distributed lock the read made after the lock is taken decides, not the
 read before it, and a failed read is always read again under the lock, even with
 `DistributedLockSkipReread`. A read under the lock made while the connection
-monitor reports L2 down never reached it, so the read before it still decides.
+monitor reports L2 down never reached it, so the read before it still decides,
+unless that read failed itself. Refresh-ahead (`RehydrateEnabled`) skips an L1
+copy kept after a failed read, because it writes L2 without reading it first.
 Hash cache reads still treat a failure as a plain miss, and an explicit
 `SetAsync` writes L2 as it always did.
 

@@ -131,7 +131,10 @@ internal sealed partial class MultilayerCache
             var probe = ProbeLocal<T?>(cacheKey, token, out var local);
             if (probe == LocalProbe.Hit && local!.Found)
             {
-                Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                if (MayRehydrate(local, policy))
+                {
+                    Layered<T>().TryRehydrate(cacheKey, local.Expiration, local.Value, generator, policy, effectiveDuration, rehydrateJitter);
+                }
                 return new ValueTask<CacheResult<T>>(ResultOf(local, generated: false));
             }
 
