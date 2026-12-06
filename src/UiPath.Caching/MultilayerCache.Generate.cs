@@ -78,10 +78,14 @@ internal sealed partial class MultilayerCache
                 }
                 else
                 {
+                    // A read made while the inner tier is down never reaches it and confirms nothing: the caller's read still decides then.
+                    var connected = _connectionState.IsConnected;
                     current = await GetCacheEntryInnerAsync<T>(options with { Token = scope.Token }, policy).ConfigureAwait(false);
-
-                    // The read under the lock is the newer word: whether the generation writes the inner tier follows it, not the caller's read.
-                    scope = scope.AfterRead(current);
+                    if (connected && _connectionState.IsConnected)
+                    {
+                        // The read under the lock is the newer word: whether the generation writes the inner tier follows it, not the caller's read.
+                        scope = scope.AfterRead(current);
+                    }
                 }
 
                 // This frame ends the run once the lease is released, so a peer that takes the lock next finds the value; the generation inside does not end it.

@@ -1159,6 +1159,29 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task GetCacheEntries_whose_anchored_re_read_answers_but_a_value_fails_to_decode_are_misses_the_server_confirmed()
+    {
+        var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
+        var broken = EntryFrame.Write("{\"broken"u8, Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
+        var ttl = TimeSpan.FromMinutes(2);
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame, frame });
+        _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(ttl);
+        _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
+        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns(new RedisValue[] { RedisValue.Null, broken });
+        _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(ttl);
+        _database.CreateTransaction().Returns(_transaction);
+
+        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
+        entries.Should().AllSatisfy(e =>
+        {
+            e.Value.Found.Should().BeFalse();
+            e.Value.Should().NotBeAssignableTo<IUnconfirmedMiss>("the anchored read answered, so a value that fails to decode says nothing about the server");
+        });
+    }
+
+    [Fact]
     public async Task GetCacheEntries_marks_as_unconfirmed_only_the_keys_of_the_slot_whose_read_failed()
     {
         GiveKeysDifferentSlots();

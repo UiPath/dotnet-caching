@@ -252,6 +252,18 @@ internal sealed partial class RedisCache
     private static KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetUnconfirmedEntries<T>(CacheKey[] keys) =>
         Array.ConvertAll(keys, static k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, UnconfirmedMiss<T>.Instance));
 
+    /// <summary>Marks each key whose slot's anchored read failed or was refused as unconfirmed: the key may hold a value.</summary>
+    private static void MarkUnanchored<T>(CacheKey[] keys, int[] positions, KeyLife[] lives, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues)
+    {
+        for (var k = 0; k < positions.Length; k++)
+        {
+            if (!lives[k].IsAnchored)
+            {
+                retValues[positions[k]] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[positions[k]], UnconfirmedMiss<T>.Instance);
+            }
+        }
+    }
+
     private static KeyValuePair<CacheKey, T?>[] GetDefaultValues<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, T?>(k, default))];
 
@@ -1009,8 +1021,10 @@ internal sealed partial class RedisCache
                     batch = await pending.ConfigureAwait(false);
                 }
 
-                RecordAnchoredEntries(keys, reads, positions, batch, retValues, format, ref unreadableKeys);
+                // The server answered: a key whose slot it could not read stays unconfirmed, and a value that fails to decode is a miss, as in the plain read.
+                MarkUnanchored(keys, positions, batch.Lives, retValues);
                 answered = true;
+                RecordAnchoredEntries(keys, reads, positions, batch, retValues, format, ref unreadableKeys);
             }
 
             operation.Stop();
@@ -1024,7 +1038,7 @@ internal sealed partial class RedisCache
         {
             operation.Stop();
             LogRedisCacheException(ex);
-            retValues = answered ? GetDefaultEntries<T>(keys) : GetUnconfirmedEntries<T>(keys);
+            retValues = answered ? GetDefaultEntriesKeepingUnconfirmed(retValues) : GetUnconfirmedEntries<T>(keys);
             reads = InitReads(redisKeys);
         }
         finally
@@ -1048,8 +1062,7 @@ internal sealed partial class RedisCache
             var i = positions[k];
             if (!batch.Lives[k].IsAnchored)
             {
-                // Its slot's anchored read failed or was refused: the key may hold a value.
-                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], UnconfirmedMiss<T>.Instance);
+                // Marked unconfirmed by MarkUnanchored.
                 continue;
             }
 
@@ -1109,4 +1122,8 @@ internal sealed partial class RedisCache
 
     private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntries<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, DefaultEntry<T>()))];
+
+    /// <summary>Every key as a miss, except those already marked unconfirmed: a later failure does not confirm them.</summary>
+    private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntriesKeepingUnconfirmed<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries) =>
+        Array.ConvertAll(entries, e => e.Value is IUnconfirmedMiss ? e : new KeyValuePair<CacheKey, ICacheEntry<T?>>(e.Key, DefaultEntry<T>()));
 }
