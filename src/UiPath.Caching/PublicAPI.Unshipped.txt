@@ -208,3 +208,8 @@ const UiPath.Caching.Redis.RedisKeyspaces.Maintenance = "pm" -> string!
 *REMOVED*UiPath.Caching.Redis.RedisCacheOptions.Timeout.set -> void
 UiPath.Caching.IMultilayerCacheOptions.Timeout.get -> System.TimeSpan
 UiPath.Caching.IMultilayerCacheOptions.Timeout.set -> void
+UiPath.Caching.Redis.FrameClock
+UiPath.Caching.Redis.FrameClock.Client = 1 -> UiPath.Caching.Redis.FrameClock
+UiPath.Caching.Redis.FrameClock.Server = 0 -> UiPath.Caching.Redis.FrameClock
+UiPath.Caching.Redis.RedisCacheOptions.FrameClock.get -> UiPath.Caching.Redis.FrameClock
+UiPath.Caching.Redis.RedisCacheOptions.FrameClock.set -> void

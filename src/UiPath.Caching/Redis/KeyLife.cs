@@ -7,6 +7,7 @@ internal readonly struct KeyLife
     private const byte AnchoredKind = 2;
     private const byte JudgedKind = 3;
     private const byte EmbeddedKind = 4;
+    private const byte ClientKind = 5;
 
     private readonly long _ticks;
     private readonly long _sentAt;
@@ -21,7 +22,7 @@ internal readonly struct KeyLife
         _bounded = bounded;
     }
 
-    /// <summary>A value-only read: a frame with a window cannot be judged.</summary>
+    /// <summary>A value-only read: a frame with a window is not judged by this read, which asks for another.</summary>
     public static KeyLife Unknown => default;
 
     /// <summary>The value came from a judged read, which judged it from its own send and dropped the deadline.</summary>
@@ -30,6 +31,9 @@ internal readonly struct KeyLife
     /// <summary>A point read with no local tier judges freshness by the deadline in the frame.</summary>
     public static KeyLife Embedded { get; } = new(EmbeddedKind, 0, 0, false);
 
+    /// <summary>A read under <c>FrameClock.Client</c>: the frame's own expiration on this node's clock judges it, and the Never sentinel is a miss.</summary>
+    public static KeyLife Client { get; } = new(ClientKind, 0, 0, false);
+
     public bool IsLate => _kind == LateKind;
 
     public bool IsAnchored => _kind == AnchoredKind;
@@ -37,6 +41,8 @@ internal readonly struct KeyLife
     public bool IsJudged => _kind == JudgedKind;
 
     public bool IsEmbedded => _kind == EmbeddedKind;
+
+    public bool IsClient => _kind == ClientKind;
 
     /// <summary>The deadline of a late read; null for a key without a TTL.</summary>
     public DateTimeOffset? Deadline => IsLate && _bounded ? new DateTimeOffset(_ticks, TimeSpan.Zero) : null;

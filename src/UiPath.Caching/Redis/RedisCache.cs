@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Serialization;
@@ -8,6 +9,9 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier
 {
+    private const string FrameClockUndefinedMessage = "RedisCacheOptions.FrameClock must be Server or Client; it is {0}.";
+    private const string FrameClockIgnoredMessage = "RedisCacheOptions.FrameClock is Client but ReadFrom is Replica, so the option is ignored: a read that may go to a replica is judged by the server's clock, because a lagging replica could answer a frame the primary has ended.";
+
     /// <summary>Value and absolute expiration in one atomic read-only call; also the PTTL for a value that starts with the frame header, or for every value when ARGV[1] is 1 (an anchored read).</summary>
     private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end if ARGV[1] == '1' or string.byte(v, 1) == 14 then return {v, redis.call('PEXPIRETIME', KEYS[1]), redis.call('PTTL', KEYS[1])} end return {v, redis.call('PEXPIRETIME', KEYS[1])}";
 
@@ -41,6 +45,7 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
     private readonly bool _cacheNullValues;
 
     private readonly bool _removeUnreadable;
+    private readonly bool _clientFrameClock;
 
     private readonly TimeSpan? _tombstoneGrace;
 
@@ -73,6 +78,18 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
         _serializer = serializer;
         _memorySerializer = serializer as IMemorySerializerProxy;
         _removeUnreadable = redisCacheOptions.RemoveUnreadable;
+        if (!Enum.IsDefined(redisCacheOptions.FrameClock))
+        {
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, FrameClockUndefinedMessage, redisCacheOptions.FrameClock));
+        }
+
+        // A read that may go to a replica keeps the server's clock: the primary's TTL is what judges the frame, and a lagging replica could answer an old frame.
+        _clientFrameClock = redisCacheOptions.FrameClock == FrameClock.Client && redisCacheOptions.ReadFrom == RedisReadFrom.Master;
+        if (redisCacheOptions.FrameClock == FrameClock.Client && !_clientFrameClock)
+        {
+            LogFrameClockIgnored();
+        }
+
         if (redisCacheOptions.RemoveTombstone is { } grace)
         {
             if (grace <= TimeSpan.Zero)
@@ -139,6 +156,9 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "TryAdd skipped for {RedisKey}: the requested expiration {Expiration} is not positive, so the entry would retain nothing.")]
     private partial void LogTryAddSkippedExpiredEntry(LoggedKey redisKey, TimeSpan expiration);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = FrameClockIgnoredMessage)]
+    private partial void LogFrameClockIgnored();
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Scripts are unavailable; cache reads now use a GET and PTTL pair")]
     private partial void LogReadScriptUnavailable(Exception ex);

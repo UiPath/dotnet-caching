@@ -49,6 +49,11 @@ internal static class RegistrationValidator
             violations.Add($"Redis.{nameof(RedisCacheOptions.ReadFrom)} is {redisOptions.ReadFrom}: reads go to the primary, as the source's do.");
         }
 
+        if (redisOptions.FrameClock != FrameClock.Server)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.FrameClock)} is {redisOptions.FrameClock}: the router's reads judge by the server's clock, as the source's do.");
+        }
+
         // The router's provider is Redis-only, passes absolute deadlines and awaits its writes, so jitter, fail-safe and background writes never reach it.
         if (cacheOptions.DefaultCachePolicy?.Serializer is not null)
         {

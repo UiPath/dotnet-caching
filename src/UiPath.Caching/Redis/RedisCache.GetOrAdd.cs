@@ -217,7 +217,7 @@ internal sealed partial class RedisCache
                 var operation = StartOperation<T>(nameof(GetOrAddAsync));
                 try
                 {
-                    // Under a format with a window the first read is the anchored one, so a hit costs one round trip.
+                    // Under a format with a window the first read is the anchored one, so a hit costs one round trip. Under the client's clock it is one GET to the primary, whatever the window.
                     var value = await ReadValueForWindowAsync(redisKey, format.Frame.Window, token).ConfigureAwait(false);
                     (found, cached, var unreadable) = InterpretReadResult<T, TFormat>(redisKey, value, FirstReadLife(format.Frame.Window), format, out _, out var frame);
                     if (frame.ReadAgain)
@@ -296,7 +296,7 @@ internal sealed partial class RedisCache
 
     private bool ShouldStoreGenerated<T>(T? value) => _tombstoneGrace is null && (!IsDefault(value) || _cacheNullValues);
 
-    /// <summary>One run per Redis key and type: concurrent callers join the run in progress, which reads Redis once and generates only on a miss, and share its result or failure; it runs on its own token, cancelled once every caller has cancelled. Keyed by the Redis key, not the cache key, which a strategy may map to different Redis keys, and by value, so a prefixed key is never rendered to a string. The work ends the run itself, so the caller that started it awaits the work's own task.</summary>
+    /// <summary>One run per Redis key and type: concurrent callers join the run in progress, which reads Redis once and generates only on a miss, and share its result or failure; it runs on its own token, cancelled once every caller has cancelled. Keyed by the Redis key, not the cache key, which a strategy may map to different Redis keys, and by value, so a prefixed key is never rendered to a string. The work ends the run itself, so the caller that started it awaits the work's own task. A get-or-add and a result call join the same run under either <see cref="RedisCacheOptions.FrameClock"/>, and a joiner takes the verdict of the run's read.</summary>
     private ValueTask<T?> ShareGenerationAsync<T, TArgs>(RedisKey redisKey, TArgs args, Func<TArgs, IInFlightEnd<T?>, ValueTask<T?>> work, CancellationToken token) =>
         ShareGenerationAsync(redisKey, args, work, token, out _);
 
