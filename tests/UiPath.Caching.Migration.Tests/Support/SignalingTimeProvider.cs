@@ -32,34 +32,10 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
 
     public Task WaitForTimerAsync(TimeSpan dueTime, CancellationToken token) => WaitForTimerAsync(delay => delay == dueTime, token);
 
-    public async Task WaitForTimerAsync(Func<TimeSpan, bool> matches, CancellationToken token)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(WaitBound);
-        _unmatched.RemoveAll(timer => !timer.Active);
-        var index = _unmatched.FindIndex(timer => matches(timer.DueTime));
-        if (index >= 0)
-        {
-            _unmatched.RemoveAt(index);
-            return;
-        }
+    public Task WaitForTimerAsync(Func<TimeSpan, bool> matches, CancellationToken token) => WaitForAsync(timer => matches(timer.DueTime), token);
 
-        while (true)
-        {
-            var timer = await _scheduled.Reader.ReadAsync(deadline.Token);
-            if (!timer.Active)
-            {
-                continue;
-            }
-
-            if (matches(timer.DueTime))
-            {
-                return;
-            }
-
-            _unmatched.Add(timer);
-        }
-    }
+    /// <summary>Waits for a one-shot timer with this due time, such as a delay; a periodic timer of that period, such as a setting's poll, does not count.</summary>
+    public Task WaitForDelayAsync(TimeSpan dueTime, CancellationToken token) => WaitForAsync(timer => timer.Period <= TimeSpan.Zero && timer.DueTime == dueTime, token);
 
     public async Task WaitForTimerWhileRunningAsync(TimeSpan dueTime, Task operation, CancellationToken token)
     {
@@ -125,6 +101,35 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
         await completion.WaitAsync(token);
     }
 
+    private async Task WaitForAsync(Func<ScheduledTimer, bool> matches, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(WaitBound);
+        _unmatched.RemoveAll(timer => !timer.Active);
+        var index = _unmatched.FindIndex(timer => matches(timer));
+        if (index >= 0)
+        {
+            _unmatched.RemoveAt(index);
+            return;
+        }
+
+        while (true)
+        {
+            var timer = await _scheduled.Reader.ReadAsync(deadline.Token);
+            if (!timer.Active)
+            {
+                continue;
+            }
+
+            if (matches(timer))
+            {
+                return;
+            }
+
+            _unmatched.Add(timer);
+        }
+    }
+
     private void AdvanceTo(ScheduledTimer timer, TimeSpan step)
     {
         if (timer.Active)
@@ -141,9 +146,12 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
 
         public TimeSpan DueTime { get; private set; }
 
+        public TimeSpan Period { get; private set; }
+
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             DueTime = dueTime;
+            Period = period;
             var changed = timer.Change(dueTime, period);
             Volatile.Write(ref _active, dueTime == Timeout.InfiniteTimeSpan ? 0 : 1);
             if (Active)

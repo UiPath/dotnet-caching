@@ -745,8 +745,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         node.IsLocal("first").Should().BeFalse();
         node.IsLocal("second").Should().BeFalse();
         Bus.Published.Should().Be(2);
-        await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(30), Ct);
-        await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(30), Ct);
+        await node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
+        await node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
         Clock.Advance(TimeSpan.FromSeconds(30));
         await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
     }
@@ -771,7 +771,38 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         node.IsLocal("unsent").Should().BeTrue();
         source.Rows.ContainsKey("foreign/committed").Should().BeFalse();
         Bus.Published.Should().Be(2);
-        await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(30), Ct);
+        await node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
+        Clock.Advance(TimeSpan.FromSeconds(30));
+        await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_wait_for_the_pending_delay_ignores_the_setting_poll_of_the_same_period()
+    {
+        var source = new InPlaceSource { ReportBatchProgress = false };
+        var node = await OpenAsync(source);
+        source.WriteFailures["invalid"] = (WriteOutcome)int.MaxValue;
+        var waiterGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.Cache.Pending.BeforeWaiterLooks = _ => waiterGate.Task;
+        CacheKey[] keys = ["committed", "invalid"];
+
+        (await node.Router.Get<Item>(CacheName).RemoveAsync(keys, Ct)).Should().BeFalse();
+
+        // The library setting polls every 30 s, the default pending window. A test that advanced on that timer would move the clock
+        // before the waiter arms its delay; a waiter that had already read the time left would then arm 30 s too late.
+        Task armed;
+        try
+        {
+            Clock.PeriodicTimerCount(TimeSpan.FromSeconds(30)).Should().BePositive();
+            armed = node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
+            armed.IsCompleted.Should().BeFalse("the pending waiter is held before it arms its delay");
+        }
+        finally
+        {
+            waiterGate.SetResult();
+        }
+
+        await armed;
         Clock.Advance(TimeSpan.FromSeconds(30));
         await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
     }

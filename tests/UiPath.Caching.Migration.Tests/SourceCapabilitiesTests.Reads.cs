@@ -1009,7 +1009,7 @@ public sealed partial class SourceCapabilitiesTests
 
         node.IsLocal("key").Should().BeFalse();
         node.Cache.PendingKeys().Should().ContainSingle().Which.Key.Should().Be("key");
-        await node.Time.WaitForTimerAsync(TimeSpan.FromSeconds(30), Ct);
+        await node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
         Clock.Advance(TimeSpan.FromSeconds(30));
         await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
     }
