@@ -365,6 +365,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
 
     private void OnConnectionFailed(object? sender, EventArgs e)
     {
+        bool over;
         lock (_liveGate)
         {
             if (IsRetired(sender))
@@ -372,20 +373,46 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
                 return;
             }
             // Only the subscription connection carries the doorbell; a failed command connection loses none of it.
-            if (e is ConnectionFailedEventArgs failed)
+            if (e is ConnectionFailedEventArgs { ConnectionType: not ConnectionType.Subscription })
             {
-                if (failed.ConnectionType != ConnectionType.Subscription)
-                {
-                    return;
-                }
-                _subscriptionsDown.Add(failed.EndPoint);
-            }
-            else
-            {
-                _unnamedFailure = true;
+                return;
             }
             Interlocked.Increment(ref _connectionFailures);
-            PublishLiveLocked();
+            // StackExchange.Redis reconnects before it reports the failure and raises both events on the pool, so the restore
+            // can come first and find nothing to clear: a failure whose connection is up again would keep the doorbell down for good.
+            over = SubscriptionUp(sender);
+            if (!over)
+            {
+                if (e is ConnectionFailedEventArgs failed)
+                {
+                    _subscriptionsDown.Add(failed.EndPoint);
+                }
+                else
+                {
+                    _unnamedFailure = true;
+                }
+                PublishLiveLocked();
+            }
+        }
+
+        // A ring published while the connection was down is lost: one read covers it, as on a restore.
+        if (over)
+        {
+            _waiter.Signal();
+        }
+    }
+
+    // Asked of the multiplexer that reported the failure, never of the connector, whose subscriber can block until it connects.
+    private bool SubscriptionUp(object? sender)
+    {
+        try
+        {
+            return sender is IConnectionMultiplexer multiplexer && multiplexer.GetSubscriber().IsConnected(_channelValue);
+        }
+        catch (Exception ex) when (ex is RedisException or ObjectDisposedException)
+        {
+            // Down until a restore says otherwise.
+            return false;
         }
     }
 

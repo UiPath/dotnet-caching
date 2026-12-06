@@ -867,6 +867,44 @@ public class RedisStreamNotifyChannelTests
     }
 
     [Fact]
+    public async Task A_subscription_failure_handled_after_its_restore_keeps_the_doorbell_live_and_wakes_the_reader()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        await rig.DrainAsync();
+        var wait = rig.Waiter.WaitAsync(CancellationToken.None);
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+
+        // StackExchange.Redis reconnects before it reports the failure and raises both events on the pool, so a fast reconnect's restore can be handled first.
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+        (await rig.WaitsLongAsync()).Should().BeTrue("the subscription connection is up again and no restore is left to come");
+    }
+
+    [Fact]
+    public async Task A_subscription_failure_whose_connection_is_still_down_keeps_the_poll_interval_until_its_restore()
+    {
+        var endPoint = new IPEndPoint(IPAddress.Loopback, 7000);
+        using var rig = new LiveRig(_fixture, clock: NewClock());
+        rig.Subscribe();
+        rig.SubscriptionFinished();
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(false);
+
+        RaiseConnectionEvent(rig.Redis, failed: true, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+        (await rig.PollsAsync()).Should().BeTrue();
+        rig.Subscriber.IsConnected(rig.Channel).Returns(true);
+        RaiseConnectionEvent(rig.Redis, failed: false, endPoint, ConnectionType.Subscription, rig.Multiplexer);
+
+        (await rig.WaitsLongAsync()).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_subscription_failure_before_a_reconnect_does_not_outlive_the_resubscribe()
     {
         using var rig = new LiveRig(_fixture, clock: NewClock());
@@ -1142,9 +1180,10 @@ public class RedisStreamNotifyChannelTests
             Channel = RedisChannel.Literal("notify:test");
             Redis = Substitute.For<IRedisConnector>();
             Subscriber = Substitute.For<ISubscriber>();
-            var multiplexer = Substitute.For<IConnectionMultiplexer>();
-            multiplexer.TimeoutMilliseconds.Returns(5000);
-            Subscriber.Multiplexer.Returns(multiplexer);
+            Multiplexer = Substitute.For<IConnectionMultiplexer>();
+            Multiplexer.TimeoutMilliseconds.Returns(5000);
+            Multiplexer.GetSubscriber(Arg.Any<object?>()).Returns(Subscriber);
+            Subscriber.Multiplexer.Returns(Multiplexer);
             Redis.Subscriber.Returns(Subscriber);
             if (subscribe is not null)
             {
@@ -1162,6 +1201,9 @@ public class RedisStreamNotifyChannelTests
         public IRedisConnector Redis { get; }
 
         public ISubscriber Subscriber { get; }
+
+        /// <summary>The multiplexer behind <see cref="Subscriber"/>, the sender of StackExchange.Redis's connection events.</summary>
+        public IConnectionMultiplexer Multiplexer { get; }
 
         public SignalingFetchWaiter Waiter { get; }
 
