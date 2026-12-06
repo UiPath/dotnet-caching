@@ -83,6 +83,22 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     public async Task<bool> ClearHoldAsync(string group, params HoldKind[] kinds)
         => (await ResumeAsync(group, kinds, CancellationToken.None).ConfigureAwait(false)).Resumed;
 
+    /// <summary>Handles the first-enable event for an application-registered instance move group.</summary>
+    internal Task<InitResult> EnableInstanceMoveAsync(string group, CancellationToken cancellationToken) =>
+        instanceSequence?.EnableRegisteredGroupAsync(group, scripts, cancellationToken) ??
+        Task.FromResult(new InitResult(MoveScripts.StateNotInitial, 0, string.Empty));
+
+    internal Task<InitResult> ForceInitializeAsync(string group, IEnumerable<string> cacheIds, ForcedInitialization approval, CancellationToken cancellationToken)
+    {
+        if (instanceSequence is null)
+        {
+            return Task.FromResult(new InitResult(MoveScripts.StateNotInitial, 0, string.Empty));
+        }
+
+        var caches = StateRecord.EncodeCaches(cacheIds);
+        return instanceSequence.ForceInitializeAsync(group, caches, StateRecord.HashOfCaches(caches), scripts, approval, cancellationToken);
+    }
+
     internal async Task<ContractResumeResult> ResumeAsync(string group, HoldKind[] kinds, CancellationToken cancellationToken)
     {
         if (kinds.Contains(HoldKind.Automatic) &&

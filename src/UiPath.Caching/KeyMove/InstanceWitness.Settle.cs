@@ -8,7 +8,7 @@ internal sealed partial class InstanceWitness
 
     private const int WitnessBatchSize = 32;
 
-    internal static async Task<bool> EveryShardAsync(IReadOnlyList<int> slots, Func<int, Task<bool>> operation, CancellationToken cancellationToken)
+    internal static async Task<bool> EveryShardAsync(IReadOnlyCollection<int> slots, Func<int, Task<bool>> operation, CancellationToken cancellationToken)
     {
         foreach (var batch in slots.Chunk(WitnessBatchSize))
         {
@@ -149,7 +149,7 @@ internal sealed partial class InstanceWitness
             finalDst.Tokens.Length == finalSrc.PeerWitnesses.Length;
     }
 
-    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken, IReadOnlyList<int>? dstSlots = null)
+    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken, IReadOnlyCollection<int>? dstSlots = null)
     {
         // Slot scans run concurrently, with one shared limit on the key operations they dispatch.
         using var inFlight = new SemaphoreSlim(WitnessBatchSize);

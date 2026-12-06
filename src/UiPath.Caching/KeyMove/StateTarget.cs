@@ -11,6 +11,8 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="Clear">Fields deleted in the same step: what a rebuilt state must not inherit.</param>
 /// <param name="Set">Fields written in the same step, after the deletions.</param>
 /// <param name="UnprovenWitnessExit">Recovery evidence that an instance exit may have committed controls without publishing the state.</param>
+/// <param name="UnprovenWitnessRepair">Recovery evidence of a repair whose publication cannot be shown.</param>
+/// <param name="QuarantineWitnessRepair">Fence a lost repair with a fresh identity that stays unpublished.</param>
 internal sealed record StateTarget(
     string State,
     string Direction,
@@ -30,4 +32,7 @@ internal sealed record StateTarget(
     bool UnprovenWitnessExit = false,
     bool NamedRecovery = false,
     bool Recovery = false,
+    bool UnprovenWitnessRepair = false,
+    bool QuarantineWitnessRepair = false,
+    string? ReleaseWitnessQuarantine = null,
     RecoveryAdmission? Admission = null);

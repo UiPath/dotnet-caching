@@ -1,0 +1,254 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class InstanceTransitionSequence
+{
+    private static bool MatchesBootstrap(EnrollmentRecord record, RedisValue fresh, RedisValue used) => record.Value == fresh || record.Value == used;
+
+    private static bool CompatibleBootstrapControl(StateRecord state, IReadOnlyDictionary<string, string> fields)
+    {
+        if (fields.Count == 0)
+        {
+            return true;
+        }
+
+        return IsRecoveryTarget(state, fields) && RecoveryControlIdentity.From(fields) is { Durable: "0", Repair: null, Quarantine: null, Release: null } &&
+            fields.GetValueOrDefault(StateFields.RecoveryControlReceipt) == RecoveryAdmission.ControlDigest(RecoveryControlIdentity.Absent);
+    }
+
+    private async Task<string?> FindEnrollmentAsync(
+        string group, string cacheSet, bool create, Episode episode, CancellationToken cancellationToken)
+    {
+        var (dst, srcTicket) = await ReadEnrollmentPairAsync(group, cancellationToken).ConfigureAwait(false);
+        if (create && dst.Value.IsNull && srcTicket.Value.IsNull)
+        {
+            var pending = $"fresh:{MoveScripts.NewNonce()}:{cacheSet}";
+            if (!await WriteEnrollmentAsync(dst.Key, RecordSide.Dst, RedisValue.Null, pending, episode, cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            dst = dst with { Value = pending };
+        }
+
+        if (dst.Value.ToString().Split(':') is not ["fresh", { Length: 32 } id, var heldCacheSet] || heldCacheSet != cacheSet)
+        {
+            return null;
+        }
+
+        if (create && srcTicket.Value.IsNull)
+        {
+            // Report issuance before issuing the second write, which can apply even if its reply is lost.
+            report?.Invoke("enrollment_created", $"Issuing the enrollment pair for {group} under {id}.");
+            return await WriteEnrollmentAsync(srcTicket.Key, RecordSide.Src, RedisValue.Null, dst.Value, episode, cancellationToken).ConfigureAwait(false) ? id : null;
+        }
+
+        return dst.Value == srcTicket.Value ? id : null;
+    }
+
+    private async Task<(EnrollmentRecord Dst, EnrollmentRecord Src)> ReadEnrollmentPairAsync(string group, CancellationToken cancellationToken)
+    {
+        var dstKey = placement.Names(RecordSide.Dst).InstanceEnrollment(group, RecordSide.Dst);
+        var srcKey = placement.Names(RecordSide.Src).InstanceEnrollment(group, RecordSide.Src);
+        var dst = conns.Barrier(RecordSide.Dst).HashGetAsync(dstKey, MoveScripts.EnrollmentField, Master);
+        var srcTicket = conns.Barrier(RecordSide.Src).HashGetAsync(srcKey, MoveScripts.EnrollmentField, Master);
+        await Task.WhenAll(dst, srcTicket).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return (new EnrollmentRecord(dstKey, await dst.ConfigureAwait(false)), new EnrollmentRecord(srcKey, await srcTicket.ConfigureAwait(false)));
+    }
+
+    private async Task<(StateRecord State, TransitionResult? Refusal)> ReadmitBootstrapIfNeededAsync(
+        string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.PastMarker || episode.Admission is not null || !IsPendingBootstrap(state))
+        {
+            return (state, null);
+        }
+
+        try
+        {
+            if (await ReadRecoveryGenerationAsync(cancellationToken).ConfigureAwait(false) is not { } current)
+            {
+                return (state, AdmissionChanged());
+            }
+
+            return state.Field(StateFields.BootstrapGenerations) == BootstrapGenerationProof(current)
+                ? (state, null)
+                : await ReadmitBootstrapAsync(group, state, episode, current, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return (state, new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: ex.Message));
+        }
+    }
+
+    private async Task<(StateRecord State, TransitionResult? Refusal)> ReadmitBootstrapAsync(
+        string group, StateRecord state, Episode episode, GenerationPair current, CancellationToken cancellationToken)
+    {
+        if (episode.Sequence.Fence is not { } fence || await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            return (state, DestinationLeaseLost());
+        }
+
+        if (await CaptureBootstrapReadmissionAsync(group, state, current, cancellationToken).ConfigureAwait(false) is not { } admission)
+        {
+            return (state, AdmissionChanged());
+        }
+
+        episode.Admission = admission;
+        var failed = await WriteBootstrapAsync(group, state, episode, cancellationToken, requireUsed: true).ConfigureAwait(false)
+            ?? await VerifyBootstrapSpendAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+        if (failed is not null)
+        {
+            return (state, failed);
+        }
+
+        return await SaveBootstrapReadmissionAsync(group, state, admission, fence, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<RecoveryAdmission?> CaptureBootstrapReadmissionAsync(
+        string group, StateRecord state, GenerationPair current, CancellationToken cancellationToken)
+    {
+        var live = await ReadAdmissionControlsAsync(group, cancellationToken).ConfigureAwait(false);
+        if (!live.All(control => CompatibleBootstrapControl(state, control.Fields)) ||
+            await CaptureRecoveryAdmissionAsync(group, current, live, cancellationToken).ConfigureAwait(false) is not { } sampled)
+        {
+            return null;
+        }
+
+        // The surviving target controls carry receipts for the original absent predecessors.
+        return sampled with
+        {
+            Src = sampled.Src.Keys.ToDictionary(slot => slot, _ => RecoveryControlIdentity.Absent),
+            Dst = sampled.Dst.Keys.ToDictionary(slot => slot, _ => RecoveryControlIdentity.Absent),
+        };
+    }
+
+    private async Task<(StateRecord State, TransitionResult? Refusal)> SaveBootstrapReadmissionAsync(
+        string group, StateRecord state, RecoveryAdmission admission, LeaseFence fence, CancellationToken cancellationToken)
+    {
+        var proof = BootstrapGenerationProof(admission.Generations);
+        var key = placement.State(group).Key;
+        var op = MoveScripts.BootstrapReadmissionOp(key, state, proof, admission, fence);
+        var write = await dstState.RunAsync(op, wayBack: false).ConfigureAwait(false);
+        if (write is not { Confirmed: true, Code: MoveScripts.Written })
+        {
+            return (state, AdmissionChanged());
+        }
+
+        var stored = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
+        return stored is not null && stored.Identity == state.Identity && IsPendingBootstrap(stored) &&
+            stored.Field(StateFields.BootstrapGenerations) == proof && stored.Field(StateFields.RecoveryAdmission) == admission.Digest()
+            ? (stored, null)
+            : (state, AdmissionChanged());
+    }
+
+    private async Task<TransitionResult?> ConfirmBootstrapEnrollmentAsync(
+        string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (!IsPendingBootstrap(state))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await PrepareRecoveryAdmissionAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
+                ?? await WriteBootstrapAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: ex.Message);
+        }
+    }
+
+    private async Task<TransitionResult?> VerifyBootstrapSpendAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (!IsPendingBootstrap(state))
+        {
+            return null;
+        }
+
+        try
+        {
+            var (destination, source) = await ReadEnrollmentPairAsync(group, cancellationToken).ConfigureAwait(false);
+            var used = $"used:{state.Id}:{state.CacheSet}";
+            return destination.Value == used && source.Value == used && await AdmissionStillCurrentAsync(episode, cancellationToken).ConfigureAwait(false)
+                ? null
+                : new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the bootstrap spend did not survive on the admitted generations");
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: ex.Message);
+        }
+    }
+
+    private async Task<TransitionResult?> WriteBootstrapAsync(
+        string group, StateRecord state, Episode episode, CancellationToken cancellationToken, bool requireUsed = false)
+    {
+        if (episode.Sequence.Fence is not { } fence || InstanceRegistration(group) is not { } registration)
+        {
+            return DestinationLeaseLost();
+        }
+
+        var (dst, source) = await ReadEnrollmentPairAsync(group, cancellationToken).ConfigureAwait(false);
+        var fresh = $"fresh:{state.Id}:{state.CacheSet}";
+        var used = $"used:{state.Id}:{state.CacheSet}";
+        var forced = state.Field(StateFields.ForceInitIdentity) == state.Id;
+        var canSpend = requireUsed ? dst.Value == used && source.Value == used
+            : await CanSpendEnrollmentAsync(group, state, forced, dst, source, fresh, used, cancellationToken).ConfigureAwait(false);
+        if (!canSpend)
+        {
+            return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the bootstrap identity does not match both enrollment records");
+        }
+
+        var dstPending = MoveScripts.PendingIdentityFieldOp(placement.State(group).Key, state.Id, StateFields.BootstrapEnrollment, StateFields.BootstrapEnrollment, fence);
+        var srcPending = MoveScripts.SourceBootstrapOp(source.Key, source.Value, state.Id);
+        var dstSpend = MoveScripts.EnrollmentOp(dst.Key, dst.Value, used, fence);
+        var srcSpend = MoveScripts.EnrollmentOp(source.Key, source.Value, used, null, sourceBootstrap: state.Id);
+        var dstRoster = new PromotionRoster(registration.DstPromotionTargets);
+        var srcRoster = new PromotionRoster(registration.SrcPromotionTargets);
+        return await ConfirmAsync(dstState, dstPending, dstRoster, "Dst pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(src, srcPending, srcRoster, "Src pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(dstState, dstSpend, dstRoster, "Dst enrollment spend").ConfigureAwait(false) ??
+            await ConfirmAsync(src, srcSpend, srcRoster, "Src enrollment spend").ConfigureAwait(false);
+
+        async Task<TransitionResult?> ConfirmAsync(ServerRecordWriter writer, RecordOp op, PromotionRoster roster, string step)
+        {
+            if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+            {
+                return lost;
+            }
+
+            var write = await writer.RunAsync(op, wayBack: false, roster: roster).ConfigureAwait(false);
+            return write switch
+            {
+                { Confirmed: true, Code: MoveScripts.Written } => null,
+                { Outcome: BarrierOutcome.ReplicaRosterMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion roster does not match ROLE"),
+                _ => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} is unconfirmed"),
+            };
+        }
+    }
+
+    private async Task<bool> CanSpendEnrollmentAsync(
+        string group, StateRecord state, bool forced, EnrollmentRecord dst, EnrollmentRecord source, RedisValue fresh, RedisValue used, CancellationToken cancellationToken) =>
+        forced
+            ? await FencedEpochFloorAsync(group, cancellationToken).ConfigureAwait(false) is { } floor && floor > 0 && state.Ep > floor
+            : MatchesBootstrap(dst, fresh, used) && MatchesBootstrap(source, fresh, used);
+
+    private async Task<bool> WriteEnrollmentAsync(
+        RedisKey key, RecordSide side, RedisValue expected, RedisValue next, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.Sequence.Fence is not { } fence ||
+            await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            return false;
+        }
+
+        var writer = side == RecordSide.Dst ? dstState : src;
+        var write = await writer.RunAsync(MoveScripts.EnrollmentOp(key, expected, next, side == RecordSide.Dst ? fence : null), wayBack: false).ConfigureAwait(false);
+        return write is { Confirmed: true, Code: MoveScripts.Written };
+    }
+
+    private readonly record struct EnrollmentRecord(RedisKey Key, RedisValue Value);
+}

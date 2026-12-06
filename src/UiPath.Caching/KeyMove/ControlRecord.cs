@@ -37,4 +37,7 @@ internal sealed record ControlRecord(
     public ServerGeneration? RecoveryGeneration { get; init; }
 
     public string RecoveryReceipt { get; init; } = string.Empty;
+
+    /// <summary>The identity of a witness repair whose scope lives in the destination state hash.</summary>
+    public string WitnessRepairId { get; init; } = string.Empty;
 }

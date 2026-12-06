@@ -217,7 +217,7 @@ internal sealed partial class MoveScripts
         }
 
         string[] fields = [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep];
-        if (Field(held, StateFields.Id) != id || fields.Skip(1).Any(f => !Has(held, f)))
+        if (Field(held, StateFields.Id) != id || Field(held, InstanceWitness.QuarantineIdentity) == id || fields.Skip(1).Any(f => !Has(held, f)))
         {
             return new ConditionPlan(ExpectationFailed, [], null);
         }
@@ -233,7 +233,8 @@ internal sealed partial class MoveScripts
         }
 
         var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
-        var clear = new List<RedisValue>(5) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission };
+        conditions.Add(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
+        var clear = new List<RedisValue>(6) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission };
         foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
         {
             if (Has(held, field))

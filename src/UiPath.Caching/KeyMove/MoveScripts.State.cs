@@ -76,6 +76,7 @@ internal sealed partial class MoveScripts
         end
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[3] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        if redis.call('HGET', KEYS[1], 'wr:quarantine') == ARGV[1] then return 0 end
         if ARGV[4] == '1' then
           redis.call('HSET', KEYS[1], 'cmt', ARGV[1])
           return 1
@@ -152,8 +153,8 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(DurableGenerationUnverified, null);
             }
 
-            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep], Master).ConfigureAwait(false);
-            if (held[0] != id || held.Skip(1).Any(v => v.IsNull))
+            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity], Master).ConfigureAwait(false);
+            if (held[0] != id || held[5] == id || held.Skip(1).Take(4).Any(v => v.IsNull))
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
@@ -163,6 +164,7 @@ internal sealed partial class MoveScripts
             return new FallbackPlan(Written, (transaction, queued) =>
             {
                 AddFence(transaction, fence);
+                transaction.AddCondition(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
                 foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
                 {
                     transaction.AddCondition(Condition.HashEqual(state, field, value));

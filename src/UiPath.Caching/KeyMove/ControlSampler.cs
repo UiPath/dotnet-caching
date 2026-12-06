@@ -45,6 +45,7 @@ internal sealed class ControlSampler(IDatabase controlDatabase, MoveKeyNames nam
         return first with
         {
             Durable = atTop.Any(s => s.Durable),
+            HasWitnessRepairIdentity = atTop.Any(s => s.HasWitnessRepairIdentity),
             Conflicting = atTop.Any(s => s.Id != first.Id || s.State != first.State || s.Direction != first.Direction),
         };
     }

@@ -17,4 +17,7 @@ internal enum BarrierOutcome
 
     /// <summary>The guarded write was refused before dispatch to an unverified primary.</summary>
     OwnerChanged,
+
+    /// <summary>An eligible promotion target is unconfigured or missing from ROLE.</summary>
+    ReplicaRosterMismatch,
 }

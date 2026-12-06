@@ -36,6 +36,9 @@ internal sealed record InstanceGateApproval(
         };
     }
 
+    public static bool PreviousEpochMatches(StateRecord pending, StateRecord prior) =>
+        prior.Ep == pending.Ep - 1 || (prior.Ep == pending.Ep - 2 && InstanceWitness.IsJoinedGatedEntryRepair(pending));
+
     public static StateRecord? PreviousState(StateRecord pending)
     {
         if (pending.Prev.Split(':') is not [var stage, var direction, var population, var epoch, var id] ||

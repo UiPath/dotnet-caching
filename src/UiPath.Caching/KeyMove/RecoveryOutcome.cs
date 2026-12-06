@@ -23,4 +23,6 @@ internal enum RecoveryOutcome
 
     /// <summary>No control record exists and the operator named no state or no caches.</summary>
     NoRecords,
+
+    Quarantined,
 }

@@ -692,12 +692,12 @@ public sealed partial class InstanceWitnessTests(TwoServerFixture fixture)
         }
     }
 
-    private static IDatabase WatchRepairReadback(IDatabase database, bool scripts, RedisValue token, Func<Task> before)
+    private static IDatabase WatchRepairReadback(IDatabase database, bool scripts, RedisValue token, Func<Task> cut, bool afterReadback = false)
     {
         return InterceptingProxy.Wrap(database, (method, args) => method.Name switch
         {
             nameof(IDatabase.ScriptEvaluateAsync) when scripts && args is [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags] &&
-                values is [_, var checking] && checking == token => BeforeAsync(() => database.ScriptEvaluateAsync(script, keys, values, flags)),
+                values is [_, var checking] && checking == token => AtReadbackAsync(() => database.ScriptEvaluateAsync(script, keys, values, flags)),
             nameof(IDatabase.CreateTransaction) when !scripts => WrapTransaction(database.CreateTransaction()),
             _ => InterceptingProxy.Proceed,
         });
@@ -713,14 +713,24 @@ public sealed partial class InstanceWitnessTests(TwoServerFixture fixture)
                 }
 
                 return readback && method.Name == nameof(ITransaction.ExecuteAsync) && args is [CommandFlags flags]
-                    ? BeforeAsync(() => transaction.ExecuteAsync(flags)) : InterceptingProxy.Proceed;
+                    ? AtReadbackAsync(() => transaction.ExecuteAsync(flags)) : InterceptingProxy.Proceed;
             });
         }
 
-        async Task<T> BeforeAsync<T>(Func<Task<T>> execute)
+        async Task<T> AtReadbackAsync<T>(Func<Task<T>> execute)
         {
-            await before();
-            return await execute();
+            if (!afterReadback)
+            {
+                await cut();
+            }
+
+            var reply = await execute();
+            if (afterReadback)
+            {
+                await cut();
+            }
+
+            return reply;
         }
     }
 

@@ -15,11 +15,10 @@ internal sealed partial class InstanceWitness
         ArgumentException.ThrowIfNullOrEmpty(logical);
         if (!state.Durable)
         {
-            throw new InvalidOperationException("A transition is still in flight, and a second repair would overwrite its repair record.");
+            throw new InvalidOperationException("A direct key repair requires a durable state.");
         }
 
-        var target = ControlUpkeep.SameState(state, null, time);
-        return target with { Set = [(RepairIdentity, target.Id), (RepairKey, logical), (RepairSide, SideCapabilities.Label(side))] };
+        return CreateRepairRecord(state, logical, side);
     }
 
     /// <summary>Flushes the rolled key and proves a replacement witness after both control records have advanced.</summary>
@@ -46,27 +45,60 @@ internal sealed partial class InstanceWitness
         };
     }
 
-    private static bool ValidRepairEpoch(StateRecord state) =>
-        state.Prev.Split(':') is [var previousState, var previousDirection, _, var previousEpoch, var previousId] &&
-        previousState == state.State && previousDirection == state.Direction && previousId != state.Id &&
-        long.TryParse(previousEpoch, out var epoch) && epoch == state.Ep - 1;
+    private static string RepairToken(string prefix, RecordSide side) => prefix + RepairProof + SideCapabilities.Label(side);
+
+    private static bool ValidRepairEpoch(StateRecord state)
+    {
+        if (IsJoinedGatedEntryRepair(state))
+        {
+            return InstanceGateApproval.PreviousState(state) is { } prior && prior.Ep == state.Ep - 2;
+        }
+
+        return state.Prev.Split(':') is [var previousState, var previousDirection, _, var previousEpoch, var previousId] &&
+            previousState == state.State && previousDirection == state.Direction && previousId != state.Id &&
+            long.TryParse(previousEpoch, out var epoch) && epoch == state.Ep - 1;
+    }
 
     private async Task<bool> FlushAndClearKeyAsync(string group, string logical, RecordSide side, StateRecord state, Func<Task<bool>> holdsLease)
     {
-        var other = Other(side);
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = records.Effect;
-        var peerNames = placement.Names(other);
-        var peer = peerNames.WitnessRecords(other, group, logical);
         var tokenPrefix = WitnessTokenPrefix(state.Id);
-        var replacement = tokenPrefix + RepairProof + SideCapabilities.Label(side);
-        RedisKey[] flush = [local.Tokens, local.Data, local.Fence, local.Marker];
+        var replacement = RepairToken(tokenPrefix, side);
+        var flush = KeyRepairFlush(logical, side, records);
         return await holdsLease().ConfigureAwait(false) &&
-            await scripts(side).ApplyWitnessRepairAsync(local.Control, placement.Names(side).WitnessKeyReceipt(logical, peer: false), state, tokenPrefix, flush, replacement, records.TokenDigest).ConfigureAwait(false) &&
+            await scripts(side).ApplyWitnessRepairAsync(local.Control, flush.Receipt, state, tokenPrefix, flush.Remove, replacement, flush.Digest).ConfigureAwait(false) &&
             await scripts(side).CheckWitnessTokenAsync(local.Control, local.Tokens, state.Id, replacement).ConfigureAwait(false) == true &&
             await holdsLease().ConfigureAwait(false) &&
             // A promotion during lease validation may have rolled the flush back. Keep the old peer set if the token disappeared.
             await scripts(side).CheckWitnessTokenAsync(local.Control, local.Tokens, state.Id, replacement).ConfigureAwait(false) == true &&
-            await scripts(other).ReplaceRepairWitnessesAsync(peer.Effect.Control, peer.PeerWitnesses, peerNames.WitnessKeyReceipt(logical, peer: true), state, tokenPrefix, replacement, Index(group, logical, other, peer.PeerDigest)).ConfigureAwait(false);
+            await ReplaceKeyRepairWitnessAsync(group, logical, side, state, tokenPrefix, replacement).ConfigureAwait(false);
+    }
+
+    private MoveScripts.WitnessRepairFlush KeyRepairFlush(string logical, RecordSide side, InstanceKeyRecords records)
+    {
+        var local = records.Effect;
+        return new MoveScripts.WitnessRepairFlush(placement.Names(side).WitnessKeyReceipt(logical, peer: false), [local.Tokens, local.Data, local.Fence, local.Marker], records.TokenDigest);
+    }
+
+    private Task<bool> ReplaceKeyRepairWitnessAsync(string group, string logical, RecordSide side, StateRecord state, string tokenPrefix, RedisValue replacement)
+    {
+        var other = Other(side);
+        var peerNames = placement.Names(other);
+        var peer = peerNames.WitnessRecords(other, group, logical);
+        return scripts(other).ReplaceRepairWitnessesAsync(peer.Effect.Control, peer.PeerWitnesses, peerNames.WitnessKeyReceipt(logical, peer: true), state, tokenPrefix, replacement, Index(group, logical, other, peer.PeerDigest));
+    }
+
+    /// <summary>Prepares the same transition for a checkpoint repair, which names a slot instead of a key.</summary>
+    private StateTarget CreateRepairRecord(StateRecord state, string logical, RecordSide side)
+    {
+        // A state that still owes its entry checkpoint carries no repair record of its own, so a repair may join it.
+        if (!state.Durable && (state.Field(RepairIdentity) == state.Id || !HasEntryObligation(state)))
+        {
+            throw new InvalidOperationException("A transition is still in flight, and a second repair would overwrite its repair record.");
+        }
+
+        var target = ControlUpkeep.SameState(state, null, time);
+        return target with { Set = [(RepairIdentity, target.Id), (RepairKey, logical), (RepairSide, SideCapabilities.Label(side))] };
     }
 }

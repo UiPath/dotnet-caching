@@ -62,11 +62,12 @@ internal sealed partial class MoveScripts
         """;
 
     private const string ReadCheckpointScript = """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or redis.call('HGET', KEYS[1], 'dur') ~= '1' then return false end
+        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or (ARGV[2] == '1' and redis.call('HGET', KEYS[1], 'dur') ~= '1') then return false end
         return {redis.call('SMEMBERS', KEYS[2]), redis.call('SMEMBERS', KEYS[3])}
         """;
 
-    private const string RepairWitnessScript = WitnessDigestLua + """
+    private const string RepairWitnessLua = WitnessDigestLua + """
+        local function apply_repair(KEYS, ARGV)
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or
             redis.call('HGET', KEYS[1], 'ep') ~= ARGV[2] or redis.call('HGET', KEYS[1], 'dur') ~= '1' then return 0 end
         if redis.call('GET', KEYS[2]) == ARGV[1] then return 1 end
@@ -84,6 +85,17 @@ internal sealed partial class MoveScripts
         redis.call('SADD', KEYS[3], ARGV[4])
         if KEYS[7] then rebuild_digest(KEYS[3], KEYS[7]) end
         redis.call('SET', KEYS[2], ARGV[1])
+        return 1
+        end
+        """ + "\n";
+
+    private const string RepairWitnessScript = RepairWitnessLua + "return apply_repair(KEYS, ARGV)";
+
+    private const string RepairWitnessBatchScript = RepairWitnessLua + """
+        -- repair witness slot batch
+        for i = 2, #KEYS, 6 do
+            if apply_repair({KEYS[1], unpack(KEYS, i, i + 5)}, ARGV) ~= 1 then return 0 end
+        end
         return 1
         """;
 
@@ -225,9 +237,9 @@ internal sealed partial class MoveScripts
         return await present.ConfigureAwait(false);
     }
 
-    internal async Task<WitnessSets?> ReadCheckpointAsync(CheckpointKeys keys, string id)
+    internal async Task<WitnessSets?> ReadCheckpointAsync(CheckpointKeys keys, string id, bool requireCommitted = true)
     {
-        var reply = await EvaluateAsync(ReadCheckpointScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], [id]).ConfigureAwait(false);
+        var reply = await EvaluateAsync(ReadCheckpointScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], [id, requireCommitted ? "1" : "0"]).ConfigureAwait(false);
         if (reply is not null)
         {
             return !reply.IsNull && (RedisResult[]?)reply is { } parts ? ReadWitnessSets(parts, 0) : null;
@@ -238,7 +250,7 @@ internal sealed partial class MoveScripts
         var tokens = transaction.SetMembersAsync(keys.Tokens, Master);
         var peer = transaction.SetMembersAsync(keys.PeerWitnesses, Master);
         if (!await ExecuteAllAsync(transaction, [identity, tokens, peer]).ConfigureAwait(false) ||
-            await identity.ConfigureAwait(false) is not [var held, var durable] || held != id || durable != "1")
+            await identity.ConfigureAwait(false) is not [var held, var durable] || held != id || (requireCommitted && durable != "1"))
         {
             return null;
         }
@@ -254,6 +266,27 @@ internal sealed partial class MoveScripts
         return reply is not null
             ? (long)reply == Written
             : await WatchedOfAsync<bool>(() => TryWitnessRepairAsync(control, receipt, state, tokenPrefix, remove, replacement, digest)).ConfigureAwait(false);
+    }
+
+    internal async Task<bool> ApplyKeyRepairBatchAsync(
+        RedisKey control, StateRecord state, string tokenPrefix, RedisValue replacement, WitnessRepairFlush[] batch)
+    {
+        var keys = new List<RedisKey>(1 + 6 * batch.Length) { control };
+        foreach (var item in batch)
+        {
+            keys.Add(item.Receipt);
+            keys.AddRange(item.Remove);
+            keys.Add(item.Digest);
+        }
+
+        var reply = await EvaluateAsync(RepairWitnessBatchScript, [.. keys], [state.Id, state.Ep, tokenPrefix, replacement]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply == Written;
+        }
+
+        var writes = batch.Select(item => WatchedOfAsync<bool>(() => TryWitnessRepairAsync(control, item.Receipt, state, tokenPrefix, item.Remove, replacement, item.Digest)));
+        return Array.IndexOf(await Task.WhenAll(writes).ConfigureAwait(false), false) < 0;
     }
 
     internal async Task<bool> ReplaceRepairWitnessesAsync(
@@ -434,4 +467,6 @@ internal sealed partial class MoveScripts
 
         return identity.WasSatisfied && epoch.WasSatisfied && committed.WasSatisfied ? null : false;
     }
+
+    internal readonly record struct WitnessRepairFlush(RedisKey Receipt, RedisKey[] Remove, RedisKey Digest);
 }
