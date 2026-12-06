@@ -153,6 +153,8 @@ Support releases the exact quarantined identity under the destination lease. If 
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.
 
+During `returning`, a same-slot conditional create on a custom in-place source layout checks both keys and retires an observed, nonservable in-place row in one script. For different Redis Cluster slots, the create checks that the in-place key is physically absent, then creates the standard key only if absent and under the same move identity. An in-place row that would require cross-slot retirement causes an unsent result and increments `move_reverse_create_cross_slot` with the cache and group tags.
+
 A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
 
 Keep the code that reads the in-place keys deployed throughout the move. Nodes advertise the release floor from the running library and advertise in-place readers from their group registration. Start checks the release floor on every fresh node. Close checks each node’s readiness and waits for every fresh node to advertise the group’s readers.

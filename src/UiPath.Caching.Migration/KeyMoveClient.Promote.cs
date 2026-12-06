@@ -85,6 +85,7 @@ internal sealed partial class KeyMoveClient<T>
         var result = await _promotion.RunAsync(key, null, unit, data, attempt, AlwaysOwned.Instance, cancellationToken).ConfigureAwait(false);
         switch (result.Kind)
         {
+            case PromotionKind.SourceFenceBusy:
             case PromotionKind.IdentityAtCapture when !result.Readmitted:
                 return await UnpromotedAsync(key, cancellationToken).ConfigureAwait(false);
             case PromotionKind.SourceAbsent or PromotionKind.SupersededRetry:

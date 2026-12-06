@@ -432,3 +432,5 @@ UiPath.Caching.Migration.IKeyMoveSource<T>.SettleWithin.get -> System.TimeSpan?
 UiPath.Caching.Migration.IKeyMoveSource<T>.EncodeMove(T? value, System.DateTimeOffset? freshUntil, System.DateTimeOffset? physicalUntil) -> byte[]?
 UiPath.Caching.Migration.IKeyMoveSource<T>.MoveWriteScript.get -> string!
 UiPath.Caching.Migration.IKeyMoveSource<T>.MoveMatchScript.get -> string!
+UiPath.Caching.Migration.IClearableKeyMoveSource<T>
+UiPath.Caching.Migration.IClearableKeyMoveSource<T>.AcquireMoveWriteAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable?>

@@ -26,8 +26,9 @@ internal sealed partial class RoutedCache<T>
         try
         {
             var results = await source.WriteManyAsync(entries, deadline is { } at ? CacheExpiry.At(at) : CacheExpiry.Default, progress, token).ConfigureAwait(false);
-            var complete = results?.Length == entries.Length && Array.TrueForAll(results, result => IsSourceBatchOutcome(result.Outcome));
-            return (progress.Seal(complete ? results : null), complete, null);
+            var reply = results?.Length == entries.Length ? results : null;
+            var complete = reply is not null && Array.TrueForAll(reply, result => SourceBatchProgress.IsSourceBatchOutcome(result.Outcome));
+            return (progress.Seal(reply), complete, null);
         }
         catch (OperationCanceledException ex) when (token.IsCancellationRequested)
         {
@@ -62,9 +63,6 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private static bool IsSourceBatchOutcome(WriteOutcome outcome) =>
-        outcome is WriteOutcome.Committed or WriteOutcome.NotSent or WriteOutcome.Unknown;
-
     private static bool SourceHitExpired(PathRead<T> read, DateTimeOffset now) =>
         read.Expiration is { } deadline && deadline <= now;
 
@@ -78,6 +76,9 @@ internal sealed partial class RoutedCache<T>
             expirations.Enqueue(index, deadline);
         }
     }
+
+    private static FillGuard RebaseSourceRetryGuard(FillGuard original, FillGuard current) =>
+        original.Epoch == current.Epoch && KeyState.OnlyLocalWritesBetween(original.Generation, current.Generation) ? current : original;
 
     private bool UsesSourceBatch(Route route) =>
         ReferenceEquals(Client(route), _source) || (!route.Hold && route.Path == RoutePath.Library &&
@@ -108,17 +109,11 @@ internal sealed partial class RoutedCache<T>
         using var localHits = route.Tier && _registration.LocalCap > TimeSpan.Zero
             ? new SourceBatchLocalHits(_core.Tier, _registration.Name, _epoch, keys, result)
             : null;
-        for (var i = 0; i < keys.Length; i++)
+        CollectInitialSourceBatchHits(keys, route, result, pending, localHits);
+
+        if (pending.Count == 0 && localHits is not null)
         {
-            if (localHits is not null && TryLocalValue(new LocalKey(_registration.Name, keys[i]), route, out var value, out var deadline))
-            {
-                result[i] = new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, value, deadline), IsLocal: true);
-                localHits.Track(i, deadline);
-            }
-            else
-            {
-                pending.Add(i);
-            }
+            CollectSourceBatchRereads(localHits, keys, result, pending, route);
         }
 
         while (pending.Count > 0)
@@ -146,6 +141,22 @@ internal sealed partial class RoutedCache<T>
         }
 
         return result;
+    }
+
+    private void CollectInitialSourceBatchHits(string[] keys, Route route, SourceBatchRead[] result, List<int> pending, SourceBatchLocalHits? localHits)
+    {
+        for (var i = 0; i < keys.Length; i++)
+        {
+            if (localHits is not null && TryLocalValue(new LocalKey(_registration.Name, keys[i]), route, out var value, out var deadline))
+            {
+                result[i] = new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, value, deadline), IsLocal: true);
+                localHits.Track(i, deadline);
+            }
+            else
+            {
+                pending.Add(i);
+            }
+        }
     }
 
     private void CollectSourceBatchRereads(SourceBatchLocalHits localHits, string[] keys, SourceBatchRead[] result, List<int> pending, Route route)
@@ -341,9 +352,10 @@ internal sealed partial class RoutedCache<T>
         {
             expirations.Dequeue();
             var hit = reads[index];
-            // Keep the original write guard even if we reread a newer observation.
-            reads[index] = new SourceBatchRead(PathRead<T>.Of(ReadOutcome.Absent), hit.Guard);
-            if (hit.IsLocal || FillGuardChanged(states[index], hit.Guard))
+            var current = new FillGuard(states[index].Generation, _epoch.Value);
+            var guard = RebaseSourceRetryGuard(hit.Guard, current);
+            reads[index] = new SourceBatchRead(PathRead<T>.Of(ReadOutcome.Absent), guard);
+            if (hit.IsLocal || current != hit.Guard)
             {
                 reread.Add(index);
             }
@@ -686,11 +698,12 @@ internal sealed partial class RoutedCache<T>
         {
             var key = entries[i].Key;
             var result = results[i];
-            if (!IsSourceBatchOutcome(result.Outcome))
+            if (!SourceBatchProgress.IsSourceBatchOutcome(result.Outcome))
             {
                 result = WriteOutcome.Unknown;
             }
 
+            announcement.StoresValue = entries[i].Value is not null;
             Settle(key, result, route, states[key], announcement);
         }
     }

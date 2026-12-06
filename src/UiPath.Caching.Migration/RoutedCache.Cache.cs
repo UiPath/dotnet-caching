@@ -38,11 +38,11 @@ internal sealed partial class RoutedCache<T>
 
     ValueTask<bool> ICache<T>.SetAsync(CacheKey cacheKey, T? value, DateTimeOffset expiration, CancellationToken token) => StoredAsync(KeyOf(cacheKey), value, Abs(expiration), token);
 
-    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, CancellationToken token) => StoredManyAsync(keyValues, default, token);
+    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, CancellationToken token) => StoreBatchAsync(keyValues, default, token);
 
-    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan expiration, CancellationToken token) => StoredManyAsync(keyValues, Rel(expiration), token);
+    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, TimeSpan expiration, CancellationToken token) => StoreBatchAsync(keyValues, Rel(expiration), token);
 
-    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CancellationToken token) => StoredManyAsync(keyValues, Abs(expiration), token);
+    ValueTask<bool> ICache<T>.SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CancellationToken token) => StoreBatchAsync(keyValues, Abs(expiration), token);
 
     ValueTask<bool> ICache<T>.TryAddAsync(CacheKey cacheKey, T? value, CancellationToken token) => TryAddSurfaceAsync(KeyOf(cacheKey), value, default, token);
 
@@ -399,11 +399,13 @@ internal sealed partial class RoutedCache<T>
         return result;
     }
 
-    private ValueTask<bool> StoredManyAsync(KeyValuePair<CacheKey, T?>[] keyValues, CacheExpiry expiry, CancellationToken token) =>
-        _inPlaceSource is not null && keyValues.Length == 0 ? ValueTask.FromResult(CompleteEmptySourceWrite(token)) : StoreBatchAsync(keyValues, expiry, token);
-
     private async ValueTask<bool> StoreBatchAsync(KeyValuePair<CacheKey, T?>[] keyValues, CacheExpiry expiry, CancellationToken token)
     {
+        if (_inPlaceSource is not null && keyValues.Length == 0)
+        {
+            return CompleteEmptySourceWrite(token);
+        }
+
         var deadline = Deadline(expiry);
         if (_inPlaceSource is not null &&
             await TrySourceBatchWriteAsync([.. keyValues.Select(pair => KeyValuePair.Create(KeyOf(pair.Key), pair.Value))], deadline, token).ConfigureAwait(false) is { } sourceBatch)
@@ -411,20 +413,7 @@ internal sealed partial class RoutedCache<T>
             return sourceBatch;
         }
 
-        var sets = new List<KeyValuePair<string, T?>>(keyValues.Length);
-        var removes = new List<string>();
-        foreach (var (cacheKey, value) in keyValues)
-        {
-            var key = KeyOf(cacheKey);
-            if (value is null && !CacheNullValues)
-            {
-                removes.Add(key);
-            }
-            else
-            {
-                sets.Add(new KeyValuePair<string, T?>(key, value));
-            }
-        }
+        var (sets, removes) = PartitionBatch(keyValues);
 
         // The plain batch reaches the own version only: with other live versions, the deletes of the batch reach each of them by one batch of its own, and the sets stay on the own version.
         if (removes.Count > 0 && _versions?.Others is { Length: > 0 })
@@ -451,6 +440,26 @@ internal sealed partial class RoutedCache<T>
         }
 
         return AllTrue(await Task.WhenAll(keyValues.Select(kv => StoredAsync(KeyOf(kv.Key), kv.Value, expiry, token).AsTask())).ConfigureAwait(false));
+    }
+
+    private (List<KeyValuePair<string, T?>> Sets, List<string> Removes) PartitionBatch(KeyValuePair<CacheKey, T?>[] keyValues)
+    {
+        var sets = new List<KeyValuePair<string, T?>>(keyValues.Length);
+        var removes = new List<string>();
+        foreach (var (cacheKey, value) in keyValues)
+        {
+            var key = KeyOf(cacheKey);
+            if (value is null && !CacheNullValues)
+            {
+                removes.Add(key);
+            }
+            else
+            {
+                sets.Add(new KeyValuePair<string, T?>(key, value));
+            }
+        }
+
+        return (sets, removes);
     }
 
     private async ValueTask<bool> StoredSetsAsync(List<KeyValuePair<string, T?>> sets, DateTimeOffset? deadline, CacheExpiry expiry, CancellationToken token)

@@ -79,7 +79,8 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
         var deadline = expiry.Deadline ?? clock.ToDateTimeOffset(expiry.Relative);
         if (deadline <= now)
         {
-            return WriteOutcome.NotSent;
+            // An expired refresh is an idempotent eviction, including invalidating warm peer copies.
+            return await RemoveAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
         try

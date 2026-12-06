@@ -840,6 +840,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
         var announcement = Interlocked.Exchange(ref _spareAnnouncement, null) ?? new Announcement();
+        announcement.StoresValue = setDeadline is not null;
         try
         {
             return await MutateLockedAsync(key, route, arguments, command, guard, announcement, fill, cancellationToken).ConfigureAwait(false);
@@ -847,6 +848,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         finally
         {
             var settled = announcement.Route;
+            var publishedDeadline = announcement.StoresValue ? setDeadline : null;
             announcement.Route = null;
             Interlocked.CompareExchange(ref _spareAnnouncement, announcement, null);
 
@@ -855,7 +857,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             {
                 // Start the bridge first and await it last so neither channel blocks the other. The bridge also runs in bypass.
                 var bridged = PublishBridgeAsync(BridgeMessageKind.Key, key).AsTask();
-                await PublishMutationAsync(key, setDeadline, announced).ConfigureAwait(false);
+                await PublishMutationAsync(key, publishedDeadline, announced).ConfigureAwait(false);
                 await bridged.ConfigureAwait(false);
             }
         }
@@ -979,7 +981,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
         _core.Tier.Evict(new LocalKey(_registration.Name, key));
         _library.KeyChanged(key);
-        state.Advance();
+        announcement.StoresValue &= !result.RemovedValue;
+        if (_inPlaceSource is not null && announcement.StoresValue && result.Outcome == WriteOutcome.Committed)
+        {
+            state.AdvanceForLocalWrite();
+        }
+        else
+        {
+            state.Advance();
+        }
 
         // A caller that starts now must not join a load that began before this write.
         _flights.TryRemove(key, out _);
@@ -1125,6 +1135,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private sealed class Announcement
     {
         public Route? Route { get; set; }
+
+        public bool StoresValue { get; set; }
     }
 
     private sealed class LibraryAttachment(RoutedCache<T> owner, IPathClient<T> library, CacheEventPublisher publisher, ITopic<ICacheEvent> topic, IDisposable subscription, VersionClients<IPathClient<T>>? versions, (ITopicProvider Topics, ICacheEventFactory Events, IVersionSweep? Sweep) channel) : IRouterParticipant.IAttachment

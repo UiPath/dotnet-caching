@@ -11,8 +11,6 @@ internal sealed partial class KeyMoveClient<T>
         return plan.Mode == KeyMoveMode.Plain ? FillPlain(key, value, deadline, stored, cancellationToken) : FillManagedAsync(key, value, deadline, stored, plan, cancellationToken);
     }
 
-    private static bool FillsInPlace(KeyMoveMode mode) => mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
-
     private static long CreatedCode(bool created) => created ? MoveScripts.Published : MoveScripts.DestinationExists;
 
     private static FillBox<T>? BoxForWinner(long code, FillBox<T>? box) => code == MoveScripts.DestinationExists ? box : null;
@@ -104,7 +102,7 @@ internal sealed partial class KeyMoveClient<T>
     private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
     {
         var stale = box?.ObservedStale;
-        var onL = FillsInPlace(mode) || RefreshesInPlace(mode, stale);
+        var onL = FillsInPlace(mode, stale);
         if (Data is not { } data || !CanSendFill(data, mode, cancellationToken))
         {
             return (WriteOutcome.NotSent, false);
@@ -117,13 +115,22 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         using var format = lease;
+        var (acquired, granted) = await TryAcquireFillAsync(cancellationToken).ConfigureAwait(false);
+        await using var shared = acquired;
+        if (!granted)
+        {
+            return (WriteOutcome.NotSent, false);
+        }
+
         long code;
         try
         {
             await At(FillPoint(mode)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             px = MoveLifetime(px, deadline);
             if (px == 0)
             {
+                shared?.Settled();
                 return (WriteOutcome.NotSent, false);
             }
 
@@ -142,6 +149,7 @@ internal sealed partial class KeyMoveClient<T>
             return (Typed(WriteOutcome.Unknown), false);
         }
 
+        shared?.Settled();
         if (BoxForWinner(code, box) is { } winner)
         {
             // The losing fill returns the winner's value under the original fill mark.
@@ -154,8 +162,22 @@ internal sealed partial class KeyMoveClient<T>
         return WriteFillOutcome(code, unit);
     }
 
+    private async ValueTask<(SourceMoveWriteAdmission? Admission, bool Granted)> TryAcquireFillAsync(CancellationToken cancellationToken)
+    {
+        if (_p.SourceLayout is not IClearableKeyMoveSource<T> source)
+        {
+            return (null, true);
+        }
+
+        var shared = await SourceMoveWriteAdmission.TryAcquireAsync(source, _p.Clock, _p.SourceTimeout, _p.SettleWithin(), wait: true, cancellationToken).ConfigureAwait(false);
+        return (shared, shared is not null);
+    }
+
     private bool CanSendFill(KeyMoveData data, KeyMoveMode mode, CancellationToken token) =>
         !token.IsCancellationRequested && data.IsConnected() && !SourceUnavailable(mode is KeyMoveMode.Preparing or KeyMoveMode.Switching);
+
+    private bool FillsInPlace(KeyMoveMode mode, SourceStaleCandidate<T>? stale) =>
+        mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 || RefreshesInPlace(mode, stale);
 
     private Task<long>? StartCheckedFill(KeyMoveData data, string key, string standard, byte[] bytes, long px, bool inPlace, AdmittedUnit unit, SourceStaleCandidate<T>? stale) =>
         _p.SourceLayout is not null && stale is not null ? CheckedFillAsync(data, key, standard, bytes, px, inPlace, unit, stale) : null;

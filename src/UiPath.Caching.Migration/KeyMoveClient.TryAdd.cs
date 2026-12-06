@@ -314,7 +314,7 @@ internal sealed partial class KeyMoveClient<T>
     {
         // The union check first: a value in either side is the answer, and a value found in Src is promoted by the read.
         var existing = await ReadForCreateAsync(key, cancellationToken).ConfigureAwait(false);
-        if (existing.Kind != ReadOutcome.Absent)
+        if (existing.Kind != ReadOutcome.Absent && !(existing.Kind == ReadOutcome.Unreadable && ChecksReverseSource(plan.Mode)))
         {
             return existing.Kind == ReadOutcome.Found ? TryAddResult<T>.Exists(existing.Value) : TryAddResult<T>.Failed(WriteOutcome.NotSent);
         }
@@ -331,9 +331,16 @@ internal sealed partial class KeyMoveClient<T>
             return TryAddResult<T>.Failed(WriteOutcome.NotSent);
         }
 
+        var shared = await AcquireMoveWriteAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var code = await SendCreateAsync(data, key, value, px, deadline, plan.Mode, unit, existing.Stale, cancellationToken).ConfigureAwait(false);
+            long code;
+            await using (shared)
+            {
+                code = await SendCreateAsync(data, key, value, px, deadline, plan.Mode, unit, existing.Stale, cancellationToken).ConfigureAwait(false);
+                shared?.Settled();
+            }
+
             return code == MoveScripts.DestinationExists && _p.SourceLayout is not null
                 ? await ConfirmCreateConflictAsync(key, cancellationToken).ConfigureAwait(false)
                 : CreateOutcome(code, unit);
@@ -346,11 +353,17 @@ internal sealed partial class KeyMoveClient<T>
 
     private async ValueTask<long> SendCreateAsync(KeyMoveData data, string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, SourceStaleCandidate<T>? stale, CancellationToken token)
     {
+        if (ChecksReverseSource(mode))
+        {
+            return await CreateReverseStandardAsync(data, key, value, new ReverseCreateRequest(Standard(key), px, deadline, unit.Id, stale), token).ConfigureAwait(false);
+        }
+
         if (HasCreateSchedulePoint(mode))
         {
             await At(FillPoint(mode)).ConfigureAwait(false);
         }
 
+        token.ThrowIfCancellationRequested();
         px = MoveLifetime(px, deadline);
         if (px == 0)
         {
@@ -360,11 +373,6 @@ internal sealed partial class KeyMoveClient<T>
         var n = Standard(key);
         if (_p.SourceLayout is not null && stale is not null)
         {
-            if (mode == KeyMoveMode.ReverseS1 && stale.MoveSide == MoveSide.InPlace)
-            {
-                return await CreateOverStaleReverseSourceAsync(data, key, n, value, px, deadline, unit, stale, token).ConfigureAwait(false);
-            }
-
             var inPlace = EncodesInPlaceCreate(mode) || mode == KeyMoveMode.ReverseS3 || RefreshesInPlace(mode, stale);
             var bytes = EncodeForMove(inPlace ? Source.Codec : _p.Standard, value, deadline, out var checkedLease);
             using var checkedFormat = checkedLease;
@@ -392,44 +400,90 @@ internal sealed partial class KeyMoveClient<T>
         return held.Kind == ReadOutcome.Found ? TryAddResult<T>.Exists(held.Value) : TryAddResult<T>.Failed(WriteOutcome.NotSent);
     }
 
-    private async ValueTask<long> CreateOverStaleReverseSourceAsync(KeyMoveData data, string key, string standard, T value, long px, DateTimeOffset? deadline, AdmittedUnit unit, SourceStaleCandidate<T> stale, CancellationToken token)
+    private bool ChecksReverseSource(KeyMoveMode mode) => mode == KeyMoveMode.ReverseS1 && _p.SourceLayout is not null;
+
+    private async ValueTask<long> CreateReverseStandardAsync(KeyMoveData data, string key, T value, ReverseCreateRequest request, CancellationToken token)
     {
-        if (stale is not { MoveToken: { } expected, MoveFence: { } fence } || stale.MoveIdentity != unit.Id || Source.Layout is not { } layout)
+        var inPlace = Source.Key(key);
+        if (inPlace == request.Standard || !data.Scripts.UsesScripts || Source.Layout is not { } layout)
+        {
+            return MoveScripts.GateRefused;
+        }
+
+        var crossSlot = data.Names.Cluster && data.Names.SlotOf(inPlace) != data.Names.SlotOf(request.Standard);
+        var source = ReverseFenced(data, key);
+        var observed = crossSlot
+            ? default(MoveScripts.ReverseCreateObservation)
+            : await ObserveReverseCreateAsync(data, key, source.Fence, request, token).ConfigureAwait(false);
+        if (observed is not { } observation)
         {
             return MoveScripts.DestinationExists;
         }
 
-        var source = ReverseFenced(data, key);
-        var nonce = MoveScripts.NewNonce();
-        var matched = await data.Scripts.CheckSourceRowAsync(source, unit.Id, _p.CacheId, expected, fence, nonce, FenceTtlMs, layout, delete: false).ConfigureAwait(false);
-        if (matched != MoveScripts.Published)
+        await At(SchedulePointStep.Fill).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        var bytes = EncodeForMove(_p.Standard, value, request.Deadline, out var lease);
+        using var format = lease;
+        if (crossSlot && await RefuseCrossSlotRetirementAsync(data, source, request.Identity).ConfigureAwait(false) is { } refused)
         {
-            return matched;
+            return refused;
         }
 
-        px = MoveLifetime(px, deadline);
+        var px = MoveLifetime(request.TtlMs, request.Deadline);
         if (px == 0)
         {
             return MoveScripts.PastDeadline;
         }
 
         token.ThrowIfCancellationRequested();
-        // The standard side is authoritative throughout ReverseS1. Cleanup cannot delete a peer's replacement.
-        var created = await data.Scripts.CreateWithGateAsync(Fenced(data, standard), unit.Id, _p.CacheId, _p.Standard.Encode(value), px, nonce, FenceTtlMs).ConfigureAwait(false);
-        if (created == MoveScripts.Published)
+        var standard = Fenced(data, request.Standard);
+        var create = new MoveScripts.ReverseCreate(bytes, px, MoveScripts.NewNonce(), FenceTtlMs, observation);
+        return crossSlot
+            ? await data.Scripts.CreateStandardIfAbsentAsync(standard, request.Identity, _p.CacheId, create).ConfigureAwait(false)
+            : await data.Scripts.CreateReverseStandardAsync(source, standard, request.Identity, _p.CacheId, create, layout).ConfigureAwait(false);
+    }
+
+    private async ValueTask<MoveScripts.ReverseCreateObservation?> ObserveReverseCreateAsync(KeyMoveData data, string key, RedisKey fence, ReverseCreateRequest request, CancellationToken token)
+    {
+        if (request.Stale is { } stale)
         {
-            try
-            {
-                await At(SchedulePointStep.Bump).ConfigureAwait(false);
-                await data.Scripts.CheckSourceRowAsync(source, unit.Id, _p.CacheId, expected, fence, nonce, FenceTtlMs, layout, delete: true).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
-            {
-                // The standard create has already settled.
-            }
+            return stale is { MoveToken: { } expected, MoveFence: { } captured } && stale.MoveIdentity == request.Identity
+                ? new MoveScripts.ReverseCreateObservation(stale.MoveSide, expected, captured)
+                : null;
         }
 
-        return created;
+        // A nonservable row may still exist. Read the fence before taking its comparison token.
+        if (await ReadFillFenceAsync(data, fence).ConfigureAwait(false) is not { } current)
+        {
+            return null;
+        }
+
+        var snapshot = await SourceSnapAsync(key, SchedulePointStep.ReadSource, token).ConfigureAwait(false);
+        var read = Interpret(snapshot, Source.Codec);
+        if (read.Kind is not (ReadOutcome.Absent or ReadOutcome.Unreadable))
+        {
+            return null;
+        }
+
+        if (snapshot.Bytes is { } bytes)
+        {
+            return new MoveScripts.ReverseCreateObservation(MoveSide.InPlace, bytes, current);
+        }
+
+        return read.Kind == ReadOutcome.Absent ? default(MoveScripts.ReverseCreateObservation) : null;
+    }
+
+    private async ValueTask<long?> RefuseCrossSlotRetirementAsync(KeyMoveData data, FencedKeys source, string identity)
+    {
+        var status = await data.Scripts.CheckReverseSourceAbsentAsync(source, identity, _p.CacheId).ConfigureAwait(false);
+        if (status == MoveScripts.DestinationExists)
+        {
+            Count(ReverseCreateCrossSlot);
+            return MoveScripts.GateRefused;
+        }
+
+        // The standard slot can create only under the same identity, with no retirement to perform.
+        return status == MoveScripts.Published ? null : status;
     }
 
     private ValueTask<PathRead<T>> ReadForCreateAsync(string key, CancellationToken cancellationToken)
@@ -547,4 +601,6 @@ internal sealed partial class KeyMoveClient<T>
             : await SourceExistsAsync(key, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         return source != false || await ExistsAsync(target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false) != false;
     }
+
+    private readonly record struct ReverseCreateRequest(string Standard, long TtlMs, DateTimeOffset? Deadline, string Identity, SourceStaleCandidate<T>? Stale);
 }

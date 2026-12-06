@@ -300,6 +300,58 @@ public sealed partial class SourceCapabilitiesTests
     }
 
     [Fact]
+    public async Task An_all_local_batch_rereads_a_hit_invalidated_before_delivery()
+    {
+        var source = new InPlaceSource();
+        var node = await OpenAsync(source);
+        source.Put("key", new Item("old"));
+        source.Put("second", new Item("other"));
+        (await node.Cache.TryGetAsync("key", Ct)).Should().Be(new Item("old"));
+        (await node.Cache.TryGetAsync("second", Ct)).Should().Be(new Item("other"));
+        source.Put("key", new Item("new"));
+        // The first hit samples the clock in the memory cache and again when checking its deadline.
+        // The next sample is the second key's lookup, after the first hit has been recorded.
+        Clock.AfterNextRead(() => Clock.AfterNextRead(() => Clock.AfterNextRead(() => node.Cache.EvictLocal("key"))));
+
+        var result = await node.Router.Get<Item>(CacheName).GetAsync([new CacheKey("key"), new CacheKey("second")], Ct);
+
+        result.Select(pair => pair.Value).Should().Equal(new Item("new"), new Item("other"));
+        source.BatchReads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task An_expiry_retry_writes_a_new_fill_after_a_local_value_write_expires()
+    {
+        var source = new InPlaceSource();
+        var node = await OpenAsync(source);
+        var deadline = Clock.GetUtcNow().AddSeconds(1);
+        source.Put("expires", new Item("first"), new(deadline, deadline));
+        KeyValuePair<CacheKey, int>[] entries = [new("expires", 1), new("missing", 2)];
+        var replacement = new Item("local write");
+        var calls = new List<int[]>();
+
+        var values = await node.Router.Get<Item>(CacheName).GetOrAddAsync(
+            entries,
+            async (states, token) =>
+            {
+                calls.Add(states);
+                if (states.Contains(2))
+                {
+                    (await node.Cache.SetAsync("expires", replacement, CacheExpiry.At(deadline), token)).Should().Be(WriteOutcome.Committed);
+                    source.Put("expires", replacement, new(deadline, deadline));
+                    Clock.Advance(TimeSpan.FromSeconds(1));
+                }
+
+                return states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item($"generated {state}"))).ToArray();
+            },
+            Ct);
+
+        calls.Select(states => string.Join(',', states)).Should().Equal("2", "1");
+        values.Select(pair => pair.Value).Should().Equal(new Item("generated 1"), new Item("generated 2"));
+        source.Rows["foreign/expires"].Read.Value.Should().Be(new Item("generated 1"));
+    }
+
+    [Fact]
     public async Task Locally_expired_hits_are_reread_together_before_the_factory_runs_again()
     {
         var source = new InPlaceSource();

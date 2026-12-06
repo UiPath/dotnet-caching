@@ -10,10 +10,11 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private static async Task ReleaseAfterScanAsync(ISourceClearLease lease, Task scan)
+    private async Task ReleaseAfterScanAsync(ISourceClearLease lease, Task scan)
     {
-        // The scan's caller can stop waiting, but the shared fence must outlive the scan.
+        // The caller can stop waiting, but the scan must end before either writer fence reopens.
         await scan.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _fence.ExitClear();
         await lease.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -27,19 +28,17 @@ internal sealed partial class RoutedCache<T>
         using var admission = new ClearAdmission(_core.Admit());
         if (source is IKeyMoveSource<T> && (_moveManaged || _library is KeyMoveClient<T>))
         {
+            if (source is not IClearableKeyMoveSource<T>)
+            {
+                throw ClearDisabled();
+            }
+
             admission.Move = (_library as KeyMoveClient<T>)?.TryEnterIdleSourceOperation()
                 ?? throw new NotSupportedException($"Cache '{_registration.Name}' can clear its in-place source only when its key move is idle.");
         }
 
         var lease = await EnterSourceClearAsync(source, admission, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await ScanAndReleaseAsync(lease, admission, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _fence.ExitClear();
-        }
+        await ScanAndReleaseAsync(lease, admission, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<ISourceClearLease> EnterSourceClearAsync(IInPlaceSourceCache<T> source, ClearAdmission admission, CancellationToken cancellationToken)
