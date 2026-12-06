@@ -26,28 +26,53 @@ public sealed partial class InstancePromotionTests
         (await kit.RawSrc.StringGetAsync(L(kit, logical))).Should().Be((RedisValue)"v1");
     }
 
-    [Fact]
-    public async Task A_backward_clock_step_on_the_publisher_lengthens_the_life_by_the_step_only()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_backward_clock_step_on_the_publisher_never_lengthens_the_life(bool scripts)
     {
-        await using var kit = await OpenAsync(scripts: true);
+        await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "stepped";
         await kit.RawSrc.StringSetAsync(L(kit, logical), "v1", TimeSpan.FromHours(1));
 
-        // The publishing server's clock steps a day back between CAP and PUB, which reads as a capture a day in its future.
+        // The publishing server's clock steps a day back between CAP and PUB, or a failover hands the publish to a primary whose clock is a day behind:
+        // either reads as a capture a day in the publisher's future. No deadline on that clock is safe, so the unit publishes nothing.
+        var witness = Witness(kit, dst: ReadCapture(kit.RawDst, new Readings(), TimeSpan.FromDays(1)));
+
+        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.Abandoned);
+
+        (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().BeFalse();
+        (await kit.RawDst.SetLengthAsync(Records(kit, RecordSide.Dst, logical).Effect.Tokens)).Should().Be(0);
+        (await kit.RawSrc.StringGetAsync(L(kit, logical))).Should().Be((RedisValue)"v1");
+
+        // A later unit captures on the clock as it now reads, and its copy expires by its own capture plus the life.
         var readings = new Readings();
-        var captured = 0L;
-        var cut = At(kit.RawDst, CaptureStep, reply: reply =>
-        {
-            captured = (long)((RedisResult[])reply!)[2];
-            return ShiftCapture(reply, TimeSpan.FromDays(1));
-        });
-        var witness = Witness(kit, ReadLife(kit.RawSrc, readings), ReadCapture(cut, readings));
-
-        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.Moved);
-
-        readings.CapturedAt.Should().Be(captured + (long)TimeSpan.FromDays(1).TotalMilliseconds);
+        (await Witness(kit, ReadLife(kit.RawSrc, readings), ReadCapture(kit.RawDst, readings)).PromoteAsync(kit.Group, logical, state, Options(kit), Ct))
+            .Should().Be(InstancePromotionOutcome.Moved);
         (await ExpiryOffsetAsync(kit.RawDst, N(kit, logical), readings.CapturedAt + readings.Life)).Should().BeInRange(-PttlReadSlack, PttlReadSlack);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_target_clock_ahead_of_the_source_changes_no_deadline(bool scripts)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "target-ahead";
+        await kit.RawSrc.StringSetAsync(L(kit, logical), "v1", TimeSpan.FromHours(1));
+
+        // The source's clock reads two hours behind the target's, so the source's absolute expiry is already past on the target's clock.
+        // The deadline is the capture plus the life, both on the target's clock, so the copy keeps its full life.
+        var readings = new Readings();
+        var src = ReadLife(SourceClockBehind(kit.RawSrc, TimeSpan.FromHours(2)), readings);
+
+        (await Witness(kit, src, ReadCapture(kit.RawDst, readings)).PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.Moved);
+
+        (await ExpiryOffsetAsync(kit.RawDst, N(kit, logical), readings.CapturedAt + readings.Life)).Should().BeInRange(-PttlReadSlack, PttlReadSlack);
+        (await kit.RawSrc.KeyExistsAsync(L(kit, logical))).Should().BeFalse();
+        (await Witness(kit).ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"v1");
     }
 
     [Theory]
@@ -253,7 +278,7 @@ public sealed partial class InstancePromotionTests
         var witness = new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time);
 
         // Before 6.2 a watched publish could only take a life measured from a clock read, which a late EXEC would lengthen.
-        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(expiring ? InstancePromotionOutcome.Refused : InstancePromotionOutcome.Moved);
+        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(expiring ? InstancePromotionOutcome.ExpiryUnsupported : InstancePromotionOutcome.Moved);
 
         (await Raw(kit, target).StringGetAsync(to.Data)).Should().Be(expiring ? RedisValue.Null : (RedisValue)"v1");
         (await Raw(kit, target).SetLengthAsync(to.Tokens)).Should().Be(expiring ? 0 : 1);
@@ -288,8 +313,11 @@ public sealed partial class InstancePromotionTests
         (long)await database.ScriptEvaluateAsync("return redis.call('PTTL', KEYS[1]) - redis.call('PTTL', KEYS[2])", [key, twin]);
 
     // Records the capture time the unit reads on the publishing server, from the capture script or from the server clock of the watched capture.
-    private static IDatabase ReadCapture(IDatabase database, Readings readings)
+    // A shift moves the capture time the unit reads, as a step of the publishing server's clock after the capture would. Only the first server
+    // clock read is the watched capture's; later reads are the clock after the step.
+    private static IDatabase ReadCapture(IDatabase database, Readings readings, TimeSpan shift = default)
     {
+        var clockReads = 0;
         var mux = InterceptingProxy.Wrap(database.Multiplexer, (method, args) =>
             method.Name == nameof(IConnectionMultiplexer.GetServer) && args is [System.Net.EndPoint endpoint, ..] ? Server(database.Multiplexer.GetServer(endpoint)) : InterceptingProxy.Proceed);
         return InterceptingProxy.Wrap(database, (method, args) =>
@@ -308,20 +336,22 @@ public sealed partial class InstancePromotionTests
         async Task<RedisResult> CaptureAsync(string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags)
         {
             var reply = await database.ScriptEvaluateAsync(script, keys, values, flags);
-            if ((RedisResult[]?)reply is [var code, _, var at] && (long)code == 0)
+            if ((RedisResult[]?)reply is not [var code, _, _] || (long)code != 0)
             {
-                readings.CapturedAt = (long)at;
+                return reply;
             }
 
-            return reply;
+            var shifted = ShiftCapture(reply, shift);
+            readings.CapturedAt = (long)((RedisResult[])shifted!)[2];
+            return shifted;
         }
 
         IServer Server(IServer server) => InterceptingProxy.Wrap(server, (method, args) =>
-            method.Name == nameof(IServer.TimeAsync) && args is [CommandFlags flags] ? TimeAsync(server, flags) : InterceptingProxy.Proceed);
+            method.Name == nameof(IServer.TimeAsync) && args is [CommandFlags flags] && Interlocked.Increment(ref clockReads) == 1 ? TimeAsync(server, flags) : InterceptingProxy.Proceed);
 
         async Task<DateTime> TimeAsync(IServer server, CommandFlags flags)
         {
-            var now = await server.TimeAsync(flags);
+            var now = await server.TimeAsync(flags) + shift;
             readings.CapturedAt = new DateTimeOffset(now, TimeSpan.Zero).ToUnixTimeMilliseconds();
             return now;
         }
@@ -370,6 +400,55 @@ public sealed partial class InstancePromotionTests
             {
                 readings.Life = life;
             }
+        }
+    }
+
+    // The source's clock as it reads when it runs behind the target's: the absolute expiry SNAP reads moves back, from the script or from the
+    // PEXPIRETIME or TIME replies of the watched snapshot. The source's own expiries do not move.
+    private static IDatabase SourceClockBehind(IDatabase database, TimeSpan behind)
+    {
+        var by = (long)behind.TotalMilliseconds;
+        return InterceptingProxy.Wrap(database, (method, args) =>
+        {
+            if (method.Name == nameof(IDatabase.CreateTransaction))
+            {
+                return Transaction(database.CreateTransaction(args.Length > 0 ? args[0] : null));
+            }
+
+            return method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags] &&
+                script.Contains(SnapshotStep, StringComparison.Ordinal)
+                ? SnapshotAsync(script, keys, values, flags)
+                : InterceptingProxy.Proceed;
+        });
+
+        async Task<RedisResult> SnapshotAsync(string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags)
+        {
+            var reply = await database.ScriptEvaluateAsync(script, keys, values, flags);
+            if ((RedisResult[]?)reply is not { Length: > 5 } parts || (long)parts[5] < 0)
+            {
+                return reply;
+            }
+
+            var shifted = (RedisResult[])parts.Clone();
+            shifted[5] = RedisResult.Create((RedisValue)((long)parts[5] - by));
+            return RedisResult.Create(shifted);
+        }
+
+        ITransaction Transaction(ITransaction transaction) => InterceptingProxy.Wrap(transaction, (method, args) =>
+            method.Name == nameof(ITransaction.ExecuteAsync) && args is [string command and ("TIME" or "PEXPIRETIME"), ICollection<object> keys, CommandFlags flags]
+                ? BehindAsync(transaction, command, keys, flags)
+                : InterceptingProxy.Proceed);
+
+        async Task<RedisResult> BehindAsync(ITransaction transaction, string command, ICollection<object> keys, CommandFlags flags)
+        {
+            var reply = await transaction.ExecuteAsync(command, keys, flags);
+            if (command == "PEXPIRETIME")
+            {
+                return (long)reply < 0 ? reply : RedisResult.Create((RedisValue)((long)reply - by));
+            }
+
+            var clock = (RedisResult[])reply!;
+            return RedisResult.Create([RedisResult.Create((RedisValue)((long)clock[0] - (by / 1000))), clock[1]]);
         }
     }
 

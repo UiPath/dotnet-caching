@@ -29,6 +29,7 @@ internal sealed partial class MoveScripts
           if check('GET', KEYS[2]) ~= value(2)
             or check('GET', KEYS[3]) ~= value(4)
             or check('GET', KEYS[4]) ~= value(6) then return 0 end
+          if ARGV[17] ~= '' and check('SCARD', KEYS[5]) ~= tonumber(ARGV[17]) then return 0 end
           if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
           return 1
         end
@@ -283,6 +284,30 @@ internal sealed partial class MoveScripts
         };
     }
 
+    // The conditions of a watched checked effect: the expectation, a token not yet recorded, and the token set's size when the expectation names one.
+    private static ConditionResult[] CheckedConditions(ITransaction transaction, CheckedMoveKeys keys, CheckedMoveExpectation expected, string token)
+    {
+        ConditionResult[] sized = expected.Tokens is { } size ? [transaction.AddCondition(Condition.SetLengthEqual(keys.Tokens, size))] : [];
+        return
+        [
+            transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, expected.Id)),
+            transaction.AddCondition(Condition.StringEqual(keys.Fence, expected.Fence)),
+            transaction.AddCondition(Condition.StringEqual(keys.Data, expected.Data)),
+            transaction.AddCondition(Condition.StringEqual(keys.Marker, expected.Marker)),
+            transaction.AddCondition(Condition.SetNotContains(keys.Tokens, token)),
+            .. sized,
+        ];
+    }
+
+    // An EXEC the server aborted or denied applied nothing; any other failure leaves the outcome unknown.
+    private static CheckedMoveResult FailedExec(Exception exception)
+    {
+        var outcome = exception is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server))
+            ? CheckedMoveOutcome.Refused
+            : CheckedMoveOutcome.Unknown;
+        return new CheckedMoveResult(outcome, exception.Message);
+    }
+
     private async Task<CheckedMoveResult> CheckedEffectCoreAsync(
         CheckedMoveKeys keys,
         CheckedMoveExpectation expected,
@@ -337,7 +362,7 @@ internal sealed partial class MoveScripts
                     Present(expected.Marker), Argument(expected.Marker), Present(value), Argument(value), Ttl(lifetime), token,
                     tokenLifetime is { } ttl ? ttl : RedisValue.EmptyString,
                     journal?.Field ?? RedisValue.EmptyString, journal?.Payload ?? RedisValue.EmptyString,
-                    index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit,
+                    index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
                 ],
                 Master).ConfigureAwait(false);
             return ReadCheckedReply(reply);
@@ -360,14 +385,7 @@ internal sealed partial class MoveScripts
         CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long? tokenLifetime, CheckedJournalWrite? journal, WitnessIndex? index)
     {
         var transaction = _db.CreateTransaction();
-        var checks = new[]
-        {
-            transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, expected.Id)),
-            transaction.AddCondition(Condition.StringEqual(keys.Fence, expected.Fence)),
-            transaction.AddCondition(Condition.StringEqual(keys.Data, expected.Data)),
-            transaction.AddCondition(Condition.StringEqual(keys.Marker, expected.Marker)),
-            transaction.AddCondition(Condition.SetNotContains(keys.Tokens, token)),
-        };
+        var checks = CheckedConditions(transaction, keys, expected, token);
         var journalClear = journal is { } entry ? transaction.AddCondition(Condition.HashNotExists(entry.Key, entry.Field)) : null;
         var hasRoom = index.HasValue ? transaction.AddCondition(Condition.SetLengthLessThan(keys.Tokens, WitnessTokenLimit)) : null;
         var metadata = QueueCheckedMetadata(transaction, journal, index);
@@ -388,11 +406,7 @@ internal sealed partial class MoveScripts
             _ = add.Exception;
             _ = retain.Exception;
             _ = metadata.Exception;
-
-            var outcome = ex is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server))
-                ? CheckedMoveOutcome.Refused
-                : CheckedMoveOutcome.Unknown;
-            return new CheckedMoveResult(outcome, ex.Message);
+            return FailedExec(ex);
         }
 
         if (!executed)

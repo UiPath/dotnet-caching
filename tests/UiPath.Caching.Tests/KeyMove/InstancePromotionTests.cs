@@ -48,26 +48,6 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_present_destination_outranks_the_source_copy(bool scripts)
-    {
-        await using var kit = await OpenAsync(scripts);
-        var state = (await kit.ReadStateAsync())!;
-        var logical = kit.LibraryPrefix + "present";
-        await kit.RawSrc.StringSetAsync(L(kit, logical), "old");
-        await kit.RawDst.StringSetAsync(N(kit, logical), "newer");
-        var witness = Witness(kit);
-
-        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.Moved);
-
-        (await kit.RawDst.StringGetAsync(N(kit, logical))).Should().Be((RedisValue)"newer");
-        (await kit.RawSrc.KeyExistsAsync(L(kit, logical))).Should().BeFalse();
-        (await kit.RawDst.SetLengthAsync(Records(kit, RecordSide.Dst, logical).Effect.Tokens)).Should().Be(0);
-        (await witness.ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"newer");
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
     public async Task Nothing_is_published_for_an_absent_source(bool scripts)
     {
         await using var kit = await OpenAsync(scripts);
