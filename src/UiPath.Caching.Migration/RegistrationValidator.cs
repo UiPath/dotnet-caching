@@ -55,7 +55,7 @@ internal static class RegistrationValidator
             violations.Add($"Redis.{nameof(RedisCacheOptions.FrameClock)} is {redisOptions.FrameClock}: the router's reads judge by the server's clock, as the source's do.");
         }
 
-        // The router's provider is Redis-only, passes absolute deadlines and awaits its writes, so jitter, fail-safe and background writes never reach it.
+        // The router's provider is Redis-only, passes absolute deadlines and awaits its writes, so jitter, fail-safe, background writes and the local tier's lifetimes and jitter never reach it.
         // The router's caches never use it, but an inherited policy the library itself would refuse is refused here too.
         if (cacheOptions.DefaultCachePolicy is { FailSafeDistributedReadTimeout.Ticks: > 0 } inherited && inherited.FailSafeTimeout is not { Ticks: > 0 })
         {

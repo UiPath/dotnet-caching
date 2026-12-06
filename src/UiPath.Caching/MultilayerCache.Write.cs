@@ -185,7 +185,7 @@ internal sealed partial class MultilayerCache
             return new ValueTask<bool>(false);
         }
 
-        var localMaxExpiration = policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        var localMaxExpiration = ConnectedLifetime(policy);
         if (localMaxExpiration is { } max && max <= TimeSpan.Zero)
         {
             LogTryAddSkippedNonPositiveLocalRetention(Logged(options, typeof(T)), max);
@@ -630,7 +630,7 @@ internal sealed partial class MultilayerCache
                         s.Cache.RemoveLocal(s.Entries);
                     }
 
-                    return (set, s.Cache.KeepAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: keeper, s.Policy), static (x, max) => Array.TrueForAll(x.Entries, e => x.Keeper.Local(e.CacheEntry.CacheKey.Name, (x.Cache, e, max, x.Policy), static y => y.Cache.MemorySet(y.e.CacheEntry, y.e.Value, y.max, null, y.Policy))), s.Token));
+                    return (set, s.Cache.KeepEachAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: keeper, s.Policy), s.Entries.Length, static (x, i, max) => x.Keeper.Local(x.Entries[i].CacheEntry.CacheKey.Name, (x.Cache, e: x.Entries[i], max, x.Policy), static y => y.Cache.MemorySet(y.e.CacheEntry, y.e.Value, y.max, null, y.Policy)), s.Token));
                 },
                 token).ConfigureAwait(false);
         }

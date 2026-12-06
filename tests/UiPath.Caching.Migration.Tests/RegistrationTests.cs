@@ -31,7 +31,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Caching.TelemetryEnabled=true",
         "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none", "Policy.FailSafeDistributedReadTimeout=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
-        "Policy.LocalExpirationDisconnected=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",
+        "Policy.LocalExpirationDisconnected=none", "Policy.LocalExpirationOnRead=none", "Policy.LocalJitterMaxDuration=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",
         "Policy.Rehydrate=none", "Policy.RehydrateEnabled=none", "Policy.Serializer=none",
     ];
 

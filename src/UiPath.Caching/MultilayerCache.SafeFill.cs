@@ -156,7 +156,7 @@ internal sealed partial class MultilayerCache
                 var adopted = _cacheEntryFactory.Create<T?>(filled.Existing, deadline);
                 if (filled.Expiration is not null && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame)
                 {
-                    KeepIfIntact(keeper, s, s.Options with { Expiration = deadline, Metadata = null }, filled.Existing, adopted, ConnectedLifetime(s.Policy));
+                    KeepIfIntact(keeper, s, s.Options with { Expiration = deadline, Metadata = null }, filled.Existing, adopted, ReadLifetime(s.Policy));
                 }
 
                 return new(adopted, false);
@@ -395,7 +395,7 @@ internal sealed partial class MultilayerCache
 
         var stored = _cacheEntryFactory.Create<T?>(filled.Existing, deadline);
         ApplyLocal(name, (Cache: this, Options: options with { Expiration = deadline }, Value: filled.Existing, Policy: policy, Kept: kept, Stored: stored), static s =>
-            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Kept) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Stored, s.Policy, read: true));
+            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Kept) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ReadLifetime(s.Policy), s.Stored, s.Policy, read: true));
     }
 
     private bool RemoveHeld(string name)
