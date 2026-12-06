@@ -113,14 +113,23 @@ internal sealed partial class MoveScripts
         return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, tokenLifetime, journal, null, cancellationToken);
     }
 
+    /// <param name="owned">Checked before the script and before each watched attempt; false ends the effect with <see cref="OwnershipLostException"/>.</param>
     internal Task<CheckedMoveResult> PersistentCheckedEffectAsync(
-        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, WitnessIndex index, TimeProvider timeProvider, CancellationToken cancellationToken)
+        CheckedMoveKeys keys,
+        CheckedMoveExpectation expected,
+        RedisValue value,
+        long lifetime,
+        string token,
+        WitnessIndex index,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken,
+        Func<bool>? owned = null)
     {
         CheckLife(lifetime, nameof(lifetime));
         ArgumentException.ThrowIfNullOrEmpty(expected.Id);
         ArgumentException.ThrowIfNullOrEmpty(token);
         RequireIndexName(index);
-        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken);
+        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken, owned);
     }
 
     internal async Task DeleteCheckedTokenSetsAsync(IEnumerable<RedisKey> tokenSets, CancellationToken cancellationToken)
@@ -284,17 +293,20 @@ internal sealed partial class MoveScripts
         long? tokenLifetime,
         CheckedJournalWrite? journal,
         WitnessIndex? index,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? owned = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (UsesScripts)
         {
+            RequireOwnership(owned);
             return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false);
         }
 
         var clock = timeProvider ?? TimeProvider.System;
         for (var attempt = 0; attempt < CheckedWatchAttempts; attempt++)
         {
+            RequireOwnership(owned);
             if (await TryCheckedEffectAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false) is { } result)
             {
                 return result;
