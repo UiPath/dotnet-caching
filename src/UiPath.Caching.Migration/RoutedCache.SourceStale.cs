@@ -21,7 +21,7 @@ internal sealed partial class RoutedCache<T>
         }
 
         var generated = await expiring(argument, token).ConfigureAwait(false);
-        return new(generated.Value, FactoryExpiry(generated));
+        return new(generated.Value, FactoryExpiry(generated), Storage: generated.Storage);
     }
 
     // Caller cancellation stays synchronous until the registration is detached for a late fill.
@@ -208,6 +208,12 @@ internal sealed partial class RoutedCache<T>
                 return result.Value;
             }
 
+            if (result.Storage != GeneratedStorage.Both)
+            {
+                KeepScoped(read.Key, read.Mark, read.Write.Tier, value, result.Expiry, result.Storage);
+                return value;
+            }
+
             using var admission = _core.Admit();
             var fill = new FillBox<T> { ObservedStale = read.Candidate };
             await WriteAsync(read.Key.Key, value, result.Expiry, read.Write, read.Guard, asFill: true, fill, _core.StopToken).ConfigureAwait(false);
@@ -295,5 +301,5 @@ internal sealed partial class RoutedCache<T>
 
     private readonly record struct SourceFactoryRead(LocalKey Key, KeyState State, FillMark Mark, FillGuard Guard, Route Write, SourceStaleCandidate<T> Candidate);
 
-    private readonly record struct SourceFactoryResult(T? Value, CacheExpiry Expiry, bool FromStorage = false, SourceStaleCandidate<T>? Stale = null, ExceptionDispatchInfo? Failure = null, Task<T?>? HandedOff = null);
+    private readonly record struct SourceFactoryResult(T? Value, CacheExpiry Expiry, bool FromStorage = false, SourceStaleCandidate<T>? Stale = null, ExceptionDispatchInfo? Failure = null, Task<T?>? HandedOff = null, GeneratedStorage Storage = GeneratedStorage.Both);
 }

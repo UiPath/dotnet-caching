@@ -7,6 +7,10 @@ internal sealed partial class MultilayerCache
     private const string FailSafeBackgroundEvent = "cache.fail_safe.background";
     private const string FailSafeTagCacheName = "cache.name";
     private const string FailSafeTagOutcome = "outcome";
+    private const string OutcomeStored = "stored";
+    private const string OutcomeDiscarded = "discarded";
+    private const string OutcomeFailed = "failed";
+    private const string OutcomeNotStored = "not_stored";
     private const string ReasonError = "error";
     private const string ReasonTimeout = "timeout";
 
@@ -279,7 +283,7 @@ internal sealed partial class MultilayerCache
     /// <param name="innerUnconfirmed">The generation followed a read the inner tier could not confirm, so its value is kept locally only, late as on time.</param>
     private async Task<ICacheEntry<T?>?> FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, bool innerUnconfirmed, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
-        var outcome = "failed";
+        var outcome = OutcomeFailed;
         var shutdown = default(CancellationTokenRegistration);
         try
         {
@@ -288,7 +292,7 @@ internal sealed partial class MultilayerCache
             var result = await generation.ConfigureAwait(false);
             if (Disposed || !StillKept(options.CacheKey.Name, replaced))
             {
-                outcome = "discarded";
+                outcome = OutcomeDiscarded;
                 return null;
             }
 
@@ -301,7 +305,7 @@ internal sealed partial class MultilayerCache
             {
                 var lateScope = new GenerationScope(null, options.Token);
                 var entry = await store(this, options, result, policy, innerUnconfirmed ? lateScope.AfterUnconfirmedRead() : lateScope, localOnly).ConfigureAwait(false);
-                outcome = late.Written ? "stored" : "discarded";
+                outcome = late.Outcome;
                 return late.AcceptedConfirmation ? entry : null;
             }
             finally
@@ -317,7 +321,7 @@ internal sealed partial class MultilayerCache
         catch (Exception)
         {
             // Ended after the cache was disposed: nothing was stored and nothing is wrong.
-            outcome = "discarded";
+            outcome = OutcomeDiscarded;
         }
         finally
         {
@@ -343,6 +347,15 @@ internal sealed partial class MultilayerCache
         if (Volatile.Read(ref _lateStores) != 0 && LateOf.Value is { } late)
         {
             late.Written = written;
+        }
+    }
+
+    /// <summary>A late value its generator asked to keep nowhere (<see cref="GeneratedStorage.None"/>): reported apart from a value the store threw away.</summary>
+    private void RecordLateUnstored()
+    {
+        if (Volatile.Read(ref _lateStores) != 0 && LateOf.Value is { } late)
+        {
+            late.Unstored = true;
         }
     }
 
@@ -383,6 +396,17 @@ internal sealed partial class MultilayerCache
         public (TimeSpan Elapsed, long At)? Ran { get; } = ran;
 
         public bool Written { get; set; }
+
+        /// <summary>Whether the generator asked for its value to be kept nowhere.</summary>
+        public bool Unstored { get; set; }
+
+        /// <summary>The <c>outcome</c> tag of the late store's event.</summary>
+        public string Outcome => (Written, Unstored) switch
+        {
+            (true, _) => OutcomeStored,
+            (false, true) => OutcomeNotStored,
+            _ => OutcomeDiscarded,
+        };
 
         public bool AcceptedConfirmation { get; set; }
 

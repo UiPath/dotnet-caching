@@ -154,6 +154,31 @@ public sealed partial class SourceCapabilitiesTests
         source.Rows["foreign/key"].Read.Value.Should().Be(replacement);
     }
 
+    [Theory]
+    [InlineData(GeneratedStorage.MemoryOnly, 1)]
+    [InlineData(GeneratedStorage.None, 2)]
+    public async Task A_factory_value_that_asks_for_less_than_both_tiers_replaces_no_stale_copy(GeneratedStorage storage, int runs)
+    {
+        var source = new InPlaceSource();
+        var policy = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true };
+        var node = await OpenAsync(source, sourcePolicy: policy, localCap: TimeSpan.FromMinutes(1));
+        var now = Clock.GetUtcNow();
+        var stale = new Item("old");
+        source.Put("key", stale, new(now, now.AddMinutes(1)));
+        var calls = 0;
+        Task<GeneratedValue<Item>> Generate(CancellationToken token)
+        {
+            calls++;
+            return Task.FromResult(new GeneratedValue<Item>(new Item("fresh"), now.AddMinutes(5)) { Storage = storage });
+        }
+
+        (await ((ICache<Item>)node.Cache).GetOrAddWithExpirationAsync("key", Generate, Ct)).Should().Be(new Item("fresh"));
+        (await ((ICache<Item>)node.Cache).GetOrAddWithExpirationAsync("key", Generate, Ct)).Should().Be(new Item("fresh"));
+
+        calls.Should().Be(runs, "a memory-only value is kept in the router's local tier, and one with no storage nowhere");
+        source.Rows["foreign/key"].Read.Value.Should().Be(stale, "neither instance is written");
+    }
+
     [Fact]
     public async Task A_joining_caller_reloads_when_the_shared_stale_copy_expires_before_consumption()
     {

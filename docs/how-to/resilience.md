@@ -665,7 +665,9 @@ expiration as an instant on the system clock.
 
 **Opting one value out.** A negative result or a placeholder should not outlive its own expiration.
 Return it from `GetOrAddWithExpirationAsync` with `SkipFailSafe`: it is cached as usual, is not kept
-for fail-safe, and drops the value kept before it.
+for fail-safe, and drops the value kept before it. The example returns a null, which is cached only
+with `CacheNullValues` on for the provider: turn it on for this pattern, or the null is not stored
+and every call runs the generator again.
 
 ```csharp
 var location = await cache.GetOrAddWithExpirationAsync(key, this, static async (self, ct) =>
@@ -688,8 +690,9 @@ and `local` for a value the node held itself. Stale plain reads have their own e
 still counts one event per fallback. Each cache reports at most once per source every 30 seconds, with an
 information log. The count covers the reads since the previous report, and a count still pending is
 reported when the cache is disposed.
-`cache.fail_safe.background` (tag `outcome` = `stored`, `discarded` or `failed`) for each generator
-that finished after the soft timeout. `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
+`cache.fail_safe.background` (tag `outcome` = `stored`, `discarded`, `not_stored` or `failed`) for each generator
+that finished after the soft timeout. `not_stored` is a value whose generator asked to keep it nowhere
+(`GeneratedStorage.None`). `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
 or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
 generator that confirmed the previous value, the value kept by fail-safe included.
 
