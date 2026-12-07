@@ -12,6 +12,9 @@ internal sealed class FakeBus
     /// <summary>What the topics report through <see cref="ITopicSubscriptionState"/>.</summary>
     public bool Subscribed { get; set; } = true;
 
+    /// <summary>The name of one topic that reports itself unsubscribed whatever <see cref="Subscribed"/> says; null for none.</summary>
+    public string? UnsubscribedTopic { get; set; }
+
     /// <summary>When set, a publish throws it, as a timeout does.</summary>
     public Exception? FailWith { get; set; }
 
@@ -41,6 +44,9 @@ internal sealed class FakeBus
     public Action<ICacheEvent>? OnPublish { get; set; }
 
     public List<ICacheEvent> Events { get; } = [];
+
+    /// <summary>The topic of each event in <see cref="Events"/>, in the same order.</summary>
+    public List<string> Topics { get; } = [];
 
     public ITopicProvider For(Uri node) => new Provider(this, node);
 
@@ -78,6 +84,7 @@ internal sealed class FakeBus
 
         Published++;
         Events.Add(ev);
+        Topics.Add(topic);
         OnPublish?.Invoke(ev);
         foreach (var (subscribedTopic, node, observer) in Snapshot())
         {
@@ -120,7 +127,7 @@ internal sealed class FakeBus
 
     private sealed class Topic(FakeBus bus, Uri node, TopicKey key) : ITopic<ICacheEvent>, ITopicSubscriptionState
     {
-        public bool IsSubscribed => bus.Subscribed;
+        public bool IsSubscribed => bus.Subscribed && bus.UnsubscribedTopic != key.Name;
 
         public TopicKey TopicKey => key;
 

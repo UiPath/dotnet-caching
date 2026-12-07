@@ -1,5 +1,6 @@
 using System.Buffers;
 using StackExchange.Redis;
+using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 
@@ -67,6 +68,12 @@ public sealed class RouterBuilder
     internal IChannelBridge? Bridge { get; private set; }
 
     internal int BridgeMaxPending { get; private set; } = BridgeHost.DefaultMaxPending;
+
+    /// <summary>The router also publishes on, and listens to, the topic a direct cache of each value type uses.</summary>
+    internal bool DirectPeerTopics { get; private set; }
+
+    /// <summary>The strategy that names those topics; null for the default one with the router stack's separator.</summary>
+    internal ITopicKeyStrategy? DirectTopicKeys { get; private set; }
 
     internal KeyMoveSetup? KeyMove { get; private set; }
 
@@ -143,6 +150,18 @@ public sealed class RouterBuilder
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPendingPublishes, 1);
         Bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         BridgeMaxPending = maxPendingPublishes;
+        return this;
+    }
+
+    /// <summary>
+    /// Lets router nodes and nodes that use a direct <see cref="ICache{T}"/> of the same value type evict each other's local copies, as in a rolling deploy that mixes them.
+    /// Each string cache also publishes its key events and clears on the topic such a direct cache uses, and listens to it. Off by default: without it, the router uses its own topics only.
+    /// </summary>
+    /// <param name="topicKeys">The topic key strategy the direct caches use; null for the default strategy with the router stack's key separator.</param>
+    public RouterBuilder UseDirectPeerTopics(ITopicKeyStrategy? topicKeys = null)
+    {
+        DirectPeerTopics = true;
+        DirectTopicKeys = topicKeys;
         return this;
     }
 
