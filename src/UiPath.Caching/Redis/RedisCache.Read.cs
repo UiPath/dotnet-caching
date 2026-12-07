@@ -727,7 +727,7 @@ internal sealed partial class RedisCache
             if (oneGet)
             {
                 (value, life) = await ReadCarriedAsync(redisKey, token).ConfigureAwait(false);
-                if (!life.IsCarried && !life.IsLate)
+                if (!life.IsCarriedOrLate)
                 {
                     // The pipeline gave its default: an open circuit refused the GET or the PTTL.
                     ret = UnconfirmedMiss<T>.Instance;
@@ -1143,12 +1143,7 @@ internal sealed partial class RedisCache
         {
             return [];
         }
-        var redisKeys = new RedisKey[keys.Length];
-        for (var i = 0; i < keys.Length; i++)
-        {
-            redisKeys[i] = ToRedisKey(keys[i], token);
-        }
-
+        var redisKeys = ToRedisKeys(keys, token);
         if (!IsConnected)
         {
             return GetDefaultEntries<T>(keys);
@@ -1165,7 +1160,8 @@ internal sealed partial class RedisCache
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
             var groups = SlotGroups(redisKeys, _logger);
             List<int>? again;
-            if (format.Frame.Window <= TimeSpan.Zero && OneGetEntryRead)
+            var windowed = format.Frame.Window > TimeSpan.Zero;
+            if (!windowed && OneGetEntryRead)
             {
                 var carried = await ReadCarriedManyAsync(redisKeys, groups, token).ConfigureAwait(false);
                 answered = true;
@@ -1173,27 +1169,9 @@ internal sealed partial class RedisCache
             }
             else
             {
-                // Under a format with a window no pair is sent: every key goes to the anchored read.
-                var groupReads = await PerSlotAsync(
-                    format.Frame.Window > TimeSpan.Zero ? [] : groups,
-                    (Self: this, Keys: redisKeys, Token: token),
-                    static async (s, group) =>
-                    {
-                        var read = new StrongBox<StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?>();
-                        var committed = await s.Self._read.ExecuteAsync(
-                        ReadManyAsync,
-                        (s.Self, Keys: Pick(s.Keys, group), Read: read),
-                        default,
-                        s.Token).ConfigureAwait(false);
-                        return committed ? read.Value : null;
-                    },
-                    null,
-                    LogRedisCacheException).ConfigureAwait(false);
+                var groupReads = await ReadEntryGroupsAsync(redisKeys, groups, windowed, token).ConfigureAwait(false);
                 answered = true;
-
-                again = format.Frame.Window > TimeSpan.Zero
-                    ? [.. Enumerable.Range(0, keys.Length)]
-                    : RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
+                again = RecordEntryGroups(keys, groups, groupReads, windowed, reads, retValues, format, ref unreadableKeys);
             }
 
             if (again is not null)
@@ -1224,7 +1202,7 @@ internal sealed partial class RedisCache
         {
             operation.Stop();
             LogRedisCacheException(ex);
-            retValues = answered ? GetDefaultEntriesKeepingUnconfirmed(retValues) : GetUnconfirmedEntries<T>(keys);
+            retValues = EntriesAfterFailure(keys, retValues, answered);
             reads = InitReads(redisKeys);
         }
         finally
@@ -1239,6 +1217,39 @@ internal sealed partial class RedisCache
 
         return retValues;
     }
+
+    private RedisKey[] ToRedisKeys(CacheKey[] keys, CancellationToken token)
+    {
+        var redisKeys = new RedisKey[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            redisKeys[i] = ToRedisKey(keys[i], token);
+        }
+
+        return redisKeys;
+    }
+
+    /// <summary>The value and TTL pair of each slot group, one read per group. Under a format with a window no pair is sent: every key goes to the anchored read.</summary>
+    private Task<StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?[]> ReadEntryGroupsAsync(RedisKey[] redisKeys, int[][] groups, bool windowed, CancellationToken token) =>
+        PerSlotAsync(
+            windowed ? [] : groups,
+            (Self: this, Keys: redisKeys, Token: token),
+            static async (s, group) =>
+            {
+                var read = new StrongBox<StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?>();
+                var committed = await s.Self._read.ExecuteAsync(
+                ReadManyAsync,
+                (s.Self, Keys: Pick(s.Keys, group), Read: read),
+                default,
+                s.Token).ConfigureAwait(false);
+                return committed ? read.Value : null;
+            },
+            null,
+            LogRedisCacheException);
+
+    /// <summary>The entries a failed batch read leaves: once the server answered, the unconfirmed ones stay and the rest are misses. Before that every key is unconfirmed.</summary>
+    private KeyValuePair<CacheKey, ICacheEntry<T?>>[] EntriesAfterFailure<T>(CacheKey[] keys, KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries, bool answered) =>
+        answered ? GetDefaultEntriesKeepingUnconfirmed(entries) : GetUnconfirmedEntries<T>(keys);
 
     private void RecordAnchoredEntries<T, TFormat>(CacheKey[] keys, (RedisKey Key, bool Hit)[] reads, int[] positions, (RedisValue[] Values, KeyLife[] Lives) batch, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
         where TFormat : struct, IValueFormat
@@ -1261,9 +1272,15 @@ internal sealed partial class RedisCache
         }
     }
 
-    private List<int>? RecordEntryGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?[] groupReads, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+    private List<int>? RecordEntryGroups<T, TFormat>(CacheKey[] keys, int[][] groups, StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?[] groupReads, bool windowed, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
         where TFormat : struct, IValueFormat
     {
+        if (windowed)
+        {
+            // No pair was read: every key goes to the anchored read.
+            return [.. Enumerable.Range(0, keys.Length)];
+        }
+
         List<int>? again = null;
         for (var g = 0; g < groups.Length; g++)
         {
@@ -1300,7 +1317,7 @@ internal sealed partial class RedisCache
         for (var i = 0; i < keys.Length; i++)
         {
             var life = batch.Lives[i];
-            if (!life.IsCarried && !life.IsLate)
+            if (!life.IsCarriedOrLate)
             {
                 // Its slot's MGET or its own PTTL went unanswered: the key may hold a value. The keys the server answered keep their entries.
                 retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], UnconfirmedMiss<T>.Instance);
