@@ -15,6 +15,16 @@ internal static partial class FrameScripts
           if at == '-1' then return redis.call('PERSIST', KEYS[1]) end
           return redis.call('PEXPIREAT', KEYS[1], at)
         end
+        local function stamp()
+          if at == '-1' then return '\255\255\255\255\255\255\255\127' end
+          local n = tonumber(at)
+          local b = {}
+          for i = 1, 8 do
+            b[i] = n % 256
+            n = math.floor(n / 256)
+          end
+          return string.char(unpack(b))
+        end
         local function says(e, word)
           if type(e) == 'table' then e = e.err end
           return string.find(tostring(e), word, 1, true) ~= nil
@@ -31,10 +41,14 @@ internal static partial class FrameScripts
         if n < 3 then return today() end
         local v = redis.call('GETRANGE', KEYS[1], 0, 24)
         local f = string.byte(v, 3)
-        if f == 0 or f > 7 then return today() end
+        local deadline = f == 16 or f == 18 or f == 20 or f == 22
+        if f == 0 or (f > 7 and not deadline) then return today() end
         local windowed = f % 2 == 1
         local o = 4
-        if windowed then
+        if deadline then
+          if n < 11 then return today() end
+          o = 12
+        elseif windowed then
           if n < 15 then return today() end
           if string.byte(v, 12) + string.byte(v, 13) + string.byte(v, 14) + string.byte(v, 15) == 0 then return today() end
           o = 16
@@ -43,7 +57,7 @@ internal static partial class FrameScripts
           if n - o + 1 < 8 then return today() end
           o = o + 8
         end
-        if f >= 4 then
+        if f % 8 >= 4 then
           if n - o + 1 < 2 then return today() end
           local len = string.byte(v, o) + string.byte(v, o + 1) * 256
           o = o + 2
@@ -58,7 +72,10 @@ internal static partial class FrameScripts
         end
         if c == 14 or c == 15 then return today() end
         if windowed then return 0 end
-        if ARGV[2] == '1' then return today() end
+        if ARGV[2] == '1' then
+          if deadline then redis.pcall('SETRANGE', KEYS[1], 3, stamp()) end
+          return today()
+        end
         local inner = redis.call('GETRANGE', KEYS[1], o - 1, -1)
         local set
         if at == '-1' then
@@ -77,7 +94,8 @@ internal static partial class FrameScripts
     /// <summary>
     /// The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows.
     /// ARGV[1] is the requested expiration in Unix milliseconds, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open.
-    /// Every path ends in one command that writes, or in none, and nothing runs after it.
+    /// Every path ends in one command that writes, or in none, and nothing runs after it, except that an open gate first rewrites the deadline of a frame that carries one.
+    /// That rewrite may fail, for a user without the <c>SETRANGE</c> grant or at <c>maxmemory</c>. The TTL command still runs, and the old deadline stays.
     /// </summary>
     internal static string BuildRefresh(string setOption) =>
         RefreshTemplate.Replace("@OPTION@", setOption, StringComparison.Ordinal);

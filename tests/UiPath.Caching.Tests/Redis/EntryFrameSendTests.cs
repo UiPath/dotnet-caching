@@ -159,6 +159,58 @@ public class EntryFrameSendTests
         never.Should().Be(TimeSpan.MaxValue);
     }
 
+    [Fact]
+    public void A_deadline_spec_frames_the_deadline_and_sends_the_logical_life()
+    {
+        var cache = Cache();
+        var validators = EntryValidators.From("\"e\"", null);
+        var spec = new FrameSpec(TimeSpan.Zero, null) { Deadline = true };
+        var withETag = new FrameSpec(TimeSpan.Zero, validators) { ETagLength = EntryFrame.MeasureETag(validators!.ETag, out _), Deadline = true };
+        var neverWithWindow = new FrameSpec(Window, null) { Deadline = true };
+        var until = Start.AddSeconds(10);
+
+        var (relative, life) = cache.Framed("\"v\""u8.ToArray(), Life, spec);
+        var (absolute, deadline) = cache.FramedUntil("\"v\""u8.ToArray(), until, spec);
+        var (tagged, _) = cache.Framed("\"v\""u8.ToArray(), Life, withETag);
+        var (never, forever) = cache.Framed("\"v\""u8.ToArray(), TimeSpan.MaxValue, neverWithWindow);
+
+        ((byte[])relative!)[..3].Should().Equal(0x0E, 0x01, 0x10);
+        EntryFrame.TryRead((byte[])relative!, out var frame).Should().BeTrue();
+        frame.Expiration.Should().Be(Start + Life);
+        life.Should().Be(Life);
+        EntryFrame.TryRead((byte[])absolute!, out var untilFrame).Should().BeTrue();
+        untilFrame.Expiration.Should().Be(until);
+        deadline.Should().Be(until);
+        ((byte[])tagged!)[2].Should().Be(0x14);
+        ((byte[])never!)[..3].Should().Equal(0x0E, 0x01, 0x10);
+        EntryFrame.TryRead((byte[])never!, out var neverFrame).Should().BeTrue();
+        neverFrame.Expiration.Should().Be(DateTimeOffset.MaxValue);
+        forever.Should().Be(TimeSpan.MaxValue);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_send_form_of_a_deadline_frame_keeps_its_life(bool open)
+    {
+        var cache = Cache();
+        var until = Start.AddSeconds(10);
+        RedisValue stored = EntryFrame.WriteDeadline("\"v\""u8, until, null, 0);
+        _gate.Open = open;
+        var expected = open ? (byte[])stored! : "\"v\""u8.ToArray();
+
+        var (bytes, life) = cache.SendForm(stored, Life);
+        var (untilBytes, deadline) = cache.SendFormUntil(stored, until);
+        var left = cache.SendFormLeft(stored, until, default);
+
+        ((byte[])bytes!).Should().Equal(expected);
+        life.Should().Be(Life);
+        ((byte[])untilBytes!).Should().Equal(expected);
+        deadline.Should().Be(until);
+        ((byte[])left!.Value.Bytes!).Should().Equal(expected);
+        left.Value.Ttl.Should().Be(TimeSpan.FromSeconds(10));
+    }
+
     private RedisCache Cache()
     {
         var connector = Substitute.For<IRedisConnector>();

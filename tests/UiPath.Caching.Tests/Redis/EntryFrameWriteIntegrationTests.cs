@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 
@@ -104,6 +105,14 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         GateInGenerator,
         GateBetweenAttempts,
         ReservedByte,
+    }
+
+    public enum ClientWrite
+    {
+        Set,
+        GetOrAddMiss,
+        TryAdd,
+        ManySet,
     }
 
     public static TheoryData<Fill, Fenced7> FencedFills
@@ -1277,6 +1286,108 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         Ms(Frame(bytes).Expiration).Should().Be(Ms(result.Expiration!.Value));
     }
 
+    [Theory]
+    [InlineData(ClientWrite.Set)]
+    [InlineData(ClientWrite.GetOrAddMiss)]
+    [InlineData(ClientWrite.TryAdd)]
+    [InlineData(ClientWrite.ManySet)]
+    public async Task A_client_clock_cache_stores_a_deadline_frame_whose_expiration_is_the_key_deadline(ClientWrite call)
+    {
+        var node = await ClientClockNodeAsync();
+        var (id, key) = NewKey();
+        var at = Now;
+
+        var stored = call switch
+        {
+            ClientWrite.Set => await node.Cache.SetAsync(key, "v", Life, null, Ct),
+            ClientWrite.GetOrAddMiss => await node.Cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>("v"), Life, null, Ct) == "v",
+            ClientWrite.TryAdd => await node.Cache.TryAddAsync(key, "v", Life, null, Ct),
+            _ => await node.Cache.SetAsync([new KeyValuePair<CacheKey, string?>(key, "v")], Life, null, Ct),
+        };
+
+        stored.Should().BeTrue();
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes![..3].Should().Equal(0x0E, 0x01, 0x10);
+        var frame = Frame(bytes);
+        frame.HasDeadline.Should().BeTrue();
+        Ms(frame.Expiration).Should().BeCloseTo(Ms(at + Life), 5);
+        frame.Inner.ToArray().Should().Equal(JsonV);
+        AssertTtl(ttl, Life);
+        ttl!.Value.Should().BeGreaterThan(Life - Slack, "the TTL is the life, with no window added");
+    }
+
+    [Fact]
+    public async Task A_client_clock_cache_stores_the_never_sentinel_for_a_value_without_expiry()
+    {
+        var node = await ClientClockNodeAsync();
+        var (id, key) = NewKey();
+
+        (await node.Cache.SetAsync(key, "v", TimeSpan.MaxValue, Windowed, Ct)).Should().BeTrue();
+
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes![..3].Should().Equal(0x0E, 0x01, 0x10);
+        BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(3)).Should().Be(long.MaxValue);
+        Frame(bytes).Expiration.Should().Be(DateTimeOffset.MaxValue);
+        ttl.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_server_clock_cache_stores_the_plain_value()
+    {
+        var node = await _rig.NodeAsync();
+        var (id, key) = NewKey();
+
+        (await node.Cache.SetAsync(key, "v", Life, null, Ct)).Should().BeTrue();
+
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes.Should().Equal(JsonV);
+        AssertTtl(ttl, Life);
+    }
+
+    [Fact]
+    public async Task With_the_gate_closed_a_client_clock_cache_stores_the_plain_value()
+    {
+        var node = await ClientClockNodeAsync();
+        _rig.WriteGate.Close();
+        var (id, key) = NewKey();
+
+        (await node.Cache.SetAsync(key, "v", Life, null, Ct)).Should().BeTrue();
+
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes.Should().Equal(JsonV);
+        AssertTtl(ttl, Life);
+    }
+
+    [Fact]
+    public async Task A_windowed_write_on_a_client_clock_cache_keeps_the_windowed_frame()
+    {
+        var node = await ClientClockNodeAsync();
+        var (id, key) = NewKey();
+        var at = Now;
+
+        (await node.Cache.SetAsync(key, "v", Life, Windowed, Ct)).Should().BeTrue();
+
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes![..3].Should().Equal(0x0E, 0x01, 0x01);
+        var frame = Frame(bytes);
+        frame.Window.Should().Be(Window);
+        Ms(frame.Expiration).Should().Be(Ms(at + Life));
+        AssertTtl(ttl, Life, Window);
+    }
+
+    [Fact]
+    public async Task A_value_that_starts_with_a_reserved_byte_stays_plain()
+    {
+        var node = await ClientClockNodeAsync(serializer: new RawByteSerializerProxy());
+        var (id, key) = NewKey();
+
+        (await node.Cache.SetAsync(key, Reserved, Life, null, Ct)).Should().BeTrue();
+
+        var (bytes, ttl) = await _rig.ReadRawAsync(id);
+        bytes.Should().Equal(Reserved);
+        AssertTtl(ttl, Life);
+    }
+
     private static bool Fenced(InstantCall call) => call is InstantCall.GetOrAddFenced or InstantCall.ResultFenced or InstantCall.BatchGetOrAddFenced or InstantCall.TryAddOverTombstone;
 
     private static (string Id, CacheKey Key) NewKey(string? tag = null)
@@ -1325,6 +1436,9 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
                 break;
         }
     }
+
+    private Task<FrameWriteRig.Node> ClientClockNodeAsync(ISerializerProxy<byte[]>? serializer = null) =>
+        _rig.NodeAsync(o => o.FrameClock = FrameClock.Client, serializer);
 
     /// <summary>A result call alone, or one that joined the run of <paramref name="joined"/> while its generator waited.</summary>
     private async Task<CacheResult<string>> JoinedResultAsync(FrameWriteRig.Node node, Generated joined, CacheKey key, CachePolicy? policy = null, DateTimeOffset? own = null, DateTimeOffset? instant = null, Action? during = null)

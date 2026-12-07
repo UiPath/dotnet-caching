@@ -10,6 +10,7 @@ internal readonly struct EntryFrame
     public const byte Version = 1;
     public const int ExpirationOffset = 3;
     public const int HeadLength = 15;
+    public const int DeadlineHeadLength = ExpirationOffset + sizeof(long);
     public const int MaxETagBytes = 1024;
 
     private const int WindowOffset = ExpirationOffset + sizeof(long);
@@ -17,15 +18,19 @@ internal readonly struct EntryFrame
     private const byte LastModifiedFlag = 2;
     private const byte ETagFlag = 4;
     private const byte PreciseFlag = 8;
-    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag;
+    // No negotiation slot of its own, unlike the precise flag: no released build reads frames without knowing this flag.
+    // A build of main from before it takes such a frame for a plain value, so it must not share Redis with a client-clock node.
+    private const byte DeadlineFlag = 16;
+    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag | DeadlineFlag;
     private const int PreciseHeadLength = ExpirationOffset + 2 * sizeof(long);
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly long MinUnixMilliseconds = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
     private static readonly long MaxUnixMilliseconds = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
-    private EntryFrame(DateTimeOffset expiration, TimeSpan window, string? etag, DateTimeOffset? lastModified, ReadOnlyMemory<byte> inner, DateTimeOffset? physicalUntil)
+    private EntryFrame(DateTimeOffset expiration, TimeSpan window, string? etag, DateTimeOffset? lastModified, ReadOnlyMemory<byte> inner, DateTimeOffset? physicalUntil, bool hasDeadline)
     {
+        HasDeadline = hasDeadline;
         Expiration = expiration;
         Window = window;
         ETag = etag;
@@ -35,6 +40,9 @@ internal readonly struct EntryFrame
     }
 
     public bool HasWindow => Window > TimeSpan.Zero;
+
+    /// <summary>Whether the frame carries the key's deadline in <see cref="Expiration"/>.</summary>
+    public bool HasDeadline { get; }
 
     public DateTimeOffset Expiration { get; }
 
@@ -70,7 +78,7 @@ internal readonly struct EntryFrame
             return false;
         }
 
-        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..], physicalUntil);
+        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..], physicalUntil, (flags & DeadlineFlag) != 0);
         return true;
     }
 
@@ -93,6 +101,10 @@ internal readonly struct EntryFrame
 
     public static bool LooksWindowed(ReadOnlySpan<byte> firstThree) =>
         firstThree.Length >= ExpirationOffset && firstThree[0] == Header && firstThree[1] == Version && (firstThree[2] & WindowFlag) != 0;
+
+    /// <summary>Whether the first three bytes carry the header, the version and the deadline flag.</summary>
+    public static bool LooksDeadline(ReadOnlySpan<byte> firstThree) =>
+        firstThree.Length >= ExpirationOffset && firstThree[0] == Header && firstThree[1] == Version && (firstThree[2] & DeadlineFlag) != 0;
 
     public static bool Needed(TimeSpan window, EntryValidators? validators) =>
         Needed(window, validators, etagLength: 0) || MeasureETag(validators?.ETag, out _) != 0;
@@ -147,21 +159,43 @@ internal readonly struct EntryFrame
             offset = HeadLength;
         }
 
-        if (lastModified is { } modified)
+        WriteValidators(bytes, ref offset, validators, etagLength);
+        inner.CopyTo(bytes[offset..]);
+        return result;
+    }
+
+    /// <summary>A frame that holds the key's deadline, <see cref="DateTimeOffset.MaxValue"/> for no TTL, and the validators.</summary>
+    public static byte[] WriteDeadline(ReadOnlySpan<byte> inner, DateTimeOffset expiration, EntryValidators? validators, int etagLength)
+    {
+        if (StartsWithReservedHeader(inner))
         {
-            BinaryPrimitives.WriteInt64LittleEndian(bytes[offset..], modified.ToUnixTimeMilliseconds());
-            offset += sizeof(long);
+            throw new ArgumentException("An entry frame cannot contain a frame or tombstone header.", nameof(inner));
+        }
+
+        var lastModified = validators?.LastModified;
+        var length = DeadlineHeadLength;
+        var flags = DeadlineFlag;
+        if (lastModified.HasValue)
+        {
+            flags |= LastModifiedFlag;
+            length += sizeof(long);
         }
 
         if (etagLength != 0)
         {
-            BinaryPrimitives.WriteUInt16LittleEndian(bytes[offset..], (ushort)etagLength);
-            offset += sizeof(ushort);
-            var etag = validators?.ETag;
-            Utf8.GetBytes(etag.AsSpan(), bytes.Slice(offset, etagLength));
-            offset += etagLength;
+            flags |= ETagFlag;
+            length += sizeof(ushort) + etagLength;
         }
 
+        var result = new byte[checked(length + inner.Length)];
+        var bytes = result.AsSpan();
+        bytes[0] = Header;
+        bytes[1] = Version;
+        bytes[2] = flags;
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[ExpirationOffset..], expiration == DateTimeOffset.MaxValue ? long.MaxValue : expiration.ToUnixTimeMilliseconds());
+
+        var offset = DeadlineHeadLength;
+        WriteValidators(bytes, ref offset, validators, etagLength);
         inner.CopyTo(bytes[offset..]);
         return result;
     }
@@ -243,11 +277,34 @@ internal readonly struct EntryFrame
         return new DateTimeOffset(Math.Min(until, deadline.UtcTicks), TimeSpan.Zero);
     }
 
+    private static void WriteValidators(Span<byte> bytes, ref int offset, EntryValidators? validators, int etagLength)
+    {
+        if (validators?.LastModified is { } modified)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(bytes[offset..], modified.ToUnixTimeMilliseconds());
+            offset += sizeof(long);
+        }
+
+        if (etagLength != 0)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes[offset..], (ushort)etagLength);
+            offset += sizeof(ushort);
+            var etag = validators?.ETag;
+            Utf8.GetBytes(etag.AsSpan(), bytes.Slice(offset, etagLength));
+            offset += etagLength;
+        }
+    }
+
     private static bool TryReadWindow(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out DateTimeOffset expiration, out TimeSpan window, out DateTimeOffset? physicalUntil)
     {
         expiration = DateTimeOffset.MaxValue;
         window = TimeSpan.Zero;
         physicalUntil = null;
+        if ((flags & DeadlineFlag) != 0)
+        {
+            return TryReadDeadline(bytes, flags, ref offset, out expiration);
+        }
+
         if ((flags & PreciseFlag) != 0)
         {
             return TryReadPrecise(bytes, flags, ref offset, out expiration, out window, out physicalUntil);
@@ -278,6 +335,24 @@ internal readonly struct EntryFrame
         }
 
         offset = HeadLength;
+        return true;
+    }
+
+    private static bool TryReadDeadline(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out DateTimeOffset expiration)
+    {
+        expiration = DateTimeOffset.MaxValue;
+        if ((flags & (WindowFlag | PreciseFlag)) != 0 || bytes.Length < DeadlineHeadLength)
+        {
+            return false;
+        }
+
+        var milliseconds = BinaryPrimitives.ReadInt64LittleEndian(bytes[ExpirationOffset..]);
+        if (milliseconds != long.MaxValue)
+        {
+            expiration = DateTimeOffset.FromUnixTimeMilliseconds(Math.Clamp(milliseconds, MinUnixMilliseconds, MaxUnixMilliseconds));
+        }
+
+        offset = DeadlineHeadLength;
         return true;
     }
 
