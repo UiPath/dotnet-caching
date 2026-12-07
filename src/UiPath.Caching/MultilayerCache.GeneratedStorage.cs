@@ -2,6 +2,10 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
+    /// <summary>The token a store of a run's value uses: the starter's, unless it was cancelled while callers that joined still wait for the value, then the run's, which outlives it.</summary>
+    private static CancellationToken RunToken(in CacheEntryOptions options, in GenerationScope scope) =>
+        options.Token.IsCancellationRequested && !scope.IsAbandoned ? scope.Token : options.Token;
+
     /// <summary>
     /// A generated value that asks for less than both tiers (<see cref="GeneratedValue{T}.Storage"/>): <see cref="GeneratedStorage.MemoryOnly"/> is kept in
     /// the local tier only, with no inner write and no event; <see cref="GeneratedStorage.None"/> is kept nowhere. Either way the caller, and the calls that
@@ -38,22 +42,62 @@ internal sealed partial class MultilayerCache
             RecordLateUnstored();
         }
 
-        // The inner tier may still hold the expired copy of an earlier value, which a stale miss would adopt again as the kept value.
-        return generated.SkipFailSafe && _innerTier.GivesStaleCopies && _innerCache is IStaleCopyTier tier && !GetInnerCacheDisconnected()
-            ? DropStaleCopyAsync(tier, options, entry)
-            : new(entry);
+        // The inner tier may still hold the expired copy of an earlier value, which a stale miss would adopt again as the kept value. Only a policy that keeps such copies can have left one.
+        if (!generated.SkipFailSafe || !StaleCopy.Wanted(policy) || !_innerTier.GivesStaleCopies || _innerCache is not IStaleCopyTier tier)
+        {
+            return new(entry);
+        }
+
+        if (GetInnerCacheDisconnected() || scope.InnerUnconfirmed)
+        {
+            // No removal can be confirmed, as the tier reads as down or the read of this run was not answered: the copy is refused until the note ends.
+            OweStaleDrop(options.CacheKey.Name, policy);
+            return new(entry);
+        }
+
+        return DropStaleCopyAsync(tier, options, entry, policy, RunToken(options, scope));
     }
 
-    private async ValueTask<ICacheEntry<T?>> DropStaleCopyAsync<T>(IStaleCopyTier tier, CacheEntryOptions options, ICacheEntry<T?> entry)
+    /// <summary>
+    /// A value that skips fail-safe and is stored in both tiers replaces the expired copy only when the shared write happens. When it did not, as the tier reads as down, the write failed or
+    /// the value is a null that is not cached, the copy stays and is refused as a failed removal is; when it did, the key's note ends.
+    /// </summary>
+    private void SettleSkippedStore(string name, CachePolicy? skipped, bool written)
+    {
+        if (skipped is not { } original || !StaleCopy.Wanted(original) || !_innerTier.GivesStaleCopies)
+        {
+            return;
+        }
+
+        if (written)
+        {
+            ClearStaleDrop(name);
+        }
+        else
+        {
+            OweStaleDrop(name, original);
+        }
+    }
+
+    // The removal and the note follow the policy of the caller whose run generated the value. A key that callers read under different policies has the guarantee of that caller only: a reader
+    // whose policy keeps copies in the shared tier, where the generating caller's did not, may adopt a copy the removal skipped. This limit is documented, and no per-key widest policy is kept.
+    private async ValueTask<ICacheEntry<T?>> DropStaleCopyAsync<T>(IStaleCopyTier tier, CacheEntryOptions options, ICacheEntry<T?> entry, CachePolicy policy, CancellationToken token)
     {
         try
         {
-            await tier.DropStaleCopyAsync<T>(options.CacheKey, options.Token).ConfigureAwait(false);
+            await tier.DropStaleCopyAsync<T>(options.CacheKey, token).ConfigureAwait(false);
+            ClearStaleDrop(options.CacheKey.Name);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The caller has its value and the removal did not finish: the copy may stay, so it is refused, with nothing to report.
+            OweStaleDrop(options.CacheKey.Name, policy);
         }
         catch (Exception ex)
         {
-            // The caller has its value; the removal is best effort.
+            // The caller has its value; the removal is best effort. The copy stays, so it is refused as the tier is down.
             LogInnerCacheRemoveError(ex, Logged(options, typeof(T)));
+            OweStaleDrop(options.CacheKey.Name, policy);
         }
 
         return entry;

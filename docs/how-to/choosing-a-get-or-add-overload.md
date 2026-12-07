@@ -232,12 +232,19 @@ A `MemoryOnly` value is kept like a local write: under fail-safe it becomes the 
 `SkipFailSafe` is set, which drops it. A `MemoryOnly` null that is not cached (`CacheNullValues` off) drops the kept value,
 as a stored null would. With `SkipFailSafe`, a `MemoryOnly` or `None` value also removes the expired copy that Redis may
 still hold for the key under `FailSafeDistributedEnabled`, so no node adopts it from Redis again. The removal is checked:
-it takes the key only while the key still holds that expired copy, so a value stored since stays. No event is sent, so a
+it takes the key only while the key still holds that expired copy, so a value stored since stays. It runs only under a
+policy with both `FailSafeEnabled` and `FailSafeDistributedEnabled`, so under any other policy the call makes no extra read
+of the Redis primary. When the generator keeps returning a null that is not cached, each call under such a policy reads the
+primary once, since any node may have written a copy. A call with no policy uses the default policy for this rule. While
+Redis reads as down, or when the removal fails or is given up (an open breaker gives it up), the copy stays. The layered node then refuses any copy that is not newer than the
+value it kept, until the note ends. A note is made for `FailSafeMaxStaleAge` and is removed when a removal of the key is confirmed, when a value or a newer copy is read, or, once its time has passed,
+when the cap is reached or Redis is back. The node keeps notes for at most 1024 keys. Past that it fails closed: it logs one warning and refuses every expired copy from Redis until the longest age of the keys it could not note has passed, and a note for a key it already holds is always updated.
+A `SkipFailSafe` value stored in both tiers is noted the same way when it is not written to Redis (Redis reads as down, the read or the write was not answered, or the value is a null that is not cached). A Redis-only cache keeps no note, so there a failed removal is only logged. The removal and the note follow the policy of the caller whose run generated the value, so a key that callers read under different policies has the guarantee of that caller only. The copy stays in Redis for peers until a removal or a write replaces it. No event is sent, so a
 node that adopted the copy before keeps it as its own kept value. A `MemoryOnly` value is not
 kept when the key was written or removed while the generator ran, or when this node's local tier already holds a value for
 it. The Redis provider has no local tier, so it stores only `Both`. The key move router follows the same rule: it writes a
 `MemoryOnly` value to its own local tier only and a `None` value nowhere, and writes no instance. A `Storage` value the enum
-does not define throws `ArgumentOutOfRangeException`.
+does not define throws `ArgumentOutOfRangeException`, also on the Redis provider with a fail-safe fallback, which never answers it with the expired copy.
 
 Under the distributed lock, a `MemoryOnly` or `None` value is not written to Redis, so the next node that takes the lock
 finds nothing and runs the generator again: the nodes run it one after another. Callers on one node that join its run get

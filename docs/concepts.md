@@ -387,7 +387,9 @@ same for the disconnected scenario. A copy kept from an L2 read lives for the
 entry's remaining L2 life, capped by `LocalExpirationOnRead` when set and by
 `LocalExpiration` otherwise, so a policy can keep written copies briefly and read
 copies for as long as L2 does. While L2 is disconnected a read copy takes the
-smaller of `LocalExpirationDisconnected` and that read cap. `LocalJitterMaxDuration` adds a random offset from
+smaller of `LocalExpirationDisconnected` and that read cap, which falls back to
+`LocalMaxExpiration` when neither read nor write cap is set, so a long disconnected
+cap never keeps a read copy longer than a connected one. `LocalJitterMaxDuration` adds a random offset from
 `[0, LocalJitterMaxDuration)` to the L1 cap each time a copy is kept while L2 is
 connected. `DistributedExpiration` is the L2 lifetime
 used when the caller of `GetOrAddAsync` or `SetAsync` does not supply an explicit

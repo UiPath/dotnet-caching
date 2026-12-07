@@ -267,11 +267,21 @@ public abstract partial class MultilayerCacheBase
             var fetched = await shape.ReadInnerOrStaleAsync(options, policy).ConfigureAwait(false);
             if (fetched.Found)
             {
+                // A value Redis holds now has replaced the expired copy a failed removal left, so its note has no copy to refuse.
+                cache.ClearStaleDrop(name);
                 run.TryCommit((Entry: this, Options: options, Policy: policy, Fetched: fetched, Mark: mark), static s => s.Entry.Keep(s.Options, s.Policy, s.Fetched, s.Mark));
             }
             else if (fetched is IStaleMiss miss)
             {
+                // Peers may adopt the copy this read saw, refused here or not, so a later fill on this node announces itself either way.
                 cache.NoteStaleMiss(name, miss);
+
+                // A copy older than a generated value that could not remove it answers nobody.
+                if (cache.RefusesStale(name, miss))
+                {
+                    return miss.Miss;
+                }
+
                 run.TryCommit(
                     (Cache: cache, Name: name, Topic: options.TopicKey, Miss: miss, Epoch: epoch, Change: change, Policy: policy),
                     static s => s.Cache.AdoptStale(s.Name, s.Topic, s.Miss, s.Epoch, s.Change, s.Policy));

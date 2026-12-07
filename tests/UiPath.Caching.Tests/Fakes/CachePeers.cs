@@ -445,6 +445,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public bool GivesStaleCopies { get; set; }
 
+        /// <summary>What the checked removal of an expired copy throws, while set.</summary>
+        public Exception? DropFails { get; set; }
+
         public TimeProvider? ObservedClock { get; set; }
 
         /// <summary>The generator age each fill that was told one carried, in order.</summary>
@@ -526,6 +529,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, the reply to a compare-and-set for strings.</summary>
         public Task<ChangeResult<string>>? ChangeGate { get; set; }
 
+        /// <summary>For each removal of an expired copy, whether the token it was given was already cancelled.</summary>
+        public ConcurrentQueue<bool> DropTokensCancelled { get; } = new();
+
         /// <summary>How many times the connection state was read.</summary>
         public int ConnectedReads => Volatile.Read(ref _connectedReads);
 
@@ -560,6 +566,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         ValueTask IStaleCopyTier.DropStaleCopyAsync<T>(CacheKey cacheKey, CancellationToken token)
         {
             Record(nameof(IStaleCopyTier.DropStaleCopyAsync), null);
+            DropTokensCancelled.Enqueue(token.IsCancellationRequested);
+            if (DropFails is { } failure)
+            {
+                throw failure;
+            }
+
             Store.Stale.TryRemove(cacheKey.Name, out _);
             return default;
         }

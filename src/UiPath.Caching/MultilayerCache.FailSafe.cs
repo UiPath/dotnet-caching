@@ -57,7 +57,7 @@ internal sealed partial class MultilayerCache
     private static void CancelGenerator(object? source) => ((CancellationTokenSource)source!).Cancel();
 
     private static bool CanFallBack(Exception error, CancellationToken token) =>
-        error is not InvalidGeneratorResultException && !(error is OperationCanceledException && token.IsCancellationRequested);
+        error is not InvalidGeneratorResultException and not GeneratedStorageCheck.UndefinedStorageException && !(error is OperationCanceledException && token.IsCancellationRequested);
 
     /// <summary>Whether to announce a winning fill that finished late or replaced a Redis copy peers may have adopted.</summary>
     private bool AnnouncesFill(CachePolicy policy, string name) => InLateStore || (StaleCopy.Wanted(policy) && MayHoldStaleCopy(name));

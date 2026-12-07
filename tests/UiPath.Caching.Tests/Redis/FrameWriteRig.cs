@@ -340,6 +340,9 @@ internal sealed class FrameWriteRig : IAsyncDisposable
         /// <summary>Asked before each read; true gives that read up, so it answers its default and sends nothing, as a pipeline whose circuit is open does.</summary>
         public Func<bool>? GiveUpRead { get; set; }
 
+        /// <summary>Asked before each write; true gives that write up, so it answers its default and sends nothing, as a pipeline whose circuit is open does.</summary>
+        public Func<bool>? GiveUpWrite { get; set; }
+
         public IResiliencePipeline Get(string? name) => name switch
         {
             ResiliencePipelineNames.Write => new Write(this),
@@ -363,6 +366,11 @@ internal sealed class FrameWriteRig : IAsyncDisposable
 
             public async ValueTask<TResult> ExecuteAsync<TResult, TState>(Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, TResult defaultValue, CancellationToken cancellationToken = default)
             {
+                if (owner.GiveUpWrite?.Invoke() == true)
+                {
+                    return defaultValue;
+                }
+
                 if (owner.FailFirst is { } fail)
                 {
                     owner.FailFirst = null;

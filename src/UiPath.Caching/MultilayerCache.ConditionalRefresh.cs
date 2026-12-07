@@ -172,9 +172,13 @@ internal sealed partial class MultilayerCache
             return StoreGeneratedValueAsync(options, result.ToGenerated(), policy, scope, localOnly);
         }
 
-        return result.Expiration.HasValue && elapsed
-            ? ServeElapsedGenerated(options, result.Value, scope)
-            : StoreGeneratedEntryAnchoredAsync(options, writeAnchor, result.Value, StoredPolicy(result.SkipFailSafe, policy), scope, localOnly);
+        if (result.Expiration.HasValue && elapsed)
+        {
+            return ServeElapsedGenerated(options, result.Value, scope);
+        }
+
+        var skipped = result.SkipFailSafe ? policy : null;
+        return StoreGeneratedEntryAnchoredAsync(options, writeAnchor, result.Value, StoredPolicy(result.SkipFailSafe, policy), scope, localOnly, skipped);
     }
 
     /// <summary>The life left to a refreshed value: from a fresh anchor when its run had one and the generator set an expiration, else from the clock.</summary>

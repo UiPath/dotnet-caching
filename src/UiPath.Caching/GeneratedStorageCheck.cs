@@ -9,5 +9,9 @@ internal static class GeneratedStorageCheck
     internal static GeneratedStorage Defined(GeneratedStorage storage) =>
         storage is GeneratedStorage.Both or GeneratedStorage.MemoryOnly or GeneratedStorage.None
             ? storage
-            : throw new ArgumentOutOfRangeException(nameof(storage), storage, UndefinedStorage);
+            : throw new UndefinedStorageException(storage);
+
+    /// <summary>The refusal of an undefined storage, which a failure fallback must not take for a failed generator.</summary>
+    internal sealed class UndefinedStorageException(GeneratedStorage storage)
+        : ArgumentOutOfRangeException(nameof(storage), storage, UndefinedStorage);
 }
