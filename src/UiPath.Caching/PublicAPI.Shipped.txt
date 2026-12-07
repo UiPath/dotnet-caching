@@ -799,6 +799,7 @@ const UiPath.Caching.Redis.RedisKeyspaces.Hash = "h" -> string!
 const UiPath.Caching.Redis.RedisKeyspaces.PubSub = "ps" -> string!
 const UiPath.Caching.Redis.RedisKeyspaces.Streams = "st" -> string!
 const UiPath.Caching.Redis.RedisKeyspaces.String = "s" -> string!
+const UiPath.Caching.Redis.RedisKeyspaces.Maintenance = "pm" -> string!
 UiPath.Caching.Config.KeyMaskingBuilderExtensions
 UiPath.Caching.Logging.AlwaysMaskKeyMaskingPolicy
 UiPath.Caching.Logging.AlwaysMaskKeyMaskingPolicy.ShouldMask(in UiPath.Caching.Logging.MaskingContext context) -> bool
@@ -867,6 +868,7 @@ UiPath.Caching.Redis.RedisMaintenanceNotifications.Auto = 1 -> UiPath.Caching.Re
 UiPath.Caching.Redis.RedisMaintenanceNotifications.Disabled = 0 -> UiPath.Caching.Redis.RedisMaintenanceNotifications
 UiPath.Caching.Redis.RedisMaintenanceNotifications.Required = 2 -> UiPath.Caching.Redis.RedisMaintenanceNotifications
 UiPath.Caching.Redis.RedisPlannedMaintenance.RedisPlannedMaintenance(UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, UiPath.Caching.Redis.IRedisConnector! redisConnector, System.TimeProvider! clock) -> void
+UiPath.Caching.Redis.RedisPlannedMaintenance.RedisPlannedMaintenance(UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, UiPath.Caching.Redis.IRedisConnector! redisConnector, System.TimeProvider! clock, Microsoft.Extensions.Options.IOptions<UiPath.Caching.CacheOptions!>! cacheOptions, Microsoft.Extensions.Options.IOptions<UiPath.Caching.Redis.RedisCacheOptions!>! redisOptions) -> void
 UiPath.Caching.Redis.RedisPlannedMaintenance.SuggestedTimeout.get -> System.TimeSpan?
 UiPath.Caching.Broadcast.IEventSubject<T>.Invalidate(UiPath.Caching.Broadcast.MissedEventsReason reason) -> void
 UiPath.Caching.Broadcast.IMissedEventsObserver

@@ -300,6 +300,28 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
     private static KeyValuePair<CacheKey, T?>[] GetDefaultValues<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, T?>(k, default))];
 
+    /// <summary>Every key as a miss the server did not confirm.</summary>
+    private static KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetUnconfirmedEntries<T>(CacheKey[] keys) =>
+        Array.ConvertAll(keys, static k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, UnconfirmedMiss<T>.Instance));
+
+    /// <summary>Marks each key of a slot whose read failed or was refused as unconfirmed: the key may hold a value.</summary>
+    private static void MarkUnanswered<T, TRead>(CacheKey[] keys, int[][] groups, TRead?[] groupReads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues)
+        where TRead : class
+    {
+        for (var g = 0; g < groups.Length; g++)
+        {
+            if (groupReads[g] is not null)
+            {
+                continue;
+            }
+
+            foreach (var i in groups[g])
+            {
+                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], UnconfirmedMiss<T>.Instance);
+            }
+        }
+    }
+
     private ValueTask<KeyValuePair<TState, T?>[]> GetOrAddBatchAsync<T, TState>(
         KeyValuePair<CacheKey, TState>[] entries,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
@@ -1040,6 +1062,8 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
 
         var operation = StartOperation<T>(methodName);
         ICacheEntry<T?> ret = DefaultEntry<T>();
+        // Until the server answers, a failure says nothing about the key: the miss it leaves is unconfirmed.
+        var answered = false;
         try
         {
             // Per attempt; boxed so the pipeline stays bool.
@@ -1078,10 +1102,14 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
 
             if (!committed || read.Value is not { } result)
             {
+                // The pipeline gave its default: an open circuit refused the read.
+                ret = UnconfirmedMiss<T>.Instance;
                 operation.Stop();
                 return ret;
             }
 
+            // A value that fails to decode after this is a miss the server answered, so the generated value replaces it.
+            answered = true;
             var (value, expiration) = result.Value;
             var (found, deserialized) = InterpretReadResult<T>(value);
             if (!found)
@@ -1097,6 +1125,10 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
         {
             operation.Stop();
             LogRedisCacheException(ex);
+            if (!answered)
+            {
+                ret = UnconfirmedMiss<T>.Instance;
+            }
         }
         finally
         {
@@ -1122,6 +1154,8 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
         var operation = StartOperation<T>();
         var retValues = GetDefaultEntries<T>(keys);
         var reads = InitReads(redisKeys);
+        // Until the server answers, a failure says nothing about the keys: the misses it leaves are unconfirmed.
+        var answered = false;
         try
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
@@ -1142,9 +1176,12 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
                 null,
                 LogRedisCacheException).ConfigureAwait(false);
 
+            // Marked before any value is decoded, so a value that fails to decode leaves the slots the server answered as misses it confirmed.
+            MarkUnanswered(keys, groups, groupReads, retValues);
+            answered = true;
             for (var g = 0; g < groups.Length; g++)
             {
-                // A slot whose read did not commit reads as misses; the others keep their entries.
+                // A slot whose read did not commit reads as unconfirmed misses; the others keep their entries.
                 if (groupReads[g] is not { } result)
                 {
                     continue;
@@ -1172,7 +1209,7 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
         {
             operation.Stop();
             LogRedisCacheException(ex);
-            retValues = GetDefaultEntries<T>(keys);
+            retValues = EntriesAfterFailure(keys, retValues, answered);
             reads = InitReads(redisKeys);
         }
         finally
@@ -1188,6 +1225,14 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, IInvalidation
 
     private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntries<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, ICacheEntry<T?>>(k, DefaultEntry<T>()))];
+
+    /// <summary>The entries of a batch read that failed: unconfirmed misses before the server answered; after it, plain misses, except the slots it did not answer, which stay unconfirmed.</summary>
+    private KeyValuePair<CacheKey, ICacheEntry<T?>>[] EntriesAfterFailure<T>(CacheKey[] keys, KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries, bool answered) =>
+        answered ? GetDefaultEntriesKeepingUnconfirmed(entries) : GetUnconfirmedEntries<T>(keys);
+
+    /// <summary>Every key as a miss, except those already marked unconfirmed: a later failure does not confirm them.</summary>
+    private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntriesKeepingUnconfirmed<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries) =>
+        Array.ConvertAll(entries, e => e.Value is IUnconfirmedMiss ? e : new KeyValuePair<CacheKey, ICacheEntry<T?>>(e.Key, DefaultEntry<T>()));
 
     private RedisKey ToRedisKey(CacheKey cacheKey, CancellationToken token = default)
     {
