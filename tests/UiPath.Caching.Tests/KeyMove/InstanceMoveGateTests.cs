@@ -419,6 +419,32 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task A_source_that_holds_hash_keys_of_the_group_is_refused_at_the_start_and_before_the_copy(long hashes)
+    {
+        // Hash keys of a cache outside the group do not count.
+        var inventory = Inventory(movable: 3) with { HashKeys = new Dictionary<string, long> { ["a"] = hashes, ["other"] = 5 } };
+        var start = WithSource(Ready() with { Caches = [new InstanceMoveCacheRequirements("a")] }, inventory);
+        var (copy, target) = CopyCase();
+        copy = WithSource(copy with { Caches = [new InstanceMoveCacheRequirements("a")] }, inventory);
+
+        IReadOnlyList<GateFailure>[] decisions = [await CheckAsync(start), (await InstanceMoveGates.BeforeCopyAsync(copy, PlannerKit.Defaults, Ct, target)).Failures];
+
+        foreach (var failures in decisions)
+        {
+            if (hashes == 0)
+            {
+                failures.Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartHashKeys);
+            }
+            else
+            {
+                failures.Should().ContainSingle(failure => failure.Gate == KeyMoveGateIds.StartHashKeys).Which.Reason.Should().Be("src:hash_keys=2");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_drain_inventory_requires_fresh_copy_adverts(bool stale)

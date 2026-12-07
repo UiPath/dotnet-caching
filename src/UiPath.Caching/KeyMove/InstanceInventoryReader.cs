@@ -200,6 +200,7 @@ internal sealed class InstanceInventoryReader(
         {
             Sets = inventory.Sets,
             Streams = inventory.Streams,
+            HashKeys = inventory.HashKeys,
             ReceivingStreams = inventory.ReceivingStreams,
             ForeignSourceKeysCollected = listing is not null,
             TransferRecords = inventory.TransferRecords,
@@ -402,6 +403,8 @@ internal sealed class InstanceInventoryReader(
 
         public long ReceivingStreams { get; set; }
 
+        public Dictionary<string, long> HashKeys { get; } = new(StringComparer.Ordinal);
+
         public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
 
         public Dictionary<int, long> SlotKeys { get; } = [];
@@ -421,6 +424,10 @@ internal sealed class InstanceInventoryReader(
             if (entry.Class == InstanceKeyClass.Data)
             {
                 Residue[entry.Owner!] = 1 + Residue.GetValueOrDefault(entry.Owner!);
+                if (entry.Type == RedisType.Hash)
+                {
+                    HashKeys[entry.Owner!] = 1 + HashKeys.GetValueOrDefault(entry.Owner!);
+                }
             }
             else if (entry.Class == InstanceKeyClass.ForeignSource)
             {

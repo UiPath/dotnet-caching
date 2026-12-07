@@ -1,0 +1,374 @@
+using System.Net;
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
+{
+    // The most steps a test drives before it gives up: far above what a handful of keys on a test server needs.
+    private const int MaxSteps = 5_000;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    public async Task A_clean_pass_and_a_confirming_pass_move_every_key_and_certify_the_drain(bool scripts, bool reverse, bool typed)
+    {
+        await using var kit = await OpenAsync(scripts, reverse);
+        var state = await AcknowledgeAsync(kit);
+        var (source, target) = reverse ? (RecordSide.Dst, RecordSide.Src) : (RecordSide.Src, RecordSide.Dst);
+        string[] keys = [kit.LibraryPrefix + "a", kit.LibraryPrefix + "b", kit.LibraryPrefix + "c"];
+        foreach (var key in keys)
+        {
+            await Raw(kit, source).StringSetAsync(Data(kit, source, key), "v-" + key);
+        }
+
+        var run = Run(kit, typed: typed);
+
+        var steps = await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        var first = steps.First(step => step.Kind == InstanceMoverStepKind.PassEnded).Ended!;
+        first.Should().Be(new InstanceMoverPass(Confirming: false, Counted: true, Restarts: 0, Moved: 3, Failed: 0));
+        steps[^1].Ended.Should().Be(new InstanceMoverPass(Confirming: true, Counted: true, Restarts: 0, Moved: 0, Failed: 0));
+        foreach (var key in keys)
+        {
+            (await Raw(kit, target).StringGetAsync(Data(kit, target, key))).Should().Be((RedisValue)("v-" + key));
+            (await Raw(kit, source).KeyExistsAsync(Data(kit, source, key))).Should().BeFalse();
+        }
+
+        var generations = await GenerationsAsync(kit);
+        var certificate = run.Mover.Certificate!;
+        certificate.Should().Be(new InstanceDrainCertificate(kit.Group, state.Id, state.MoveId!.Value, state.Direction, run.Mover.ScanPlan, generations, 0));
+        steps[^1].Certificate.Should().BeSameAs(certificate);
+        certificate.IsCurrent(state, generations, run.Mover.ScanPlan).Should().BeTrue();
+        run.ScanArguments.Should().NotBeEmpty().And.OnlyContain(arguments => arguments.Contains("TYPE") == typed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_owned_keys_of_the_scanned_kinds_move_and_a_hash_in_the_plan_blocks_the_certificate(bool typed)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var owned = kit.LibraryPrefix + "c1:owned";
+        var hash = kit.LibraryPrefix + "c1:hash";
+        var foreign = kit.LibraryPrefix + "other:foreign";
+        await kit.RawSrc.StringSetAsync(owned, "v1");
+        await kit.RawSrc.HashSetAsync(hash, "f", "v");
+        await kit.RawSrc.StringSetAsync(foreign, "kept");
+        var strings = Run(kit, typed: typed, owned: kit.LibraryPrefix + "c1:");
+
+        await strings.UntilAsync(InstanceMoverStepKind.Drained);
+
+        (await kit.RawDst.StringGetAsync(owned)).Should().Be((RedisValue)"v1");
+        (await kit.RawSrc.HashGetAsync(hash, "f")).Should().Be((RedisValue)"v");
+        (await kit.RawSrc.StringGetAsync(foreign)).Should().Be((RedisValue)"kept");
+        (await kit.RawDst.KeyExistsAsync(foreign)).Should().BeFalse();
+        (await kit.RawSrc.KeyExistsAsync(kit.SrcRecord)).Should().BeTrue("a record of the move is never a key to move");
+
+        // A plan that names hashes finds the hash key on every pass; the instance promotion moves strings only, so each pass fails it.
+        var both = Run(kit, typed: typed, owned: kit.LibraryPrefix + "c1:", scans: [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String), new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.Hash)]);
+        var steps = await both.PassesAsync(3);
+
+        steps.Select(step => step.Ended!).Should().OnlyContain(pass => pass.Failed == 1 && !pass.Confirming);
+        both.Mover.Certificate.Should().BeNull();
+        (await kit.RawSrc.HashGetAsync(hash, "f")).Should().Be((RedisValue)"v");
+    }
+
+    [Fact]
+    public async Task A_pass_begun_before_every_node_acknowledged_never_certifies()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await kit.RawSrc.StringSetAsync(kit.LibraryPrefix + "early", "v1");
+        var run = Run(kit);
+
+        var early = await run.PassesAsync(3);
+
+        early.Select(step => step.Ended!).Should().OnlyContain(pass => !pass.Counted && !pass.Confirming);
+        run.Mover.Certificate.Should().BeNull();
+        (await kit.RawDst.StringGetAsync(kit.LibraryPrefix + "early")).Should().Be((RedisValue)"v1");
+
+        var state = await AcknowledgeAsync(kit);
+        var steps = await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        steps.Count(step => step.Kind == InstanceMoverStepKind.PassEnded).Should().BeGreaterThanOrEqualTo(1);
+        run.Mover.Certificate!.StateId.Should().Be(state.Id);
+    }
+
+    [Fact]
+    public async Task A_held_state_waits_and_a_state_that_does_not_copy_stops_the_mover()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var logical = kit.LibraryPrefix + "waits";
+        await kit.RawSrc.StringSetAsync(logical, "v1");
+        Func<StateRecord, StateRecord> shape = state => state with { HoldOp = "operator" };
+        var run = Run(kit, readState: async () => shape((await kit.ReadStateAsync())!));
+
+        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceMover.HeldWait));
+        shape = state => state with { State = KeyMoveStates.Copied };
+        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Stopped(InstanceMover.StateStop));
+        shape = state => state with { Durable = false };
+        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Stopped(InstanceMover.StateStop));
+
+        run.ScanArguments.Should().BeEmpty();
+        (await kit.RawSrc.StringGetAsync(logical)).Should().Be((RedisValue)"v1");
+    }
+
+    [Fact]
+    public async Task A_new_state_identity_drops_the_pass_and_its_certificate()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = await AcknowledgeAsync(kit);
+        var identity = state.Id;
+        var run = Run(kit, readState: async () => (await kit.ReadStateAsync())! with { Id = identity, AllAck = identity });
+        await run.UntilAsync(InstanceMoverStepKind.Drained);
+        var old = run.Mover.Certificate!;
+
+        identity = "next";
+        await kit.RawSrc.StringSetAsync(kit.LibraryPrefix + "late", "v1");
+        var next = await run.Mover.RunOnceAsync(Ct);
+
+        next.Kind.Should().NotBe(InstanceMoverStepKind.Drained);
+        run.Mover.Certificate.Should().BeNull();
+        old.IsCurrent((await kit.ReadStateAsync())! with { Id = identity, AllAck = identity }, old.Generations, run.Mover.ScanPlan).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_connection_change_during_a_pass_starts_it_again_from_the_first_primary()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        string[] keys = [kit.LibraryPrefix + "a", kit.LibraryPrefix + "b"];
+        foreach (var key in keys)
+        {
+            await kit.RawSrc.StringSetAsync(key, "v-" + key);
+        }
+
+        // The first promotion script on the Dst sees a reconnect of the Src: the unit abandons and the pass starts again.
+        var dst = BeforeFirstScript(kit.RawDst, () => kit.Views.Changes.Observe(RecordSide.Src));
+        var run = Run(kit, dst: dst);
+
+        var steps = await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        run.Reports.Should().ContainSingle(report => report.Kind == InstanceMover.RestartedAlert).Which.Detail.Should().Be($"{kit.Group}:{InstanceMover.ConnectionRestart}");
+        steps.First(step => step.Kind == InstanceMoverStepKind.PassEnded).Ended!.Restarts.Should().Be(1);
+        foreach (var key in keys)
+        {
+            (await kit.RawDst.StringGetAsync(key)).Should().Be((RedisValue)("v-" + key));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_new_rolled_key_restarts_the_pass_once_and_blocks_the_certificate_until_it_is_repaired(bool reverse)
+    {
+        await using var kit = await OpenAsync(scripts: true, reverse);
+        var state = await AcknowledgeAsync(kit);
+        var (source, target) = reverse ? (RecordSide.Dst, RecordSide.Src) : (RecordSide.Src, RecordSide.Dst);
+        var rolled = kit.LibraryPrefix + "rolled";
+        var healthy = kit.LibraryPrefix + "healthy";
+        await Raw(kit, source).StringSetAsync(Data(kit, source, rolled), "restored");
+        await Raw(kit, source).StringSetAsync(Data(kit, source, healthy), "v1");
+
+        // The target witnessed a source token the source no longer holds: the source went back in time for this key.
+        var peer = Records(kit, target, rolled).PeerWitnesses;
+        await Raw(kit, target).SetAddAsync(peer, state.Id + "/lost");
+        var run = Run(kit);
+
+        var steps = await run.PassesAsync(3);
+
+        run.Reports.Should().ContainSingle(report => report.Kind == InstanceMover.RestartedAlert).Which.Detail.Should().EndWith(InstanceMover.RolledRestart);
+        run.Rolls.Count(kit.Group, source).Should().Be(1);
+        steps.Select(step => step.Ended!).Should().OnlyContain(pass => pass.Failed == 1);
+        run.Mover.Certificate.Should().BeNull();
+        (await Raw(kit, target).StringGetAsync(Data(kit, target, healthy))).Should().Be((RedisValue)"v1");
+        (await Raw(kit, target).KeyExistsAsync(Data(kit, target, rolled))).Should().BeFalse();
+
+        // The leader's repair flushes the rolled copy and clears the witness held for it; the next confirming pass certifies.
+        await Raw(kit, source).KeyDeleteAsync(Data(kit, source, rolled));
+        await Raw(kit, target).KeyDeleteAsync(peer);
+        await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        run.Mover.Certificate!.Direction.Should().Be(reverse ? MoverPasses.Reverse : MoverPasses.Forward);
+    }
+
+    private static IDatabase Raw(TwoServerKit kit, RecordSide side) => side == RecordSide.Src ? kit.RawSrc : kit.RawDst;
+
+    private static InstanceKeyRecords Records(TwoServerKit kit, RecordSide side, string logical) => kit.Placement.Names(side).WitnessRecords(side, kit.Group, logical);
+
+    private static RedisKey Data(TwoServerKit kit, RecordSide side, string logical) => Records(kit, side, logical).Effect.Data;
+
+    private static async Task<GenerationPair> GenerationsAsync(TwoServerKit kit) => (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
+
+    private static async Task<StateRecord> AcknowledgeAsync(TwoServerKit kit)
+    {
+        var state = (await kit.ReadStateAsync())!;
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllAck, state.Id);
+        return (await kit.ReadStateAsync())!;
+    }
+
+    // Runs the action before the first script this database sends.
+    private static IDatabase BeforeFirstScript(IDatabase database, Action action)
+    {
+        var fired = 0;
+        return InterceptingProxy.Wrap(database, (method, _) =>
+        {
+            if (method.Name == nameof(IDatabase.ScriptEvaluateAsync) && Interlocked.Exchange(ref fired, 1) == 0)
+            {
+                action();
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+    }
+
+    private static MoverRun Run(
+        TwoServerKit kit,
+        bool typed = true,
+        IReadOnlyList<MoveScan>? scans = null,
+        Func<Task<StateRecord>>? readState = null,
+        IDatabase? dst = null,
+        Func<RecordSide, IReadOnlyList<PrimaryMemory>>? headroom = null,
+        string? owned = null,
+        Func<int>? units = null,
+        int scanCount = 1)
+    {
+        var run = new MoverRun();
+        var rolls = run.Rolls;
+        var witness = new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, rolls.Report);
+        var src = new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
+        var dstSide = new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
+        var sides = new InstanceMoverSides(src, dstSide, Primaries, kit.Generations, kit.Views.Changes, rolls);
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes))
+        {
+            ScanCount = scanCount,
+            UnavailableAlertSteps = 3,
+            Report = (kind, detail) => run.Reports.Add((kind, detail)),
+        };
+        var guard = new InstanceHeadroomGuard(
+            (side, _) =>
+            {
+                run.HeadroomSides.Add(side);
+                return Task.FromResult(headroom?.Invoke(side) ?? [new PrimaryMemory(new DnsEndPoint("dst", 1), 1_000, 1L << 40)]);
+            },
+            options,
+            kit.Time);
+        scans ??= [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String)];
+        run.Mover = new InstanceMover(kit.Group, witness, sides, scans, async _ => readState is null ? await kit.ReadStateAsync() : await readState(), guard, options);
+        return run;
+
+        MoveScripts Scripts(RecordSide side) => side == RecordSide.Src
+            ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src")
+            : kit.DstCapabilities.MoveScriptsOn(dst ?? kit.RawDst, "dst");
+
+        Task<IReadOnlyList<IServer>> Primaries(RecordSide side, CancellationToken cancellationToken)
+        {
+            var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
+            var server = Recording(mux.GetServer(mux.GetEndPoints()[0]), run.ScanArguments);
+
+            // The one test server, listed as many times as the test asks, stands for that many primaries.
+            return Task.FromResult<IReadOnlyList<IServer>>([.. Enumerable.Repeat(server, units?.Invoke() ?? 1)]);
+        }
+    }
+
+    // Records the arguments of every SCAN the server sends.
+    private static IServer Recording(IServer server, List<object[]> scans) => InterceptingProxy.Wrap(server, (method, args) =>
+    {
+        if (method.Name == nameof(IServer.ExecuteAsync) && args is [_, "SCAN", object[] arguments, ..])
+        {
+            scans.Add(arguments);
+        }
+
+        return InterceptingProxy.Proceed;
+    });
+
+    private async Task<TwoServerKit> OpenAsync(bool scripts, bool reverse = false)
+    {
+        var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        try
+        {
+            var state = await kit.SeedAsync();
+            (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+            if (reverse)
+            {
+                var copying = (await kit.ReadStateAsync())!;
+                (await kit.RunAsync(copying, TwoServerKit.Target(copying, KeyMoveStates.Preparing, MoverPasses.Reverse) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+                var preparing = (await kit.ReadStateAsync())!;
+                (await kit.RunAsync(preparing, TwoServerKit.Target(preparing, KeyMoveStates.Copying, MoverPasses.Reverse) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+            }
+
+            // The planner gives each move its id when the move starts; the transitions here set states directly, so the test names one.
+            var copied = (await kit.ReadStateAsync())!;
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.MoveId, copied.Ep);
+            return kit;
+        }
+        catch
+        {
+            await kit.DisposeAsync();
+            throw;
+        }
+    }
+
+    private sealed class MoverRun
+    {
+        public InstanceMover Mover { get; set; } = null!;
+
+        public InstanceRollWatch Rolls { get; } = new();
+
+        public List<(string Kind, string Detail)> Reports { get; } = [];
+
+        public List<object[]> ScanArguments { get; } = [];
+
+        public List<RecordSide> HeadroomSides { get; } = [];
+
+        public int HeadroomReads => HeadroomSides.Count;
+
+        // Drives steps until one of the kind; every step is returned, the last one included.
+        public async Task<List<InstanceMoverStep>> UntilAsync(InstanceMoverStepKind kind)
+        {
+            var steps = new List<InstanceMoverStep>();
+            for (var i = 0; i < MaxSteps; i++)
+            {
+                var step = await Mover.RunOnceAsync(Ct);
+                steps.Add(step);
+                step.Kind.Should().NotBe(InstanceMoverStepKind.Stopped);
+                step.Kind.Should().NotBe(InstanceMoverStepKind.Waiting, step.Reason);
+                if (kind == InstanceMoverStepKind.PassEnded)
+                {
+                    step.Kind.Should().NotBe(InstanceMoverStepKind.Drained);
+                }
+
+                if (step.Kind == kind)
+                {
+                    return steps;
+                }
+            }
+
+            throw new InvalidOperationException($"No {kind} step after {MaxSteps} steps.");
+        }
+
+        // Drives steps until that many passes ended without a certificate, and returns those steps.
+        public async Task<List<InstanceMoverStep>> PassesAsync(int passes)
+        {
+            var ended = new List<InstanceMoverStep>();
+            while (ended.Count < passes)
+            {
+                var step = (await UntilAsync(InstanceMoverStepKind.PassEnded))[^1];
+                ended.Add(step);
+            }
+
+            return ended;
+        }
+    }
+}

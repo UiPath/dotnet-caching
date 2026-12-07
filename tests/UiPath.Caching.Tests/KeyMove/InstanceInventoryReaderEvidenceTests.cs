@@ -145,6 +145,24 @@ public sealed class InstanceInventoryReaderEvidenceTests
     }
 
     [Fact]
+    public async Task Owned_hash_keys_are_counted_apart_from_strings_and_control_hashes()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [Library + "a"] = "string",
+            [Library + "h1"] = "hash",
+            [Library + "h2"] = "hash",
+            [new MoveKeyNames(string.Empty, Library, cluster: false).State("a").ToString()] = "hash",
+        };
+
+        var inventory = await Reader([primary], RecordSide.Src, out _, new InstanceKeyRegistration((_, _) => "a")).ReadAsync(Budget, Ct);
+
+        inventory.Movable.Should().Be(3);
+        inventory.HashKeys.Should().Equal(new Dictionary<string, long> { ["a"] = 2 });
+    }
+
+    [Fact]
     public async Task A_slot_control_hash_is_attributed_to_its_group()
     {
         var primary = new ScriptedPrimary(First);
@@ -246,7 +264,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
 
     private static InstanceInventoryReader Reader(ScriptedPrimary primary, RecordSide role, out IDatabase raw) => Reader([primary], role, out raw);
 
-    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw)
+    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw, InstanceKeyRegistration? registration = null)
     {
         var source = Substitute.For<IDatabase>();
         var sourceMux = Substitute.For<IConnectionMultiplexer>();
@@ -263,6 +281,6 @@ public sealed class InstanceInventoryReaderEvidenceTests
         var topology = new ScriptedTopology(primaries);
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => primaries.Select(primary => primary.Server), topology, 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
-        return new InstanceInventoryReader(scanner, side, raw, new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => []);
+        return new InstanceInventoryReader(scanner, side, raw, registration ?? new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => []);
     }
 }

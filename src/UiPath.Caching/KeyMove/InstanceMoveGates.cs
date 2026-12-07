@@ -1,3 +1,4 @@
+using System.Globalization;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -277,6 +278,7 @@ internal static partial class InstanceMoveGates
         }
 
         CheckInventoryGeneration(source, generations.Src, "src", failures);
+        CheckHashKeys(input, source, failures);
         var destination = window.AuthorizesTransition
             ? await ReadCopyDestinationAsync(input, generations, source, window, failures, cancellationToken).ConfigureAwait(false)
             : null;
@@ -566,6 +568,7 @@ internal static partial class InstanceMoveGates
             }
 
             failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
+            CheckHashKeys(input, source, failures);
         }
 
         if (destination is not null)
@@ -580,6 +583,16 @@ internal static partial class InstanceMoveGates
             {
                 failures.Add(empty);
             }
+        }
+    }
+
+    // The instance copy promotes strings only, so a hash key of the group's caches would keep every pass unclean and the group in the copying state.
+    private static void CheckHashKeys(InstanceMoveGateInput input, InstanceInventory source, List<GateFailure> failures)
+    {
+        var hashes = input.Caches.Sum(cache => source.HashKeys.GetValueOrDefault(cache.Cache));
+        if (hashes > 0)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartHashKeys, string.Create(CultureInfo.InvariantCulture, $"src:hash_keys={hashes}")));
         }
     }
 
