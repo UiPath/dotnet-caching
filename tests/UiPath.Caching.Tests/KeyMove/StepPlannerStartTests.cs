@@ -16,6 +16,15 @@ public class StepPlannerStartTests
     }
 
     [Fact]
+    public async Task A_cache_registered_with_no_source_blocks_the_start_and_names_the_cache()
+    {
+        var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { Sourceless = ["items"] }));
+
+        Blocked(plan, KeyMoveGateIds.StartSourcelessCache);
+        plan.AlertList.Single().Detail.Should().Contain("items");
+    }
+
+    [Fact]
     public async Task A_router_group_takes_the_move_claim_at_X1()
     {
         var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { Claims = true }));

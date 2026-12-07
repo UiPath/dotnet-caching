@@ -11,6 +11,9 @@ internal sealed record RoutedEntry(string Group, Func<string, string> InPlaceKey
 {
     public bool SourceOwnsLayout { get; init; }
 
+    /// <summary>The cache is registered with no source.</summary>
+    public bool Sourceless { get; init; }
+
     public KeyMoveKind? SourceKeyKind { get; init; }
 
     public string? SourceLayoutValidation { get; init; }

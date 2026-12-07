@@ -31,7 +31,7 @@ internal sealed class HashTestNode : IAsyncDisposable
 
     public FakeHashBackend Library { get; }
 
-    public static HashTestNode Create(ManualTimeProvider clock, string name, Func<string, bool>? useLibrary = null, Func<CancellationToken, ValueTask<bool>>? bypass = null, IHashPathClient<Item>? library = null, TimeSpan? defaultExpiry = null, TimeSpan? pendingWindow = null, Dictionary<string, StoredHash>? store = null, TimeProvider? time = null)
+    public static HashTestNode Create(ManualTimeProvider clock, string name, Func<string, bool>? useLibrary = null, Func<CancellationToken, ValueTask<bool>>? bypass = null, IHashPathClient<Item>? library = null, TimeSpan? defaultExpiry = null, TimeSpan? pendingWindow = null, Dictionary<string, StoredHash>? store = null, TimeProvider? time = null, bool withoutSource = false)
     {
         var shared = store ?? [];
         var source = new FakeHashBackend(shared, clock);
@@ -53,7 +53,8 @@ internal sealed class HashTestNode : IAsyncDisposable
         {
             Name = name,
             Group = "g",
-            Source = source,
+            Source = withoutSource ? null : source,
+            WithoutSource = withoutSource,
             RedisKey = key => key,
             DefaultExpiry = defaultExpiry,
             PendingWindow = pendingWindow ?? TimeSpan.FromSeconds(30),

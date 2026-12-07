@@ -164,6 +164,18 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_group_with_a_cache_registered_with_no_source_refuses_to_initialize()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true, sourceless: true);
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+
+        var initialize = async () => await operations.InitializeAsync(Group, Ct);
+
+        (await initialize.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("advc").And.Contain("no source");
+    }
+
+    [Fact]
     public async Task A_node_acknowledges_the_identity_of_an_Init_ed_group_it_acts_under()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
@@ -390,7 +402,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     // A startable node passes every start gate: the flag asks for 3, the facts hold, and the view needs no time to settle.
-    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false)
+    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false, bool sourceless = false)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -422,7 +434,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                     .UseEnvelope(new InPlaceEnvelopeProxy())
                     .UseNodeIdentity("kmh" + _unique + node)
                     .UseSourceConnection(() => Db)
-                    .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = Group, Source = source, RedisKey = source.RedisKey });
+                    .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = Group, Source = sourceless ? null : source, WithoutSource = sourceless, RedisKey = source.RedisKey });
                 if (startable)
                 {
                     // A group starts only while every node has cut over to the library.
@@ -431,7 +443,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
                 if (keyMove)
                 {
-                    router.UseKeyMoveSetup(new KeyMoveSetup(groups ?? [new GroupRegistration(Group, false, true, ["advc"])], new FixedStage(startable ? 3 : 2), new Facts(), new Space(), new NoClaim(), Library)
+                    router.UseKeyMoveSetup(new KeyMoveSetup(groups ?? [new GroupRegistration(Group, false, true, ["advc"])], new FixedStage(startable ? 3 : 2), new Facts(sourceless), new Space(), new NoClaim(), Library)
                     {
                         RouterClaimKey = routerClaim ? new MoveKeyNames(string.Empty, Library, cluster: false).Claim(Group) : null,
                         State = new KeyMoveStateOptions
@@ -514,8 +526,9 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(stage);
     }
 
-    private sealed class Facts : IGroupFacts
+    private sealed class Facts(bool sourceless = false) : IGroupFacts, ISourcelessGroups
     {
+        public IReadOnlyList<string> SourcelessCaches(string group) => sourceless ? ["advc"] : [];
 
         public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => false;
 

@@ -90,7 +90,8 @@ internal sealed class TestNode : IAsyncDisposable
         TimeSpan? clearScanTimeout = null,
         int bridgeMaxPending = BridgeHost.DefaultMaxPending,
         CachePolicy? sourcePolicy = null,
-        TopicKey? directTopic = null)
+        TopicKey? directTopic = null,
+        bool withoutSource = false)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -120,7 +121,8 @@ internal sealed class TestNode : IAsyncDisposable
         {
             Name = cacheName,
             Group = group,
-            Source = sourceAdapter ?? sourceBackend,
+            Source = withoutSource ? null : sourceAdapter ?? sourceBackend,
+            WithoutSource = withoutSource,
             RedisKey = version is null ? key => key : key => Versions.Format(key, SegmentVersionFormat.Of(version())),
             LocalCap = localCap ?? TimeSpan.FromMinutes(1),
             ClearScanTimeout = clearScanTimeout,

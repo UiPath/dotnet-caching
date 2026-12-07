@@ -14,6 +14,7 @@ public sealed class RouterBuilder
     private static readonly TimeSpan DefaultGroupPollInterval = TimeSpan.FromSeconds(30);
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
     private readonly Dictionary<string, RoutedEntry> _routed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _sourcelessGroups = new(StringComparer.Ordinal);
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
@@ -79,6 +80,9 @@ public sealed class RouterBuilder
 
     internal IReadOnlyDictionary<string, RoutedEntry> Routed => _routed;
 
+    /// <summary>The groups with a cache registered with no source.</summary>
+    internal IReadOnlyCollection<string> SourcelessGroups => _sourcelessGroups;
+
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
 
@@ -88,6 +92,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
@@ -124,9 +129,15 @@ public sealed class RouterBuilder
             throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
         }
 
+        if (registration.WithoutSource)
+        {
+            _sourcelessGroups.Add(registration.Group);
+        }
+
         _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts)
         {
             SourceOwnsLayout = sourceOwnsLayout,
+            Sourceless = registration.WithoutSource,
             SourceKeyKind = sourceKeyKind,
             SourceLayoutValidation = validation,
             ReadSourcePayloadBytes = moveSource is null ? null : async (key, token) =>
@@ -190,6 +201,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
         if (registration.LocalCap != TimeSpan.Zero)
@@ -219,7 +231,12 @@ public sealed class RouterBuilder
         }
 
         _hashNames.Add(registration.Name);
-        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts);
+        if (registration.WithoutSource)
+        {
+            _sourcelessGroups.Add(registration.Group);
+        }
+
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts) { Sourceless = registration.WithoutSource };
         _registrations.Add(core => (registration.Name, typeof(IHashCache<T>), new RoutedHashCache<T>(core, registration, version)));
         return this;
     }
@@ -448,6 +465,20 @@ public sealed class RouterBuilder
         }
 
         return given > TimeSpan.Zero ? given : throw new ArgumentOutOfRangeException(paramName, given, "The poll interval must be positive.");
+    }
+
+    /// <summary>A cache with no source says so: a forgotten source must not compile into a cache that misses on every source path.</summary>
+    private static void RequireSourceChoice(bool withoutSource, bool hasSource, string name, string parameterName)
+    {
+        if (withoutSource && hasSource)
+        {
+            throw new ArgumentException($"Cache '{name}' sets WithoutSource and a Source; set one of them.", parameterName);
+        }
+
+        if (!withoutSource && !hasSource)
+        {
+            throw new ArgumentException($"Cache '{name}' has no Source. Set the Source, or set WithoutSource to register it with no source, for a group whose keys have moved.", parameterName);
+        }
     }
 
     private static bool IsVersionText(string version) => !string.IsNullOrWhiteSpace(version) && version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) < 0;

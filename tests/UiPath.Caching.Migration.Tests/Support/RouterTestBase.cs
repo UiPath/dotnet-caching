@@ -144,9 +144,10 @@ public abstract class RouterTestBase : IAsyncDisposable
         ICutoverStore? cutoverStore = null,
         string? scope = null,
         SignalingTimeProvider? time = null,
-        TopicKey? directTopic = null)
+        TopicKey? directTopic = null,
+        bool withoutSource = false)
     {
-        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, bypassInterval: bypassInterval, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time, directTopic: directTopic);
+        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, bypassInterval: bypassInterval, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time, directTopic: directTopic, withoutSource: withoutSource);
         node.SourceBackend.Changes = Changes;
         node.LibraryBackend.Changes = Changes;
         node.Router.ModeChanged += (_, _) => Changes.Pulse();

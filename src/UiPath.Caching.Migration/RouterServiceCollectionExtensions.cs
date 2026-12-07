@@ -596,6 +596,16 @@ public static class RouterServiceCollectionExtensions
     private static InvalidOperationException MissingRouterCodecCache() =>
         new("UseKeyMove needs the router's own Redis cache for the in-place format: enable the Redis cache provider in the router's caching section.");
 
+    /// <summary>A cache with no source attaches only to a group that is Done and swept, so the node reads the stored state of such a group before the caches attach.</summary>
+    private static async Task ReadSourcelessGroupsAsync(RouterBuilder builder, KeyMoveNode keyMove, CancellationToken cancellationToken)
+    {
+        var moved = keyMove.Setup.Groups.Select(group => group.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var group in builder.SourcelessGroups.Where(moved.Contains))
+        {
+            await keyMove.Monitor.StepAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static async Task<LibraryParts> StartLibraryAsync(IServiceProvider root, RouterBuilder builder, KeyMoveNode? keyMove, AdvertisementSetup? setup, RouterCore core, KeyMoveOptions? timings, CancellationToken cancellationToken)
     {
         var started = new List<IHostedService>();
@@ -630,6 +640,7 @@ public static class RouterServiceCollectionExtensions
                 var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, plane, movers, builder.MoverClock, moverOptions));
                 await mover.StartAsync(cancellationToken).ConfigureAwait(false);
                 started.Add(mover);
+                await ReadSourcelessGroupsAsync(builder, keyMove, cancellationToken).ConfigureAwait(false);
             }
 
             // Only a versioned cache with a key format sweeps other versions on Clear, so only then is the prefix resolved.

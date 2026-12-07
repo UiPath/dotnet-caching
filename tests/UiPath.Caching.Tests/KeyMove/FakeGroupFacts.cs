@@ -2,8 +2,10 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-internal sealed class FakeGroupFacts : IGroupFacts
+internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups
 {
+    public IReadOnlyList<string> Sourceless { get; set; } = [];
+
     public bool NoOrigin { get; set; }
 
     public bool Wired { get; set; } = true;
@@ -25,4 +27,6 @@ internal sealed class FakeGroupFacts : IGroupFacts
     public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) => AcceptRefill;
 
     public bool ClaimWired(string group) => Wired;
+
+    public IReadOnlyList<string> SourcelessCaches(string group) => Sourceless;
 }

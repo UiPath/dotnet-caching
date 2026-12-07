@@ -54,6 +54,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly bool _versioned;
     private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
+    private string _connection = string.Empty;
+    private bool _withoutSource;
     private Router _router = null!;
     private int _stage;
     private string? _observedPass;
@@ -558,6 +560,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public Task StopNodeAsync() => Node.StopAsync();
 
+    /// <summary>Stops the router and starts another over the state and the keys that are there, with the cache registered with no source.</summary>
+    public async Task RestartWithoutSourceAsync()
+    {
+        await StopMoverAsync();
+        await DisposeServicesAsync();
+        _withoutSource = true;
+        await StartRouterAsync(_connection, null, false, resume: true);
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -633,8 +644,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await _services!.DisposeAsync();
     }
 
-    private async Task StartRouterAsync(string connection, Func<IStateTopology, IStateTopology>? wrapInventoryTopology, bool failInitialVersionStamp)
+    private async Task StartRouterAsync(string connection, Func<IStateTopology, IStateTopology>? wrapInventoryTopology, bool failInitialVersionStamp, bool resume = false)
     {
+        _connection = connection;
         var state = new KeyMoveSetup(
             [new GroupRegistration(Group, true, true, [CacheId])],
             new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _stage))),
@@ -707,7 +719,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 {
                     Name = CacheId,
                     Group = Group,
-                    Source = _in_place,
+                    Source = _withoutSource ? null : _in_place,
+                    WithoutSource = _withoutSource,
                     RedisKey = InPlace,
                     Version = _versioned ? () => "v2" : null,
                     PreviousVersion = _versioned ? "v1" : null,
@@ -727,6 +740,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await Node.Stages.StopAsync();
         await StopMoverAsync();
         await Node.Monitor.StepAsync(Group, Ct);
+        if (resume)
+        {
+            return;
+        }
+
         (await Runtime.Commands.InitAsync(Group, [CacheId], Ct)).Code.Should().Be(MoveScripts.StateCreated);
         if (heldAdvert is not null)
         {

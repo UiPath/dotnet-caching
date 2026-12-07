@@ -54,7 +54,7 @@ UiPath.Caching.Migration.RouterCacheRegistration<T>.PendingWindow.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.RedisKey.get -> System.Func<string!, string!>!
 UiPath.Caching.Migration.RouterCacheRegistration<T>.RedisKey.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.RouterCacheRegistration() -> void
-UiPath.Caching.Migration.RouterCacheRegistration<T>.Source.get -> UiPath.Caching.Migration.ISourceCache<T!>!
+UiPath.Caching.Migration.RouterCacheRegistration<T>.Source.get -> UiPath.Caching.Migration.ISourceCache<T!>?
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Source.init -> void
 UiPath.Caching.Migration.RouterServiceCollectionExtensions
 UiPath.Caching.Migration.SourceRead<T>
@@ -155,6 +155,8 @@ UiPath.Caching.Migration.RouterCacheRegistration<T>.CacheNulls.get -> bool
 UiPath.Caching.Migration.RouterCacheRegistration<T>.CacheNulls.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Version.get -> System.Func<string!>?
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Version.init -> void
+UiPath.Caching.Migration.RouterCacheRegistration<T>.WithoutSource.get -> bool
+UiPath.Caching.Migration.RouterCacheRegistration<T>.WithoutSource.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.StandardKeyFormat.get -> UiPath.Caching.Migration.IStandardKeyFormat?
 UiPath.Caching.Migration.RouterCacheRegistration<T>.StandardKeyFormat.init -> void
 UiPath.Caching.Migration.RouterCacheRegistration<T>.Parts.get -> UiPath.Caching.Migration.StandardKeyParts
@@ -250,7 +252,7 @@ UiPath.Caching.Migration.RouterHashCacheRegistration<T>.PendingWindow.init -> vo
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.RedisKey.get -> System.Func<string!, string!>!
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.RedisKey.init -> void
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.RouterHashCacheRegistration() -> void
-UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Source.get -> UiPath.Caching.Migration.ISourceHashCache<T!>!
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Source.get -> UiPath.Caching.Migration.ISourceHashCache<T!>?
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Source.init -> void
 UiPath.Caching.Migration.IKeyMoveOperations
 UiPath.Caching.Migration.IKeyMoveOperations.ApproveAsync(string! group, string! kind, string! confirm, string! operatorId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveApproval>!
@@ -372,6 +374,8 @@ UiPath.Caching.Migration.RedisStandardKeyFormat.RedisStandardKeyFormat(UiPath.Ca
 UiPath.Caching.Migration.RedisStandardKeyFormat.TryParse(string! standardKey, out string! key, out UiPath.Caching.Migration.StandardKeyParts parts) -> bool
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.get -> System.Func<string!>?
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Version.init -> void
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.WithoutSource.get -> bool
+UiPath.Caching.Migration.RouterHashCacheRegistration<T>.WithoutSource.init -> void
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.StandardKeyFormat.get -> UiPath.Caching.Migration.IStandardKeyFormat?
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.StandardKeyFormat.init -> void
 UiPath.Caching.Migration.RouterHashCacheRegistration<T>.Parts.get -> UiPath.Caching.Migration.StandardKeyParts

@@ -79,6 +79,7 @@ jobs:
           ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class- '*.KeyMoveLifecycleTests' \
             -class- '*.KeyMoveRestoreTests' \
+            -class- '*.RouterWithoutSourceMoveTests' \
             -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound' \
             -longRunning 120
 
@@ -138,7 +139,8 @@ jobs:
           ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
-            -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests
+            -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests
 
       - name: Stop Redis cluster and replica kit
         if: always()

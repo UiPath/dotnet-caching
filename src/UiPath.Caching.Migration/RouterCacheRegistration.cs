@@ -7,8 +7,21 @@ public sealed class RouterCacheRegistration<T>
 
     public required string Group { get; init; }
 
-    /// <summary>An <see cref="IInPlaceSourceCache{T}"/> also supplies the library route's storage while the keys stay in place.</summary>
-    public required ISourceCache<T> Source { get; init; }
+    /// <summary>
+    /// An <see cref="IInPlaceSourceCache{T}"/> also supplies the library route's storage while the keys stay in place. Null registers no source, which needs <see cref="WithoutSource"/>, for a group
+    /// whose keys have moved. The library route of a cache of a key move group then attaches only once the group is Done and swept: until then the start fails with a message
+    /// that names the cache and the group, and the router stays in bypass. A call that takes the source path (bypass, a predicate that says false) finds the source unavailable:
+    /// a read misses, and a write returns <c>NotSent</c> in bypass. While the library is up, a write outside bypass is resent on the library and commits there, as for a source
+    /// that is down. <see cref="IRouter.ClearAsync"/> throws <see cref="NotSupportedException"/> for such a cache, as the router clears keys only through its source.
+    /// </summary>
+    public ISourceCache<T>? Source { get; init; }
+
+    /// <summary>
+    /// Registers the cache with no <see cref="Source"/>, on purpose: set it with a null source, for a group whose keys have moved. A null source without it, or the flag with a
+    /// source, is refused when the cache is added, so a forgotten source does not become a cache that misses on every source path. A key move cannot be started on a group that
+    /// has such a cache, since a node that restarted during it could not attach the cache.
+    /// </summary>
+    public bool WithoutSource { get; init; }
 
     /// <summary>The fail-safe policy for expired snapshots from an in-place source. Factory fallback requires
     /// <see cref="CachePolicy.FailSafeEnabled"/> and <see cref="CachePolicy.FailSafeDistributedEnabled"/>.

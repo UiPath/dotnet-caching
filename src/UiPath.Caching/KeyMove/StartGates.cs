@@ -22,6 +22,12 @@ internal static class StartGates
         }
 
         AddCacheRegistrationFailures(i, failures);
+        if (i.Facts is ISourcelessGroups { } registered && registered.SourcelessCaches(i.Group) is { Count: > 0 } sourceless)
+        {
+            // A node that restarts during the move cannot attach a cache that has no source until the group is Done and swept.
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSourcelessCache, string.Join(',', sourceless)));
+        }
+
         return failures;
     }
 
