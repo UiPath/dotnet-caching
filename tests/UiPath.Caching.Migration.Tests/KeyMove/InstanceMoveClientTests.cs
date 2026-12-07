@@ -52,6 +52,26 @@ public sealed class InstanceMoveClientTests(TwoServerFixture fixture)
         (await client.ReadAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent);
     }
 
+    [Theory]
+    [MemberData(nameof(Stages))]
+    public async Task A_fill_is_written_where_one_side_holds_the_cache_or_before_the_copy_and_refused_while_both_copies_are_live(string stage, bool reverse)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        var state = await rig.UseAsync(stage, reverse);
+        var refused = InstanceWritePrograms.Moving(state) && (reverse || stage is not (KeyMoveStates.Preparing or KeyMoveStates.Switching));
+
+        var fill = await rig.Client.FillAsync("k", new Item(Written), null, null, Ct);
+
+        fill.Outcome.Should().Be(refused ? WriteOutcome.NotSent : WriteOutcome.Committed);
+        var read = await rig.Client.ReadAsync("k", Ct);
+        read.Kind.Should().Be(refused ? ReadOutcome.Absent : ReadOutcome.Found);
+        if (refused)
+        {
+            (await rig.Kit.RawSrc.KeyExistsAsync(rig.Data(RecordSide.Src, "k"))).Should().BeFalse();
+            (await rig.Kit.RawDst.KeyExistsAsync(rig.Data(RecordSide.Dst, "k"))).Should().BeFalse();
+        }
+    }
+
     [Fact]
     public async Task A_state_that_is_not_known_reads_unavailable_and_writes_nothing()
     {

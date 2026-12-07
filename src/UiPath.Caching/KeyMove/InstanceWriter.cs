@@ -42,6 +42,21 @@ internal sealed class InstanceWriter
     /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
 
+    /// <summary>The data key of a logical key on a side.</summary>
+    internal RedisKey DataOf(string group, string logical, RecordSide side) => _witness.Effect(group, logical, side).Data;
+
+    /// <summary>The first step of a write in done before the sweep, for a caller that writes the destination itself: SDEL of the source copy under the source identity. Null when it landed.</summary>
+    internal async Task<InstanceWriteResult?> ClearSourceAsync(string group, string logical, StateRecord adopted, CancellationToken cancellationToken)
+    {
+        if (!_breaker.Admits())
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown);
+        }
+
+        var call = new WriteCall(group, logical, adopted.Id, RedisValue.Null, MoveScripts.NoExpiry, MoveScripts.NewNonce(), null);
+        return await SourceIdentityStepAsync(call, RedisValue.Null, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Writes <paramref name="value"/>, or deletes the key when it is null, under the state the node has adopted.</summary>
     /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>.</param>
     internal Task<InstanceWriteResult> WriteAsync(

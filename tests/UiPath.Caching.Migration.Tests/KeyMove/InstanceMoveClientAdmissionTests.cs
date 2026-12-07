@@ -13,9 +13,16 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
     {
         ["a read in off"] = new(KeyMoveStates.Off, true, client => client.ReadAsync("k", Ct).AsTask()),
         ["a two-copy read"] = new(KeyMoveStates.Copying, true, client => client.ReadAsync("k", Ct).AsTask()),
+        ["a life read in off"] = new(KeyMoveStates.Off, true, client => client.TimeToLiveAsync("k", Ct).AsTask()),
         ["a write before the copy"] = new(KeyMoveStates.Preparing, false, client => client.SetAsync("k", new Item("v"), null, Ct).AsTask()),
         ["a delete in two-copy states"] = new(KeyMoveStates.Copied, false, client => client.RemoveAsync("k", Ct).AsTask()),
         ["a write after the copy and before the sweep"] = new(KeyMoveStates.Done, false, client => client.SetAsync("k", new Item("v"), null, Ct).AsTask()),
+        ["a fill in off"] = new(KeyMoveStates.Off, false, client => client.FillAsync("k", new Item("v"), null, null, Ct).AsTask()),
+        ["a create in off"] = new(KeyMoveStates.Off, false, client => client.TryCreateAsync("k", new Item("v"), null, Ct).AsTask()),
+        ["a library fill in off"] = new(KeyMoveStates.Off, false, client => client.TryFillAsync("k", new Item("v"), null, Ct).AsTask()),
+        ["a refresh in off"] = new(KeyMoveStates.Off, false, client => client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct).AsTask()),
+        ["an expire time read in off"] = new(KeyMoveStates.Off, true, client => client.ExpireTimeAsync("k", Ct).AsTask()),
+        ["a swap in off"] = new(KeyMoveStates.Off, false, client => client.SetIfChangedAsync("k", new Item("v"), EqualityComparer<Item>.Default, null, Ct).AsTask()),
     };
 
     public static TheoryData<string> Names => [.. Operations.Keys];

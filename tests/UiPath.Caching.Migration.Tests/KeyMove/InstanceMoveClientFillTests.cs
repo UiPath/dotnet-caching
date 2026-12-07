@@ -16,7 +16,7 @@ public sealed class InstanceMoveClientFillTests(TwoServerFixture fixture)
         get
         {
             var data = new TheoryData<string, bool>();
-            foreach (var stage in new[] { KeyMoveStates.Off, KeyMoveStates.Copying, KeyMoveStates.Copied, KeyMoveStates.Done, InstanceMoveRig.DoneSwept })
+            foreach (var stage in new[] { KeyMoveStates.Copying, KeyMoveStates.Copied })
             {
                 data.Add(stage, false);
             }
@@ -78,7 +78,7 @@ public sealed class InstanceMoveClientFillTests(TwoServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(RefusedStages))]
-    public async Task A_fill_is_not_sent_while_both_copies_are_live_and_where_the_cache_lives_on_one_side(string stage, bool reverse)
+    public async Task A_fill_is_not_sent_while_both_copies_are_live(string stage, bool reverse)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
         await rig.UseAsync(stage, reverse);
