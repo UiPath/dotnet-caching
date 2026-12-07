@@ -1,0 +1,165 @@
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Tests.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
+{
+    private static readonly Dictionary<string, Operation> Operations = new()
+    {
+        ["a read in off"] = new(KeyMoveStates.Off, true, client => client.ReadAsync("k", Ct).AsTask()),
+        ["a two-copy read"] = new(KeyMoveStates.Copying, true, client => client.ReadAsync("k", Ct).AsTask()),
+        ["a write before the copy"] = new(KeyMoveStates.Preparing, false, client => client.SetAsync("k", new Item("v"), null, Ct).AsTask()),
+        ["a delete in two-copy states"] = new(KeyMoveStates.Copied, false, client => client.RemoveAsync("k", Ct).AsTask()),
+        ["a write after the copy and before the sweep"] = new(KeyMoveStates.Done, false, client => client.SetAsync("k", new Item("v"), null, Ct).AsTask()),
+    };
+
+    public static TheoryData<string> Names => [.. Operations.Keys];
+
+    public static TheoryData<string, bool> UnknownWrites
+    {
+        get
+        {
+            var data = new TheoryData<string, bool>();
+            foreach (var stage in new[] { KeyMoveStates.Off, InstanceMoveRig.DoneSwept })
+            {
+                data.Add(stage, false);
+                data.Add(stage, true);
+            }
+
+            return data;
+        }
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public async Task An_operation_that_touches_the_source_holds_the_epoch_gate_until_it_ends(string name)
+    {
+        var operation = Operations[name];
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Hold()
+        {
+            entered.TrySetResult();
+            return release.Task;
+        }
+
+        var options = operation.Reads
+            ? new InstanceMoveRig.RigOptions { ReadsOnSrc = database => DatabaseHooks.BeforeFirst(database, Hold) }
+            : new InstanceMoveRig.RigOptions { EffectsOnSrc = database => DatabaseHooks.BeforeFirst(database, Hold) };
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: options);
+        var state = await rig.UseAsync(operation.Stage);
+        var gate = rig.Runtime.Gate;
+
+        var running = operation.Run(rig.Client);
+        (await Task.WhenAny(entered.Task, running)).Should().BeSameAs(entered.Task);
+        gate.Switch(rig.Kit.Group, state.Ep + 1, "next");
+
+        gate.OlderUnits(rig.Kit.Group).Should().Be(1, "a move that shows the next identity waits for the operation");
+        release.SetResult();
+        await running;
+        gate.OlderUnits(rig.Kit.Group).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_operation_whose_gate_holds_another_identity_than_the_adopted_state_sends_nothing()
+    {
+        var sent = 0;
+        IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
+        var options = new InstanceMoveRig.RigOptions { ReadsOnSrc = Count, ReadsOnDst = Count, EffectsOnSrc = Count, EffectsOnDst = Count };
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: options);
+        var state = await rig.UseAsync(KeyMoveStates.Copying);
+        rig.Runtime.Gate.Switch(rig.Kit.Group, state.Ep + 1, "next");
+
+        var read = await rig.Client.ReadAsync("k", Ct);
+        var write = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+
+        read.Kind.Should().Be(ReadOutcome.Unavailable);
+        write.Outcome.Should().Be(WriteOutcome.NotSent);
+        Volatile.Read(ref sent).Should().Be(0);
+        rig.Runtime.Gate.OlderUnits(rig.Kit.Group).Should().Be(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnknownWrites))]
+    public async Task A_plain_write_that_times_out_keeps_its_unit_counted_until_the_settle_window_has_passed(string stage, bool remove)
+    {
+        IDatabase Lost(IDatabase database) => DatabaseHooks.Failing(database, () => new TimeoutException("The reply was lost."));
+        var options = new InstanceMoveRig.RigOptions { EffectsOnSrc = Lost, EffectsOnDst = Lost };
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: options);
+        var state = await rig.UseAsync(stage);
+        var gate = rig.Runtime.Gate;
+        var time = rig.Kit.Time;
+
+        var result = remove ? await rig.Client.RemoveAsync("k", Ct) : await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+        gate.Switch(rig.Kit.Group, state.Ep + 1, "next");
+
+        result.Should().Be(WriteResult.UnknownWithin(InstanceMoveRig.Settle));
+        gate.OlderUnits(rig.Kit.Group).Should().Be(1, "the command may still land, so the next identity waits for it");
+        time.Advance(InstanceMoveRig.Settle - TimeSpan.FromSeconds(1));
+        gate.OlderUnits(rig.Kit.Group).Should().Be(1);
+        time.Advance(TimeSpan.FromSeconds(1));
+        gate.OlderUnits(rig.Kit.Group).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_write_that_is_not_sent_holds_no_unit_after_it_returns()
+    {
+        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Breaker = breaker });
+        var state = await rig.UseAsync(KeyMoveStates.Off);
+        breaker.Failed();
+
+        var result = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+        rig.Runtime.Gate.Switch(rig.Kit.Group, state.Ep + 1, "next");
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        rig.Runtime.Gate.OlderUnits(rig.Kit.Group).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_operation_runs_only_when_the_gate_shows_the_identity_of_the_state_whichever_was_set_first(bool gateFirst)
+    {
+        var sent = 0;
+        IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
+        var options = new InstanceMoveRig.RigOptions { ReadsOnSrc = Count, ReadsOnDst = Count, EffectsOnSrc = Count, EffectsOnDst = Count };
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: options);
+        var state = await rig.UseAsync(KeyMoveStates.Copying);
+        var runtime = rig.Runtime;
+        runtime.SwitchesGate = false;
+        runtime.Gate.Switch(rig.Kit.Group, state.Ep, state.Id);
+        var next = state with { Ep = state.Ep + 1, Id = "next" };
+
+        // The node adopts a state before its gate shows the identity, or the gate shows it before the state is adopted: the operation waits in both.
+        if (gateFirst)
+        {
+            runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
+        }
+        else
+        {
+            runtime.Current = next;
+        }
+
+        var early = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+        var earlyRead = await rig.Client.ReadAsync("k", Ct);
+        var sentEarly = Volatile.Read(ref sent);
+        runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
+        runtime.Current = next;
+        await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+
+        early.Outcome.Should().Be(WriteOutcome.NotSent);
+        earlyRead.Kind.Should().Be(ReadOutcome.Unavailable);
+        sentEarly.Should().Be(0);
+        Volatile.Read(ref sent).Should().BeGreaterThan(0, "once the gate and the state agree the operation is admitted");
+    }
+
+    private sealed record Operation(string Stage, bool Reads, Func<InstanceMoveClient<Item>, Task> Run);
+}

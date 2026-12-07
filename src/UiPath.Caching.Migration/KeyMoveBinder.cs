@@ -24,7 +24,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             return null;
         }
 
-        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, _options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, _options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = _options };
+        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, _options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, _options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = _options, AtMostOnce = cache.AtMostOnce, Durable = cache.Durable, HardExpiry = cache.HardExpiry };
         Register(name, binding);
         return binding;
     }

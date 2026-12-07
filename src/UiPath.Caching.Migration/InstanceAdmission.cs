@@ -1,0 +1,55 @@
+using UiPath.Caching.KeyMove;
+
+namespace UiPath.Caching.Migration;
+
+/// <summary>The state an operation of an instance move group runs under, with the unit that holds the epoch gate until the operation ends.</summary>
+internal sealed class InstanceAdmission : IDisposable
+{
+    private const int Attempts = 3;
+
+    private AdmittedUnit? _unit;
+
+    private InstanceAdmission(StateRecord state, AdmittedUnit unit)
+    {
+        State = state;
+        _unit = unit;
+    }
+
+    public StateRecord State { get; }
+
+    /// <summary>Gives the unit to the caller, which then ends it; <see cref="Dispose"/> no longer does. Null when it was already given away.</summary>
+    public AdmittedUnit? Detach() => Interlocked.Exchange(ref _unit, null);
+
+    public void Dispose() => Detach()?.Dispose();
+
+    /// <summary>Counts the unit before the state is read, as the key move client does, so a move that starts afterwards drains the operation.</summary>
+    /// <returns>Null while the node has no identity or no state; a unit that holds another identity than the state it then reads is given back and admitted again.</returns>
+    internal static InstanceAdmission? Enter(EpochGate gate, Func<string, StateRecord?> state, string group)
+    {
+        for (var attempt = 0; attempt < Attempts; attempt++)
+        {
+            if (state(group) is not { } seen)
+            {
+                return null;
+            }
+
+            var unit = seen.State == KeyMoveStates.Off ? gate.EnterIdle(group) : gate.Enter(group);
+            if (unit is null)
+            {
+                return null;
+            }
+
+            if (state(group) is { } held && Holds(unit, seen, held))
+            {
+                return new InstanceAdmission(held, unit);
+            }
+
+            unit.Dispose();
+        }
+
+        return null;
+    }
+
+    private static bool Holds(AdmittedUnit unit, StateRecord seen, StateRecord held) =>
+        (held.State == KeyMoveStates.Off) == (seen.State == KeyMoveStates.Off) && (held.State == KeyMoveStates.Off || (unit.Ep == held.Ep && unit.Id == held.Id));
+}

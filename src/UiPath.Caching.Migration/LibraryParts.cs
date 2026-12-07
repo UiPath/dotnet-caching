@@ -14,6 +14,7 @@ namespace UiPath.Caching.Migration;
 /// <param name="HashCache">The hash cache behind <paramref name="HashStore"/>, for a presence check and an expiry.</param>
 /// <param name="HashTier">The shared tier of that hash cache, which a miss fill writes through.</param>
 /// <param name="Sweep">Deletes the keys of a versioned cache's other versions when the router clears it.</param>
+/// <param name="InstanceMoves">Gives the instance move runtime of a group, or null when the group has none; a cache of such a group runs the instance move client.</param>
 /// <param name="DirectTopics">Names the topic a direct cache of a value type uses, which a string cache also publishes on and listens to; none unless the router opted in.</param>
 internal sealed record LibraryParts(
     IMigrationCache Store,
@@ -37,6 +38,8 @@ internal sealed record LibraryParts(
     bool UsesSourceEnvelope = false,
     ITopicKeyStrategy? DirectTopics = null)
 {
+    public Func<string, IInstanceMoveRuntime?>? InstanceMoves { get; init; }
+
     public IReadOnlyList<IHostedService> Started { get; } = Started ?? [];
 
     public Func<TopicKey, CancellationToken, Task> ReleaseTopicAsync { get; } = ReleaseTopic ?? ((_, _) => Task.CompletedTask);

@@ -632,7 +632,12 @@ internal sealed partial class RoutedCache<T>
             return result;
         }
 
-        var made = await generator([.. missing.Select(i => keyed[i].Value)], token).ConfigureAwait(false);
+        KeyValuePair<TState, T?>[] made;
+        using (EnterBatchOrigin())
+        {
+            made = await generator([.. missing.Select(i => keyed[i].Value)], token).ConfigureAwait(false);
+        }
+
         var byState = new Dictionary<TState, T?>();
         foreach (var pair in made)
         {

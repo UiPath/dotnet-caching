@@ -18,6 +18,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private readonly RouterCore _core;
     private readonly bool _moveManaged;
+    private readonly bool _inKeyMoveGroup;
     private readonly RouterCacheRegistration<T> _registration;
     private readonly GroupCutover? _cutover;
     private readonly SourcePathClient<T> _source;
@@ -54,6 +55,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     {
         _core = core;
         _moveManaged = moveManaged || registration.KeyMove is not null;
+        _inKeyMoveGroup = moveManaged;
         _registration = registration;
         _cutover = core.CutoverFor(registration.Group);
         _source = new SourcePathClient<T>(registration.Source ?? RetiredSource<T>.Instance, core.Clock, registration.CacheNulls, registration.SourcePolicy);
@@ -255,6 +257,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     internal static InvalidOperationException NoStandardKeyOfVersion(string name) =>
         new($"Cache '{name}' is versioned and bound to a key move group, but no key move registration maps another version to its standard key, so a delete would reach the own version's standard key: register it with a StandardKeyFormat that declares the 'version' part.");
 
+    internal static InvalidOperationException NoInstanceMoveBinding(string cache) =>
+        new($"Cache '{cache}' is in a group with an instance move but has no key move binding for its codecs.");
+
+    internal static InvalidOperationException InstanceMoveWithKeyMovePlane(string cache) =>
+        new($"Cache '{cache}' is in a group with an instance move, and the router also moves its keys in place: a group moves one way, so one of them must be removed.");
+
     /// <summary>The retry worker of another version's topic; null until a publish to it was tried.</summary>
     internal InvalidationRetrier? VersionRetrier(string version) => _versionTopics.TryGetValue(version, out var topic) ? topic.Retrier : null;
 
@@ -322,6 +330,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         // A registration that carries its own binding keeps it; otherwise the key move setup binds the library's codecs.
         var binding = _registration.KeyMove ?? library.Binder?.Bind<T>(_registration.Name);
         RequireMoveBinding(library.KeyMove, binding);
+        if (library.InstanceMoves?.Invoke(_registration.Group) is { } runtime)
+        {
+            return (InstanceMoveClientFor(library, runtime, binding ?? throw NoInstanceMoveBinding(_registration.Name)), null);
+        }
+
         if (library.KeyMove is not { } plane || binding is null)
         {
             return PlainOnly(library, plain, versioned);
@@ -382,6 +395,23 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
         _versions!.Attach(() => plane.VersionsOf(_registration.Name), () => plane.SharesStandardKeys(_registration.Name));
         return new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v))));
+    }
+
+    private InstanceMoveClient<T> InstanceMoveClientFor(LibraryParts library, IInstanceMoveRuntime runtime, KeyMoveBinding<T> binding)
+    {
+        if (_inKeyMoveGroup && library.KeyMove is not null)
+        {
+            throw InstanceMoveWithKeyMovePlane(_registration.Name);
+        }
+
+        if (_versionedKeys is not null)
+        {
+            throw new NotSupportedException($"Cache '{_registration.Name}' is versioned, and a versioned cache cannot be part of an instance move.");
+        }
+
+        var standardKey = _registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } withParts ? withParts : binding.StandardKey;
+        var requirements = new InstanceMoveCacheRequirements(_registration.Name, binding.Durable, binding.NoOrigin, binding.AtMostOnce, binding.HardExpiry);
+        return new InstanceMoveClient<T>(_registration.Group, requirements, standardKey, binding.Standard, runtime, _core.Clock, library.LibrarySettleWithin, HoldSourceAdmission);
     }
 
     private void HoldSourceAdmission(string key, TimeSpan settleWithin, AdmittedUnit admission) =>
@@ -554,6 +584,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
+            using var origin = EnterOrigin(existing.Write);
             T? value;
             var storage = GeneratedStorage.Both;
             var guard = new FillGuard(generation, mark.Epoch);
@@ -607,6 +638,34 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         {
             _keys.Release(key, state);
         }
+    }
+
+    // A client whose store cannot answer caps the origin loads that run in its place; one over the cap gets no answer.
+    private OriginHold EnterOrigin(Route route)
+    {
+        if (Client(route) is not IOriginCap cap)
+        {
+            return default;
+        }
+
+        if (!cap.TryEnterOrigin(out var counted))
+        {
+            throw new CacheUnavailableException($"Too many origin loads are running for cache '{_registration.Name}'.");
+        }
+
+        return new OriginHold(counted ? cap : null);
+    }
+
+    // The cap is chosen when the client is built: a cache whose client has none takes no admission and allocates nothing here.
+    private OriginHold EnterBatchOrigin()
+    {
+        if (_library is not IOriginCap)
+        {
+            return default;
+        }
+
+        using var admission = Admit(out var route);
+        return EnterOrigin(route);
     }
 
     private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T>? fill, out T? winner)
