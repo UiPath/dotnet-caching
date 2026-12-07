@@ -99,9 +99,9 @@ internal sealed partial class RedisCache
             {
                 var (serialized, payload) = IsDefault(value) ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
                 _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-                var stored = FramedUntil(serialized, until, format.Frame).Stored;
                 using (payload)
                 {
+                    var stored = FramedUntil(serialized, until, format.Frame, payload.HeadRoom).Stored;
                     ret = await WriteFramedUntilAsync(redisKey, stored, until, anchor, token).ConfigureAwait(false);
                 }
 

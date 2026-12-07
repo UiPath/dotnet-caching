@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 
@@ -9,6 +11,11 @@ namespace UiPath.Caching.Tests.Redis;
 [Trait("Category", "Integration")]
 public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixture) : IAsyncDisposable
 {
+    private const int SmallValue = 200;
+
+    // Past the 16 KB a payload is copied out at, so it keeps the rented array.
+    private const int RentedValue = 40_000;
+
     private static readonly TimeSpan Window = FrameWriteRig.Window;
     private static readonly TimeSpan Life = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Slack = TimeSpan.FromSeconds(1);
@@ -116,6 +123,42 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         FencedGetOrAddFill,
         Stamped,
         Replace,
+    }
+
+    public enum Roomy
+    {
+        Set,
+        TryAdd,
+        ManySet,
+        GetOrAddMiss,
+        TryFill,
+        SetIfChanged,
+        FillMany,
+        Stamped,
+        Replace,
+        Validated,
+    }
+
+    /// <summary>Every write on a value that fits its own array, and the four everyday writes on one that keeps the rented array.</summary>
+    public static TheoryData<Roomy, bool, int> RoomyWrites
+    {
+        get
+        {
+            var data = new TheoryData<Roomy, bool, int>();
+            foreach (var call in Enum.GetValues<Roomy>())
+            {
+                foreach (var windowed in (bool[])[false, true])
+                {
+                    data.Add(call, windowed, SmallValue);
+                    if (call is Roomy.Set or Roomy.TryAdd or Roomy.ManySet or Roomy.GetOrAddMiss)
+                    {
+                        data.Add(call, windowed, RentedValue);
+                    }
+                }
+            }
+
+            return data;
+        }
     }
 
     public static TheoryData<Fill, Fenced7> FencedFills
@@ -1425,6 +1468,195 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         AssertTtl(ttl, Life);
     }
 
+    [Theory]
+    [MemberData(nameof(RoomyWrites))]
+    public async Task A_write_from_a_buffer_with_room_stores_the_bytes_the_codec_writes(Roomy call, bool windowed, int length)
+    {
+        var fenced = call == Roomy.Replace;
+        var node = await PooledNodeAsync(o => o.RemoveTombstone = fenced ? TimeSpan.FromSeconds(1) : null);
+        var (id, key) = NewKey();
+        var value = new string('v', length);
+        var policy = windowed ? Windowed : null;
+        var validators = call == Roomy.Validated ? EntryValidators.From("\"tag\"", Now.AddDays(-1)) : null;
+        object? stamp = null;
+        RedisKey raw = default;
+        if (call == Roomy.Stamped)
+        {
+            (_, stamp) = await node.Redis.ReadStampedAsync<string>(key, policy, Ct);
+        }
+        else if (call == Roomy.Replace)
+        {
+            // The raw key is found by a scan, so a seed names it before the generator plants the unreadable value.
+            (await node.Cache.SetAsync(key, "seed", Life, policy, Ct)).Should().BeTrue();
+            raw = _rig.Raw(id);
+            await _rig.Db.KeyDeleteAsync(raw);
+        }
+
+        var at = Now;
+        WriteAnchor.Validate(_rig.Clock, at + Life, out var anchor);
+
+        var stored = call switch
+        {
+            Roomy.Set => await node.Cache.SetAsync(key, value, Life, policy, Ct),
+            Roomy.TryAdd => await node.Cache.TryAddAsync(key, value, Life, policy, Ct),
+            Roomy.ManySet => await node.Cache.SetAsync([new KeyValuePair<CacheKey, string?>(key, value)], Life, policy, Ct),
+            Roomy.GetOrAddMiss => await node.Cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>(value), Life, policy, Ct) == value,
+            Roomy.TryFill => (await node.Cache.TryFillAsync(key, value, Life, policy, Ct)).Outcome == FillOutcome.Added,
+            Roomy.SetIfChanged => (await node.Cache.SetIfChangedAsync(key, value, StringComparer.Ordinal, Life, policy, Ct)).Outcome == ChangeOutcome.Filled,
+            Roomy.FillMany => (await ((IFillManyTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, value)], at + Life, policy, Ct))[0].Outcome == FillOutcome.Added,
+            Roomy.Stamped => await node.Redis.WriteIfStampAsync(key, value, at + Life, policy, stamp, Ct) == StampedWrite.Won,
+            Roomy.Replace => await node.Cache.GetOrAddAsync<string>(
+                key,
+                _ =>
+                {
+                    _rig.Db.StringSet(raw, "not json{", TimeSpan.FromHours(1));
+                    return Task.FromResult<string?>(value);
+                },
+                Life,
+                policy,
+                Ct) == value,
+            _ => await ((IValidatorWriteTier)node.Redis).SetAsync(key, value, at + Life, anchor, validators!, policy, Ct),
+        };
+
+        stored.Should().BeTrue();
+        var inner = JsonSerializer.SerializeToUtf8Bytes(value);
+        var etagLength = EntryFrame.MeasureETag(validators?.ETag, out _);
+        var expected = windowed
+            ? EntryFrame.Write(inner, at + Life, Window, validators, etagLength)
+            : EntryFrame.WriteDeadline(inner, at + Life, validators, etagLength);
+        AssertSameBytes((await _rig.ReadRawAsync(id)).Bytes, expected);
+    }
+
+    [Fact]
+    public async Task A_server_clock_write_with_validators_from_a_buffer_with_room_stores_the_bytes_the_codec_writes()
+    {
+        var node = await PooledNodeAsync(o => o.FrameClock = FrameClock.Server);
+        var (id, key) = NewKey();
+        var value = new string('v', SmallValue);
+        var validators = EntryValidators.From("\"tag\"", Now.AddDays(-1));
+        var at = Now;
+        WriteAnchor.Validate(_rig.Clock, at + Life, out var anchor);
+
+        (await ((IValidatorWriteTier)node.Redis).SetAsync(key, value, at + Life, anchor, validators!, null, Ct)).Should().BeTrue();
+
+        AssertSameBytes((await _rig.ReadRawAsync(id)).Bytes, EntryFrame.Write(JsonSerializer.SerializeToUtf8Bytes(value), at + Life, TimeSpan.Zero, validators));
+    }
+
+    // A gate closed before the call gives no spec, so no room is kept. This one closes after the write took its spec: the room is there and stays unused.
+    [Theory]
+    [InlineData(SmallValue)]
+    [InlineData(RentedValue)]
+    public async Task With_the_gate_closed_a_buffer_with_room_stores_the_plain_value(int length)
+    {
+        var node = await PooledNodeAsync();
+        var (id, key) = NewKey();
+        var value = new string('v', length);
+        EntryFrame.MaxHeadLength(node.Redis.FrameFor(null)).Should().BePositive("the write takes its spec with the gate open, so it keeps room before the value");
+
+        var got = await node.Cache.GetOrAddAsync<string>(
+            key,
+            _ =>
+            {
+                _rig.WriteGate.Close();
+                return Task.FromResult<string?>(value);
+            },
+            Life,
+            null,
+            Ct);
+
+        got.Should().Be(value);
+        AssertSameBytes((await _rig.ReadRawAsync(id)).Bytes, JsonSerializer.SerializeToUtf8Bytes(value));
+    }
+
+    [Fact]
+    public async Task A_memory_serializer_of_the_application_keeps_the_bytes_before_its_memory()
+    {
+        var proxy = new OffsetMemoryProxy();
+        var node = await PooledNodeAsync(serializer: proxy);
+        var (id, key) = NewKey();
+        var at = Now;
+
+        (await node.Cache.SetAsync(key, "v", Life, null, Ct)).Should().BeTrue();
+
+        AssertSameBytes((await _rig.ReadRawAsync(id)).Bytes, EntryFrame.WriteDeadline(JsonV, at + Life, null, 0));
+        proxy.Lent.Should().NotBeNull();
+        proxy.Lent.AsSpan(0, OffsetMemoryProxy.Offset).ToArray().Should().OnlyContain(b => b == OffsetMemoryProxy.Filler);
+        proxy.Lent.AsSpan(OffsetMemoryProxy.Offset).ToArray().Should().Equal(JsonV);
+    }
+
+    [Fact]
+    public async Task A_reserved_first_byte_stays_plain_and_leaves_its_room_alone()
+    {
+        var node = await PooledNodeAsync();
+        var buffer = WithRoom(Reserved, room: 16);
+
+        var (stored, life) = node.Redis.Framed(buffer.AsMemory(16), Life, node.Redis.FrameFor(null), headRoom: 16);
+
+        ((byte[]?)stored).Should().Equal(Reserved);
+        life.Should().Be(Life);
+        buffer.AsSpan(0, 16).ToArray().Should().OnlyContain(b => b == OffsetMemoryProxy.Filler);
+    }
+
+    [Fact]
+    public async Task Framing_a_payload_again_in_place_gives_a_correct_frame_and_ends_the_first_one()
+    {
+        var node = await PooledNodeAsync();
+        var validators = EntryValidators.From("\"tag\"", Now.AddDays(-1));
+        var etagLength = EntryFrame.MeasureETag(validators!.ETag, out _);
+        var windowed = node.Redis.FrameFor(Windowed, validators);
+        var buffer = WithRoom(JsonV, room: 64);
+        var at = Now;
+        var firstFrame = EntryFrame.WriteDeadline(JsonV, at + Life, null, 0);
+
+        // The first result is kept as it is returned: a view of the buffer, whose 11 byte head ends where the value starts.
+        var first = node.Redis.Framed(buffer.AsMemory(64), Life, node.Redis.FrameFor(null), headRoom: 64).Stored;
+        ((ReadOnlyMemory<byte>)first).ToArray().Should().Equal(firstFrame);
+
+        // The second head is longer and ends at the same place, so it is written over the first one.
+        var second = node.Redis.FramedUntil(buffer.AsMemory(64), at + (2 * Life), windowed, headRoom: 64).Stored;
+
+        var secondFrame = ((ReadOnlyMemory<byte>)second).ToArray();
+        secondFrame.Should().Equal(EntryFrame.Write(JsonV, at + (2 * Life), Window, validators, etagLength));
+        secondFrame.Should().Equal((byte[]?)node.Redis.FramedUntil(JsonV, at + (2 * Life), windowed).Stored, "the copy path writes the same bytes");
+        secondFrame.Length.Should().BeGreaterThan(firstFrame.Length);
+        buffer.AsSpan(64).ToArray().Should().Equal(JsonV);
+
+        // The contract of the room: the first result is valid only until the payload is framed again. It now shows the end of the second frame.
+        var stale = ((ReadOnlyMemory<byte>)first).ToArray();
+        stale.Should().NotEqual(firstFrame);
+        stale.Should().Equal(secondFrame[^firstFrame.Length..]);
+        EntryFrame.TryRead(stale, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_head_longer_than_the_room_is_written_into_a_copy()
+    {
+        var node = await PooledNodeAsync();
+        var validators = EntryValidators.From("\"a-tag-longer-than-the-room\"", null);
+        var etagLength = EntryFrame.MeasureETag(validators!.ETag, out _);
+        var buffer = WithRoom(JsonV, room: EntryFrame.DeadlineHeadLength);
+        var at = Now;
+
+        var stored = node.Redis.Framed(buffer.AsMemory(EntryFrame.DeadlineHeadLength), Life, node.Redis.FrameFor(null, validators), headRoom: EntryFrame.DeadlineHeadLength).Stored;
+
+        ((byte[]?)stored).Should().Equal(EntryFrame.WriteDeadline(JsonV, at + Life, validators, etagLength));
+        buffer.AsSpan(0, EntryFrame.DeadlineHeadLength).ToArray().Should().OnlyContain(b => b == OffsetMemoryProxy.Filler);
+    }
+
+    [Fact]
+    public async Task A_frame_completed_in_place_starts_in_the_room_of_the_serialized_buffer()
+    {
+        var node = await PooledNodeAsync();
+        var buffer = WithRoom(JsonV, room: 16);
+
+        ReadOnlyMemory<byte> stored = node.Redis.Framed(buffer.AsMemory(16), Life, node.Redis.FrameFor(null), headRoom: 16).Stored;
+
+        System.Runtime.InteropServices.MemoryMarshal.TryGetArray(stored, out var segment).Should().BeTrue();
+        segment.Array.Should().BeSameAs(buffer);
+        segment.Offset.Should().Be(16 - EntryFrame.DeadlineHeadLength);
+        buffer.AsSpan(0, segment.Offset).ToArray().Should().OnlyContain(b => b == OffsetMemoryProxy.Filler);
+    }
+
     private static bool Fenced(InstantCall call) => call is InstantCall.GetOrAddFenced or InstantCall.ResultFenced or InstantCall.BatchGetOrAddFenced or InstantCall.TryAddOverTombstone;
 
     private static (string Id, CacheKey Key) NewKey(string? tag = null)
@@ -1473,6 +1705,32 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
                 break;
         }
     }
+
+    private static byte[] WithRoom(byte[] value, int room)
+    {
+        var buffer = new byte[room + value.Length];
+        buffer.AsSpan(0, room).Fill(OffsetMemoryProxy.Filler);
+        value.CopyTo(buffer, room);
+        return buffer;
+    }
+
+    private static void AssertSameBytes(byte[]? actual, byte[] expected)
+    {
+        actual.Should().NotBeNull();
+        actual.Should().HaveCount(expected.Length);
+        actual.AsSpan(0, Math.Min(64, actual!.Length)).ToArray().Should().Equal(expected.AsSpan(0, Math.Min(64, expected.Length)).ToArray());
+        actual.AsSpan().SequenceEqual(expected).Should().BeTrue("the bytes past the head are the serialized value");
+    }
+
+    /// <summary>A client-clock node on the built-in JSON serializer itself, or on <paramref name="serializer"/> as it is, where the rig would wrap either.</summary>
+    private Task<FrameWriteRig.Node> PooledNodeAsync(Action<RedisCacheOptions>? configure = null, ISerializerProxy<byte[]>? serializer = null) =>
+        _rig.NodeAsync(
+            o =>
+            {
+                o.FrameClock = FrameClock.Client;
+                configure?.Invoke(o);
+            },
+            services: s => s.AddSingleton<ISerializerProxy<byte[]>>(serializer ?? new SystemJsonByteSerializerProxy()));
 
     private Task<FrameWriteRig.Node> ClientClockNodeAsync(ISerializerProxy<byte[]>? serializer = null) =>
         _rig.NodeAsync(o => o.FrameClock = FrameClock.Client, serializer);
@@ -1625,4 +1883,33 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
     }
 
     private async Task<bool> HoldsFrameAsync(string id) => (await _rig.ReadRawAsync(id)).Bytes is { } bytes && EntryFrame.TryRead(bytes, out _);
+
+    /// <summary>Lends memory that starts 32 bytes into an array it owns, so a write before the memory shows.</summary>
+    private sealed class OffsetMemoryProxy : IMemorySerializerProxy
+    {
+        public const int Offset = 32;
+        public const byte Filler = 0xAA;
+
+        private readonly SystemJsonByteSerializerProxy _json = new();
+
+        public byte[]? Lent { get; private set; }
+
+        public ReadOnlyMemory<byte> SerializeToMemory<T>(T? value)
+        {
+            var bytes = _json.Serialize(value)!;
+            var lent = new byte[Offset + bytes.Length];
+            lent.AsSpan(0, Offset).Fill(Filler);
+            bytes.CopyTo(lent, Offset);
+            Lent = lent;
+            return lent.AsMemory(Offset);
+        }
+
+        public byte[]? Serialize(object? value) => _json.Serialize(value);
+
+        public T? Deserialize<T>(byte[]? value) => _json.Deserialize<T>(value);
+
+        public bool TryDeserialize<T>(string? value, out T? result) => _json.TryDeserialize(value, out result);
+
+        public bool TryDeserialize<T>(object? value, out T? result) => _json.TryDeserialize(value, out result);
+    }
 }

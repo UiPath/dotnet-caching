@@ -419,13 +419,13 @@ internal sealed partial class RedisCache : IFencedFillTier
             var isNull = IsDefault(value);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-            if (!NeverFramed<TFormat>())
-            {
-                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
-            }
-
             using (payload)
             {
+                if (!NeverFramed<TFormat>())
+                {
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                }
+
                 return await ReplaceUntilAsync(redisKey, held, serialized, deadline).ConfigureAwait(false) switch
                 {
                     true => UnreadableReplace.Stored,

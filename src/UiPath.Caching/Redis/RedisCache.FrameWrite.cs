@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
@@ -46,6 +47,28 @@ internal sealed partial class RedisCache
         return (frame.Inner, frame.HasWindow && life != TimeSpan.MaxValue ? life - frame.Window : life);
     }
 
+    /// <summary>The frame of <paramref name="serialized"/>: completed in place when the head fits the room before the value, which leaves the value bytes as they are, else built in a copy.</summary>
+    /// <remarks>The room is the caller's claim, so it is checked against the memory itself. A room longer than the bytes before the value, or shorter than the head, takes the copy, which is right for any memory.</remarks>
+    internal static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, in FrameSpec spec, int headRoom)
+    {
+        ReadOnlyMemory<byte> inner = serialized;
+        var deadline = spec.Deadline && window <= TimeSpan.Zero;
+        if (headRoom > 0 && MemoryMarshal.TryGetArray(inner, out var value) && value.Array is { } array && headRoom <= value.Offset)
+        {
+            var length = EntryFrame.HeadLengthOf(window, deadline, spec.Validators, spec.ETagLength);
+            if (length <= headRoom)
+            {
+                var start = value.Offset - length;
+                EntryFrame.WriteHead(array.AsSpan(start, length), expiration, window, deadline, spec.Validators, spec.ETagLength);
+                return new ReadOnlyMemory<byte>(array, start, length + value.Count);
+            }
+        }
+
+        return deadline
+            ? EntryFrame.WriteDeadline(inner.Span, expiration, spec.Validators, spec.ETagLength)
+            : EntryFrame.Write(inner.Span, expiration, window, spec.Validators, spec.ETagLength);
+    }
+
     /// <summary>The frame a write under <paramref name="policy"/> takes: none when the option is off, the gate is closed or nothing is left to say.</summary>
     internal FrameSpec FrameFor(CachePolicy? policy, EntryValidators? validators = null)
     {
@@ -67,7 +90,8 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The stored bytes and the physical life of a relative lifetime: a frame whose expiration is now plus the lifetime, with the window added to the TTL. The given pair for no spec, a closed gate, a reserved first byte, or no expiry without a deadline spec.</summary>
-    internal (RedisValue Stored, TimeSpan Lifetime) Framed(RedisValue serialized, TimeSpan lifetime, in FrameSpec spec)
+    /// <param name="headRoom">The room the payload of <paramref name="serialized"/> owns before it. A head that fits is written there, so the frame shares the payload's array. Such a frame is valid only until the payload is framed again or disposed: a second frame writes its head over the first one.</param>
+    internal (RedisValue Stored, TimeSpan Lifetime) Framed(RedisValue serialized, TimeSpan lifetime, in FrameSpec spec, int headRoom = 0)
     {
         if (!Frames(serialized, lifetime == TimeSpan.MaxValue, spec, out var window))
         {
@@ -75,11 +99,12 @@ internal sealed partial class RedisCache
         }
 
         var expiration = Clock.ToDateTimeOffset(lifetime);
-        return (Frame(serialized, expiration, window, spec), Plus(lifetime, window));
+        return (Frame(serialized, expiration, window, spec, headRoom), Plus(lifetime, window));
     }
 
     /// <summary>As <see cref="Framed"/>, for a deadline: the frame expiration is <paramref name="deadline"/>, and the physical deadline adds the window.</summary>
-    internal (RedisValue Stored, DateTimeOffset Deadline) FramedUntil(RedisValue serialized, DateTimeOffset deadline, in FrameSpec spec)
+    /// <param name="headRoom">As for <see cref="Framed"/>. A frame completed in the room is valid only until the payload is framed again or disposed.</param>
+    internal (RedisValue Stored, DateTimeOffset Deadline) FramedUntil(RedisValue serialized, DateTimeOffset deadline, in FrameSpec spec, int headRoom = 0)
     {
         if (!Frames(serialized, deadline == DateTimeOffset.MaxValue, spec, out var window))
         {
@@ -87,7 +112,7 @@ internal sealed partial class RedisCache
         }
 
         var physical = deadline.UtcTicks > DateTimeOffset.MaxValue.UtcTicks - window.Ticks ? DateTimeOffset.MaxValue : deadline + window;
-        return (Frame(serialized, deadline, window, spec), physical);
+        return (Frame(serialized, deadline, window, spec, headRoom), physical);
     }
 
     /// <summary>The bytes a send takes and their life: as given while the gate is open or for bytes that are no frame; with it closed, the inner bytes and the life less the window.</summary>
@@ -113,14 +138,6 @@ internal sealed partial class RedisCache
 
     private static TimeSpan Plus(TimeSpan life, TimeSpan window) =>
         life == TimeSpan.MaxValue || life.Ticks > TimeSpan.MaxValue.Ticks - window.Ticks ? TimeSpan.MaxValue : life + window;
-
-    private static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, in FrameSpec spec)
-    {
-        ReadOnlyMemory<byte> inner = serialized;
-        return spec.Deadline && window <= TimeSpan.Zero
-            ? EntryFrame.WriteDeadline(inner.Span, expiration, spec.Validators, spec.ETagLength)
-            : EntryFrame.Write(inner.Span, expiration, window, spec.Validators, spec.ETagLength);
-    }
 
     /// <summary>Whether to build a frame, asking the gate again; <paramref name="never"/> drops the window, a deadline spec frames without one, and bytes a reader would refuse inside a frame stay plain.</summary>
     private bool Frames(RedisValue serialized, bool never, in FrameSpec spec, out TimeSpan window)

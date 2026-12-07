@@ -299,13 +299,13 @@ internal sealed partial class RedisCache
             NoteWritten(redisKey);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-            if (!NeverFramed<TFormat>())
-            {
-                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
-            }
-
             using (payload)
             {
+                if (!NeverFramed<TFormat>())
+                {
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                }
+
                 // Scripts off: one plain NX, which a win answers as a write does. Null is a command the pipeline gave up on, which is not a loss.
                 var plain = !RewriteScriptsOn;
                 bool? won = plain
@@ -532,13 +532,13 @@ internal sealed partial class RedisCache
             NoteWritten(redisKey);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-            if (!NeverFramed<TFormat>())
-            {
-                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
-            }
-
             using (payload)
             {
+                if (!NeverFramed<TFormat>())
+                {
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                }
+
                 result = await ChangeWithRetriesAsync(cacheKey, redisKey, value, comparer, deadline, format, serialized, run, token).ConfigureAwait(false);
             }
 

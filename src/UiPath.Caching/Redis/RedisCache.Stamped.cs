@@ -116,13 +116,13 @@ internal sealed partial class RedisCache : IStampedTier
             NoteWritten(redisKey);
             var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
             _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-            if (!NeverFramed<TFormat>())
-            {
-                serialized = FramedUntil(serialized, deadline.At, format.Frame).Stored;
-            }
-
             using (payload)
             {
+                if (!NeverFramed<TFormat>())
+                {
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                }
+
                 var written = await _write.ExecuteAsync(static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
