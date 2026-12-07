@@ -131,12 +131,13 @@ internal sealed partial class InstanceWitness(
         string token,
         Func<RecordSide, RedisKey, CancellationToken, Task>? wait,
         CancellationToken cancellationToken,
-        Func<bool>? abandons = null)
+        Func<bool>? abandons = null,
+        CheckedBump? bump = null)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = scripts(side);
         Func<bool>? owned = abandons is null ? null : () => !abandons();
-        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned)
+        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned, bump)
             .ConfigureAwait(false);
         if (result.BusyReason is { } busyReason)
         {
@@ -145,10 +146,19 @@ internal sealed partial class InstanceWitness(
 
         if (result.Outcome is not (CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied))
         {
-            return result;
+            return result.Unanswered ? result with { UnansweredSide = side } : result;
         }
 
-        await WaitForReplicaAsync(wait, side, records.Effect.Data, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WaitForReplicaAsync(wait, side, records.Effect.Data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex)
+        {
+            // The effect has landed, so the caller's cancellation during the wait leaves an unknown outcome, as in the proof.
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+        }
+
         return await ProveAsync(group, logical, side, local, records.Effect, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
     }
 
@@ -158,6 +168,7 @@ internal sealed partial class InstanceWitness(
     {
         var other = Other(side);
         var peer = placement.Names(other).WitnessRecords(other, group, logical);
+        var asked = other;
         try
         {
             if (!await scripts(other).WriteWitnessAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest)).WaitAsync(cancellationToken).ConfigureAwait(false))
@@ -165,6 +176,7 @@ internal sealed partial class InstanceWitness(
                 return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The peer witness could not be verified.");
             }
 
+            asked = side;
             var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, id, token).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (present == true)
             {
@@ -181,7 +193,8 @@ internal sealed partial class InstanceWitness(
         catch (Exception ex) when (ex is RedisException or TimeoutException or OperationCanceledException)
         {
             // The local effect has landed and its index entry with it, so a cancellation here is an unknown outcome, not a refusal.
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+            var unanswered = ex is RedisConnectionException or TimeoutException;
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { UnansweredSide = unanswered ? asked : null };
         }
     }
 

@@ -6,4 +6,10 @@ internal readonly record struct CheckedMoveResult(CheckedMoveOutcome Outcome, st
     internal const string JournalPending = "journal_pending";
     internal const string TokenCapacity = "token_cap";
     internal const string WatchContention = "watch_contention";
+
+    /// <summary>The server took a command and did not answer, so the outcome is unknown.</summary>
+    public bool Unanswered { get; init; }
+
+    /// <summary>The instance that took a command of a witnessed step and did not answer, when one did.</summary>
+    public RecordSide? UnansweredSide { get; init; }
 }

@@ -1,0 +1,331 @@
+using System.Globalization;
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>
+/// The writes and deletes of an instance move group in every state, as the writer programs of Mv4.tla (WProg).
+/// </summary>
+/// <remarks>
+/// Writer rule: every forward two-copy write and delete ends on the destination with BUMP, which replaces the fence in the effect's own step, and no
+/// forward effect leaves a live value on the source. A promotion relies on it: a publish that captured the old fence is refused, and a read ranks the
+/// destination first. A step refused before anything landed is <see cref="InstanceWriteOutcome.NotSent"/>; one refused or not proven after an
+/// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success.
+/// </remarks>
+internal sealed class InstanceWriter
+{
+    // The steps of one write, which name its tokens. Each call has a fresh nonce, so a retried call adds new tokens; their growth is bounded by compaction.
+    private const string FirstStep = ":1";
+    private const string SecondStep = ":2";
+    private const string UnknownProgram = "The write program {0} has no steps.";
+
+    private readonly InstanceWitness _witness;
+    private readonly InstanceSourceBreaker _breaker;
+    private readonly long _fenceLife;
+    private readonly Func<RecordSide, RedisKey, CancellationToken, Task>? _replicaWait;
+
+    /// <param name="fenceLife">The life of the fence a BUMP leaves.</param>
+    /// <param name="replicaWait">The replica wait after each effect of a durable cache. Without it, a no-origin or at-most-once cache is closed while the move runs.</param>
+    internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, Func<RecordSide, RedisKey, CancellationToken, Task>? replicaWait = null)
+    {
+        ArgumentNullException.ThrowIfNull(witness);
+        ArgumentNullException.ThrowIfNull(breaker);
+        ArgumentOutOfRangeException.ThrowIfLessThan(fenceLife, TimeSpan.FromMilliseconds(1));
+        _witness = witness;
+        _breaker = breaker;
+        _fenceLife = (long)fenceLife.TotalMilliseconds;
+        _replicaWait = replicaWait;
+    }
+
+    /// <summary>Writes <paramref name="value"/>, or deletes the key when it is null, under the state the node has adopted.</summary>
+    /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>.</param>
+    internal async Task<InstanceWriteResult> WriteAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(logical);
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(adopted);
+        if (lifetime != MoveScripts.NoExpiry)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, 1);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, value.IsNull);
+        if (Admission(program, cache, adopted) is { } refused)
+        {
+            return refused;
+        }
+
+        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null);
+        return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The steps of an admitted program. A program with no steps here, <see cref="InstanceWriteProgram.Closed"/> included, throws before any command.</summary>
+    internal async Task<InstanceWriteResult> RunAsync(InstanceWriteProgram program, WriteCall call, CancellationToken cancellationToken)
+    {
+        return program switch
+        {
+            InstanceWriteProgram.PlainSource => await PlainAsync(call, RecordSide.Src, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.CheckedSource => await CheckedSourceAsync(call, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.SourceThenTarget => await TwoStepAsync(call, RecordSide.Src, RedisValue.Null, call.Value, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.MarkedTarget => await MarkedAsync(call, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.SweptTarget => await SweptAsync(call, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.PlainTarget => await PlainAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.Returning => await TwoStepAsync(call, RecordSide.Dst, call.Value, RedisValue.Null, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.TargetThenSource => await TwoStepAsync(call, RecordSide.Dst, RedisValue.Null, call.Value, cancellationToken).ConfigureAwait(false),
+            _ => throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, UnknownProgram, program)),
+        };
+    }
+
+    // The start gate's rule, held again at every write: a hard expiry, or a no-origin or at-most-once cache without the durable tier.
+    private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || ((cache.NoOrigin || cache.AtMostOnce) && !cache.Durable);
+
+    private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
+
+    // The move's cache rules and the source breaker, before any command: a closed state, a pending state, a cache the move refuses, a no-origin cache on hold, an unhealthy source.
+    private InstanceWriteResult? Admission(InstanceWriteProgram program, InstanceMoveCacheRequirements cache, StateRecord adopted)
+    {
+        if (program == InstanceWriteProgram.Closed)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.StateCloses);
+        }
+
+        if (program == InstanceWriteProgram.PlainSource)
+        {
+            return _breaker.Admits() ? null : new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown);
+        }
+
+        if (!adopted.Durable)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.StatePending);
+        }
+
+        var moving = InstanceWritePrograms.Moving(adopted);
+        if (moving && Refused(cache))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.UnsupportedCache);
+        }
+
+        if (moving && cache.NoOrigin && adopted.HoldAuto.Length > 0)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.NoOriginHold);
+        }
+
+        // A cache that cannot take a miss needs the replica wait after each effect, or a failover loses its only copy.
+        if (moving && (cache.NoOrigin || cache.AtMostOnce) && _replicaWait is null)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ReplicaWaitRequired);
+        }
+
+        return InstanceWritePrograms.TouchesSource(program) && !_breaker.Admits()
+            ? new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown)
+            : null;
+    }
+
+    // PSET or PDEL of a one-copy state, with no identity.
+    private async Task<InstanceWriteResult> PlainAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken)
+    {
+        var data = _witness.Effect(call.Group, call.Logical, side).Data;
+        var scripts = _witness.ScriptsOf(side);
+        try
+        {
+            // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.
+            cancellationToken.ThrowIfCancellationRequested();
+            await (call.Value.IsNull ? scripts.PlainDeleteAsync(data) : scripts.PlainSetAsync(data, call.Value, call.Lifetime)).ConfigureAwait(false);
+            return InstanceWriteResult.Applied;
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return Failed(ex, side, first: true);
+        }
+    }
+
+    // SSET or SDEL of the source copy under the source identity, then CHKC: an S1 or S2 write is acknowledged only after the destination record is compared.
+    private async Task<InstanceWriteResult> CheckedSourceAsync(WriteCall call, CancellationToken cancellationToken)
+    {
+        if (await SourceIdentityStepAsync(call, call.Value, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        try
+        {
+            await WaitForReplicaAsync(call, cancellationToken).ConfigureAwait(false);
+            return await _witness.HoldsControlAsync(call.Group, call.Logical, RecordSide.Dst, call.Id, cancellationToken).ConfigureAwait(false)
+                ? InstanceWriteResult.Applied
+                : new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return Failed(ex, RecordSide.Dst, first: false);
+        }
+    }
+
+    // The replica wait of a durable cache after a source step with no witness. It only shortens the window of a loss, so a failure goes on.
+    private async Task WaitForReplicaAsync(WriteCall call, CancellationToken cancellationToken)
+    {
+        if (call.Wait is not { } wait)
+        {
+            return;
+        }
+
+        try
+        {
+            await wait(RecordSide.Src, _witness.Effect(call.Group, call.Logical, RecordSide.Src).Data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            // As in the witnessed steps: any failure of the hook, its own cancellation included, goes on to the destination compare.
+        }
+    }
+
+    // Done before the sweep: SDEL of the source copy under the source identity, then the plain write of the destination.
+    private async Task<InstanceWriteResult> SweptAsync(WriteCall call, CancellationToken cancellationToken)
+    {
+        if (await SourceIdentityStepAsync(call, RedisValue.Null, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var result = await PlainAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false);
+        return result.Outcome == InstanceWriteOutcome.NotSent ? result with { Outcome = InstanceWriteOutcome.Unknown } : result;
+    }
+
+    // SRCSET or SRCDEL: null when it landed, else the result that ends the write.
+    private async Task<InstanceWriteResult?> SourceIdentityStepAsync(WriteCall call, RedisValue value, CancellationToken cancellationToken)
+    {
+        var effect = _witness.Effect(call.Group, call.Logical, RecordSide.Src);
+        var scripts = _witness.ScriptsOf(RecordSide.Src);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var step = value.IsNull
+                ? scripts.SourceDeleteAsync(effect.Data, effect.Control, call.Id)
+                : scripts.SourceSetAsync(effect.Data, effect.Control, call.Id, value, call.Lifetime, onlyIfAbsent: false);
+            return await step.ConfigureAwait(false) == MoveScripts.IdentityMismatch
+                ? new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged)
+                : null;
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return Failed(ex, RecordSide.Src, first: true);
+        }
+    }
+
+    // The witnessed pair of a two-copy state: the first side's effect, then BUMP of the other side, which replaces its fence.
+    private async Task<InstanceWriteResult> TwoStepAsync(WriteCall call, RecordSide first, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
+    {
+        if (await RoomAsync(call, cancellationToken).ConfigureAwait(false) is { } full)
+        {
+            return full;
+        }
+
+        if (await StepAsync(call, first, firstValue, FirstStep, null, true, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var last = first == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+        return await StepAsync(call, last, lastValue, SecondStep, Bump(mark: false), false, cancellationToken).ConfigureAwait(false) ?? InstanceWriteResult.Applied;
+    }
+
+    // The no-origin write: the destination first with its token as the marker, then the source copy, then the marker is cleared while it is still this write's.
+    private async Task<InstanceWriteResult> MarkedAsync(WriteCall call, CancellationToken cancellationToken)
+    {
+        if (await RoomAsync(call, cancellationToken).ConfigureAwait(false) is { } full)
+        {
+            return full;
+        }
+
+        if (await StepAsync(call, RecordSide.Dst, call.Value, FirstStep, Bump(mark: true), true, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        if (await StepAsync(call, RecordSide.Src, RedisValue.Null, SecondStep, null, false, cancellationToken).ConfigureAwait(false) is { } unproven)
+        {
+            return unproven;
+        }
+
+        try
+        {
+            return await _witness.UnmarkWriteAsync(call.Group, call.Logical, call.Id, call.Operation + FirstStep, cancellationToken).ConfigureAwait(false) == MoveScripts.IdentityMismatch
+                ? new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged)
+                : InstanceWriteResult.Applied;
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return Failed(ex, RecordSide.Dst, first: false);
+        }
+    }
+
+    // Each step adds a token on its side and a witness on the other, so both sides need room for one more of each before the first step.
+    // A concurrent writer can still fill a set between this check and the second step, which then ends Unknown.
+    private async Task<InstanceWriteResult?> RoomAsync(WriteCall call, CancellationToken cancellationToken)
+    {
+        var source = _witness.HasWitnessRoomAsync(call.Group, call.Logical, RecordSide.Src);
+        var destination = _witness.HasWitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst);
+        try
+        {
+            await Task.WhenAll(source, destination).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            // Only reads were sent, so nothing was applied whichever side failed.
+            var side = source.IsFaulted ? RecordSide.Src : RecordSide.Dst;
+            return Failed(ex, side, first: true) with { Outcome = InstanceWriteOutcome.NotSent };
+        }
+
+        return await source.ConfigureAwait(false) && await destination.ConfigureAwait(false)
+            ? null
+            : new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity);
+    }
+
+    // One witnessed step: null when it landed and was proven, else the result that ends the write.
+    private async Task<InstanceWriteResult?> StepAsync(
+        WriteCall call, RecordSide side, RedisValue value, string step, CheckedBump? bump, bool first, CancellationToken cancellationToken)
+    {
+        CheckedMoveResult result;
+        try
+        {
+            var lifetime = value.IsNull ? MoveScripts.NoExpiry : call.Lifetime;
+            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return Failed(ex, side, first);
+        }
+
+        if (result.UnansweredSide == RecordSide.Src)
+        {
+            _breaker.Failed();
+        }
+
+        return result.Outcome switch
+        {
+            CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied => null,
+            _ when !first => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError ?? result.Outcome.ToString()),
+            CheckedMoveOutcome.Refused => new InstanceWriteResult(InstanceWriteOutcome.NotSent, result.ContractError ?? InstanceWriteResult.IdentityChanged),
+            CheckedMoveOutcome.Busy => new InstanceWriteResult(InstanceWriteOutcome.Busy, result.BusyReason),
+            _ => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError),
+        };
+    }
+
+    private CheckedBump Bump(bool mark) => new(MoveScripts.NewNonce(), _fenceLife, mark);
+
+    // A command that was never sent leaves a first step unapplied; anything else may have landed. A source that did not answer counts for the breaker.
+    private InstanceWriteResult Failed(Exception exception, RecordSide side, bool first)
+    {
+        if (side == RecordSide.Src && exception is RedisConnectionException or TimeoutException)
+        {
+            _breaker.Failed();
+        }
+
+        var outcome = first && MoveScripts.CheckedWriteWasNotSent(exception) ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
+        return new InstanceWriteResult(outcome, exception.Message);
+    }
+
+    internal readonly record struct WriteCall(
+        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, Func<RecordSide, RedisKey, CancellationToken, Task>? Wait);
+}
