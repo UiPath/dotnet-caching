@@ -262,6 +262,21 @@ public sealed class GeneratedStorageTests : IDisposable
         _generatorCalls.Should().Be(1, "the second caller joined the run");
     }
 
+    [Fact]
+    public async Task A_caller_that_joined_a_run_with_an_undefined_storage_gets_the_refusal_and_not_the_kept_value()
+    {
+        await WarmAndExpireAsync(FailSafe);
+        var (started, release) = Gate();
+        var first = GetOrAddAsync(_ => { started.TrySetResult(); return release.Task; });
+        await started.Task;
+        var joined = _cache.GetOrAddWithExpirationAsync<string>(Key, Producing(GeneratedStorage.Both), FailSafe, Ct).AsTask();
+
+        release.SetResult(new GeneratedValue<string>(Generated, _clock.GetUtcNow() + Lifetime) { Storage = (GeneratedStorage)3 });
+
+        await first.Awaiting(t => t).Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await joined.Awaiting(t => t).Should().ThrowAsync<ArgumentOutOfRangeException>("a storage the cache does not define is the caller's error, which a fail-safe fallback must not hide from a caller that joined");
+    }
+
     [Theory]
     [InlineData(GeneratedStorage.MemoryOnly, 1)]
     [InlineData(GeneratedStorage.None, 2)]

@@ -134,6 +134,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _eventPublisher = new CacheEventPublisher(cacheName, _topicProvider, cacheEventFactory, logger, _masker);
         var connectionMonitorEnabled = multiLayerCacheOptions.ConnectionMonitorEnabled ?? cacheOptions.ConnectionMonitorEnabled;
         _connectionState = connectionMonitorEnabled ? GetConnectionMonitor(_innerTier.Connection, _topicProvider) : NullConnectionStateMonitor.Instance;
+        _connectionState.OnConnectionRestored += (_, _) => PruneEndedStaleDropNotes();
         _useLocalOnlyWhenDisconnected = (multiLayerCacheOptions.UseLocalOnlyWhenDisconnected ?? true) && connectionMonitorEnabled;
         _clearLocalOnReconnect = (multiLayerCacheOptions.ClearLocalOnReconnect ?? true) && connectionMonitorEnabled;
         if (_innerTier.IsShared && _topicProvider is not NullTopicProvider)

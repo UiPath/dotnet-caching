@@ -1,14 +1,35 @@
+using System.Collections.Concurrent;
+
 namespace UiPath.Caching;
 
 /// <summary>Adopting the expired copy a stale miss of the shared tier carries, so a cold node can fall back to it when its generator fails.</summary>
 public abstract partial class MultilayerCacheBase
 {
     private const int StaleMissStripes = 1024;
+    private const int OwedStaleDropCap = 1024;
     private int _staleCopyIgnoredWarned;
     private int _staleCopySizeWarned;
 
     // Per stripe of keys, the UTC ticks until which a peer may still hold a copy from a stale miss this cache read; made at the first one.
     private long[]? _staleMissUntil;
+
+    // Keys whose generated value could not remove the expired copy Redis holds, as UTC ticks: the value's time, and the time after which no copy older than it can be served.
+    private ConcurrentDictionary<string, (long Barrier, long Until)>? _staleDropOwed;
+    private int _staleDropNotes;
+    private int _staleDropCapWarned;
+
+    // UTC ticks until which a key that found no room for a note is refused every stale copy: the cap is full, so no copy of an unnoted key can be told from one that is owed.
+    private long _staleDropOverflowUntil;
+    private long _staleDropPrunedAt = long.MinValue;
+
+    /// <summary>How many keys hold a note of a copy they could not remove.</summary>
+    internal int StaleDropNoteCount => Volatile.Read(ref _staleDropNotes);
+
+    /// <summary>How many keys the table of notes holds, which is <see cref="StaleDropNoteCount"/> when the count is exact.</summary>
+    internal int StaleDropEntries => Volatile.Read(ref _staleDropOwed)?.Count ?? 0;
+
+    /// <summary>Called with the key each time a note is made or renewed, for a test that waits for a run that outlives its caller.</summary>
+    internal Action<string>? StaleDropNoted { get; set; }
 
     private protected bool HearsPeers => _topicProvider is not NullTopicProvider;
 
@@ -17,6 +38,72 @@ public abstract partial class MultilayerCacheBase
 
     private protected virtual string StaleCopyIgnoredReason =>
         HearsPeers ? "its shared tier does not hand back expired copies (RedisCacheOptions.EntryMetadataEnabled is off, or the tier is not Redis)" : "it hears no peer events";
+
+    /// <summary>
+    /// Notes that a generated value for <paramref name="name"/> could not remove the expired copy Redis holds, as the tier reads as down or the removal failed. While the note lasts,
+    /// <see cref="RefusesStale"/> keeps this node from adopting or serving a copy that is not newer than the value. The note is made for the policy's stale age, however long, and is removed
+    /// when a removal of the key is confirmed, when a newer copy or a fresh value is read, at the cap when its time has passed, or when the tier is back and its time has passed.
+    /// A key already noted is always updated. A new key is noted only while fewer than <see cref="OwedStaleDropCap"/> keys are; past that the cache fails closed, and the first key
+    /// that is not noted is logged: every stale copy is refused until the longest such key's stale age has passed.
+    /// </summary>
+    internal void OweStaleDrop(string name, CachePolicy policy)
+    {
+        // A cache that adopts no copy reads no note.
+        if (!StaleEligible)
+        {
+            return;
+        }
+
+        var now = _clock.GetUtcNow().UtcTicks;
+        var owed = Volatile.Read(ref _staleDropOwed);
+        if (owed is null)
+        {
+            var created = new ConcurrentDictionary<string, (long, long)>(StringComparer.Ordinal);
+            owed = Interlocked.CompareExchange(ref _staleDropOwed, created, null) ?? created;
+        }
+
+        var life = Math.Max(StaleCopy.MaxAge(policy).Ticks, 0);
+        var note = (Barrier: now, Until: life > long.MaxValue - now ? long.MaxValue : now + life);
+
+        // Every change of the table is a compare of the pair it saw, so the counter holds exactly the entries that exist.
+        while (true)
+        {
+            if (owed.TryGetValue(name, out var held))
+            {
+                if (owed.TryUpdate(name, note, held))
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (!TryReserveOwedStaleDropNote(owed, now))
+            {
+                RefuseUnnotedStale(note.Until);
+                return;
+            }
+
+            if (owed.TryAdd(name, note))
+            {
+                break;
+            }
+
+            // Another caller noted the key first: its slot is the one that counts.
+            Interlocked.Decrement(ref _staleDropNotes);
+        }
+
+        StaleDropNoted?.Invoke(name);
+    }
+
+    /// <summary>Ends the note of a key whose expired copy is known gone: its removal was confirmed, or a value was written or read in its place.</summary>
+    internal void ClearStaleDrop(string name)
+    {
+        if (Volatile.Read(ref _staleDropOwed) is { } owed && owed.TryRemove(name, out _))
+        {
+            Interlocked.Decrement(ref _staleDropNotes);
+        }
+    }
 
     /// <summary>Warns once when a policy requests a copy this cache cannot adopt.</summary>
     private protected void WarnStaleCopyIgnored()
@@ -50,6 +137,24 @@ public abstract partial class MultilayerCacheBase
 
             seen = prior;
         }
+    }
+
+    /// <summary>Whether the copy of <paramref name="miss"/> is no newer than a generated value that could not remove it: it is then no answer, and a copy written after that value ends the note.</summary>
+    private protected bool RefusesStale(string name, IStaleMiss miss)
+    {
+        if (Volatile.Read(ref _staleDropOwed) is not { } owed || !owed.TryGetValue(name, out var note))
+        {
+            // A key past the cap has no note: the copy is refused as long as any such key may have left one.
+            return _clock.GetUtcNow().UtcTicks < Volatile.Read(ref _staleDropOverflowUntil);
+        }
+
+        if (miss.LogicalExpiration.UtcTicks <= note.Barrier)
+        {
+            return true;
+        }
+
+        RemoveOwedStaleDrop(owed, new KeyValuePair<string, (long Barrier, long Until)>(name, note));
+        return false;
     }
 
     /// <summary>Whether a peer may still hold a copy of the key from a stale miss this cache read.</summary>
@@ -104,4 +209,90 @@ public abstract partial class MultilayerCacheBase
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Cache {Cache} could not size the expired copy from Redis, so it does not keep it.")]
     private partial void LogStaleCopySizeFailedAgain(Exception ex, string cache);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cache {Cache} holds {Cap} notes of expired copies it could not remove, so it refuses every expired copy from Redis until the oldest of them could no longer be served.")]
+    private partial void LogStaleDropNotesFull(string cache, int cap);
+
+    private void RefuseUnnotedStale(long until)
+    {
+        var seen = Volatile.Read(ref _staleDropOverflowUntil);
+        while (seen < until)
+        {
+            var prior = Interlocked.CompareExchange(ref _staleDropOverflowUntil, until, seen);
+            if (prior == seen)
+            {
+                break;
+            }
+
+            seen = prior;
+        }
+
+        if (Volatile.Read(ref _staleDropCapWarned) == 0 && Interlocked.Exchange(ref _staleDropCapWarned, 1) == 0)
+        {
+            LogStaleDropNotesFull(Name, OwedStaleDropCap);
+        }
+    }
+
+    /// <summary>Takes a slot for a new note, a hard cap the count never passes; at the cap, notes that ended are removed first, at most once a second of the injected clock.</summary>
+    private bool TryReserveOwedStaleDropNote(ConcurrentDictionary<string, (long Barrier, long Until)> owed, long now)
+    {
+        if (TryTakeStaleDropSlot())
+        {
+            return true;
+        }
+
+        var last = Volatile.Read(ref _staleDropPrunedAt);
+        var stamp = _clock.GetTimestamp();
+        if ((last == long.MinValue || _clock.GetElapsedTime(last, stamp) >= TimeSpan.FromSeconds(1)) && Interlocked.CompareExchange(ref _staleDropPrunedAt, stamp, last) == last)
+        {
+            PruneOwedStaleDrops(owed, now);
+        }
+
+        return TryTakeStaleDropSlot();
+    }
+
+    private bool TryTakeStaleDropSlot()
+    {
+        var count = Volatile.Read(ref _staleDropNotes);
+        while (count < OwedStaleDropCap)
+        {
+            var prior = Interlocked.CompareExchange(ref _staleDropNotes, count + 1, count);
+            if (prior == count)
+            {
+                return true;
+            }
+
+            count = prior;
+        }
+
+        return false;
+    }
+
+    private void PruneOwedStaleDrops(ConcurrentDictionary<string, (long Barrier, long Until)> owed, long now)
+    {
+        foreach (var entry in owed)
+        {
+            if (now >= entry.Value.Until)
+            {
+                RemoveOwedStaleDrop(owed, entry);
+            }
+        }
+    }
+
+    private void RemoveOwedStaleDrop(ConcurrentDictionary<string, (long Barrier, long Until)> owed, KeyValuePair<string, (long Barrier, long Until)> note)
+    {
+        if (owed.TryRemove(note))
+        {
+            Interlocked.Decrement(ref _staleDropNotes);
+        }
+    }
+
+    /// <summary>Removes the notes that ended when the tier is back, so they do not wait for the cap. A note that has not ended stays: the copy it refuses is still in Redis.</summary>
+    private void PruneEndedStaleDropNotes()
+    {
+        if (Volatile.Read(ref _staleDropOwed) is { } owed)
+        {
+            PruneOwedStaleDrops(owed, _clock.GetUtcNow().UtcTicks);
+        }
+    }
 }

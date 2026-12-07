@@ -233,7 +233,7 @@ internal sealed partial class MultilayerCache
         return entry;
     }
 
-    private ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false)
+    private ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false, CachePolicy? skipped = null)
     {
         // One entry for the local tier and the caller: both see the same value and deadline.
         var entry = EntryValidators.CreateEntry<T?>(_cacheEntryFactory, ret, cacheEntryOptions.Expiration, cacheEntryOptions.Metadata as EntryValidators);
@@ -245,10 +245,10 @@ internal sealed partial class MultilayerCache
             return new(entry);
         }
 
-        return StoreGeneratedViaInnerAsync(cacheEntryOptions, ret, policy, scope, localOnly, entry);
+        return StoreGeneratedViaInnerAsync(cacheEntryOptions, ret, policy, scope, localOnly, entry, skipped);
     }
 
-    private async ValueTask<ICacheEntry<T?>> StoreGeneratedViaInnerAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly, ICacheEntry<T?> entry)
+    private async ValueTask<ICacheEntry<T?>> StoreGeneratedViaInnerAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly, ICacheEntry<T?> entry, CachePolicy? skipped)
     {
         if (TryPrepareGeneratedStore(cacheEntryOptions, ret, policy, scope, localOnly, entry, out var store, out var innerCacheDisconnected))
         {
@@ -256,22 +256,33 @@ internal sealed partial class MultilayerCache
             {
                 var written = await StoreGeneratedForegroundAsync(store, ret, true, policy, entry).ConfigureAwait(false);
                 RecordLateWrite(written);
+
+                // The shared tier is not written while it reads as down.
+                SettleSkippedStore(store.CacheKey.Name, skipped, false);
             }
             else
             {
-                var (adopted, won) = await FillInnerAsync(store, ret, policy, entry, scope.Fill).ConfigureAwait(false);
-                if (adopted is not null)
+                var filled = await FillInnerAsync(store, ret, policy, entry, scope.Fill).ConfigureAwait(false);
+                if (filled.Adopted is not null)
                 {
-                    entry = adopted;
+                    entry = filled.Adopted;
                 }
 
+                // A fill that neither wrote nor found the key changed or removed did not happen.
+                SettleSkippedStore(store.CacheKey.Name, skipped, filled.Won || filled.Removed);
+
                 // Peers in a cooldown serve the value this one replaces, and need the event.
-                if (won && AnnouncesFill(policy, store.CacheKey.Name))
+                if (filled.Won && AnnouncesFill(policy, store.CacheKey.Name))
                 {
                     await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
                     RecordLateWrite(true);
                 }
             }
+        }
+        else if (skipped is not null && ret is null && !_multiLayerCacheOptions.CacheNullValues && !scope.IsAbandoned)
+        {
+            // A null that is not cached writes nothing, so the expired copy stays.
+            SettleSkippedStore(cacheEntryOptions.CacheKey.Name, skipped, false);
         }
 
         return entry;
@@ -312,7 +323,8 @@ internal sealed partial class MultilayerCache
         }
 
         // The starter's token, unless it cancelled while callers that joined still wait for the value: then the run's, which outlives it.
-        store = options.Token.IsCancellationRequested && !scope.IsAbandoned ? options with { Token = scope.Token } : options;
+        var token = RunToken(options, scope);
+        store = token == options.Token ? options : options with { Token = token };
         // A value kept locally after an unconfirmed read is checked too: it must not cover a write or removal made while it was generated.
         if ((!disconnected || scope.InnerUnconfirmed) && !_background.FillIntact(options.CacheKey.Name, scope.Fill))
         {
@@ -482,7 +494,7 @@ internal sealed partial class MultilayerCache
         }
 
         // Its task as it is: a frame here would cost a state machine whenever the inner write is not complete.
-        return StoreGeneratedEntryAsync(cacheEntryOptions, generated.Value, generated.SkipFailSafe ? WithoutFailSafe(policy) : policy, scope, localOnly);
+        return StoreGeneratedEntryAsync(cacheEntryOptions, generated.Value, generated.SkipFailSafe ? WithoutFailSafe(policy) : policy, scope, localOnly, generated.SkipFailSafe ? policy : null);
     }
 
     private ValueTask<ICacheEntry<T?>> ServeElapsedGenerated<T>(CacheEntryOptions options, T? value, GenerationScope scope)

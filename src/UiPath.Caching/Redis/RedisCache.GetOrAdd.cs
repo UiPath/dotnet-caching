@@ -342,7 +342,7 @@ internal sealed partial class RedisCache
                 if (generated.Storage != GeneratedStorage.Both)
                 {
                     // No local tier here: a value that asks for less than both tiers is kept nowhere.
-                    await DropStaleCopyIfSkippedAsync(redisKey, generated, token).ConfigureAwait(false);
+                    await DropStaleCopyIfSkippedAsync(redisKey, generated, policy, token).ConfigureAwait(false);
                 }
                 else if (_tombstoneGrace is null && !NeverFramed<TFormat>())
                 {
@@ -380,10 +380,10 @@ internal sealed partial class RedisCache
 
     /// <summary>
     /// A value kept nowhere that skips fail-safe removes the expired copy the key may still hold, which a fallback would otherwise serve again; with
-    /// no window or no skip, nothing. An undefined storage throws.
+    /// no window, no skip, or a policy that keeps no expired copy in Redis, nothing. An undefined storage throws.
     /// </summary>
-    private ValueTask DropStaleCopyIfSkippedAsync<T>(RedisKey redisKey, GeneratedValue<T> generated, CancellationToken token) =>
-        GeneratedStorageCheck.Defined(generated.Storage) != GeneratedStorage.Both && generated.SkipFailSafe && EntryMetadataEnabled
+    private ValueTask DropStaleCopyIfSkippedAsync<T>(RedisKey redisKey, GeneratedValue<T> generated, CachePolicy? policy, CancellationToken token) =>
+        GeneratedStorageCheck.Defined(generated.Storage) != GeneratedStorage.Both && generated.SkipFailSafe && EntryMetadataEnabled && StaleCopy.Wanted(policy ?? DefaultPolicy)
             ? DropStaleCopyAsync<T>(redisKey, token)
             : default;
 

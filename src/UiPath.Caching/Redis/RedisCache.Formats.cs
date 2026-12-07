@@ -113,14 +113,15 @@ internal sealed partial class RedisCache
     }
 
     // A transaction per key, so a key that changed fails alone and stays on its own slot; the condition runs on the master, so a lagging replica's read cannot delete a newer value.
-    private async ValueTask<bool> RemoveIfUnchangedAsync<T>(RedisKey redisKey, RedisValue read, CancellationToken token)
+    // A failure is logged and answered with false, or thrown when the caller asks for it. The pipeline giving the removal up, as an open breaker does, is a failure; a key that changed is not.
+    private async ValueTask<bool> RemoveIfUnchangedAsync<T>(RedisKey redisKey, RedisValue read, CancellationToken token, bool throwFailure = false)
     {
-        bool ret = default;
+        var outcome = RemovalOutcome.Unanswered;
         NoteWritten(redisKey);
         var operation = StartOperation<T>(nameof(RemoveAsync));
         try
         {
-            ret = await _write.ExecuteAsync(static (s, token) =>
+            outcome = await _write.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 var transaction = s.Self.Database.CreateTransaction(asyncState: null);
@@ -129,29 +130,43 @@ internal sealed partial class RedisCache
                 transaction.AddCondition(Condition.StringEqual(s.Key, s.Read));
                 transaction.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).Forget();
 #pragma warning restore SER301
-                return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
+                return await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false) ? RemovalOutcome.Deleted : RemovalOutcome.Changed;
             },
             (Self: this, Key: redisKey, Read: read),
-            default,
+            RemovalOutcome.Unanswered,
             token).ConfigureAwait(false);
             operation.Stop();
         }
-        // Best effort, like the batch cleanup: the read it follows has its answer.
+        // Best effort, like the batch cleanup: the read it follows has its answer. A caller that asked for failures still hears of the cancellation, and the operation stays a cancellation.
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             operation.Cancel();
+            if (throwFailure)
+            {
+                throw;
+            }
         }
         catch (Exception ex)
         {
             operation.Stop();
+            if (throwFailure)
+            {
+                throw;
+            }
+
             LogRedisCacheException(ex);
         }
         finally
         {
             NoteWritten(redisKey);
-            operation.Track(ret);
+            operation.Track(outcome == RemovalOutcome.Deleted);
         }
 
-        return ret;
+        if (outcome == RemovalOutcome.Unanswered && throwFailure)
+        {
+            throw new StaleCopyUnansweredException("The removal of the key was not answered");
+        }
+
+        return outcome == RemovalOutcome.Deleted;
     }
 }

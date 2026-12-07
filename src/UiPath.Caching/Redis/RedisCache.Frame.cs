@@ -75,6 +75,10 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         return bytes.Span[0] == EntryFrame.Header && EntryFrame.TryRead(bytes, out frame, decodeETag);
     }
 
+    /// <summary>Whether the failure of a call may be answered from the expired copy: not the caller's own cancellation, and not a storage the generator named that the cache does not define, which is the caller's error and not a failed generator.</summary>
+    private static bool FallsBack(Exception failure, CancellationToken token) =>
+        !(failure is OperationCanceledException && token.IsCancellationRequested) && failure is not GeneratedStorageCheck.UndefinedStorageException;
+
     private static (RedisValue Value, TimeSpan? TimeToLive) AnchoredReply(RedisResult reply)
     {
         if (reply.IsNull)
@@ -411,7 +415,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         {
             return await call.ConfigureAwait(false);
         }
-        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        catch (Exception ex) when (FallsBack(ex, token))
         {
             if (await ConfirmFailureFallbackAsync<T, TFormat>(redisKey, format, policy, token).ConfigureAwait(false) is { } fallback)
             {
@@ -430,7 +434,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         {
             return await call.ConfigureAwait(false);
         }
-        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        catch (Exception ex) when (FallsBack(ex, token))
         {
             if (await ConfirmFailureFallbackAsync<T, TFormat>(redisKey, format, policy, token).ConfigureAwait(false) is { } fallback)
             {
