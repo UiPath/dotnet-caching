@@ -147,7 +147,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
         return await service.RunAsync(group, direction, linked.Token).ConfigureAwait(false);
     }
 
-    /// <summary>Completes once a library start has succeeded, or at once when one has; ends with <see cref="OperationCanceledException"/> when the token is cancelled or the router begins to stop before a start, and with <see cref="InvalidOperationException"/> holding the last failure when starts have kept failing for the start wait bound.</summary>
+    /// <summary>Completes once a library start has succeeded, or at once when one has; ends with <see cref="OperationCanceledException"/> when the token is cancelled or the router begins to stop before a start (a stop's carries a cancelled token that is not the caller's, so a filter on the caller's own token does not match it), and with <see cref="InvalidOperationException"/> holding the last failure when starts have kept failing for the start wait bound.</summary>
     internal async Task WaitUntilStartedAsync(CancellationToken cancellationToken)
     {
         while (true)
@@ -163,7 +163,8 @@ internal sealed class Router : IRouter, IAsyncDisposable
             }
             catch (TimeoutException)
             {
-                // No attempt failed: the start is still running, or a bypass flag keeps it off; both are waits, not faults.
+                // No attempt failed: the start is still running, or a bypass flag keeps it off; both are waits, not faults, and are logged so they are not silent.
+                _core.NoteStartPending();
             }
         }
     }

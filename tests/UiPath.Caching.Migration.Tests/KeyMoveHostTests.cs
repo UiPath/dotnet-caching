@@ -151,16 +151,22 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_group_initializes_in_one_call_after_the_start_signal()
+    public async Task A_group_initializes_only_after_the_start_signal_of_a_library_held_back_by_the_flag()
     {
-        // A smoke test of the order an app follows: router creation already waits for the first start, so it proves the calls work together, not that the wait is needed.
         Assert.SkipUnless(fixture.Enabled, Skip);
-        await using var provider = Provider(keyMove: true);
+        var flagOn = true;
+        await using var provider = Provider(keyMove: true, bypass: _ => new(Volatile.Read(ref flagOn)));
         var operations = provider.GetRequiredService<IKeyMoveOperations>();
+        var clock = (SignalingTimeProvider)provider.GetRequiredService<TimeProvider>();
+        var waiting = operations.WaitUntilStartedAsync(Ct);
 
-        await operations.WaitUntilStartedAsync(Ct);
+        waiting.IsCompleted.Should().BeFalse("the flag keeps the library from starting");
+        var early = async () => await operations.InitializeAsync(Group, Ct);
+        await early.Should().ThrowAsync<InvalidOperationException>("with no library there is no key move to initialize on");
+        Volatile.Write(ref flagOn, false);
+        await clock.AdvanceUntilAsync(waiting, TimeSpan.FromSeconds(1), Ct);
 
-        (await operations.InitializeAsync(Group, Ct)).Should().BeTrue();
+        (await operations.InitializeAsync(Group, Ct)).Should().BeTrue("the signal came with the library, so the group initializes at once");
     }
 
     [Fact]
@@ -402,7 +408,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     // A startable node passes every start gate: the flag asks for 3, the facts hold, and the view needs no time to settle.
-    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false, bool sourceless = false)
+    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false, bool sourceless = false, Func<CancellationToken, ValueTask<bool>>? bypass = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -435,6 +441,11 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                     .UseNodeIdentity("kmh" + _unique + node)
                     .UseSourceConnection(() => Db)
                     .Add(new RouterCacheRegistration<List<long>> { Name = "advc", Group = Group, Source = sourceless ? null : source, WithoutSource = sourceless, RedisKey = source.RedisKey });
+                if (bypass is not null)
+                {
+                    router.UseBypassWhen(bypass, TimeSpan.FromSeconds(1));
+                }
+
                 if (startable)
                 {
                     // A group starts only while every node has cut over to the library.
