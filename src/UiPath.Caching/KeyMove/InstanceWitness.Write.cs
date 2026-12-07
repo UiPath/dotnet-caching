@@ -22,14 +22,37 @@ internal sealed partial class InstanceWitness
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentException.ThrowIfNullOrEmpty(step);
-        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump);
+        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true);
     }
 
-    /// <summary>Whether a side can take one more token and one more peer witness for the key, so a write is refused before its first step at the cap.</summary>
-    internal Task<bool> HasWitnessRoomAsync(string group, string logical, RecordSide side)
+    /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>
+    /// <remarks>Read before the write's first step, so every proven token returned was applied on the side before the write's own effect there.</remarks>
+    internal Task<WitnessRoom> WitnessRoomAsync(string group, string logical, RecordSide side)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
-        return scripts(side).WitnessRoomAsync(records.Effect.Tokens, records.PeerWitnesses);
+        return scripts(side).WitnessRoomAsync(records.Effect.Tokens, records.PeerWitnesses, records.Proven);
+    }
+
+    /// <summary>Adds the tokens of a write that did not end applied back to the proven set of a side, so a later write retires them.</summary>
+    internal Task<bool> ReturnProvenAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens)
+    {
+        var records = placement.Names(side).WitnessRecords(side, group, logical);
+        return scripts(side).ReturnProvenAsync(records.Effect.Control, records.Proven, id, tokens);
+    }
+
+    /// <summary>CMP1: the peer of a side drops its witnesses of that side's retired tokens, before the side drops the tokens.</summary>
+    internal Task<bool> RetirePeerWitnessesAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens, CancellationToken cancellationToken)
+    {
+        var other = Other(side);
+        var peer = placement.Names(other).WitnessRecords(other, group, logical);
+        return scripts(other).RetireTokensAsync(peer.Effect.Control, peer.PeerWitnesses, peer.PeerDigest, default, default, id, tokens).WaitAsync(cancellationToken);
+    }
+
+    /// <summary>CMP2: a side drops its retired tokens from its token set, except the one that is its marker, which stays proven.</summary>
+    internal Task<bool> RetireTokensAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens, CancellationToken cancellationToken)
+    {
+        var records = placement.Names(side).WitnessRecords(side, group, logical);
+        return scripts(side).RetireTokensAsync(records.Effect.Control, records.Effect.Tokens, records.TokenDigest, records.Proven, records.Effect.Marker, id, tokens).WaitAsync(cancellationToken);
     }
 
     /// <summary>UNMK: clears the marker a write set, while it is still that write's token. -1 identity, 0 replaced or gone, 1 cleared.</summary>

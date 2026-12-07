@@ -58,7 +58,9 @@ internal sealed partial class MoveScripts
 
     private const string CheckWitnessTokenScript = """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
-        return redis.call('SISMEMBER', KEYS[2], ARGV[2])
+        local present = redis.call('SISMEMBER', KEYS[2], ARGV[2])
+        if present == 1 and KEYS[3] then redis.call('SADD', KEYS[3], ARGV[2]) end
+        return present
         """;
 
     private const string ReadCheckpointScript = """
@@ -217,12 +219,19 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Returns null when the control identity refuses the check.</summary>
-    internal async Task<bool?> CheckWitnessTokenAsync(RedisKey control, RedisKey tokens, string id, RedisValue token)
+    /// <param name="proven">When given, a present token joins this set of proven tokens in the same step.</param>
+    internal async Task<bool?> CheckWitnessTokenAsync(RedisKey control, RedisKey tokens, string id, RedisValue token, RedisKey proven = default)
     {
-        var reply = await EvaluateAsync(CheckWitnessTokenScript, [control, tokens], [id, token]).ConfigureAwait(false);
+        RedisKey[] keys = proven == default(RedisKey) ? [control, tokens] : [control, tokens, proven];
+        var reply = await EvaluateAsync(CheckWitnessTokenScript, keys, [id, token]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply == IdentityMismatch ? null : (long)reply == Written;
+        }
+
+        if (proven != default(RedisKey) && await ProveWatchedAsync(control, tokens, proven, id, token).ConfigureAwait(false))
+        {
+            return true;
         }
 
         var transaction = _db.CreateTransaction();
@@ -328,6 +337,15 @@ internal sealed partial class MoveScripts
 
     private static WitnessSummary ReadWitnessSummary(RedisResult[] parts) =>
         new((long)parts[2], ParseDigest((RedisValue[]?)parts[4]), (long)parts[3], ParseDigest((RedisValue[]?)parts[5]));
+
+    // The proven token joins its set in the transaction that checks the identity and the token, so a key that changed or went away gets no proven set.
+    private async Task<bool> ProveWatchedAsync(RedisKey control, RedisKey tokens, RedisKey proven, string id, RedisValue token)
+    {
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+        transaction.AddCondition(Condition.SetContains(tokens, token));
+        return await ExecuteAllAsync(transaction, [transaction.SetAddAsync(proven, token, Master)]).ConfigureAwait(false);
+    }
 
     private async Task<WitnessSample?> SampleWitnessWatchedAsync(InstanceKeyRecords local, CheckpointKeys checkpoints, string id, bool readData, bool full)
     {

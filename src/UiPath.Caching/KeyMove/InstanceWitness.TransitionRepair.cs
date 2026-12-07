@@ -170,8 +170,13 @@ internal sealed partial class InstanceWitness
             return false;
         }
 
-        return await ConfirmSampleAsync(side, Keys(group, logical, side), id, cancellationToken).ConfigureAwait(false) is { } confirmed
-            ? !confirmed.Key.Covers(peer.Key)
+        if (await ConfirmSampleAsync(side, Keys(group, logical, side), id, cancellationToken).ConfigureAwait(false) is not { } confirmed)
+        {
+            return null;
+        }
+
+        return await StillWitnessedAsync(group, logical, side, Missing(peer.Key.PeerWitnesses, confirmed.Key.Tokens), id, cancellationToken).ConfigureAwait(false) is { } rolled
+            ? rolled.Length > 0
             : null;
     }
 }

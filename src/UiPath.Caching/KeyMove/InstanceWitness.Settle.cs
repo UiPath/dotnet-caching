@@ -24,6 +24,7 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>Settles every checkpoint on a single control slot source, then both directions for every witnessed key, under the leader's current identity.</summary>
+    /// <remarks>Call it only once the writes of the group are closed; see <see cref="SettleKeyAsync"/>.</remarks>
     internal Task<bool> SettleAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
         PassAsync(group, id, holdsLease, retire: false, cancellationToken);
 
@@ -102,7 +103,7 @@ internal sealed partial class InstanceWitness
             var records = names.WitnessRecords(side, group, logical);
             RedisKey[] remove =
             [
-                records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest,
+                records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest, records.Proven,
                 names.WitnessKeyReceipt(logical, peer: false), names.WitnessKeyReceipt(logical, peer: true),
             ];
             if (!holdsLease() ||

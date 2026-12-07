@@ -51,7 +51,7 @@ public sealed partial class InstancePromotionTests
         var breaker = Breaker(kit, failures: 1);
         var silent = InterceptingProxy.Wrap(kit.RawSrc, (method, args) => method.Name switch
         {
-            nameof(IDatabase.ScriptEvaluateAsync) => Task.FromException<RedisResult>(Sent()),
+            nameof(IDatabase.ScriptEvaluateAsync) when args is [string text, ..] && !text.Contains(RoomStep, StringComparison.Ordinal) => Task.FromException<RedisResult>(Sent()),
             nameof(IDatabase.CreateTransaction) => Silent(kit.RawSrc.CreateTransaction(args.Length > 0 ? args[0] : null)),
             _ => InterceptingProxy.Proceed,
         });

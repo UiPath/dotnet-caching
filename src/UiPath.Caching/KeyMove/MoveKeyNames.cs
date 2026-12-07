@@ -320,7 +320,8 @@ internal sealed class MoveKeyNames
             records.Effect with { Tokens = InSlotOf(dataKey, "witness-key:tokens:" + dataKey) },
             InSlotOf(dataKey, "witness-key:peer:" + dataKey),
             InSlotOf(dataKey, "witness-key:tokens-digest:" + dataKey),
-            InSlotOf(dataKey, "witness-key:peer-digest:" + dataKey));
+            InSlotOf(dataKey, "witness-key:peer-digest:" + dataKey),
+            InSlotOf(dataKey, "witness-key:proven:" + dataKey));
     }
 
     internal RedisKey WitnessKeyReceipt(string dataKey, bool peer) =>

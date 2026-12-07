@@ -57,6 +57,7 @@ internal sealed partial class InstanceWitness(
     }
 
     /// <summary>Settles one key in the leader's reconciliation pass, with a final proof in both directions.</summary>
+    /// <remarks>Writes the sampled tokens back as peer witnesses, so it must not run beside writes of the key: a compaction that retired them would be undone, and a lasting false rollback follows.</remarks>
     internal async Task<bool> SettleKeyAsync(string group, string logical, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -118,6 +119,8 @@ internal sealed partial class InstanceWitness(
 
     private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
+    private static RedisValue[] Missing(RedisValue[] witnessed, RedisValue[] tokens) => [.. witnessed.Except(tokens)];
+
     private static bool Unreachable(Exception exception) => exception is RedisException or TimeoutException;
 
     // The effect, an optional replica wait, then the witness on the peer and the check of the token on this side.
@@ -132,7 +135,8 @@ internal sealed partial class InstanceWitness(
         Func<RecordSide, RedisKey, CancellationToken, Task>? wait,
         CancellationToken cancellationToken,
         Func<bool>? abandons = null,
-        CheckedBump? bump = null)
+        CheckedBump? bump = null,
+        bool proves = false)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = scripts(side);
@@ -159,13 +163,14 @@ internal sealed partial class InstanceWitness(
             return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
         }
 
-        return await ProveAsync(group, logical, side, local, records.Effect, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
+        return await ProveAsync(group, logical, side, local, proves ? records : records with { Proven = default }, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
     }
 
     // WIT and CHK of a landed effect: success only once the peer holds the token and this side still does.
     private async Task<CheckedMoveResult> ProveAsync(
-        string group, string logical, RecordSide side, MoveScripts local, CheckedMoveKeys effect, string id, string token, CheckedMoveResult applied, CancellationToken cancellationToken)
+        string group, string logical, RecordSide side, MoveScripts local, InstanceKeyRecords records, string id, string token, CheckedMoveResult applied, CancellationToken cancellationToken)
     {
+        var effect = records.Effect;
         var other = Other(side);
         var peer = placement.Names(other).WitnessRecords(other, group, logical);
         var asked = other;
@@ -177,7 +182,7 @@ internal sealed partial class InstanceWitness(
             }
 
             asked = side;
-            var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, id, token).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, id, token, records.Proven).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (present == true)
             {
                 return applied;
@@ -233,11 +238,15 @@ internal sealed partial class InstanceWitness(
                 return RedisValue.Null;
             }
 
-            var (latestSrc, latestDst) = latest;
             // Confirm against the evidence that preceded this request. A confirmation may reveal newer peer evidence.
-            sourceRolled |= retrySrc && !ReportValidity(group, logical, RecordSide.Src, latestSrc, destination);
-            destinationRolled |= retryDst && !ReportValidity(group, logical, RecordSide.Dst, latestDst, source);
-            (source, destination) = (latestSrc, latestDst);
+            if (await RolledPairAsync(group, logical, id, (retrySrc, retryDst), (source, destination), latest, cancellationToken).ConfigureAwait(false) is not { } rolled)
+            {
+                return RedisValue.Null;
+            }
+
+            sourceRolled |= rolled.Source;
+            destinationRolled |= rolled.Destination;
+            (source, destination) = (rolled.Src, rolled.Dst);
         }
 
         return RedisValue.Null;
@@ -277,15 +286,98 @@ internal sealed partial class InstanceWitness(
         }
     }
 
-    private bool ReportValidity(string group, string logical, RecordSide side, WitnessSample local, WitnessSample peer)
+    // The verdicts of one confirmation round, and the newest sample of each side for the next one: a peer read after a side's tokens (W4) replaces
+    // the older peer, so a peer sampled before a retire is not compared again. A side is rolled only when the tokens its peer witnessed are still
+    // missing and still witnessed, null when a read failed.
+    private async Task<(bool Source, bool Destination, WitnessSample Src, WitnessSample Dst)?> RolledPairAsync(
+        string group, string logical, string id, (bool Src, bool Dst) retry, (WitnessSample Src, WitnessSample Dst) before, (WitnessSample Src, WitnessSample Dst) latest, CancellationToken cancellationToken)
     {
-        var valid = local.Covers(peer);
-        if (!valid)
+        var (sourceRolled, destinationRolled, src, dst) = (false, false, latest.Src, latest.Dst);
+        if (retry.Src)
         {
-            reportRolled?.Invoke(group, logical, side);
+            if (await RolledAsync(group, logical, RecordSide.Src, latest.Src, before.Dst, id, cancellationToken).ConfigureAwait(false) is not { } verdict)
+            {
+                return null;
+            }
+
+            (sourceRolled, dst) = (verdict.Rolled, verdict.Peer ?? dst);
         }
 
-        return valid;
+        if (retry.Dst)
+        {
+            if (await RolledAsync(group, logical, RecordSide.Dst, latest.Dst, before.Src, id, cancellationToken).ConfigureAwait(false) is not { } verdict)
+            {
+                return null;
+            }
+
+            (destinationRolled, src) = (verdict.Rolled, verdict.Peer ?? src);
+        }
+
+        return (sourceRolled, destinationRolled, src, dst);
+    }
+
+    // Whether a side that was just sampled (T3) lacks what its peer witnessed before: a miss of a retired or fresh token is a healthy side.
+    // The peer is read again after the tokens, with its value, and only a token it still witnesses is rolled; true is reported, null when a read failed.
+    private async Task<RollVerdict?> RolledAsync(string group, string logical, RecordSide side, WitnessSample local, WitnessSample peer, string id, CancellationToken cancellationToken)
+    {
+        if (local.Covers(peer))
+        {
+            return new RollVerdict(false, null);
+        }
+
+        if (local.Checkpoints.Covers(peer.Checkpoints))
+        {
+            var suspects = Missing(peer.Key.PeerWitnesses, local.Key.Tokens);
+            if (suspects.Length == 0)
+            {
+                return new RollVerdict(false, null);
+            }
+
+            var other = Other(side);
+            if (await ConfirmSampleAsync(other, Keys(group, logical, other), id, cancellationToken, readData: true).ConfigureAwait(false) is not { } after)
+            {
+                return null;
+            }
+
+            if (!suspects.Intersect(after.Key.PeerWitnesses).Any())
+            {
+                return new RollVerdict(false, after);
+            }
+        }
+
+        reportRolled?.Invoke(group, logical, side);
+        return new RollVerdict(true, null);
+    }
+
+    // The suspects that the tokens of a side lack in a new read (T3) and that its peer still witnesses in a read after it (W4), in turn: a retired token leaves the
+    // peer's witnesses before the side's tokens, so it is gone from both, and a fresh one is in the tokens. Null when a read failed.
+    private async Task<RedisValue[]?> ConfirmRolledAsync(string group, string logical, RecordSide side, RedisValue[] suspects, string id, CancellationToken cancellationToken)
+    {
+        if (suspects.Length == 0)
+        {
+            return suspects;
+        }
+
+        if (await ConfirmSampleAsync(side, Keys(group, logical, side), id, cancellationToken).ConfigureAwait(false) is not { } own)
+        {
+            return null;
+        }
+
+        return await StillWitnessedAsync(group, logical, side, Missing(suspects, own.Key.Tokens), id, cancellationToken).ConfigureAwait(false);
+    }
+
+    // W4: the suspects the peer of the side still witnesses.
+    private async Task<RedisValue[]?> StillWitnessedAsync(string group, string logical, RecordSide side, RedisValue[] suspects, string id, CancellationToken cancellationToken)
+    {
+        if (suspects.Length == 0)
+        {
+            return suspects;
+        }
+
+        var other = Other(side);
+        return await ConfirmSampleAsync(other, Keys(group, logical, other), id, cancellationToken).ConfigureAwait(false) is { } witnessed
+            ? [.. suspects.Intersect(witnessed.Key.PeerWitnesses)]
+            : null;
     }
 
     private async Task<WitnessSample?> ConfirmSampleAsync(
@@ -320,4 +412,7 @@ internal sealed partial class InstanceWitness(
         await Task.WhenAll(source, destination).ConfigureAwait(false);
         return await source.ConfigureAwait(false) is { } l && await destination.ConfigureAwait(false) is { } n ? (l, n) : null;
     }
+
+    // A roll verdict, and the peer sample read after the side when one was.
+    private readonly record struct RollVerdict(bool Rolled, WitnessSample? Peer);
 }
