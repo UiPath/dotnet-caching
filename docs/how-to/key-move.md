@@ -11,12 +11,26 @@ The stage flag expresses the operator’s intent for each group. The leader atte
 ```csharp
 var operations = services.GetRequiredService<IKeyMoveOperations>();
 
+// The router keeps retrying a start that fails, and a host must not fail because of it: log the wait's report and wait again.
+while (true)
+{
+    try
+    {
+        await operations.WaitUntilStartedAsync(cancellationToken);
+        break;
+    }
+    catch (InvalidOperationException ex)
+    {
+        logger.LogError(ex.InnerException ?? ex, "The key move library has not started yet");
+    }
+}
+
 await operations.InitializeAsync("orders");
 var status = await operations.GetStatusAsync("orders");
 // status.Stage, status.BlockingGates, status.BlockedSince, status.Approvals ...
 ```
 
-A group the application did not register throws `ArgumentException`. A call before the library starts, or after it stops, throws `InvalidOperationException`.
+A group the application did not register throws `ArgumentException`. A call before the library starts, or after it stops, throws `InvalidOperationException`. `WaitUntilStartedAsync` completes once the library has started (the router may not yet report the library mode), or at once if it already has, so an app can wait for it and then call without a retry. It ends with `OperationCanceledException` when its token is cancelled or the router begins to stop before a start. After a dispose, a start that came first leaves it complete, and one that did not ends it with `OperationCanceledException`; the other calls then throw `InvalidOperationException`. While every start fails, it throws `InvalidOperationException` after 30 seconds, with the last failure as the inner exception, and the start keeps retrying, so a host logs it and waits again, as the example does, and never lets it stop the host (see [the router](router.md#library-that-fails-to-start)). A bypass flag that is on at start keeps the library from starting, and the wait lasts until it clears.
 
 ## Stage flag
 

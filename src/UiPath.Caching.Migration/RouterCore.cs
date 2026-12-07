@@ -106,6 +106,10 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     public void BeginStop()
     {
         Interlocked.Exchange(ref _stopped, 1);
+
+        // Ends every wait for a start that has not come, whatever a later stop step does; a start that came first stays complete.
+        // The token is already cancelled, so a caller sees the cancellation as its own, and the stop source, which a dispose may have released, is not read.
+        _libraryStartedOnce.TrySetCanceled(new CancellationToken(canceled: true));
         if (Volatile.Read(ref _transitions) == 0)
         {
             _transitionsEnded.TrySetResult();
