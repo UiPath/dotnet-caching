@@ -253,6 +253,53 @@ public sealed class ChangeTokenTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Callbacks_beyond_the_two_the_token_holds_inline_run_in_order()
+    {
+        List<object?> called = [];
+        for (var i = 1; i <= 6; i++)
+        {
+            Sut.RegisterChangeCallback(called.Add, i);
+        }
+
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+
+        called.Should().Equal(1, 2, 3, 4, 5, 6);
+    }
+
+    [Fact]
+    public void A_token_on_a_topic_it_can_leave_by_itself_takes_no_subscription_and_leaves_once()
+    {
+        var topic = new SelfServiceTopic(_topicKey, attaches: true);
+        var sut = new ChangeToken<byte[]>(_key, topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents);
+
+        topic.Attached.Should().Equal(sut);
+        topic.Subscribed.Should().Be(0);
+
+        sut.Dispose();
+        sut.Dispose();
+
+        topic.Detached.Should().Equal(sut);
+        topic.Disposed.Should().BeFalse("the token leaves the topic and does not dispose it");
+    }
+
+    [Fact]
+    public void A_token_on_a_topic_that_cannot_attach_it_subscribes_and_disposes_its_subscription_once()
+    {
+        var topic = new SelfServiceTopic(_topicKey, attaches: false);
+        var sut = new ChangeToken<byte[]>(_key, topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents);
+
+        topic.Attached.Should().BeEmpty();
+        topic.Subscribed.Should().Be(1);
+
+        sut.Dispose();
+        sut.Dispose();
+
+        topic.Unsubscribed.Should().Be(1);
+        topic.Detached.Should().BeEmpty();
+        topic.Disposed.Should().BeFalse();
+    }
+
+    [Fact]
     public void OnEventsMissed_expires_the_entry()
     {
         var callbackCalled = false;
@@ -987,6 +1034,51 @@ public sealed class ChangeTokenTests : IAsyncLifetime
 
     private TestCacheEvent PeerEvent(string type, Dictionary<string, object?>? properties = null) =>
         new() { Id = Guid.NewGuid().ToString(), Source = new Uri("urn:machine"), Data = new CacheEventData(_key, properties), Type = type };
+
+    /// <summary>A topic of the library's own kind, which a token joins and leaves with no subscription object when the topic agrees.</summary>
+    private sealed class SelfServiceTopic(TopicKey topicKey, bool attaches) : ITopic<ICacheEvent>, IDetachableTopic<ICacheEvent>
+    {
+        public List<object> Attached { get; } = [];
+
+        public List<object> Detached { get; } = [];
+
+        public int Subscribed { get; private set; }
+
+        public int Unsubscribed { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public TopicKey TopicKey { get; } = topicKey;
+
+        public EventHandler? OnDisposed { get; set; }
+
+        public IDisposable Subscribe(IObserver<ICacheEvent> observer)
+        {
+            Subscribed++;
+            return new Subscription(this);
+        }
+
+        public bool TryAttach(ITopicObserver<ICacheEvent> observer)
+        {
+            if (attaches)
+            {
+                Attached.Add(observer);
+            }
+
+            return attaches;
+        }
+
+        public void Detach(ITopicObserver<ICacheEvent> observer) => Detached.Add(observer);
+
+        public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => new(true);
+
+        public void Dispose() => Disposed = true;
+
+        private sealed class Subscription(SelfServiceTopic owner) : IDisposable
+        {
+            public void Dispose() => owner.Unsubscribed++;
+        }
+    }
 
     private sealed class RecordingSerializer : ISerializerProxy<byte[]>
     {

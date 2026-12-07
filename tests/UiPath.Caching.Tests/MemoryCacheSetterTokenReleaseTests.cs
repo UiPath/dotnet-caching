@@ -59,6 +59,45 @@ public class MemoryCacheSetterTokenReleaseTests
     }
 
     [Fact]
+    public void An_entry_whose_lists_are_not_the_memory_caches_own_still_gets_its_token_and_its_callback()
+    {
+        // A custom memory cache may hand out any list. The setter sizes only the list type the built-in cache uses.
+        var entry = Substitute.For<Microsoft.Extensions.Caching.Memory.ICacheEntry>();
+        var tokens = new System.Collections.ObjectModel.Collection<Microsoft.Extensions.Primitives.IChangeToken>();
+        var callbacks = new System.Collections.ObjectModel.Collection<PostEvictionCallbackRegistration>();
+        entry.ExpirationTokens.Returns(tokens);
+        entry.PostEvictionCallbacks.Returns(callbacks);
+        var cache = Substitute.For<IMemoryCache>();
+        cache.CreateEntry(Key).Returns(entry);
+        var sut = Build(new InMemoryCacheOptions(), cache);
+
+        Set(sut, 1).Should().BeTrue();
+
+        tokens.Should().ContainSingle().Which.Should().BeAssignableTo<ICacheChangeToken>();
+        callbacks.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void An_entry_of_the_built_in_cache_gets_lists_no_larger_than_what_the_write_adds()
+    {
+        var entry = Substitute.For<Microsoft.Extensions.Caching.Memory.ICacheEntry>();
+        List<Microsoft.Extensions.Primitives.IChangeToken> tokens = [];
+        List<PostEvictionCallbackRegistration> callbacks = [];
+        entry.ExpirationTokens.Returns(tokens);
+        entry.PostEvictionCallbacks.Returns(callbacks);
+        var cache = Substitute.For<IMemoryCache>();
+        cache.CreateEntry(Key).Returns(entry);
+        var sut = Build(new InMemoryCacheOptions(), cache);
+
+        Set(sut, 1).Should().BeTrue();
+
+        tokens.Should().ContainSingle();
+        tokens.Capacity.Should().Be(1);
+        callbacks.Should().ContainSingle();
+        callbacks.Capacity.Should().Be(1);
+    }
+
+    [Fact]
     public void A_write_that_throws_leaves_no_subscription()
     {
         var sut = Build(new InMemoryCacheOptions { SizeLimit = 1, SizeProvider = new ThrowingSizeProvider() });

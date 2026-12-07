@@ -23,48 +23,8 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         _slowObserverThreshold = slowObserverThreshold ?? TimeSpan.MaxValue;
     }
 
-    public IDisposable Subscribe(IObserver<T> observer)
-    {
-        if (_completed)
-        {
-            observer.OnCompleted();
-            return Disposable.Empty;
-        }
-
-        // Completion may run while this registers: checked again after, and whoever removes the observer completes it, once.
-        var topic = observer as ITopicObserver<T>;
-        var key = topic?.Key;
-        if (key is not null)
-        {
-            lock (_keyedLock)
-            {
-                _keyedObservers.AddOrUpdate(
-                    key,
-                    static (_, added) => added,
-                    static (_, current, added) => Append(current, added),
-                    observer);
-            }
-
-            return CompletedMeanwhile(key, observer) ? Disposable.Empty : new Subscription(this, key, observer);
-        }
-
-        if (topic is not null)
-        {
-            lock (_keyedLock)
-            {
-                if (Array.IndexOf(_firstObservers, observer) < 0)
-                {
-                    _firstObservers = [.. _firstObservers, observer];
-                }
-            }
-        }
-        else
-        {
-            _broadcastObservers.TryAdd(observer, 0);
-        }
-
-        return CompletedMeanwhile(null, observer) ? Disposable.Empty : new Subscription(this, null, observer);
-    }
+    public IDisposable Subscribe(IObserver<T> observer) =>
+        Add(observer, out var key) ? new Subscription(this, key, observer) : Disposable.Empty;
 
     public void OnNext(T value)
     {
@@ -160,6 +120,12 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         }
     }
 
+    /// <summary>Subscribes with no subscription object. The observer leaves through <see cref="Detach"/>.</summary>
+    internal void Attach(ITopicObserver<T> observer) => Add(observer, out _);
+
+    /// <summary>Removes an observer that <see cref="Attach"/> added. Removing one that already left does nothing.</summary>
+    internal void Detach(ITopicObserver<T> observer) => TryRemove(observer.Key, observer);
+
     private static object Append(object current, IObserver<T> added)
     {
         if (current is IObserver<T> single)
@@ -169,6 +135,51 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
 
         var observers = (IObserver<T>[])current;
         return Array.IndexOf(observers, added) >= 0 ? current : (IObserver<T>[])[.. observers, added];
+    }
+
+    /// <summary>False when the subject is complete: the observer was completed and is not subscribed.</summary>
+    private bool Add(IObserver<T> observer, out string? key)
+    {
+        if (_completed)
+        {
+            key = null;
+            SafeOnCompleted(observer);
+            return false;
+        }
+
+        // Completion may run while this registers: checked again after, and whoever removes the observer completes it, once.
+        var topic = observer as ITopicObserver<T>;
+        key = topic?.Key;
+        if (key is not null)
+        {
+            lock (_keyedLock)
+            {
+                _keyedObservers.AddOrUpdate(
+                    key,
+                    static (_, added) => added,
+                    static (_, current, added) => Append(current, added),
+                    observer);
+            }
+
+            return !CompletedMeanwhile(key, observer);
+        }
+
+        if (topic is not null)
+        {
+            lock (_keyedLock)
+            {
+                if (Array.IndexOf(_firstObservers, observer) < 0)
+                {
+                    _firstObservers = [.. _firstObservers, observer];
+                }
+            }
+        }
+        else
+        {
+            _broadcastObservers.TryAdd(observer, 0);
+        }
+
+        return !CompletedMeanwhile(null, observer);
     }
 
     private bool CompletedMeanwhile(string? key, IObserver<T> observer)

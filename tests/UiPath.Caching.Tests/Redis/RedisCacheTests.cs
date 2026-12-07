@@ -1051,6 +1051,75 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task GetCacheEntry_of_a_missing_key_reports_the_miss_before_an_entry_factory_that_throws_fails_the_read()
+    {
+        _cacheOptions.EntryFactory = new NoMissEntryFactory();
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)null);
+
+        var reading = () => Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken).AsTask();
+
+        (await reading.Should().ThrowAsync<InvalidOperationException>()).WithMessage(NoMissEntryFactory.Message);
+        MissCount.Should().Be(1, "the server answered, so the read is a miss whatever the factory does next");
+        HitCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_asks_an_entry_factory_that_throws_for_the_miss_entry_only_after_Redis_answered_a_miss()
+    {
+        var factory = new NoMissEntryFactory();
+        _cacheOptions.EntryFactory = factory;
+        var askedBeforeTheRead = -1;
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ =>
+        {
+            askedBeforeTheRead = factory.MissesAsked;
+            return RedisValue.Null;
+        });
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)null);
+
+        var reading = () => Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken).AsTask();
+
+        (await reading.Should().ThrowAsync<InvalidOperationException>()).WithMessage(NoMissEntryFactory.Message);
+        askedBeforeTheRead.Should().Be(0, "the read went to Redis before the factory was asked for a miss entry");
+        factory.MissesAsked.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_the_caller_cancels_ends_cancelled_and_unreported_with_an_entry_factory_that_throws()
+    {
+        var factory = new NoMissEntryFactory();
+        _cacheOptions.EntryFactory = factory;
+        var pending = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(pending.Task);
+        using var cts = new CancellationTokenSource();
+
+        var reading = Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: cts.Token).AsTask();
+        await cts.CancelAsync();
+        pending.TrySetException(new OperationCanceledException(cts.Token));
+
+        await reading.Invoking(r => r).Should().ThrowAsync<OperationCanceledException>("the read's own exception reaches the caller, not the factory's");
+        factory.MissesAsked.Should().Be(0);
+        MissCount.Should().Be(0, "a cancelled read is neither a hit nor a miss");
+        HitCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_that_hits_asks_the_entry_factory_for_no_miss_entry()
+    {
+        var factory = new NoMissEntryFactory();
+        _cacheOptions.EntryFactory = factory;
+        var expectedValue = _fixture.Create<string>();
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(_serializer.Serialize(expectedValue));
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(5));
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Value.Should().Be(expectedValue);
+        factory.MissesAsked.Should().Be(0);
+        HitCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task GetCacheEntry_whose_read_fails_is_a_miss_the_server_did_not_confirm()
     {
         _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>())

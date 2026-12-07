@@ -8,7 +8,7 @@ namespace UiPath.Caching.Broadcast.Redis;
 /// run Streams moves it to the Pub/Sub fallback, or switches it off. Its observers never move; one bridge observer moves between
 /// the topics beneath it, so a switch costs them one <see cref="MissedEventsReason.Lost"/> and no resubscribing.
 /// </summary>
-internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopicSubscriptionState
+internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopicSubscriptionState, IDetachableTopic<ICacheEvent>
 {
     // A publish may meet a refusal on Streams and another on the Pub/Sub it moves to: it follows both, ending where the topic is off.
     private const int MaxSwitches = 2;
@@ -89,6 +89,21 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
         this.ThrowIfDisposed(Volatile.Read(ref _state).Mode == Mode.Disposed);
         return _subject.Subscribe(observer);
     }
+
+    bool IDetachableTopic<ICacheEvent>.TryAttach(ITopicObserver<ICacheEvent> observer)
+    {
+        // A subject of another kind hands out its own subscription.
+        if (_subject is not KeyedSubject<ICacheEvent> keyed)
+        {
+            return false;
+        }
+
+        this.ThrowIfDisposed(Volatile.Read(ref _state).Mode == Mode.Disposed);
+        keyed.Attach(observer);
+        return true;
+    }
+
+    void IDetachableTopic<ICacheEvent>.Detach(ITopicObserver<ICacheEvent> observer) => (_subject as KeyedSubject<ICacheEvent>)?.Detach(observer);
 
     public async ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default)
     {

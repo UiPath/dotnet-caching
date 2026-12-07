@@ -282,6 +282,24 @@ public class StreamsFallbackTopicTests : IDisposable
     }
 
     [Fact]
+    public void An_attached_observer_hears_its_key_until_it_detaches_and_a_disposed_topic_still_lets_it_go()
+    {
+        var sut = Create();
+        IDetachableTopic<ICacheEvent> detachable = sut;
+        var observer = new KeyedObserver("k");
+
+        detachable.TryAttach(observer).Should().BeTrue();
+        _streams.Subscribers.Single().OnNext(Event("k"));
+        detachable.Detach(observer);
+        _streams.Subscribers.Single().OnNext(Event("k"));
+
+        observer.Events.Should().ContainSingle();
+        sut.Dispose();
+        FluentActions.Invoking(() => detachable.Detach(observer)).Should().NotThrow();
+        FluentActions.Invoking(() => detachable.TryAttach(observer)).Should().Throw<ObjectDisposedException>("a disposed topic takes no observer, as Subscribe does not");
+    }
+
+    [Fact]
     public void First_and_keyed_observers_are_told_before_the_broadcast_ones()
     {
         var sut = Create();

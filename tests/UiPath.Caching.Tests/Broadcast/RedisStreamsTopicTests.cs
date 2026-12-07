@@ -82,6 +82,35 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
     }
 
     [Fact]
+    public void A_subject_from_outside_the_library_attaches_no_observer()
+    {
+        var observer = new AttachedObserver("k");
+
+        ((IDetachableTopic<ICacheEvent>)Sut).TryAttach(observer).Should().BeFalse();
+        ((IDetachableTopic<ICacheEvent>)Sut).Detach(observer);
+
+        _subject.DidNotReceive().Subscribe(Arg.Any<IObserver<ICacheEvent>>());
+    }
+
+    [Fact]
+    public void An_attached_observer_hears_its_key_until_it_detaches()
+    {
+        var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        IDetachableTopic<ICacheEvent> detachable = Sut;
+        var observer = new AttachedObserver("k");
+        var cacheEvent = new TestCacheEvent { Id = "1", Source = new Uri("urn:test"), Data = new CacheEventData("k") };
+
+        detachable.TryAttach(observer).Should().BeTrue();
+        subject.OnNext(cacheEvent);
+        detachable.Detach(observer);
+        detachable.Detach(observer);
+        subject.OnNext(cacheEvent);
+
+        observer.Events.Should().Be(1);
+    }
+
+    [Fact]
     public void It_Subscribes_to_subject()
     {
         var disposable = Sut.Subscribe(_observer);
@@ -770,6 +799,67 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         }
     }
 
+    [Fact]
+    public async Task A_loss_reaches_an_attached_observer_as_it_reaches_a_subscribed_one_and_not_a_detached_one()
+    {
+        var lose = false;
+        var lost = 0;
+        var reads = 0;
+        // As in the test below: only reads of new entries count, and the loss is decided before the count.
+        _database.StreamReadGroupAsync((RedisKey)"stream", "group", "consumer", ">", 1)
+            .ReturnsForAnyArgs(call =>
+            {
+                if (call.ArgAt<RedisValue?>(3) != StreamConstants.UndeliveredMessages)
+                {
+                    return Task.FromResult(Array.Empty<StreamEntry>());
+                }
+
+                var failing = Volatile.Read(ref lose);
+                Interlocked.Increment(ref reads);
+                return failing && Interlocked.Increment(ref lost) == 1
+                    ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
+                    : Task.FromResult(Array.Empty<StreamEntry>());
+            });
+        _redisStreamsTopicOptions.PollInterval = TimeSpan.FromMilliseconds(20);
+        _redisStreamsTopicOptions.NotifyEnabled = false;
+        var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        using var joining = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var token = testContextAccessor.Current.CancellationToken;
+        IDetachableTopic<ICacheEvent> detachable = Sut;
+        var subscribed = new AttachedObserver("subscribed");
+        var attached = new AttachedObserver("attached");
+        var left = new AttachedObserver("left");
+        // The subject reads the key as it adds the observer, so this one is held in the middle of its join.
+        var late = new AttachedObserver("late", () =>
+        {
+            joining.Set();
+            release.Wait(token);
+        });
+        using var subscription = Sut.Subscribe(subscribed);
+        detachable.TryAttach(attached).Should().BeTrue();
+        detachable.TryAttach(left).Should().BeTrue();
+        detachable.Detach(left);
+
+        var attaching = Task.Run(() => detachable.TryAttach(late), token);
+        joining.Wait(token);
+        // A read issued before the observers joined may answer after them. The loss comes to a read issued after.
+        await ReadsAfterAsync(() => Volatile.Read(ref reads));
+        Volatile.Write(ref lose, true);
+        await PollAsync();
+        await Task.WhenAll(subscribed.Told, attached.Told).WaitAsync(token);
+
+        release.Set();
+        (await attaching).Should().BeTrue();
+
+        using var scope = new AwesomeAssertions.Execution.AssertionScope();
+        subscribed.Losses.Should().Be(1);
+        attached.Losses.Should().Be(1, "the loss reaches an attached observer as it reaches a subscribed one");
+        late.Losses.Should().Be(1, "a loss reported while it joined expired the others before it, so it is told itself");
+        left.Losses.Should().Be(0, "a detached observer left the topic");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1227,5 +1317,48 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
                 trimMode: Arg.Any<StreamTrimMode>(),
                 flags: Arg.Any<CommandFlags>())
             .Returns("1-0");
+    }
+
+    private sealed class AttachedObserver(string key, Action? joining = null) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
+    {
+        private readonly TaskCompletionSource _told = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Action? _joining = joining;
+        private int _losses;
+
+        public string Key
+        {
+            get
+            {
+                Interlocked.Exchange(ref _joining, null)?.Invoke();
+                return key;
+            }
+        }
+
+        public int Events { get; private set; }
+
+        public int Losses => Volatile.Read(ref _losses);
+
+        /// <summary>Completes when the observer is told of missed events.</summary>
+        public Task Told => _told.Task;
+
+        public void OnEventsMissed(MissedEventsReason reason)
+        {
+            if (reason == MissedEventsReason.Lost)
+            {
+                Interlocked.Increment(ref _losses);
+            }
+
+            _told.TrySetResult();
+        }
+
+        public void OnNext(ICacheEvent value) => Events++;
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void OnCompleted()
+        {
+        }
     }
 }

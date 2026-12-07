@@ -711,21 +711,35 @@ internal sealed partial class RedisCache
             ? GetCacheEntryAnchoredAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token)
             : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token, oneGet: OneGetEntryRead);
 
-    private ICacheEntry<T?> StartEntryRead<T>(
+    private void StartEntryRead<T>(
         CacheKey cacheKey, string methodName, out RedisKey redisKey, out TelemetryScope operation, out bool connected, CancellationToken token)
     {
         redisKey = ToRedisKey(cacheKey, token);
         connected = IsConnected;
         operation = connected ? StartOperation<T>(methodName) : default;
-        return DefaultEntry<T>();
     }
 
-    private void TrackEntryRead(ref TelemetryScope operation, ICacheEntry entry, RedisKey redisKey, bool deferTelemetry)
+    private void TrackEntryRead(ref TelemetryScope operation, bool found, RedisKey redisKey, bool deferTelemetry)
     {
         if (!deferTelemetry)
         {
             operation.Stop();
-            TrackRead(operation, entry.Found, redisKey);
+            TrackRead(operation, found, redisKey);
+        }
+    }
+
+    /// <summary>The miss entry of an entry read that ended without an entry. A custom factory may throw: the caller then gets that exception, and a read whose report was left to its caller is reported here, since that caller never gets the operation.</summary>
+    private ICacheEntry<T?> MissAfterRead<T>(TelemetryScope operation, RedisKey redisKey, bool deferTelemetry)
+    {
+        try
+        {
+            return DefaultEntry<T>();
+        }
+        catch when (deferTelemetry)
+        {
+            operation.Stop();
+            TrackRead(operation, false, redisKey);
+            throw;
         }
     }
 
@@ -738,11 +752,14 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
-        var ret = StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
+        StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
         if (!connected)
         {
-            return TShape.Of(ret, false, redisKey, operation);
+            return TShape.Of(DefaultEntry<T>(), fromRead: false, expired: false, redisKey, operation);
         }
+
+        // The miss entry is made only when the read ends without one, and after the read is reported. A hit would discard it.
+        ICacheEntry<T?>? ret = null;
 
         var expired = false;
         // Until the server answers, a failure says nothing about the key: the miss it leaves is unconfirmed.
@@ -759,7 +776,7 @@ internal sealed partial class RedisCache
                 {
                     // The pipeline gave its default: an open circuit refused the GET or the PTTL.
                     ret = UnconfirmedMiss<T>.Instance;
-                    return TShape.Of(ret, false, redisKey, operation);
+                    return TShape.Of(ret, fromRead: true, expired: false, redisKey, operation);
                 }
 
                 expiration = life.Deadline;
@@ -782,7 +799,7 @@ internal sealed partial class RedisCache
                 {
                     // The pipeline gave its default: an open circuit refused the read.
                     ret = UnconfirmedMiss<T>.Instance;
-                    return TShape.Of(ret, false, redisKey, operation);
+                    return TShape.Of(ret, fromRead: true, expired: false, redisKey, operation);
                 }
 
                 (value, expiration) = result.Value;
@@ -800,14 +817,14 @@ internal sealed partial class RedisCache
                 {
                     // The pipeline gave its default: the anchored read was refused.
                     ret = UnconfirmedMiss<T>.Instance;
-                    return TShape.Of(ret, false, redisKey, operation);
+                    return TShape.Of(ret, fromRead: true, expired: false, redisKey, operation);
                 }
 
                 answered = true;
                 (entry, _, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
             }
 
-            ret = entry ?? ret;
+            ret = entry;
             expired = frameExpired;
 
             await RemoveUnreadableEntryAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
@@ -827,20 +844,22 @@ internal sealed partial class RedisCache
         }
         finally
         {
-            TrackEntryRead(ref operation, ret, redisKey, TShape.DeferTelemetry);
+            // Reported from what the read found. The miss entry is made after this, so a factory that throws replaces no exception of the read and leaves no read unreported.
+            TrackEntryRead(ref operation, ret is { Found: true }, redisKey, TShape.DeferTelemetry);
         }
 
-        return TShape.Of(ret, expired, redisKey, operation);
+        return TShape.Of(ret ?? MissAfterRead<T>(operation, redisKey, TShape.DeferTelemetry), fromRead: ret is not null, expired, redisKey, operation);
     }
 
     /// <summary>The first read of an entry under the client's clock: one GET on the primary, then a PTTL only for a value that is neither a deadline frame still ahead nor one with a window. The default life is a refused read.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<(RedisValue Value, KeyLife Life)> ReadCarriedAsync(RedisKey redisKey, CancellationToken token)
     {
-        var got = await _read.ExecuteAsync(static async (s, token) =>
+        // Pooled, as the pipelines consume a command's task once.
+        var got = await _read.ExecuteAsync([AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<RedisValue?> (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            return (RedisValue?)await s.Self.Database.StringGetAsync(s.Key, CommandFlags.DemandMaster).ConfigureAwait(false);
+            return await s.Self.Database.StringGetAsync(s.Key, CommandFlags.DemandMaster).ConfigureAwait(false);
         },
         (Self: this, Key: redisKey),
         null,
