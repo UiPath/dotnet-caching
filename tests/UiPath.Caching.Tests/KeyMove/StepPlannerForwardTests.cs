@@ -78,6 +78,17 @@ public class StepPlannerForwardTests
     }
 
     [Fact]
+    public async Task A_forward_step_waits_while_more_replicas_are_connected_than_the_setting_says()
+    {
+        var mismatch = new PreflightResult([new PreflightFailure("replicas_mismatch", "m1: 1 replicas connected but 0 configured")]);
+
+        var plan = await DecideAsync(Input(Freeze, preflight: mismatch));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("replica_unhealthy", "replicas_mismatch"));
+    }
+
+    [Fact]
     public async Task X4_needs_the_flag_at_4_and_the_copied_criterion_and_reports_what_is_missing()
     {
         var mover = new FakeMoverStatus();

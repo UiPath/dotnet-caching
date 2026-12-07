@@ -19,6 +19,7 @@ namespace UiPath.Caching.Migration;
 public static class RouterServiceCollectionExtensions
 {
     internal const string StackName = "UiPath.Caching.Migration";
+    private const string KeyMoveSection = "KeyMove";
 
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
     public static IServiceCollection AddCachingRouter(
@@ -179,7 +180,7 @@ public static class RouterServiceCollectionExtensions
 
     internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime)
     {
-        var section = router.GetSection("KeyMove");
+        var section = router.GetSection(KeyMoveSection);
         var capacity = section.GetValue<long?>(nameof(StageDriverOptions.MemoryCapacityBytes));
         var stable = section.GetValue<TimeSpan?>(nameof(StageDriverOptions.NodeListStableWindow));
         if (capacity is <= 0)
@@ -200,9 +201,23 @@ public static class RouterServiceCollectionExtensions
         };
     }
 
+    /// <summary>The server facts set under the router's <c>KeyMove</c> section over <paramref name="state"/>; an unset one keeps the value the setup holds.</summary>
+    internal static KeyMoveStateOptions ReadKeyMoveState(KeyMoveStateOptions state, IConfigurationSection router)
+    {
+        var section = router.GetSection(KeyMoveSection);
+        RegistrationValidator.ThrowIfInvalidKeyMove(section);
+        RegistrationValidator.TryReadReplicas(section, out var replicas);
+        return state with
+        {
+            ExpectedReplicasPerMaster = replicas ?? state.ExpectedReplicasPerMaster,
+            ExpectedReplicasFromSettings = replicas is not null || state.ExpectedReplicasFromSettings,
+            EvictionPolicy = RegistrationValidator.ReadEvictionPolicy(section) ?? state.EvictionPolicy,
+        };
+    }
+
     internal static KeyMoveOptions ReadKeyMoveOptions(IConfigurationSection router)
     {
-        var section = router.GetSection("KeyMove");
+        var section = router.GetSection(KeyMoveSection);
         var tick = TimeSpan.FromTicks(1);
 
         return new KeyMoveOptions
@@ -395,7 +410,8 @@ public static class RouterServiceCollectionExtensions
         }
 
         var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey }, time);
+        var state = ReadKeyMoveState(setup.State, section);
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state }, time);
     }
 
     private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, TimeProvider clock, ILogger logger)

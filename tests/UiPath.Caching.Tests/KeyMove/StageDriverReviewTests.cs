@@ -203,7 +203,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_resumed_X5_checks_the_views_again_before_the_commit_and_is_abandoned_when_one_fell()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicy = "noeviction" };
         await using var kit = await DriverKit.CreateAsync(fixture, state: options);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 1;
@@ -236,7 +236,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     [Fact]
     public async Task An_uncertain_commit_is_reported_by_the_step_and_resumed_by_the_next_one_never_repeated_in_the_same_call()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicy = "noeviction" };
         await using var kit = await DriverKit.CreateAsync(fixture, state: options);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 1;

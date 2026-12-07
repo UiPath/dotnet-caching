@@ -8,7 +8,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public class PreflightTests(RedisContainerFixture fixture)
 {
-    private static readonly KeyMoveStateOptions Attested = new() { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true };
+    private static readonly KeyMoveStateOptions Attested = new() { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
 
     [Theory]
     [InlineData("1", "ok", "ok", "0", "0", true)]
@@ -58,7 +58,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task Instance_preflight_labels_memory_at_read_time_and_checks_replica_and_layout_evidence()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicy = "noeviction" };
         await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
         var preflight = new PreflightChecker(kit.Topology, options, kit.Time);
         kit.Time.Advance(TimeSpan.FromMinutes(3));
@@ -152,14 +152,19 @@ public class PreflightTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_connection_that_cannot_read_the_policy_blocks_start_but_not_replica_checks()
+    public async Task A_policy_the_probe_cannot_read_comes_from_the_info_of_the_dedicated_connection_before_the_attested_one()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true);
+        await using var attested = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "volatile-lru" });
+        kit.Topology.Probe = _ => new MasterProbe(0, null);
+        attested.Topology.Probe = _ => new MasterProbe(0, null);
 
-        var unknown = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
-        var replicaCheck = await kit.Preflight.CheckAsync(replicasOnly: true, CancellationToken.None);
+        var read = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
+        var mismatch = await attested.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
+        var replicaCheck = await attested.Preflight.CheckAsync(replicasOnly: true, CancellationToken.None);
 
-        unknown.Failures.Select(f => f.Code).Should().Equal("eviction_policy_unknown");
+        read.Ok.Should().BeTrue("the test server runs noeviction: " + string.Join(", ", read.Failures.Select(f => f.Detail)));
+        mismatch.Failures.Select(f => f.Code).Should().Equal("eviction_policy_mismatch");
         replicaCheck.Ok.Should().BeTrue();
         replicaCheck.Memory.Should().BeEmpty();
     }
@@ -170,7 +175,7 @@ public class PreflightTests(RedisContainerFixture fixture)
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
         kit.Topology.Probe = _ => new MasterProbe(0, "allkeys-lru");
 
-        (await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None)).Failures.Should().ContainSingle().Which.Code.Should().Be("eviction_policy");
+        (await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None)).Failures.Select(f => f.Code).Should().Equal("eviction_policy_mismatch", "eviction_policy");
     }
 
     [Theory]
@@ -197,7 +202,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_master_with_fewer_replicas_connected_than_configured_is_unhealthy()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 2, EvictionPolicyAttested = true });
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 2, EvictionPolicy = "noeviction" });
         kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
 
         var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
@@ -210,7 +215,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_standalone_connection_with_no_configured_replica_count_fails_instead_of_guessing()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { EvictionPolicyAttested = true });
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { EvictionPolicy = "noeviction" });
 
         var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
 
@@ -220,7 +225,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task Every_master_of_a_cluster_is_checked()
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true });
+        await using var kit = await StateKit.ClusterAsync(useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" });
         var seen = new List<string>();
         kit.Topology.Probe = master =>
         {
@@ -242,7 +247,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_master_whose_clock_is_past_the_bound_blocks_the_start_and_one_at_the_bound_does_not()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = TimeSpan.FromSeconds(2) });
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction", ClockSkewBound = TimeSpan.FromSeconds(2) });
         kit.Topology.Clock = _ => new ClockReading(TimeSpan.FromSeconds(-1.9), TimeSpan.FromSeconds(0.1));
         (await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None)).Ok.Should().BeTrue();
 
@@ -277,7 +282,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_clock_read_that_never_comes_back_fails_the_start_within_the_read_timeout()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = TimeSpan.FromSeconds(2), ClockSkewCheckInterval = TimeSpan.FromSeconds(10) };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction", ClockSkewBound = TimeSpan.FromSeconds(2), ClockSkewCheckInterval = TimeSpan.FromSeconds(10) };
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, options);
         kit.Topology.ClockRead = (_, token) => new TaskCompletionSource<ClockReading?>().Task.WaitAsync(token);
         var time = new ManualTimeProvider();
@@ -295,7 +300,7 @@ public class PreflightTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_check_that_is_turned_off_reads_no_clock()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = Timeout.InfiniteTimeSpan });
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction", ClockSkewBound = Timeout.InfiniteTimeSpan });
         kit.Topology.Clock = _ => throw new InvalidOperationException("the clock must not be read");
 
         var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);

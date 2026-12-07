@@ -709,7 +709,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     {
         if (configuredReplicas < 0)
         {
-            throw new InvalidOperationException("The number of replicas of the master is not configured, so a replication barrier cannot tell a missing replica from none; set ExpectedReplicasPerMaster (0 for none).");
+            throw new InvalidOperationException("The number of replicas of the master is not configured, so a replication barrier cannot tell a missing replica from none; set KeyMove:ExpectedReplicasPerMaster under the router section (0 for none).");
         }
 
         var required = Math.Min(options.StateWaitReplicas, configuredReplicas);

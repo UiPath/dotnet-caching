@@ -15,6 +15,9 @@ internal sealed class MultiplexerTopology(
     Func<CancellationToken, ValueTask<ConfigurationOptions>>? configurationFactory = null,
     IReadOnlyList<EndPoint>? standaloneReplicaEndpoints = null) : IStateTopology
 {
+    private const string MaxmemoryPolicySetting = "maxmemory-policy";
+    private const string MaxmemoryPolicyInfoField = "maxmemory_policy:";
+
     private readonly PendingReads _clockReads = new();
 
     public Task<ClusterLayout> ReadLayoutAsync(CancellationToken cancellationToken) =>
@@ -27,15 +30,9 @@ internal sealed class MultiplexerTopology(
     {
         var server = application.GetServer(master);
         var replicas = await ConnectedReplicasAsync(server).WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var policy = (await server.ConfigGetAsync("maxmemory-policy").WaitAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault().Value;
-            return new MasterProbe(replicas, policy);
-        }
-        catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
-        {
-            return new MasterProbe(replicas, null);
-        }
+        var policy = await ConfigEvictionPolicyAsync(server, cancellationToken).ConfigureAwait(false)
+            ?? await InfoEvictionPolicyAsync(server, cancellationToken).ConfigureAwait(false);
+        return new MasterProbe(replicas, policy);
     }
 
     // Null when the local clock stepped during the read; a call that meets a read of this master still out joins it and gets its reading.
@@ -66,6 +63,9 @@ internal sealed class MultiplexerTopology(
         return new MasterChannel(mux, master, connectorPrefix, useScripts, serverVersion);
     }
 
+    /// <summary>The <c>maxmemory_policy</c> an INFO text names; null when it has no such field or the value is blank.</summary>
+    internal static string? EvictionPolicyFromInfo(string? info) => NonBlank(ConnectionProof.InfoField(info, MaxmemoryPolicyInfoField));
+
     // CLUSTER NODES needs an admin connection; without one the configuration the connection already holds is used, which it refreshes when it meets a MOVED.
     private static async Task<ClusterConfiguration> ClusterConfigurationAsync(IServer[] servers, CancellationToken cancellationToken)
     {
@@ -84,6 +84,35 @@ internal sealed class MultiplexerTopology(
     private static async Task<ClusterConfiguration> ReadClusterNodesAsync(IServer server, CancellationToken cancellationToken) =>
         await server.ClusterNodesAsync().WaitAsync(cancellationToken).ConfigureAwait(false)
         ?? throw new RedisException("Redis did not return a fresh cluster configuration.");
+
+    // Null when the client or the server refuses CONFIG (a managed service, or a connection without admin commands), or the server does not name the policy.
+    private static async Task<string?> ConfigEvictionPolicyAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var setting = await server.ConfigGetAsync(MaxmemoryPolicySetting).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return NonBlank(setting.FirstOrDefault().Value);
+        }
+        catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
+        {
+            return null;
+        }
+    }
+
+    // A managed service that refuses CONFIG can still report the policy in INFO memory; null when INFO is refused too or has no such field.
+    private static async Task<string?> InfoEvictionPolicyAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return EvictionPolicyFromInfo(await server.InfoRawAsync("memory").WaitAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is RedisCommandException or RedisServerException)
+        {
+            return null;
+        }
+    }
+
+    private static string? NonBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     // ROLE, unlike INFO, needs no admin connection: [master, offset, [[host, port, offset], ...]].
     private static async Task<int> ConnectedReplicasAsync(IServer master)

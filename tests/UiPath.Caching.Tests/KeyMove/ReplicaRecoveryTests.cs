@@ -9,7 +9,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public class ReplicaRecoveryTests(RedisContainerFixture fixture)
 {
-    private static readonly KeyMoveStateOptions Options = new() { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(250), EvictionPolicyAttested = true };
+    private static readonly KeyMoveStateOptions Options = new() { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(250), EvictionPolicy = "noeviction" };
 
     [Fact]
     public async Task The_preflight_sees_the_connected_replica_and_a_dedicated_wait_that_answers()

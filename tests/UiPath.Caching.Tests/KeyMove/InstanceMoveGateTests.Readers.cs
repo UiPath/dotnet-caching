@@ -15,7 +15,7 @@ public sealed partial class InstanceMoveGateTests
     {
         await using var fixture = new RedisContainerFixture();
         await fixture.InitializeAsync();
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
         await using var source = await StateKit.StandaloneAsync(fixture, true, options, connectionString: fixture.ConnectionString + ",defaultDatabase=12");
         await using var destination = await StateKit.StandaloneAsync(fixture, true, options, connectionString: fixture.ConnectionString + ",defaultDatabase=13");
         var group = destination.Group;

@@ -87,7 +87,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     [InlineData(false)]
     public async Task A_reverse_completed_by_a_new_leader_counts_only_the_gates_originally_overridden(bool forced)
     {
-        var stateOptions = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicyAttested = true };
+        var stateOptions = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicy = "noeviction" };
         await using var kit = await DriverKit.CreateAsync(fixture, state: stateOptions);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 1;

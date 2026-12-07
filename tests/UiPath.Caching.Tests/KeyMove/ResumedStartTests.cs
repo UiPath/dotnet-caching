@@ -38,7 +38,7 @@ public class ResumedStartTests(RedisContainerFixture fixture)
 
     private async Task<DriverKit> StuckAsync()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicy = "noeviction" };
         var kit = await DriverKit.CreateAsync(fixture, state: options);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 0;

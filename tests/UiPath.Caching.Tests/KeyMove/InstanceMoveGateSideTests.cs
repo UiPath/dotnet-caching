@@ -13,7 +13,7 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
     public async Task Wired_readers_reuse_admin_and_restart_flag_confirmation_after_an_observation_gap(bool destination)
     {
         var role = destination ? RecordSide.Dst : RecordSide.Src;
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
         await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
         var ct = TestContext.Current.CancellationToken;
         using var views = MoveViews.Create(kit.Db, kit.Db, string.Empty);

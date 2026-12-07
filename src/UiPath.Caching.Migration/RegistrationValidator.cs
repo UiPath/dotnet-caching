@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Globalization;
 using System.Reflection;
+using Microsoft.Extensions.Configuration;
 using UiPath.Caching.Config;
 using UiPath.Caching.Redis;
 
@@ -11,6 +13,14 @@ namespace UiPath.Caching.Migration;
 /// </summary>
 internal static class RegistrationValidator
 {
+    internal const string ExpectedReplicasPerMasterSetting = "ExpectedReplicasPerMaster";
+    internal const string EvictionPolicySetting = "EvictionPolicy";
+    private const string NoEvictionPolicy = "noeviction";
+    private const string AllKeysPolicyPrefix = "allkeys-";
+    private const string VolatilePolicyPrefix = "volatile-";
+
+    private static readonly SearchValues<char> PolicyWordLetters = SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+
     /// <summary>Every broken rule, one line each; empty when the stack matches the source.</summary>
     public static IReadOnlyList<string> Violations(CacheOptions cacheOptions, RedisCacheOptions redisOptions)
     {
@@ -80,6 +90,31 @@ internal static class RegistrationValidator
         }
     }
 
+    /// <summary>Every broken rule of the server facts set under the router's <c>KeyMove</c> section, one line each; empty when both are unset or valid.</summary>
+    public static IReadOnlyList<string> KeyMoveViolations(IConfigurationSection keyMove)
+    {
+        var violations = new List<string>();
+        if (!TryReadReplicas(keyMove, out _))
+        {
+            violations.Add($"{keyMove.Path}:{ExpectedReplicasPerMasterSetting} must be a whole number, 0 or more: the replicas each Redis primary is configured with.");
+        }
+
+        if (ReadEvictionPolicy(keyMove) is { } policy && !IsPolicyName(policy))
+        {
+            violations.Add($"{keyMove.Path}:{EvictionPolicySetting} must name a Redis maxmemory-policy, such as noeviction or volatile-lru.");
+        }
+
+        return violations;
+    }
+
+    public static void ThrowIfInvalidKeyMove(IConfigurationSection keyMove)
+    {
+        if (KeyMoveViolations(keyMove) is { Count: > 0 } violations)
+        {
+            throw new InvalidOperationException(string.Join(" ", violations));
+        }
+    }
+
     /// <summary>The value of every scalar option of the stack, for the startup log.</summary>
     public static string Describe(CacheOptions cacheOptions, RedisCacheOptions redisOptions) =>
         string.Join("; ", Values("Redis", redisOptions).Concat(Values("Redis.FormatNegotiation", redisOptions.FormatNegotiation)).Concat(Values("Caching", cacheOptions)));
@@ -91,6 +126,29 @@ internal static class RegistrationValidator
             .OrderBy(property => property.Name, StringComparer.Ordinal)
             .Select(property => $"{prefix}.{property.Name}={Render(property.GetValue(options))}");
 
+    /// <summary>The configured replica count; false when the value is not a whole number of 0 or more, null when it is unset.</summary>
+    internal static bool TryReadReplicas(IConfigurationSection keyMove, out int? replicas)
+    {
+        replicas = null;
+        var text = keyMove[ExpectedReplicasPerMasterSetting];
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+        {
+            return false;
+        }
+
+        replicas = count;
+        return true;
+    }
+
+    /// <summary>The attested policy name, trimmed; null when it is unset.</summary>
+    internal static string? ReadEvictionPolicy(IConfigurationSection keyMove) =>
+        keyMove[EvictionPolicySetting] is { } text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+
     private static string Render(object? value) => value switch
     {
         null => "none",
@@ -101,4 +159,37 @@ internal static class RegistrationValidator
         System.Collections.ICollection collection => $"{collection.Count} entries",
         _ => value.GetType().Name,
     };
+
+    // noeviction, or allkeys- or volatile- and a word, so a later Redis policy of either family is accepted.
+    private static bool IsPolicyName(string policy)
+    {
+        if (policy.Equals(NoEvictionPolicy, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var family = PolicyFamily(policy);
+        if (family is null || policy.Length == family.Length)
+        {
+            return false;
+        }
+
+        return !policy.AsSpan(family.Length).ContainsAnyExcept(PolicyWordLetters);
+    }
+
+    // The allkeys- or volatile- prefix the policy starts with; null for neither.
+    private static string? PolicyFamily(string policy)
+    {
+        if (policy.StartsWith(AllKeysPolicyPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return AllKeysPolicyPrefix;
+        }
+
+        if (policy.StartsWith(VolatilePolicyPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return VolatilePolicyPrefix;
+        }
+
+        return null;
+    }
 }
