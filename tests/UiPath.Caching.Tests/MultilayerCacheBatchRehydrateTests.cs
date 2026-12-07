@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.Caching.Memory;
+using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
@@ -107,6 +108,41 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         await WaitForAsync(() => announced.Count == 2, token);
         _stored[(CacheKey)"a"].Should().Be("fresh1");
         _stored[(CacheKey)"b"].Should().Be("fresh2");
+    }
+
+    [Fact]
+    public async Task Batch_rehydration_draws_the_local_jitter_for_each_key()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        SeedAged("a", "A");
+        SeedAged("b", "B");
+        var announced = 0;
+        _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            Interlocked.Increment(ref announced);
+            return true;
+        });
+        var random = new SequenceRandom(0.25, 0.75);
+        _duringRehydrateRead = _ =>
+        {
+            // The rehydrate write's keeps draw from here on; the read keeps before it drew from the shared source.
+            Sut.LocalJitterRandom = random;
+            return Task.CompletedTask;
+        };
+        var policy = CachePolicyMerger.Merge(new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(4), LocalJitterMaxDuration = TimeSpan.FromMinutes(4) }, RehydratePolicy());
+
+        await Sut.GetOrAddAsync<string, long>(
+            [new((CacheKey)"a", 1L), new((CacheKey)"b", 2L)],
+            static (ids, _) => Task.FromResult(ids.Select(id => new KeyValuePair<long, string?>(id, "fresh" + id)).ToArray()),
+            policy,
+            token);
+        await WaitForAsync(() => Volatile.Read(ref announced) == 2, token);
+
+        random.Draws.Should().Be(2, "each key the batch writes draws its own jitter");
+        _clock.Advance(TimeSpan.FromMinutes(4.5));
+        LiveLocalEntries().Should().Be(2);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        LiveLocalEntries().Should().Be(1, "one key drew one minute of jitter and the other three");
     }
 
     [Fact]
@@ -874,6 +910,9 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
 
         return entries;
     }
+
+    // Reading an expired entry evicts it; the key view tolerates removal while it is walked.
+    private int LiveLocalEntries() => _memoryCache.Keys.Count(key => _memoryCache.TryGetValue(key, out _));
 
     /// <summary>Seeds a hit past the rehydrate threshold.</summary>
     private void SeedAged(CacheKey key, string? value)

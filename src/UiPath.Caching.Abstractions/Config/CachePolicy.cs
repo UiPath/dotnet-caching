@@ -30,6 +30,12 @@ public sealed class CachePolicy
     /// </summary>
     public TimeSpan? LocalExpirationDisconnected { get; init; }
 
+    /// <summary>The L1 cap for a copy kept from a read of the L2 (a cold read, a get-or-add found in the L2, a reread after a peer's write): the copy lives for the entry's remaining L2 life, capped by this, whatever the write-time <see cref="LocalExpiration"/>. <see cref="TimeSpan.MaxValue"/> leaves only the remaining life. While the L2 is disconnected the smaller of <see cref="LocalExpirationDisconnected"/> and this applies. <c>null</c> uses <see cref="LocalExpiration"/> (default).</summary>
+    public TimeSpan? LocalExpirationOnRead { get; init; }
+
+    /// <summary>Upper bound on a random duration, uniform in <c>[0, LocalJitterMaxDuration)</c>, added to the L1 cap (<see cref="LocalExpiration"/>, <see cref="LocalExpirationOnRead"/> or <c>LocalMaxExpiration</c>) each time a copy is kept while the L2 is connected, so copies kept together do not all expire together. A copy never outlives its entry's own expiration, a zero cap stays zero, and the disconnected cap is not jittered. <see cref="JitterMaxDuration"/> jitters the L2 only. <c>null</c> or zero disables it (default).</summary>
+    public TimeSpan? LocalJitterMaxDuration { get; init; }
+
     /// <summary>
     /// Per-policy L2 lifetime. Used as the entry expiration on <c>SetAsync</c> / <c>GetOrAddAsync</c>
     /// when the caller doesn't pass an explicit <c>expiration</c> argument, falling back to

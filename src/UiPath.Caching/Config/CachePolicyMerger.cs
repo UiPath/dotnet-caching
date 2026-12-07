@@ -70,6 +70,8 @@ public static class CachePolicyMerger
         {
             LocalExpiration = primary.LocalExpiration ?? fallback.LocalExpiration,
             LocalExpirationDisconnected = primary.LocalExpirationDisconnected ?? fallback.LocalExpirationDisconnected,
+            LocalExpirationOnRead = primary.LocalExpirationOnRead ?? fallback.LocalExpirationOnRead,
+            LocalJitterMaxDuration = primary.LocalJitterMaxDuration ?? fallback.LocalJitterMaxDuration,
             DistributedExpiration = primary.DistributedExpiration ?? fallback.DistributedExpiration,
             FactoryTimeout = primary.FactoryTimeout ?? fallback.FactoryTimeout,
             BackgroundDistributedWrite = primary.BackgroundDistributedWrite ?? fallback.BackgroundDistributedWrite,

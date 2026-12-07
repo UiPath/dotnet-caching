@@ -173,6 +173,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
     internal bool FillsWatched => _background.Filling;
 
+    /// <summary>Test seam: the source of the local jitter.</summary>
+    internal Random LocalJitterRandom { get; set; } = Random.Shared;
+
     protected ICachingTelemetryProvider Telemetry { get; }
 
     /// <summary>The fail-safe values, once a fail-safe policy kept one; null before.</summary>
@@ -307,6 +310,17 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected static TimeSpan BoundedTimeout(TimeSpan timeout) =>
         timeout.TotalMilliseconds > int.MaxValue ? TimeSpan.FromMilliseconds(int.MaxValue) : timeout;
 
+    /// <summary>The smaller of two caps, where <c>null</c> sets no cap.</summary>
+    private protected static TimeSpan? Smaller(TimeSpan? cap, TimeSpan? other)
+    {
+        if (cap is not { } a)
+        {
+            return other;
+        }
+
+        return other is { } b && b < a ? b : a;
+    }
+
     /// <summary>Whether an entry a hash lookup returned is an observed one, which the hash cache never answers from; reads no clock.</summary>
     private protected static bool Foreign(object? entry) => entry is ObservedEntry;
 
@@ -337,11 +351,27 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected int NowSeconds() =>
         _systemClock ? (int)(Environment.TickCount64 / 1000) + 1 : (int)(_clock.GetTimestamp() / _clock.TimestampFrequency) + 1;
 
-    /// <summary>How long a hit read from the inner tier stays local: the disconnected cap while the tier reads as down, perhaps only its broadcast.</summary>
-    private protected TimeSpan? LocalLifetime(CachePolicy policy) =>
-        GetInnerCacheDisconnected()
-            ? policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected
-            : policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+    /// <summary>
+    /// How long a hit read from the inner tier stays local: <see cref="CachePolicy.LocalExpirationOnRead"/> when set, jittered, else the write cap.
+    /// While the tier reads as down, perhaps only its broadcast, the smaller of the disconnected cap and that read cap, unjittered.
+    /// </summary>
+    private protected TimeSpan? ReadLifetime(CachePolicy policy)
+    {
+        // The read cap is what a shared inner read is keyed by, so every call that joins one keeps the same cap.
+        var readCap = policy.LocalExpirationOnRead ?? policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        return GetInnerCacheDisconnected() ? Smaller(DisconnectedLifetime(policy), readCap) : WithLocalJitter(readCap, policy);
+    }
+
+    /// <summary>A positive connected cap plus the policy's local jitter, one draw per call; any other cap as it is, and <see cref="TimeSpan.MaxValue"/> stays no cap.</summary>
+    // Bounded under the sentinel, as ApplyJitter bounds it, so the sum can neither overflow nor land on it.
+    private protected TimeSpan? WithLocalJitter(TimeSpan? cap, CachePolicy policy) =>
+        policy.LocalJitterMaxDuration is { Ticks: > 0 } jitter && cap is { Ticks: > 0 } positive && positive != TimeSpan.MaxValue
+            ? positive + new TimeSpan(LocalJitterRandom.NextInt64(Math.Min(jitter.Ticks, TimeSpan.MaxValue.Ticks - positive.Ticks)))
+            : cap;
+
+    /// <summary>How long this node's own write, taken by the inner tier, stays local: the disconnected cap while the tier reads as down, else the write cap, jittered.</summary>
+    private protected TimeSpan? WriteLifetime(CachePolicy policy) =>
+        GetInnerCacheDisconnected() ? DisconnectedLifetime(policy) : ConnectedLifetime(policy);
 
     private protected Task DrainBackgroundAsync() => _background.DrainAsync();
 
@@ -527,7 +557,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected;
 
     private protected TimeSpan? ConnectedLifetime(CachePolicy policy) =>
-        policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        WithLocalJitter(policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration, policy);
 
     /// <summary>Whether a newer write, a removal or an invalidation has not replaced the entry since.</summary>
     private protected bool IsLocalEntry(string name, object entry) =>
@@ -579,7 +609,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     {
         if (written)
         {
-            return memorySet(state, policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration);
+            return memorySet(state, ConnectedLifetime(policy));
         }
 
         // A custom inner tier may answer a canceled write with false, so the caller token tells a refusal from a cancellation.
@@ -590,6 +620,27 @@ public abstract partial class MultilayerCacheBase : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>As <see cref="KeepAfterInnerWrite"/> for the entries of one batch write: each written entry draws its own local jitter, so the batch does not leave the local tier at one instant.</summary>
+    private protected bool KeepEachAfterInnerWrite<TState>(bool written, bool keepRefused, CachePolicy policy, TState state, int count, Func<TState, int, TimeSpan?, bool> memorySet, CancellationToken token)
+    {
+        if (!written && (!keepRefused || token.IsCancellationRequested))
+        {
+            return false;
+        }
+
+        // A refused write is kept as a disconnected write is, unjittered, so the callers waiting on the local lock reuse it.
+        var refusedCap = written ? null : policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected;
+        for (var i = 0; i < count; i++)
+        {
+            if (!memorySet(state, i, written ? ConnectedLifetime(policy) : refusedCap))
+            {
+                return false;
+            }
+        }
+
+        return written;
     }
 
     /// <summary>The key as a log line should show it. Nothing is rendered unless the line is written.</summary>

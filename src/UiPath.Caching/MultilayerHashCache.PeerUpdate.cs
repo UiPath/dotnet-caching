@@ -277,7 +277,7 @@ internal sealed partial class MultilayerHashCache
                 var item = o.CreateEntry(entry.Value ?? Empty<T>(), options);
                 InheritRead(held.CacheEntity, item);
                 LinkRefresh(held.CacheEntity, item);
-                if (!o.MemorySet(options, item, o.LocalLifetime(policy), policy, read: false))
+                if (!o.MemorySet(options, item, o.ReadLifetime(policy), policy, read: false))
                 {
                     failed = true;
                     return false;

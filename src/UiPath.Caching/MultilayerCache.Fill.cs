@@ -132,7 +132,7 @@ internal sealed partial class MultilayerCache
         switch (filled.Outcome)
         {
             case FillOutcome.Added:
-                Layered<T>().FillFromInnerRead(options, mark, value, policy);
+                Layered<T>().FillFromInnerRead(options, mark, value, policy, written: true);
                 break;
             // Asked after the answer arrived: once the tier may have met a windowed frame, the deadline may be one no bound comes with.
             case FillOutcome.Existed when filled.Expiration is { } deadline && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame:
@@ -200,7 +200,7 @@ internal sealed partial class MultilayerCache
         switch (changed.Outcome)
         {
             case ChangeOutcome.Filled:
-                Layered<T>().FillFromInnerRead(options, mark, value, policy);
+                Layered<T>().FillFromInnerRead(options, mark, value, policy, written: true);
                 break;
             case ChangeOutcome.Unchanged when changed.Expiration is { } deadline && deadline > _clock.GetUtcNow() && !_innerTier.MayHaveMetWindowedFrame:
                 Layered<T>().FillFromInnerRead(options with { Expiration = deadline }, mark, changed.Current, policy);
@@ -261,19 +261,21 @@ internal sealed partial class MultilayerCache
             : EntryValidators.PublicEntry(held);
     }
 
-    /// <summary>The options a local-only entry is written with; the expiration is the deadline the local tier gives it.</summary>
-    private CacheEntryOptions EffectiveLocalOptions(CacheEntryOptions options, CachePolicy policy) =>
-        options with { Expiration = _localMemorySetter.DeadlineFor(options.Expiration, ConnectedLifetime(policy)) };
+    /// <summary>The options a local-only entry is written with; the expiration is the deadline the local tier gives it under <paramref name="cap"/>.</summary>
+    private CacheEntryOptions EffectiveLocalOptions(CacheEntryOptions options, TimeSpan? cap) =>
+        options with { Expiration = _localMemorySetter.DeadlineFor(options.Expiration, cap) };
 
     private FillResult<T> FillLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy)
     {
         var name = options.CacheKey.Name;
-        var local = EffectiveLocalOptions(options, policy);
+        // One jitter draw sets both the entry's deadline and the local cap, so the spread stays uniform.
+        var cap = ConnectedLifetime(policy);
+        var local = EffectiveLocalOptions(options, cap);
         var added = _background.Exclusive(
             name,
-            (Cache: this, Options: local, Value: value, Policy: policy),
+            (Cache: this, Options: local, Value: value, Policy: policy, Cap: cap),
             static s => s.Cache.HeldLocally<T>(s.Options.CacheKey.Name) is null
-                && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), null, s.Policy));
+                && s.Cache.MemorySet(s.Options, s.Value, s.Cap, null, s.Policy));
         if (added)
         {
             return new(FillOutcome.Added, default);
@@ -291,7 +293,8 @@ internal sealed partial class MultilayerCache
     private async ValueTask<ChangeResult<T>> ChangeLocallyAsync<T>(CacheEntryOptions options, T? value, IEqualityComparer<T> comparer, CachePolicy policy)
     {
         var name = options.CacheKey.Name;
-        var local = EffectiveLocalOptions(options, policy);
+        var cap = ConnectedLifetime(policy);
+        var local = EffectiveLocalOptions(options, cap);
         for (var attempt = 0; attempt < ChangeAttempts; attempt++)
         {
             var last = attempt == ChangeAttempts - 1;
@@ -307,8 +310,8 @@ internal sealed partial class MultilayerCache
             var change = new LocalChange();
             _background.Exclusive(
                 name,
-                (Cache: this, Options: local, Value: value, Policy: policy, Seen: seen, Last: last, Change: change),
-                static s => s.Cache.TryStoreLocalChange(s.Options, s.Value, s.Policy, s.Seen, s.Last, s.Change));
+                (Cache: this, Options: local, Value: value, Policy: policy, Cap: cap, Seen: seen, Last: last, Change: change),
+                static s => s.Cache.TryStoreLocalChange(s.Options, s.Value, s.Policy, s.Cap, s.Seen, s.Last, s.Change));
 
             switch (change.State)
             {
@@ -339,7 +342,7 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private bool TryStoreLocalChange<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?>? seen, bool last, LocalChange change)
+    private bool TryStoreLocalChange<T>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? cap, ICacheEntry<T?>? seen, bool last, LocalChange change)
     {
         var current = HeldLocally<T>(options.CacheKey.Name);
         if (!last && !(current is null || ReferenceEquals(current, seen)))
@@ -355,7 +358,7 @@ internal sealed partial class MultilayerCache
         }
 
         change.Overwrote = current is not null;
-        change.State = MemorySet(options, value, ConnectedLifetime(policy), null, policy) ? LocalChangeState.Stored : LocalChangeState.Refused;
+        change.State = MemorySet(options, value, cap, null, policy) ? LocalChangeState.Stored : LocalChangeState.Refused;
         return change.State == LocalChangeState.Stored;
     }
 
@@ -363,7 +366,7 @@ internal sealed partial class MultilayerCache
     private async ValueTask KeepAndAnnounceAsync<T>(CacheEntryOptions options, long mark, T? value, CachePolicy policy)
     {
         // The keep counts as a change of the key, so an earlier replacement or read cannot put an older value back.
-        if (!Layered<T>().FillFromInnerRead(options, mark, value, policy, advance: true))
+        if (!Layered<T>().FillFromInnerRead(options, mark, value, policy, advance: true, written: true))
         {
             // Any refusal also drops the copy now held: one extra inner read, never a stale hit.
             RemoveLocal(options.CacheKey.Name);
