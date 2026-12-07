@@ -1,0 +1,35 @@
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
+/// <param name="Promotion">The timings and hooks of each key's promotion.</param>
+internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
+{
+    /// <summary>COUNT of one SCAN call; one call is one step.</summary>
+    public int ScanCount { get; init; } = 500;
+
+    /// <summary>How long one memory reading stands before the guard reads again, unless a primary is within one reserve of the pause.</summary>
+    public TimeSpan HeadroomInterval { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>The free bytes each primary the copy writes to keeps; below it the mover pauses. The default is the reserve of the start capacity check.</summary>
+    public long HeadroomReserveBytes { get; init; } = 64L * 1024 * 1024;
+
+    /// <summary>The share of a primary's limit at which the mover pauses, above zero and at most one.</summary>
+    public double HeadroomCeilingFraction { get; init; } = 0.95;
+
+    /// <summary>How many steps in a row may find an instance unreachable before the mover reports it once.</summary>
+    public int UnavailableAlertSteps { get; init; } = 30;
+
+    /// <summary>Receives the mover's alerts as a kind and a detail.</summary>
+    public Action<string, string>? Report { get; init; }
+
+    internal void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(Promotion);
+        ArgumentOutOfRangeException.ThrowIfLessThan(ScanCount, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(UnavailableAlertSteps, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeadroomInterval, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(HeadroomReserveBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(HeadroomCeilingFraction);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(HeadroomCeilingFraction, 1d);
+    }
+}

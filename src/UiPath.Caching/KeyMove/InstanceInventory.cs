@@ -13,6 +13,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public long Streams { get; init; }
 
+    /// <summary>The owned data keys that are hashes, per owning cache. The instance copy promotes strings only.</summary>
+    public IReadOnlyDictionary<string, long> HashKeys { get; init; } = new Dictionary<string, long>();
+
     public long TransferRecords { get; init; }
 
     // Counts the subset whose exact logical keys were supplied for this destination move.
