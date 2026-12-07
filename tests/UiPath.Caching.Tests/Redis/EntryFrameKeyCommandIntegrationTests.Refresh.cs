@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using StackExchange.Redis;
@@ -281,6 +282,29 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
                     // The same bytes with bit 0 cleared and the expiration and window cut out: a frame without a window where the grammar still holds.
                     data.Add(name + ", no window", [.. bytes[..2], (byte)(bytes[2] & ~1), .. bytes[EntryFrame.HeadLength..]]);
                 }
+            }
+
+            return data;
+        }
+    }
+
+    public static TheoryData<string, byte[]> MalformedDeadlineFrames
+    {
+        get
+        {
+            var frame = EntryFrameVectors.DeadlineFrame;
+            var data = new TheoryData<string, byte[]>
+            {
+                { "deadline with a window", [.. frame[..2], 0x17, .. frame[3..]] },
+                { "deadline with precise", [.. frame[..2], 0x1E, .. frame[3..]] },
+                { "unknown flag", [.. frame[..2], 0x36, .. frame[3..]] },
+                { "ETag past end", frame[..^1] },
+                { "nested frame", [.. frame, 0x0E] },
+                { "nested tombstone", [.. frame, 0x0F] },
+            };
+            foreach (var length in new[] { 3, 10, 15 })
+            {
+                data.Add($"truncated at {length}", frame[..length]);
             }
 
             return data;
@@ -938,6 +962,159 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(RefreshTo.Later)]
+    [InlineData(RefreshTo.Earlier)]
+    [InlineData(RefreshTo.Never)]
+    public async Task Refreshing_a_deadline_frame_moves_its_embedded_deadline(RefreshTo to)
+    {
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        var (seeded, _) = await RefreshRawAsync(c);
+        EntryFrame.TryRead(seeded!, out var before).Should().BeTrue();
+        before.HasDeadline.Should().BeTrue();
+
+        var (refreshed, server, _) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, to));
+
+        refreshed.Should().BeTrue();
+        RefreshWrites(server).Should().Equal("setrange", to == RefreshTo.Never ? "persist" : "pexpireat");
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        EntryFrame.TryRead(bytes!, out var after).Should().BeTrue();
+        after.HasDeadline.Should().BeTrue();
+        after.Inner.ToArray().Should().Equal(before.Inner.ToArray());
+        after.Expiration.Should().Be(RefreshDeadline(c, to));
+        AssertDeadlineTtl(ttl, to);
+    }
+
+    [Fact]
+    public async Task Refreshing_a_deadline_frame_to_a_far_date_writes_every_byte_of_it()
+    {
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        // Year 2200: six of the eight bytes are set, four of them at 128 or above.
+        var deadline = new DateTimeOffset(2200, 7, 19, 13, 37, 42, 123, TimeSpan.Zero);
+        var expected = new byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(expected, deadline.ToUnixTimeMilliseconds());
+
+        (await c.Node.Cache.RefreshAsync<string>(c.Key, deadline, null, RefreshCt)).Should().BeTrue();
+
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        bytes![3..11].Should().Equal(expected);
+        EntryFrame.TryRead(bytes, out var frame).Should().BeTrue();
+        frame.Expiration.Should().Be(deadline);
+        ttl.Should().BeGreaterThan(TimeSpan.FromDays(365 * 100));
+    }
+
+    [Fact]
+    public async Task A_refresh_that_races_a_write_leaves_the_new_value_alone()
+    {
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        var written = EntryFrame.WriteDeadline(RefreshJson, c.Rig.Manual.GetUtcNow() + TimeSpan.FromMinutes(5), EntryValidators.From("tag", RefreshStamp), EntryFrame.MeasureETag("tag", out _));
+        c.Redis.BeforeRefreshSend = async () =>
+        {
+            c.Redis.BeforeRefreshSend = null;
+            (await c.Rig.Db.StringSetAsync(c.Raw, written, TimeSpan.FromMinutes(5))).Should().BeTrue();
+        };
+
+        (await RefreshCallAsync(c, RefreshTo.Later)).Should().BeTrue();
+
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        EntryFrame.TryRead(bytes!, out var frame).Should().BeTrue();
+        frame.HasDeadline.Should().BeTrue();
+        frame.Inner.ToArray().Should().Equal(RefreshJson);
+        frame.ETag.Should().Be("tag");
+        frame.LastModified.Should().Be(RefreshStamp);
+        bytes![EntryFrame.DeadlineHeadLength..].Should().Equal(written[EntryFrame.DeadlineHeadLength..], "only the deadline of the new value changes");
+        frame.Expiration.Should().Be(RefreshDeadline(c, RefreshTo.Later));
+        AssertRefreshTtl(ttl, TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task Refreshing_a_plain_value_on_a_client_clock_cache_changes_only_the_ttl()
+    {
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        await RefreshStoreAsync(c, RefreshValue.Plain);
+
+        var (refreshed, server, _) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, RefreshTo.Later));
+
+        refreshed.Should().BeTrue();
+        RefreshWrites(server).Should().Equal("pexpireat");
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        bytes.Should().Equal(RefreshJson);
+        AssertRefreshTtl(ttl, TimeSpan.FromHours(1));
+    }
+
+    [Theory]
+    [MemberData(nameof(MalformedDeadlineFrames))]
+    public async Task Refreshing_a_malformed_deadline_frame_changes_only_the_ttl(string name, byte[] bytes)
+    {
+        EntryFrame.TryRead(bytes, out _).Should().BeFalse(name);
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        await c.Rig.Db.StringSetAsync(c.Raw, bytes, TimeSpan.FromMinutes(5));
+
+        (await RefreshCallAsync(c, RefreshTo.Later)).Should().BeTrue(name);
+
+        var (stored, ttl) = await RefreshRawAsync(c);
+        stored.Should().Equal(bytes, name);
+        AssertRefreshTtl(ttl, TimeSpan.FromHours(1));
+    }
+
+    [Theory]
+    [InlineData(RefreshTo.Later)]
+    [InlineData(RefreshTo.Never)]
+    public async Task A_refresh_without_the_SETRANGE_grant_still_moves_the_ttl_and_keeps_the_old_deadline(RefreshTo to)
+    {
+        string? name = null;
+        await using var c = await RefreshBeginAsync(clientClock: true, user: n =>
+        {
+            name = n;
+            return "-setrange";
+        });
+        var (seeded, _) = await RefreshRawAsync(c);
+        EntryFrame.TryRead(seeded!, out var before).Should().BeTrue();
+        before.HasDeadline.Should().BeTrue();
+        c.Rig.Log.Take();
+
+        (await RefreshCallAsync(c, to)).Should().BeTrue();
+
+        c.Rig.Log.Take().Select(static call => call.Command).Should().Equal("EVAL");
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        bytes.Should().Equal(seeded, "the refused SETRANGE leaves the old deadline");
+        AssertDeadlineTtl(ttl, to);
+        (await c.Node.Cache.GetAsync<string>(c.Key, null, RefreshCt)).Should().Be("seed");
+
+        // A refused SETRANGE is not a refused script, so the next refresh still runs.
+        await RefreshStoreAsync(c, RefreshValue.Plain);
+        c.Rig.Log.Take();
+        (await RefreshCallAsync(c, RefreshTo.Later)).Should().BeTrue();
+        c.Rig.Log.Take().Select(static call => call.Command).Should().Equal("EVAL");
+        var (plain, plainTtl) = await RefreshRawAsync(c);
+        plain.Should().Equal(RefreshJson);
+        AssertRefreshTtl(plainTtl, TimeSpan.FromHours(1));
+        name.Should().NotBeNull();
+    }
+
+    /// <summary>The deadline a refresh to <paramref name="to"/> asks for, at the millisecond that a frame holds.</summary>
+    private static DateTimeOffset RefreshDeadline(RefreshCase c, RefreshTo to)
+    {
+        var now = c.Rig.Manual.GetUtcNow();
+        return to switch
+        {
+            RefreshTo.Later => DateTimeOffset.FromUnixTimeMilliseconds((now + TimeSpan.FromHours(1)).ToUnixTimeMilliseconds()),
+            RefreshTo.Earlier => DateTimeOffset.FromUnixTimeMilliseconds((now + TimeSpan.FromSeconds(5)).ToUnixTimeMilliseconds()),
+            _ => DateTimeOffset.MaxValue,
+        };
+    }
+
+    private static void AssertDeadlineTtl(TimeSpan? ttl, RefreshTo to)
+    {
+        if (to == RefreshTo.Never)
+        {
+            ttl.Should().BeNull();
+            return;
+        }
+
+        AssertRefreshTtl(ttl, to == RefreshTo.Later ? TimeSpan.FromHours(1) : TimeSpan.FromSeconds(5));
+    }
+
     /// <summary>The server's clock, which counts the TTL; the node's clock is the fake one.</summary>
     private static async Task<DateTimeOffset> RefreshServerNowAsync(RefreshCase c)
     {
@@ -1047,7 +1224,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
 
     /// <summary>Runs <paramref name="act"/> with the server's MONITOR open and answers the commands the server ran on the key, the ones inside a script included.</summary>
 
-    private async Task<RefreshCase> RefreshBeginAsync(bool scripts = false, bool awaited = true, bool tombstone = false, Func<string, string>? user = null, bool metadata = true)
+    private async Task<RefreshCase> RefreshBeginAsync(bool scripts = false, bool awaited = true, bool tombstone = false, Func<string, string>? user = null, bool metadata = true, bool clientClock = false)
     {
         var rig = new FrameWriteRig(fixture);
         try
@@ -1057,6 +1234,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
                 o.ReadScriptsEnabled = scripts;
                 o.AwaitRefresh = awaited;
                 o.RemoveTombstone = tombstone ? TimeSpan.FromMinutes(1) : null;
+                o.FrameClock = clientClock ? FrameClock.Client : FrameClock.Server;
             }
 
             // A user that may not write cannot seed the key, so a node of the default user does.

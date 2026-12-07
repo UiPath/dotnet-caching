@@ -15,6 +15,14 @@ internal static class EntryFrameVectors
         2, 0, (byte)'o', (byte)'k',
     ];
 
+    public static byte[] DeadlineFrame { get; } =
+    [
+        0x0E, 1, 0x16,
+        1, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0, 0, 0, 0, 0,
+        2, 0, (byte)'o', (byte)'k',
+    ];
+
     public static byte[] InvalidUtf8 { get; } = [0x0E, 1, 4, 1, 0, 0xFF];
 
     public static TheoryData<int> TruncatedLengths => [.. Enumerable.Range(0, FullFrame.Length)];
@@ -28,6 +36,7 @@ internal static class EntryFrameVectors
             var cases = new TheoryData<string, byte[], bool>
             {
                 { "all fields with empty inner", FullFrame, true },
+                { "deadline with validators and empty inner", DeadlineFrame, true },
                 { "invalid UTF-8", InvalidUtf8, true },
                 { "expiration before the representable range", [0x0E, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0x80, 1, 0, 0, 0], true },
                 { "last modified after the representable range", [0x0E, 1, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F], true },

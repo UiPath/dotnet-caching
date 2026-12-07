@@ -61,10 +61,12 @@ internal sealed partial class RedisCache
         }
 
         var window = FailSafeLifetimeWarning.RedisWindow(policy ?? DefaultPolicy);
-        return EntryFrame.Needed(window, validators, etagLength) ? new FrameSpec(window, validators) { ETagLength = etagLength } : default;
+        return _clientFrameClock || EntryFrame.Needed(window, validators, etagLength)
+            ? new FrameSpec(window, validators) { ETagLength = etagLength, Deadline = _clientFrameClock }
+            : default;
     }
 
-    /// <summary>The stored bytes and the physical life of a relative lifetime: a frame whose expiration is now plus the lifetime, with the window added to the TTL. The given pair for no spec, a closed gate, a reserved first byte or no expiry.</summary>
+    /// <summary>The stored bytes and the physical life of a relative lifetime: a frame whose expiration is now plus the lifetime, with the window added to the TTL. The given pair for no spec, a closed gate, a reserved first byte, or no expiry without a deadline spec.</summary>
     internal (RedisValue Stored, TimeSpan Lifetime) Framed(RedisValue serialized, TimeSpan lifetime, in FrameSpec spec)
     {
         if (!Frames(serialized, lifetime == TimeSpan.MaxValue, spec, out var window))
@@ -115,14 +117,16 @@ internal sealed partial class RedisCache
     private static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, in FrameSpec spec)
     {
         ReadOnlyMemory<byte> inner = serialized;
-        return EntryFrame.Write(inner.Span, expiration, window, spec.Validators, spec.ETagLength);
+        return spec.Deadline && window <= TimeSpan.Zero
+            ? EntryFrame.WriteDeadline(inner.Span, expiration, spec.Validators, spec.ETagLength)
+            : EntryFrame.Write(inner.Span, expiration, window, spec.Validators, spec.ETagLength);
     }
 
-    /// <summary>Whether to build a frame, asking the gate again; <paramref name="never"/> drops the window, and bytes a reader would refuse inside a frame stay plain.</summary>
+    /// <summary>Whether to build a frame, asking the gate again; <paramref name="never"/> drops the window, a deadline spec frames without one, and bytes a reader would refuse inside a frame stay plain.</summary>
     private bool Frames(RedisValue serialized, bool never, in FrameSpec spec, out TimeSpan window)
     {
         window = never ? TimeSpan.Zero : spec.Window;
-        if (spec.IsNone || !EntryFrame.Needed(window, spec.Validators, spec.ETagLength) || !FrameWrites.Allowed)
+        if (spec.IsNone || !(spec.Deadline || EntryFrame.Needed(window, spec.Validators, spec.ETagLength)) || !FrameWrites.Allowed)
         {
             return false;
         }

@@ -72,6 +72,86 @@ public class EntryFrameTests
         Read(bytes).Expiration.Should().Be(DateTimeOffset.MaxValue);
     }
 
+    [Fact]
+    public void A_deadline_frame_round_trips_its_expiration_and_inner_bytes()
+    {
+        var bytes = EntryFrame.WriteDeadline([1, 2, 3], Expiration, null, 0);
+
+        bytes.Should().HaveCount(14);
+        bytes.AsSpan(0, 3).ToArray().Should().Equal(0x0E, 0x01, 0x10);
+        EntryFrame.DeadlineHeadLength.Should().Be(11);
+        BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(3, 8)).Should().Be(Expiration.ToUnixTimeMilliseconds());
+        var frame = Read(bytes);
+        frame.HasDeadline.Should().BeTrue();
+        frame.HasWindow.Should().BeFalse();
+        frame.Window.Should().Be(TimeSpan.Zero);
+        frame.Expiration.Should().Be(Expiration);
+        frame.Inner.ToArray().Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
+    public void A_deadline_frame_with_no_ttl_holds_the_never_sentinel()
+    {
+        var bytes = EntryFrame.WriteDeadline(Inner, DateTimeOffset.MaxValue, null, 0);
+
+        BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(3, 8)).Should().Be(long.MaxValue);
+        Read(bytes).Expiration.Should().Be(DateTimeOffset.MaxValue);
+    }
+
+    [Fact]
+    public void A_deadline_frame_carries_validators()
+    {
+        var at = DateTimeOffset.UnixEpoch.AddMilliseconds(1);
+        var bytes = EntryFrame.WriteDeadline([], at, EntryValidators.From("ok", at), 2);
+
+        bytes.Should().Equal(EntryFrameVectors.DeadlineFrame);
+        var frame = Read(bytes);
+        frame.HasDeadline.Should().BeTrue();
+        frame.Expiration.Should().Be(at);
+        frame.LastModified.Should().Be(at);
+        frame.ETag.Should().Be("ok");
+        frame.Inner.IsEmpty.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0x11)]
+    [InlineData(0x18)]
+    [InlineData(0x19)]
+    public void The_deadline_flag_with_a_window_or_precise_flag_is_no_frame(byte flags)
+    {
+        byte[] bytes = [0x0E, 1, flags, .. new byte[16], 1, 2, 3];
+        bytes[11] = 1;
+
+        EntryFrame.TryRead(bytes, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_truncated_deadline_frame_is_no_frame() =>
+        EntryFrame.TryRead(new byte[] { 0x0E, 1, 0x10, 0, 0, 0, 0, 0, 0, 0 }, out _).Should().BeFalse();
+
+    [Theory]
+    [InlineData("0E0110", true)]
+    [InlineData("0E0120", false)]
+    public void LooksFramed_accepts_the_deadline_flag(string hex, bool expected) =>
+        EntryFrame.LooksFramed(Convert.FromHexString(hex)).Should().Be(expected);
+
+    [Theory]
+    [InlineData("0E01", false)]
+    [InlineData("0E0210", false)]
+    [InlineData("0E0101", false)]
+    [InlineData("0E0110", true)]
+    [InlineData("0E0116", true)]
+    public void LooksDeadline_checks_only_the_prefix_and_deadline_bit(string hex, bool expected) =>
+        EntryFrame.LooksDeadline(Convert.FromHexString(hex)).Should().Be(expected);
+
+    [Fact]
+    public void A_deadline_frame_cannot_wrap_a_reserved_header()
+    {
+        var act = () => EntryFrame.WriteDeadline([0x0E], Expiration, null, 0);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
     [Theory]
     [MemberData(nameof(EntryFrameVectors.GrammarCases), MemberType = typeof(EntryFrameVectors))]
     public void The_frame_grammar_matches_the_shared_vectors(string name, byte[] bytes, bool expected) =>
