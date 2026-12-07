@@ -8,6 +8,9 @@ internal sealed partial class MoveScripts
     internal const int CheckedWatchAttempts = 32;
     internal const long DefaultCheckedTokenLifetime = 60_000;
 
+    // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token.
+    private const string WriterOption = "1";
+
     private const string CheckedEffectScript = WitnessDigestLua + """
         local function check(command, ...)
           local reply = redis.pcall(command, ...)
@@ -26,9 +29,9 @@ internal sealed partial class MoveScripts
           if check('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
           if journaled and check('HEXISTS', KEYS[6], ARGV[13]) ~= 0 then return 3 end
           if check('SISMEMBER', KEYS[5], ARGV[11]) ~= 0 then return 2 end
-          if check('GET', KEYS[2]) ~= value(2)
+          if ARGV[18] ~= '1' and (check('GET', KEYS[2]) ~= value(2)
             or check('GET', KEYS[3]) ~= value(4)
-            or check('GET', KEYS[4]) ~= value(6) then return 0 end
+            or check('GET', KEYS[4]) ~= value(6)) then return 0 end
           if ARGV[17] ~= '' and check('SCARD', KEYS[5]) ~= tonumber(ARGV[17]) then return 0 end
           if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
           return 1
@@ -46,6 +49,8 @@ internal sealed partial class MoveScripts
         else
           check('SET', KEYS[3], next, 'PX', ARGV[10])
         end
+        if ARGV[19] ~= '' then check('SET', KEYS[2], ARGV[19], 'PX', ARGV[20]) end
+        if ARGV[21] == '1' then check('SET', KEYS[4], ARGV[11]) end
         check('SADD', KEYS[5], ARGV[11])
         if indexed and KEYS[7] then track_added(check, KEYS[5], KEYS[7], ARGV[11]) end
         if journaled or indexed then
@@ -124,13 +129,19 @@ internal sealed partial class MoveScripts
         WitnessIndex index,
         TimeProvider timeProvider,
         CancellationToken cancellationToken,
-        Func<bool>? owned = null)
+        Func<bool>? owned = null,
+        CheckedBump? bump = null)
     {
         CheckLife(lifetime, nameof(lifetime));
         ArgumentException.ThrowIfNullOrEmpty(expected.Id);
         ArgumentException.ThrowIfNullOrEmpty(token);
         RequireIndexName(index);
-        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken, owned);
+        if (bump is { } replaced && (replaced.FenceLife < 1 || replaced.Fence.IsNullOrEmpty))
+        {
+            throw new ArgumentException("A bump needs a new fence that lives at least 1 ms.", nameof(bump));
+        }
+
+        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken, owned, bump);
     }
 
     internal async Task DeleteCheckedTokenSetsAsync(IEnumerable<RedisKey> tokenSets, CancellationToken cancellationToken)
@@ -288,15 +299,33 @@ internal sealed partial class MoveScripts
     private static ConditionResult[] CheckedConditions(ITransaction transaction, CheckedMoveKeys keys, CheckedMoveExpectation expected, string token)
     {
         ConditionResult[] sized = expected.Tokens is { } size ? [transaction.AddCondition(Condition.SetLengthEqual(keys.Tokens, size))] : [];
+        ConditionResult[] copies = expected.IdentityOnly
+            ? []
+            :
+            [
+                transaction.AddCondition(Condition.StringEqual(keys.Fence, expected.Fence)),
+                transaction.AddCondition(Condition.StringEqual(keys.Data, expected.Data)),
+                transaction.AddCondition(Condition.StringEqual(keys.Marker, expected.Marker)),
+            ];
         return
         [
             transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, expected.Id)),
-            transaction.AddCondition(Condition.StringEqual(keys.Fence, expected.Fence)),
-            transaction.AddCondition(Condition.StringEqual(keys.Data, expected.Data)),
-            transaction.AddCondition(Condition.StringEqual(keys.Marker, expected.Marker)),
+            .. copies,
             transaction.AddCondition(Condition.SetNotContains(keys.Tokens, token)),
             .. sized,
         ];
+    }
+
+    // A writer's new fence and, when it marks, its token as the marker, queued in the same transaction as the effect.
+    private static Task QueueCheckedBump(ITransaction transaction, CheckedMoveKeys keys, CheckedBump? bump, string token)
+    {
+        if (bump is not { } replaced)
+        {
+            return Task.CompletedTask;
+        }
+
+        var fence = transaction.StringSetAsync(keys.Fence, replaced.Fence, TimeSpan.FromMilliseconds(replaced.FenceLife), When.Always, Master);
+        return replaced.Mark ? Task.WhenAll(fence, transaction.StringSetAsync(keys.Marker, token, null, When.Always, Master)) : fence;
     }
 
     // An EXEC the server aborted or denied applied nothing; any other failure leaves the outcome unknown.
@@ -305,7 +334,7 @@ internal sealed partial class MoveScripts
         var outcome = exception is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server))
             ? CheckedMoveOutcome.Refused
             : CheckedMoveOutcome.Unknown;
-        return new CheckedMoveResult(outcome, exception.Message);
+        return new CheckedMoveResult(outcome, exception.Message) { Unanswered = WriteMayHaveBeenSent(exception) };
     }
 
     private async Task<CheckedMoveResult> CheckedEffectCoreAsync(
@@ -319,20 +348,21 @@ internal sealed partial class MoveScripts
         CheckedJournalWrite? journal,
         WitnessIndex? index,
         CancellationToken cancellationToken,
-        Func<bool>? owned = null)
+        Func<bool>? owned = null,
+        CheckedBump? bump = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (UsesScripts)
         {
             RequireOwnership(owned);
-            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false);
+            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index, bump).ConfigureAwait(false);
         }
 
         var clock = timeProvider ?? TimeProvider.System;
         for (var attempt = 0; attempt < CheckedWatchAttempts; attempt++)
         {
             RequireOwnership(owned);
-            if (await TryCheckedEffectAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index).ConfigureAwait(false) is { } result)
+            if (await TryCheckedEffectAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index, bump).ConfigureAwait(false) is { } result)
             {
                 return result;
             }
@@ -348,10 +378,19 @@ internal sealed partial class MoveScripts
     }
 
     private async Task<CheckedMoveResult> CheckedScriptAsync(
-        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long? tokenLifetime, CheckedJournalWrite? journal, WitnessIndex? index)
+        CheckedMoveKeys keys,
+        CheckedMoveExpectation expected,
+        RedisValue value,
+        long lifetime,
+        string token,
+        long? tokenLifetime,
+        CheckedJournalWrite? journal,
+        WitnessIndex? index,
+        CheckedBump? bump)
     {
         static RedisValue Present(RedisValue value) => value.IsNull ? "0" : "1";
         static RedisValue Argument(RedisValue value) => value.IsNull ? RedisValue.EmptyString : value;
+        static RedisValue Option(bool on) => on ? WriterOption : RedisValue.EmptyString;
         try
         {
             var reply = await _db.ScriptEvaluateAsync(
@@ -363,6 +402,8 @@ internal sealed partial class MoveScripts
                     tokenLifetime is { } ttl ? ttl : RedisValue.EmptyString,
                     journal?.Field ?? RedisValue.EmptyString, journal?.Payload ?? RedisValue.EmptyString,
                     index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
+                    Option(expected.IdentityOnly), bump?.Fence ?? RedisValue.EmptyString,
+                    bump is { } bumped ? bumped.FenceLife : RedisValue.EmptyString, Option(bump is { Mark: true }),
                 ],
                 Master).ConfigureAwait(false);
             return ReadCheckedReply(reply);
@@ -377,12 +418,20 @@ internal sealed partial class MoveScripts
         }
         catch (Exception ex) when (WriteMayHaveBeenSent(ex))
         {
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { Unanswered = true };
         }
     }
 
     private async Task<CheckedMoveResult?> TryCheckedEffectAsync(
-        CheckedMoveKeys keys, CheckedMoveExpectation expected, RedisValue value, long lifetime, string token, long? tokenLifetime, CheckedJournalWrite? journal, WitnessIndex? index)
+        CheckedMoveKeys keys,
+        CheckedMoveExpectation expected,
+        RedisValue value,
+        long lifetime,
+        string token,
+        long? tokenLifetime,
+        CheckedJournalWrite? journal,
+        WitnessIndex? index,
+        CheckedBump? bump)
     {
         var transaction = _db.CreateTransaction();
         var checks = CheckedConditions(transaction, keys, expected, token);
@@ -390,6 +439,7 @@ internal sealed partial class MoveScripts
         var hasRoom = index.HasValue ? transaction.AddCondition(Condition.SetLengthLessThan(keys.Tokens, WitnessTokenLimit)) : null;
         var metadata = QueueCheckedMetadata(transaction, journal, index);
         var effect = QueueCheckedDataEffect(transaction, keys.Data, value, lifetime);
+        var bumped = QueueCheckedBump(transaction, keys, bump, token);
         var add = transaction.SetAddAsync(keys.Tokens, token, Master);
         var expires = !journal.HasValue && tokenLifetime.HasValue;
         var expiry = expires ? transaction.ExecuteAsync("PEXPIRE", [keys.Tokens, tokenLifetime.GetValueOrDefault()], Master) : null;
@@ -403,6 +453,7 @@ internal sealed partial class MoveScripts
         {
             // The client also faults the queued tasks when the transaction itself fails.
             _ = effect.Exception;
+            _ = bumped.Exception;
             _ = add.Exception;
             _ = retain.Exception;
             _ = metadata.Exception;
@@ -416,7 +467,7 @@ internal sealed partial class MoveScripts
 
         try
         {
-            await Task.WhenAll(metadata, effect, add, retain).ConfigureAwait(false);
+            await Task.WhenAll(metadata, effect, bumped, add, retain).ConfigureAwait(false);
             if (expiry is not null && (long)await expiry.ConfigureAwait(false) != 1)
             {
                 return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "PEXPIRE did not retain the checked move token set.");
@@ -426,7 +477,7 @@ internal sealed partial class MoveScripts
         }
         catch (Exception ex) when (ex is RedisServerException || WriteMayHaveBeenSent(ex))
         {
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { Unanswered = ex is not RedisServerException };
         }
     }
 

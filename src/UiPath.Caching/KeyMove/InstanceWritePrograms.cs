@@ -1,0 +1,40 @@
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>Chooses the writer program of a state.</summary>
+internal static class InstanceWritePrograms
+{
+    /// <summary>The program a write runs under an adopted state: Closed covers a no-origin write or delete in switching and in returning.</summary>
+    internal static InstanceWriteProgram Of(StateRecord adopted, bool noOrigin, bool delete)
+    {
+        if (adopted.State == KeyMoveStates.Off)
+        {
+            return InstanceWriteProgram.PlainSource;
+        }
+
+        if (adopted.Direction == MoverPasses.Reverse)
+        {
+            if (adopted.State != KeyMoveStates.Preparing)
+            {
+                return InstanceWriteProgram.TargetThenSource;
+            }
+
+            return noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.Returning;
+        }
+
+        return adopted.State switch
+        {
+            KeyMoveStates.Preparing => InstanceWriteProgram.CheckedSource,
+            KeyMoveStates.Switching => noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.CheckedSource,
+            KeyMoveStates.Copying or KeyMoveStates.Copied => noOrigin && !delete ? InstanceWriteProgram.MarkedTarget : InstanceWriteProgram.SourceThenTarget,
+            KeyMoveStates.Done => adopted.Swept == adopted.Id ? InstanceWriteProgram.PlainTarget : InstanceWriteProgram.SweptTarget,
+            _ => InstanceWriteProgram.Closed,
+        };
+    }
+
+    /// <summary>Whether the move runs in the state: every state but off and done, where the cache lives on one side.</summary>
+    internal static bool Moving(StateRecord adopted) =>
+        adopted.State != KeyMoveStates.Off && (adopted.Direction == MoverPasses.Reverse || adopted.State != KeyMoveStates.Done);
+
+    /// <summary>Whether the program sends a command to the source.</summary>
+    internal static bool TouchesSource(InstanceWriteProgram program) => program is not (InstanceWriteProgram.Closed or InstanceWriteProgram.PlainTarget);
+}

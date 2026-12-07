@@ -7,7 +7,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class MoveScripts
 {
     // Keep every proof during the two-copy window. Once full, refuse additions instead of pruning.
-    private const int WitnessTokenLimit = 4096;
+    internal const int WitnessTokenLimit = 4096;
 
     // A set's digest holds its size and the sum of a 40-bit hash per member, so two sets of equal size and sum are equal for a read's purposes.
     // A write that the scripts do not see deletes the digest, and a missing digest over a non-empty set is never trusted.
