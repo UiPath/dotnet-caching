@@ -325,6 +325,27 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         }
     }
 
+    /// <summary>As <see cref="Apply"/>, for a change that may be refused in the key's local turn: a refused change runs nothing and counts no change, so fills of other keys in the stripe are still kept.</summary>
+    public bool ApplyUnless<TState>(string key, TState state, Func<TState, bool> refused, Func<TState, bool> change)
+    {
+        if (!_counting)
+        {
+            return !refused(state) && change(state);
+        }
+
+        var stripe = Stripe(key);
+        lock (StripeLock(stripe))
+        {
+            if (refused(state))
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref _changes[stripe]);
+            return change(state);
+        }
+    }
+
     /// <summary>Runs <paramref name="step"/> in the key's local turn, as <see cref="Apply"/> runs a change, without counting one: a fill from an earlier read is still kept.</summary>
     public bool Exclusive<TState>(string key, TState state, Func<TState, bool> step)
     {

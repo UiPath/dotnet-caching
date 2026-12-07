@@ -8,7 +8,7 @@ namespace UiPath.Caching.Tests.Fakes;
 /// <summary>Real multilayer caches over a real <c>MemoryCache</c> and the null inner tier, as the in-memory provider builds them.</summary>
 internal static class InMemoryMultilayer
 {
-    public static MultilayerCache Cache(InMemoryCacheOptions? options = null, ICache? inner = null, bool connectionMonitor = false, TimeProvider? clock = null, ITopicFactory? topics = null, IChangeTokenFactory? tokens = null, IMemoryCacheFactory? memory = null, IDistributedLock? distributedLock = null)
+    public static MultilayerCache Cache(InMemoryCacheOptions? options = null, ICache? inner = null, bool connectionMonitor = false, TimeProvider? clock = null, ITopicFactory? topics = null, IChangeTokenFactory? tokens = null, IMemoryCacheFactory? memory = null, IDistributedLock? distributedLock = null, ICachingTelemetryProvider? telemetry = null)
     {
         clock ??= new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         options ??= new InMemoryCacheOptions();
@@ -20,7 +20,7 @@ internal static class InMemoryMultilayer
             tokens ?? NullChangeTokenFactory.Instance,
             topics ?? NullTopicFactory.Instance,
             NullCacheEventFactory.Instance,
-            NullTelemetryProvider.Instance,
+            telemetry ?? NullTelemetryProvider.Instance,
             options,
             options,
             cacheOptions,

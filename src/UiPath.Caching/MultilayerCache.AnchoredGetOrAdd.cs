@@ -260,10 +260,17 @@ internal sealed partial class MultilayerCache
         if (generated.Expiration is { } expiration)
         {
             cacheEntryOptions.Expiration = expiration;
-            if (WriteAnchor.Validate(_clock, expiration, out anchor) is null)
-            {
-                return ServeElapsedGenerated(cacheEntryOptions, generated.Value, scope);
-            }
+        }
+
+        // Before the check below: a value kept nowhere leaves the kept value, already past its expiration or not.
+        if (generated.Storage != GeneratedStorage.Both)
+        {
+            return StoreScoped(cacheEntryOptions, generated, policy, scope);
+        }
+
+        if (generated.Expiration is { } at && WriteAnchor.Validate(_clock, at, out anchor) is null)
+        {
+            return ServeElapsedGenerated(cacheEntryOptions, generated.Value, scope);
         }
 
         // Its task as it is: a frame here would cost a state machine whenever the inner write is not complete.

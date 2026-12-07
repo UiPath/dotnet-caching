@@ -462,12 +462,18 @@ internal sealed partial class MultilayerCache
         return entry;
     }
 
-    /// <summary>Stores a value that names its own expiration: one already past is returned and not stored, and one that skips fail-safe is written under the policy with fail-safe off, so no write of it, a detached one included, keeps it.</summary>
+    /// <summary>Stores a value that names its own expiration: one that asks for less than both tiers as <see cref="StoreScoped{T}"/> says, one already past is returned and not stored, and one that skips fail-safe is written under the policy with fail-safe off, so no write of it, a detached one included, keeps it.</summary>
     private ValueTask<ICacheEntry<T?>> StoreGeneratedValueAsync<T>(CacheEntryOptions cacheEntryOptions, GeneratedValue<T> generated, CachePolicy policy, GenerationScope scope, bool localOnly)
     {
         if (generated.Expiration is { } expiration)
         {
             cacheEntryOptions.Expiration = expiration;
+        }
+
+        // Before the check below: a value kept nowhere leaves the kept value, already past its expiration or not.
+        if (generated.Storage != GeneratedStorage.Both)
+        {
+            return StoreScoped(cacheEntryOptions, generated, policy, scope);
         }
 
         if (generated.Expiration is { } past && past <= _clock.GetUtcNow())

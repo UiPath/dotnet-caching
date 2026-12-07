@@ -556,6 +556,14 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return (await ReadOneStampedAsync<T>(cacheKey, token, stale: true)).Entry;
         }
 
+        /// <summary>The checked removal of an expired copy: only <see cref="SharedStore.Stale"/> holds one, so a live value stays.</summary>
+        ValueTask IStaleCopyTier.DropStaleCopyAsync<T>(CacheKey cacheKey, CancellationToken token)
+        {
+            Record(nameof(IStaleCopyTier.DropStaleCopyAsync), null);
+            Store.Stale.TryRemove(cacheKey.Name, out _);
+            return default;
+        }
+
         async ValueTask<SnapshotRead<T>> IMigrationCache.ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
             where T : default
         {

@@ -339,19 +339,19 @@ internal sealed partial class RedisCache
             {
                 LogCacheMissed(Logged(cacheKey, redisKey, typeof(T)));
                 var generated = await GenerateOrFillExpiringAsync(cacheKey, redisKey, state, generator, policy, format, run, token).ConfigureAwait(false);
-
-                if (_tombstoneGrace is null && !NeverFramed<TFormat>())
+                if (generated.Storage != GeneratedStorage.Both)
+                {
+                    // No local tier here: a value that asks for less than both tiers is kept nowhere.
+                    await DropStaleCopyIfSkippedAsync(redisKey, generated, token).ConfigureAwait(false);
+                }
+                else if (_tombstoneGrace is null && !NeverFramed<TFormat>())
                 {
                     await StoreExpiringForWindowAsync(cacheKey, redisKey, generated, policy, format, run, token).ConfigureAwait(false);
                 }
-                else if (_tombstoneGrace is null)
+                else if (_tombstoneGrace is null && PlainLifetime(generated, policy) is { } lifetime
+                    && await SetInternalAsync(cacheKey, redisKey, generated.Value, lifetime, format, token).ConfigureAwait(false))
                 {
-                    var duration = generated.Expiration is { } expiration ? Remaining(expiration) : PolicyDuration(policy);
-                    if (duration is { } lifetime && (!IsDefault(generated.Value) || _cacheNullValues)
-                        && await SetInternalAsync(cacheKey, redisKey, generated.Value, lifetime, format, token).ConfigureAwait(false))
-                    {
-                        run.Expiration = StoredDeadline(lifetime);
-                    }
+                    run.Expiration = StoredDeadline(lifetime);
                 }
 
                 ret = generated.Value;
@@ -366,6 +366,26 @@ internal sealed partial class RedisCache
         run.Complete(ret);
         return ret;
     }
+
+    /// <summary>The lifetime of an unframed store of a generated value: none for a null the cache does not keep, or an instant that passed.</summary>
+    private TimeSpan? PlainLifetime<T>(GeneratedValue<T> generated, CachePolicy? policy)
+    {
+        if (IsDefault(generated.Value) && !_cacheNullValues)
+        {
+            return null;
+        }
+
+        return generated.Expiration is { } expiration ? Remaining(expiration) : PolicyDuration(policy);
+    }
+
+    /// <summary>
+    /// A value kept nowhere that skips fail-safe removes the expired copy the key may still hold, which a fallback would otherwise serve again; with
+    /// no window or no skip, nothing. An undefined storage throws.
+    /// </summary>
+    private ValueTask DropStaleCopyIfSkippedAsync<T>(RedisKey redisKey, GeneratedValue<T> generated, CancellationToken token) =>
+        GeneratedStorageCheck.Defined(generated.Storage) != GeneratedStorage.Both && generated.SkipFailSafe && EntryMetadataEnabled
+            ? DropStaleCopyAsync<T>(redisKey, token)
+            : default;
 
     private Task<GeneratedValue<T>> GenerateOrFillExpiringAsync<T, TState, TFormat>(CacheKey cacheKey, RedisKey redisKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, TFormat format, IInFlightEnd<T?> run, CancellationToken token)
         where TFormat : struct, IValueFormat =>

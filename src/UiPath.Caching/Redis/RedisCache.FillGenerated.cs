@@ -29,6 +29,12 @@ internal sealed partial class RedisCache
     {
         var started = Clock.GetTimestamp();
         var generated = await RunGeneratorAsync(cacheKey, state, generator, (policy ?? DefaultPolicy)?.FactoryTimeout, run.Token).ConfigureAwait(false);
+        if (generated.Storage != GeneratedStorage.Both)
+        {
+            // No local tier here: a value that asks for less than both tiers is kept nowhere.
+            return generated;
+        }
+
         if (!NeverFramed<TFormat>())
         {
             // A value that skips fail-safe keeps no window where it is first stored.

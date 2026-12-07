@@ -544,6 +544,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
             T? value;
+            var storage = GeneratedStorage.Both;
             var guard = new FillGuard(generation, mark.Epoch);
             if (existing.Stale is { } candidate && MayServeSourceStale)
             {
@@ -554,7 +555,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                     return new(result.Value, result.Stale, mark, result.Failure, result.HandedOff);
                 }
 
-                (value, expiry) = (result.Value, result.Expiry);
+                (value, expiry, storage) = (result.Value, result.Expiry, result.Storage);
             }
             else if (expiring is null)
             {
@@ -565,6 +566,14 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
                 var generated = await expiring(argument, cancellationToken).ConfigureAwait(false);
                 value = generated.Value;
                 expiry = FactoryExpiry(generated);
+                storage = generated.Storage;
+            }
+
+            if (GeneratedStorageCheck.Defined(storage) != GeneratedStorage.Both)
+            {
+                // No instance is written during the move, and no peer is told.
+                KeepScoped(local, mark, route.Tier, value, expiry, storage);
+                return new(value);
             }
 
             if (value is null)
@@ -705,6 +714,16 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
 
         return value;
+    }
+
+    /// <summary>A value its generator asked to keep in this node's memory only (<see cref="GeneratedStorage.MemoryOnly"/>) goes to the local tier, under the read's fill mark; one kept nowhere, or a null, goes nowhere.</summary>
+    private void KeepScoped(LocalKey local, FillMark mark, bool tier, T? value, CacheExpiry expiry, GeneratedStorage storage)
+    {
+        if (GeneratedStorageCheck.Defined(storage) == GeneratedStorage.MemoryOnly && tier && value is not null && Deadline(expiry) is var deadline
+            && (deadline is not { } at || at > _core.Clock.GetUtcNow()))
+        {
+            KeepStored(local, mark, value, deadline);
+        }
     }
 
     // The winner's value is kept under the bound a read gives it: the cap, or what is left of its own life if that is less.
