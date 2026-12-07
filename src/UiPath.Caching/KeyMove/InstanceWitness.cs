@@ -19,6 +19,12 @@ internal sealed partial class InstanceWitness(
     }
 
     /// <summary>Applies a checked string effect and proves its token on the two primaries before returning success; a retry with the same operation id resumes it.</summary>
+    /// <remarks>
+    /// The writer seam of the two-copy states. A forward writer built on it must keep the writer rule (D15 O1) that <see cref="PromoteAsync"/> relies on:
+    /// every write, delete and TTL refresh deletes the source copy first and ends on the destination, replacing its fence. The no-origin marker variant
+    /// writes the destination first, with the marker set to that write's token in the same step, then deletes the source and clears the marker.
+    /// No forward effect may end on the source.
+    /// </remarks>
     internal async Task<CheckedMoveResult> EffectAsync(
         string group, string logical, RecordSide side, CheckedMoveExpectation expected, RedisValue value, long lifetime, string operation, CancellationToken cancellationToken)
     {

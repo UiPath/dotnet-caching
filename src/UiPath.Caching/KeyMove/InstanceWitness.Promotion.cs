@@ -9,7 +9,19 @@ internal sealed partial class InstanceWitness
     /// SNAP reads the source value with its tokens, VCHK compares them with the witness the target holds, PUB publishes, EXIST confirms the target and CMPDEL
     /// deletes the source copy. Each effect is witnessed on the peer and checked on its own side before the next step.
     /// </summary>
-    /// <remarks>A forward capture that finds a marker runs the writer's cleanup instead and publishes nothing.</remarks>
+    /// <remarks>
+    /// <para>
+    /// A forward capture that finds a marker runs the writer's cleanup instead and publishes nothing. A forward publish never lands on a destination that
+    /// holds effects: a delete, or an equal value that cannot outlive the source's, lets the source copy go; anything else keeps both copies.
+    /// </para>
+    /// <para>
+    /// Writer rule (D15 O1), which this method relies on and does not check: in the forward two-copy states every write, delete and TTL refresh ends on
+    /// the destination. A writer deletes the source copy and proves it, then writes or deletes the destination copy, replacing its fence, and proves it.
+    /// The no-origin marker variant writes the destination first, setting the marker to the token of that write in the same step, then deletes the source
+    /// and clears the marker. No forward effect ends on the source or leaves a live value there. A writer that breaks this rule leaves a forward read
+    /// stale behind a published copy, and a copy that then expires looks like a delete, so a later unit deletes the newer source value.
+    /// </para>
+    /// </remarks>
     internal async Task<InstancePromotionOutcome> PromoteAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
@@ -79,13 +91,17 @@ internal sealed partial class InstanceWitness
         _ => InstancePromotionOutcome.Unknown,
     };
 
+    // Null goes on to the source delete: the target holds the value the source holds for no longer than the source, or a delete that outranks it.
     private static InstancePromotionOutcome? AfterPublish(long code) => code switch
     {
-        MoveScripts.Published or MoveScripts.DestinationExists => null,
+        MoveScripts.DestinationExists or MoveScripts.DestinationDeleted => null,
+        MoveScripts.DestinationDiffers => InstancePromotionOutcome.TargetDiffers,
+        MoveScripts.SourceMoved => InstancePromotionOutcome.SourceChanged,
+        MoveScripts.ClockMoved => InstancePromotionOutcome.Abandoned,
         MoveScripts.FenceMoved => InstancePromotionOutcome.FenceMoved,
         MoveScripts.PastDeadline => InstancePromotionOutcome.Expired,
         MoveScripts.RecordFull => InstancePromotionOutcome.Busy,
-        MoveScripts.ExpiryUnsupported => InstancePromotionOutcome.Refused,
+        MoveScripts.ExpiryUnsupported => InstancePromotionOutcome.ExpiryUnsupported,
         _ => InstancePromotionOutcome.Refused,
     };
 
@@ -112,18 +128,22 @@ internal sealed partial class InstanceWitness
 
         var source = Keys(unit.Group, unit.Logical, unit.Source);
         var snapshot = await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (await CheckSnapshotAsync(unit, target, snapshot, cancellationToken).ConfigureAwait(false) is { } stop)
+        var (stop, witnessed) = await CheckSnapshotAsync(unit, target, snapshot, cancellationToken).ConfigureAwait(false);
+        if (stop is { } stopped)
         {
-            return stop;
+            return stopped;
         }
 
         var snap = snapshot.GetValueOrDefault();
-        if (await PublishAsync(unit, target, capture, snap, cancellationToken).ConfigureAwait(false) is { } unpublished)
+        var (unpublished, code) = await PublishAsync(unit, target, capture, snap, witnessed, cancellationToken).ConfigureAwait(false);
+        if (unpublished is { } ended)
         {
-            return unpublished;
+            return ended;
         }
 
-        if (!await scripts(unit.Target).ExistsAsync(target.Key.Effect.Data).WaitAsync(cancellationToken).ConfigureAwait(false))
+        // EXIST confirms the value the delete would leave as the only copy. A destination that holds a delete has no value to confirm.
+        var retires = code == MoveScripts.DestinationDeleted;
+        if (!retires && !await scripts(unit.Target).ExistsAsync(target.Key.Effect.Data).WaitAsync(cancellationToken).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.TargetGone;
         }
@@ -133,17 +153,47 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Held;
         }
 
-        // CMPDEL: the source copy goes only while it still holds the snapshot, its fence and its marker, and only while no connection changed since CAP.
-        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker);
+        // CMPDEL: the source copy goes only while it still holds the snapshot, its fence, its marker and exactly as many tokens as the snapshot saw
+        // (Mv4.tla CMPDEL compares the counts), and only while no connection changed since CAP.
+        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length);
         var deleted = await CheckedStepAsync(
             unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.ReplicaWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
-        return AfterCheckedStep(deleted.Outcome, InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
+        return AfterCheckedStep(deleted.Outcome, retires ? InstancePromotionOutcome.SourceRetired : InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
     }
 
     // SNAP's own end, then VCHK: the second command reads the target's tokens and its witness of the source. The source tokens must cover that witness,
     // and the target tokens must cover the source's witness of the target, so a target that lost a proven publish never takes the only copy.
-    private async Task<InstancePromotionOutcome?> CheckSnapshotAsync(PromotionUnit unit, InstanceWitnessKeys target, InstanceSnapshot? snapshot, CancellationToken cancellationToken)
+    // The witness of the source that passed goes on to the publish, which refuses once the target holds another one.
+    private async Task<(InstancePromotionOutcome? Stop, RedisValue[] Witnessed)> CheckSnapshotAsync(
+        PromotionUnit unit, InstanceWitnessKeys target, InstanceSnapshot? snapshot, CancellationToken cancellationToken)
+    {
+        if (BeforeCheck(unit, snapshot) is { } early)
+        {
+            return (early, []);
+        }
+
+        var snap = snapshot.GetValueOrDefault();
+        if (await scripts(unit.Target).SampleWitnessAsync(target, unit.Id, readData: false).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } peer)
+        {
+            return (InstancePromotionOutcome.Refused, []);
+        }
+
+        if (!snap.Sample.Covers(peer))
+        {
+            return (await SourceMissAsync(unit, peer, cancellationToken).ConfigureAwait(false), []);
+        }
+
+        if (!peer.Covers(snap.Sample))
+        {
+            reportRolled?.Invoke(unit.Group, unit.Logical, unit.Target);
+            return (InstancePromotionOutcome.TargetRolled, []);
+        }
+
+        return (null, peer.Key.PeerWitnesses ?? []);
+    }
+
+    private InstancePromotionOutcome? BeforeCheck(PromotionUnit unit, InstanceSnapshot? snapshot)
     {
         if (snapshot is not { } snap)
         {
@@ -160,28 +210,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.SourceAbsent;
         }
 
-        if (snap.Life is not (MoveScripts.NoExpiry or >= 1))
-        {
-            return InstancePromotionOutcome.Expired;
-        }
-
-        if (await scripts(unit.Target).SampleWitnessAsync(target, unit.Id, readData: false).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } peer)
-        {
-            return InstancePromotionOutcome.Refused;
-        }
-
-        if (!snap.Sample.Covers(peer))
-        {
-            return await SourceMissAsync(unit, peer, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (!peer.Covers(snap.Sample))
-        {
-            reportRolled?.Invoke(unit.Group, unit.Logical, unit.Target);
-            return InstancePromotionOutcome.TargetRolled;
-        }
-
-        return null;
+        return snap.Life is MoveScripts.NoExpiry or >= 1 ? null : InstancePromotionOutcome.Expired;
     }
 
     // A source effect witnessed between SNAP and VCHK is a miss of a healthy source. Its tokens now cover the witness, so the unit ends without a report.
@@ -202,28 +231,32 @@ internal sealed partial class InstanceWitness
         return InstancePromotionOutcome.SourceRolled;
     }
 
-    // PUB, the optional replica wait, WIT and CHK. Null goes on to EXIST: after a proven publish, or when an absent-only publish found the target present.
-    private async Task<InstancePromotionOutcome?> PublishAsync(PromotionUnit unit, InstanceWitnessKeys target, InstanceCapture capture, InstanceSnapshot snapshot, CancellationToken cancellationToken)
+    // PUB, the optional replica wait, WIT and CHK. A null stop goes on with the code of the publish: after a proven publish, or when an absent-only
+    // publish found the same value or a delete on the target. Those two record the unit's token alone, and it is proven the same way before the source
+    // delete, so a target that loses the copy or the delete to a failover is seen as rolled.
+    private async Task<(InstancePromotionOutcome? Stop, long Code)> PublishAsync(
+        PromotionUnit unit, InstanceWitnessKeys target, InstanceCapture capture, InstanceSnapshot snapshot, RedisValue[] witnessed, CancellationToken cancellationToken)
     {
         if (Abandons(unit))
         {
-            return InstancePromotionOutcome.Abandoned;
+            return (InstancePromotionOutcome.Abandoned, MoveScripts.FenceMoved);
         }
 
         var effect = target.Key.Effect;
         var local = scripts(unit.Target);
         var token = PromotionToken(unit.Id);
-        var publication = new InstancePublication(capture.Fence, snapshot.Value, snapshot.Life, capture.CapturedAt, !unit.Reverse, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds, token);
-        var code = await local.InstancePublishAsync(effect, unit.Id, publication, Index(unit.Group, unit.Logical, unit.Target, target.Key.TokenDigest), () => !Abandons(unit))
-            .WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (code != MoveScripts.Published)
+        var publication = new InstancePublication(
+            capture.Fence, snapshot.Value, snapshot.Life, capture.CapturedAt, !unit.Reverse, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds, token, snapshot.Expiry, witnessed);
+        var index = Index(unit.Group, unit.Logical, unit.Target, target.Key.TokenDigest);
+        var code = await local.InstancePublishAsync(effect, target.Key.PeerWitnesses, unit.Id, publication, index, () => !Abandons(unit)).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (code is not (MoveScripts.Published or MoveScripts.DestinationExists or MoveScripts.DestinationDeleted))
         {
-            return AfterPublish(code);
+            return (AfterPublish(code), code);
         }
 
         await WaitForReplicaAsync(unit.Options.ReplicaWait, unit.Target, effect.Data, cancellationToken).ConfigureAwait(false);
         var proven = await ProveAsync(unit.Group, unit.Logical, unit.Target, local, effect, unit.Id, token, new CheckedMoveResult(CheckedMoveOutcome.Applied), cancellationToken).ConfigureAwait(false);
-        return proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown;
+        return (proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown, code);
     }
 
     // TCH on the destination, CLEAN1 through the source with its control check, WIT and CHK, then CLEAN2. The destination plane never deletes L.
@@ -235,7 +268,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Refused;
         }
 
-        if (held.Value.IsNull || held.Marker != marker)
+        if (held.Marker != marker)
         {
             return InstancePromotionOutcome.MarkerKept;
         }
@@ -244,6 +277,15 @@ internal sealed partial class InstanceWitness
             .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old)
         {
             return InstancePromotionOutcome.Refused;
+        }
+
+        // TCH: a destination value outranks the source copy, as Mv4.tla TCH requires. Without one, the marker must be one of the destination's tokens:
+        // the writer sets it with the token of its destination write, in one step, so its write landed and its effect still outranks the source copy,
+        // which CLEAN1 then deletes, or proves absent. The model holds this as an invariant. A marker whose write has not landed is kept, so a writer
+        // between its source delete and its destination write keeps its marker.
+        if (held.Value.IsNull && !await MarkedEffectAsync(destination, id, marker, cancellationToken).ConfigureAwait(false))
+        {
+            return InstancePromotionOutcome.MarkerKept;
         }
 
         if (await HeldAsync(group, cancellationToken).ConfigureAwait(false))
@@ -275,6 +317,11 @@ internal sealed partial class InstanceWitness
             _ => InstancePromotionOutcome.MarkerReplaced,
         };
     }
+
+    // Whether the destination holds the marker's own token: the effect of the write that set it, which a forward read ranks over the source copy.
+    private async Task<bool> MarkedEffectAsync(InstanceWitnessKeys destination, string id, RedisValue marker, CancellationToken cancellationToken) =>
+        await scripts(RecordSide.Dst).InstanceSnapshotAsync(destination, id, InstanceRead.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is { } tokens &&
+        tokens.Sample.Key.Tokens.Contains(marker);
 
     // A hold placed after this read and before the delete is not seen: the model gates only the start of a unit, and this read narrows the window.
     private Task<bool> HeldAsync(string group, CancellationToken cancellationToken) =>
