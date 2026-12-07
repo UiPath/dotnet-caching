@@ -55,6 +55,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     /// <summary>The state the node last read for the group, whether or not it acts on it yet; null for none.</summary>
     public StateRecord? CurrentState(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.View().State : null;
 
+    /// <summary>True once the node adopted a durable done snapshot of an instance move with <c>lswept</c> and <c>rel</c>; it stays true.</summary>
+    public bool SrcRetired(string group) => _groups.TryGetValue(group, out var tracker) && tracker.View().SrcRetired;
+
     /// <summary>The age of the node's oldest snapshot among its fast-polled relevant groups; null when it has none, or when one has not read yet.</summary>
     public TimeSpan? SnapshotAge()
     {

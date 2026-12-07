@@ -4,6 +4,8 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class MoveScripts
 {
+    internal const long StateHeld = -17;
+
     // KEYS 1 state, 2 fence (optional). ARGV 1 expected id (empty for none), 2 fence token, 3 number of fields to set, then name and value pairs, then the names to delete.
     private const string FieldsScript = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
@@ -12,6 +14,17 @@ internal sealed partial class MoveScripts
         local n = tonumber(ARGV[3])
         for i = 1, n do redis.call('HSET', KEYS[1], ARGV[2 + 2 * i], ARGV[3 + 2 * i]) end
         for i = 4 + 2 * n, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
+        return 1
+        """;
+
+    // KEYS 1 state, 2 fence (optional). ARGV 1 id, 2 fence token. -17 is StateHeld.
+    private const string SweptScript = $$"""
+        if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
+        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
+        local op = redis.call('HGET', KEYS[1], '{{StateFields.HoldOp}}')
+        local auto = redis.call('HGET', KEYS[1], '{{StateFields.HoldAuto}}')
+        if (op and op ~= '') or (auto and auto ~= '') then return -17 end
+        redis.call('HSET', KEYS[1], '{{StateFields.Swept}}', ARGV[1])
         return 1
         """;
 
@@ -89,6 +102,45 @@ internal sealed partial class MoveScripts
             }
 
             QueueFieldChanges(transaction, state, set, delete, queued);
+            return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>Stores <c>lswept</c> under <paramref name="id"/>, only while the state holds that id, no hold is set and the fence's lease is the caller's.</summary>
+    /// <returns>1 written; -1 when the id differs or there is no state; <see cref="StateHeld"/> when a hold is set; <see cref="LeaseNotHeld"/> when the lease is not the caller's.</returns>
+    public async Task<long> StoreSweptAsync(RedisKey state, string id, LeaseFence? fence)
+    {
+        var reply = await EvaluateAsync(SweptScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply;
+        }
+
+        return await WatchedAsync(async () =>
+        {
+            if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
+            {
+                return LeaseNotHeld;
+            }
+
+            var fields = await _db.HashGetAsync(state, [StateFields.Id, StateFields.HoldOp, StateFields.HoldAuto], Master).ConfigureAwait(false);
+            if (fields[0] != id)
+            {
+                return IdentityMismatch;
+            }
+
+            if (!fields[1].IsNullOrEmpty || !fields[2].IsNullOrEmpty)
+            {
+                return StateHeld;
+            }
+
+            var transaction = _db.CreateTransaction();
+            var queued = new List<Task>();
+            transaction.AddCondition(Condition.HashEqual(state, StateFields.Id, id));
+            transaction.AddCondition(Condition.HashEqual(state, StateFields.HoldOp, fields[1]));
+            transaction.AddCondition(Condition.HashEqual(state, StateFields.HoldAuto, fields[2]));
+            AddFence(transaction, fence);
+            QueueFieldChanges(transaction, state, [(StateFields.Swept, id)], [], queued);
             return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
         }).ConfigureAwait(false);
     }

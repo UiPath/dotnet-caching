@@ -13,6 +13,10 @@ namespace UiPath.Caching.KeyMove;
 /// generation at the end of the pass that differs from its start: a rollback can bring back a key the pass already went past. A key still rolled from an
 /// earlier report fails the pass instead, so no certificate is issued until the leader repairs it.
 /// </para>
+/// <para>
+/// In the forward done state before <c>lswept</c> the same passes sweep: each owned L left on the source is deleted under the done identity, and the
+/// certificate says the source holds none. <see cref="InstanceSweeper"/> then stores <c>lswept</c>.
+/// </para>
 /// <para>The host runs one step at a time and waits between steps on its own clock. No cache call reaches the mover.</para>
 /// </remarks>
 internal sealed class InstanceMover
@@ -120,7 +124,8 @@ internal sealed class InstanceMover
     };
 
     private static bool IsMovingState([NotNullWhen(true)] StateRecord? state) =>
-        state is { Durable: true, State: KeyMoveStates.Copying, MoveId: not null, Direction: MoverPasses.Forward or MoverPasses.Reverse };
+        state is { Durable: true, State: KeyMoveStates.Copying, MoveId: not null, Direction: MoverPasses.Forward or MoverPasses.Reverse }
+        || (state is { MoveId: not null } && InstanceWitness.IsSweepState(state));
 
     private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
@@ -141,7 +146,7 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Waiting(HeldWait);
         }
 
-        if (await _headroom.PauseReasonAsync(Target(state), cancellationToken).ConfigureAwait(false) is { } paused)
+        if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
         {
             return InstanceMoverStep.Waiting(paused);
         }
@@ -166,6 +171,10 @@ internal sealed class InstanceMover
 
         return pass.Ended ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : await PageAsync(pass, state, cancellationToken).ConfigureAwait(false);
     }
+
+    // The sweep only deletes, so it never waits for room.
+    private Task<string?> PauseReasonAsync(StateRecord state, CancellationToken cancellationToken) =>
+        state.State == KeyMoveStates.Done ? Task.FromResult<string?>(null) : _headroom.PauseReasonAsync(Target(state), cancellationToken);
 
     private void Drop()
     {
@@ -242,7 +251,7 @@ internal sealed class InstanceMover
 
             // Asked before each key, so the bytes copied between two readings stay within one page, and within one key near the limit.
             // A pause keeps the cursor: the page is scanned again, and a key promoted twice is promoted once.
-            if (await _headroom.PauseReasonAsync(Target(state), cancellationToken).ConfigureAwait(false) is { } paused)
+            if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
             {
                 return InstanceMoverStep.Waiting(paused);
             }
@@ -266,7 +275,9 @@ internal sealed class InstanceMover
             return null;
         }
 
-        var outcome = await _witness.PromoteAsync(_group, logical, state, _options.Promotion, cancellationToken).ConfigureAwait(false);
+        var outcome = state.State == KeyMoveStates.Done
+            ? await _witness.SweepAsync(_group, logical, state, _options.Promotion, cancellationToken).ConfigureAwait(false)
+            : await _witness.PromoteAsync(_group, logical, state, _options.Promotion, cancellationToken).ConfigureAwait(false);
         switch (Classify(outcome))
         {
             case KeyResult.Moved:

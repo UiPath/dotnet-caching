@@ -48,6 +48,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         return string.Create(CultureInfo.InvariantCulture, $"{group}@{acked.Ep}:{acked.Id}:{acked.State}{direction}");
     }
 
+    /// <summary>The token of a node that stopped every use of the source of the group's instance move.</summary>
+    public static string SourceRetired(string group) => $"sx={group}:0";
+
     public static string InPlaceReaders(string group) => ReadersPrefix + group;
 
     public static string FormatSettled(string group) => $"km_format_settled={group}";
@@ -55,6 +58,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public bool HasInPlaceReaders(string group) => Has(InPlaceReaders(group));
 
     public bool HasSettledFormat(string group) => Has(FormatSettled(group));
+
+    public bool RetiredFromSource(string group) => Has(SourceRetired(group));
 
     public bool Has(string token) => Tokens.Contains(token, StringComparer.Ordinal);
 

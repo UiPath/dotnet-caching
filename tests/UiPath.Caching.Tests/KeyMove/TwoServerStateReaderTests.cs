@@ -256,6 +256,57 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_pod_retires_from_the_src_and_advertises_it_only_once_its_snapshot_shows_the_sweep_and_the_release_and_no_older_unit_is_in_flight()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var seeded = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey, [new(StateFields.State, KeyMoveStates.Done), new(StateFields.NPop, 1), new(StateFields.Swept, seeded.Id)]);
+        GroupRegistration[] groups = [new(kit.Group, false, true, InstanceMove: true)];
+        var monitor = new GroupStateMonitor(Reader(kit, kit.RawSrc, kit.RawDst), kit.Options, kit.Time);
+        monitor.Register(groups);
+        var poller = new StageFlagPoller(new NoStage(), _ => true, kit.Options, kit.Time);
+        var gate = new EpochGate();
+        var adverts = new KeyMoveAdvertTokens(groups, _ => [], poller, monitor, gate, monitor);
+        var ct = TestContext.Current.CancellationToken;
+        gate.Switch(kit.Group, 0, "copying");
+        var older = gate.Enter(kit.Group)!;
+
+        await monitor.StepAsync(kit.Group, ct);
+        monitor.SrcRetired(kit.Group).Should().BeFalse("the claim is not released yet");
+        Tokens().Should().NotContain(NodeAdvert.SourceRetired(kit.Group));
+
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.Release, "released");
+        kit.Time.Advance(kit.Options.SlowPollInterval);
+        await monitor.StepAsync(kit.Group, ct);
+
+        monitor.SrcRetired(kit.Group).Should().BeTrue();
+        var done = monitor.CurrentState(kit.Group)!;
+        gate.Switch(kit.Group, done.Ep, done.Id);
+        using (gate.Enter(kit.Group))
+        {
+            Tokens().Should().NotContain(NodeAdvert.SourceRetired(kit.Group), "a unit admitted under the copy identity may still use the src");
+            older.Dispose();
+            using (gate.Enter(kit.Group, promotion: true))
+            {
+                Tokens().Should().NotContain(NodeAdvert.SourceRetired(kit.Group), "a promotion unit reads the src");
+            }
+
+            Tokens().Should().Contain($"sx={kit.Group}:0", "a unit under the done identity uses only the dst");
+        }
+
+        using var idle = gate.EnterIdle(kit.Group);
+        Tokens().Should().Contain(NodeAdvert.SourceRetired(kit.Group), "retirement is for good once advertised");
+        new NodeAdvert("n", TimeSpan.Zero, Tokens()).RetiredFromSource(kit.Group).Should().BeTrue();
+
+        List<string> Tokens()
+        {
+            var tokens = new List<string>();
+            adverts.AddTo(tokens);
+            return tokens;
+        }
+    }
+
+    [Fact]
     public async Task Startup_with_both_instances_unreachable_stays_blind()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -409,4 +460,9 @@ public sealed class TwoServerStateReaderTests(TwoServerFixture fixture)
         new(dst, kit.Placement.Names(RecordSide.Dst), new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version));
 
     private static RedisConnectionException Down() => new(ConnectionFailureType.SocketFailure, CommandFlags.None, "the Dst is down", null, CommandStatus.Unknown);
+
+    private sealed class NoStage : IMigrationStageSource
+    {
+        public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(null);
+    }
 }
