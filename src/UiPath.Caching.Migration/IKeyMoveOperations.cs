@@ -9,6 +9,12 @@ namespace UiPath.Caching.Migration;
 /// </remarks>
 public interface IKeyMoveOperations
 {
+    /// <summary>Completes once the router's library, with its key move node, has started, so the other calls can run; it completes at once when that has already happened. The router may not yet report the library mode.</summary>
+    /// <remarks>A bypass flag that is on at start keeps the library from starting, so the wait lasts until the flag clears. While starts fail, the wait reports the last failure after 30 seconds.</remarks>
+    /// <exception cref="OperationCanceledException">The token was cancelled, or the router began to stop before the library started. After a dispose, a start that came first leaves the call complete; without one it ends with this exception.</exception>
+    /// <exception cref="InvalidOperationException">The library did not start within 30 seconds and the last start attempt failed; the inner exception is that failure, and the start is still retried, so the call can be repeated.</exception>
+    Task WaitUntilStartedAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Reads the stored state of <paramref name="group"/>.</summary>
     /// <returns>Null when the group has no key move state yet.</returns>
     Task<KeyMoveStatus?> GetStatusAsync(string group, CancellationToken cancellationToken = default);

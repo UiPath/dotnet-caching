@@ -7,6 +7,9 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 {
     private static readonly char[] ReasonSeparator = ['\n'];
 
+    public Task WaitUntilStartedAsync(CancellationToken cancellationToken = default) =>
+        router.WaitUntilStartedAsync(cancellationToken);
+
     public async Task<KeyMoveStatus?> GetStatusAsync(string group, CancellationToken cancellationToken = default)
     {
         var state = await Runtime().Store.ReadAsync(Registered(group), cancellationToken).ConfigureAwait(false);

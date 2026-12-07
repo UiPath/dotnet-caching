@@ -151,6 +151,19 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_group_initializes_in_one_call_after_the_start_signal()
+    {
+        // A smoke test of the order an app follows: router creation already waits for the first start, so it proves the calls work together, not that the wait is needed.
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true);
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+
+        await operations.WaitUntilStartedAsync(Ct);
+
+        (await operations.InitializeAsync(Group, Ct)).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_node_acknowledges_the_identity_of_an_Init_ed_group_it_acts_under()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);

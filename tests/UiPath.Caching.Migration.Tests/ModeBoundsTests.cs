@@ -89,6 +89,188 @@ public sealed class ModeBoundsTests : RouterTestBase
     }
 
     [Fact]
+    public async Task The_start_signal_stays_open_until_the_library_starts_and_then_stays_complete()
+    {
+        var gate = new TaskCompletionSource<LibraryParts>();
+        var node = await StartBoundedAsync(_ => gate.Task);
+        var waiting = node.Router.WaitUntilStartedAsync(Ct);
+        var left = NextMode(node);
+
+        waiting.IsCompleted.Should().BeFalse("the library has not started");
+        gate.SetResult(Parts(new FakeMigrationCache()));
+        await left.WaitAsync(Ct);
+
+        await waiting.WaitAsync(Ct);
+        node.Router.WaitUntilStartedAsync(Ct).IsCompletedSuccessfully.Should().BeTrue("a wait after the start has nothing to wait for");
+    }
+
+    [Fact]
+    public async Task The_start_signal_is_complete_for_a_router_that_started_within_the_bound()
+    {
+        var node = NewNode(lazyLibraryAsync: _ => Task.FromResult(Parts(new FakeMigrationCache())));
+
+        await WaitForLibraryAsync(node.Router, Ct);
+
+        node.Router.WaitUntilStartedAsync(Ct).IsCompletedSuccessfully.Should().BeTrue("no mode change is raised when the router started before the app looked");
+    }
+
+    [Fact]
+    public async Task The_start_signal_ends_with_a_cancellation_when_the_caller_cancels_or_the_router_stops_first()
+    {
+        var node = await StartBoundedAsync(_ => new TaskCompletionSource<LibraryParts>().Task);
+        using var caller = new CancellationTokenSource();
+        var cancelled = node.Router.WaitUntilStartedAsync(caller.Token);
+        var stopped = node.Router.WaitUntilStartedAsync(CancellationToken.None);
+
+        await caller.CancelAsync();
+        await cancelled.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>();
+        stopped.IsCompleted.Should().BeFalse("the other wait has neither a start nor a stop");
+        await node.StartDispose().WaitAsync(Ct);
+
+        await stopped.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task The_start_signal_ends_when_the_stop_begins_whatever_a_later_stop_step_does()
+    {
+        var node = await StartBoundedAsync(_ => new TaskCompletionSource<LibraryParts>().Task);
+        var waiting = node.Router.WaitUntilStartedAsync(CancellationToken.None);
+
+        node.Core.BeginStop();
+
+        (await waiting.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>("a stop step after this one may throw, and the wait must not depend on it")).Which.CancellationToken.IsCancellationRequested.Should().BeTrue("a caller filtering on its own cancellation sees it");
+    }
+
+    [Fact]
+    public async Task The_start_signal_after_a_dispose_is_cancelled_when_the_library_never_started_and_complete_when_it_had()
+    {
+        var never = await StartBoundedAsync(_ => new TaskCompletionSource<LibraryParts>().Task);
+        await never.StartDispose().WaitAsync(Ct);
+
+        var late = never.Router.WaitUntilStartedAsync(Ct);
+
+        await late.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>("a late call during shutdown ends at once and does not throw from the stop token");
+
+        var started = NewNode(lazyLibraryAsync: _ => Task.FromResult(Parts(new FakeMigrationCache())));
+        await WaitForLibraryAsync(started.Router, Ct);
+        await started.StartDispose().WaitAsync(Ct);
+
+        started.Router.WaitUntilStartedAsync(Ct).IsCompletedSuccessfully.Should().BeTrue("a start that came first stays complete");
+    }
+
+    [Fact]
+    public async Task The_start_signal_stays_open_after_a_failed_start_and_completes_with_the_retry()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var attempts = 0;
+        core.UseLibrary(_ => Interlocked.Increment(ref attempts) == 1 ? throw new InvalidOperationException("no library") : Task.FromResult(Parts(new FakeMigrationCache())));
+        router.Start();
+
+        try
+        {
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+
+            waiting.IsCompleted.Should().BeFalse("the first attempt failed");
+            await clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), Ct);
+            Clock.Advance(TimeSpan.FromSeconds(1));
+            await waiting.WaitAsync(Ct);
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_stays_open_when_a_cache_cannot_attach_and_completes_once_the_retry_attaches_all()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => Task.FromResult(Parts(new FakeMigrationCache())));
+        Bus.FailCreate = new InvalidOperationException("topic");
+        Bus.FailCreateFor = "first";
+        router.Start();
+
+        try
+        {
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+
+            waiting.IsCompleted.Should().BeFalse("the factory returned but the cache could not attach, so the library is not started");
+            Bus.FailCreate = null;
+            await clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), Ct);
+            Clock.Advance(TimeSpan.FromSeconds(1));
+            await waiting.WaitAsync(Ct);
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_reports_the_last_failure_when_every_start_keeps_failing_for_the_bound()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var failure = new InvalidOperationException("no library");
+        core.UseLibrary(_ => throw failure);
+        router.Start();
+
+        try
+        {
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+            waiting.IsCompleted.Should().BeFalse("the bound has not passed");
+            clock.Advance(RouterCore.StartWaitBound);
+
+            var thrown = await waiting.Awaiting(w => w).Should().ThrowAsync<InvalidOperationException>();
+            thrown.Which.InnerException.Should().BeSameAs(failure);
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_keeps_waiting_past_the_bound_when_no_start_has_failed()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+        await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+        clock.Advance(RouterCore.StartWaitBound);
+        await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+        waiting.IsCompleted.Should().BeFalse("nothing failed, so a late start is a wait and not a fault");
+        await router.DisposeAsync();
+        await waiting.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task The_key_move_operations_wait_for_the_start_of_their_router()
+    {
+        var gate = new TaskCompletionSource<LibraryParts>();
+        var node = await StartBoundedAsync(_ => gate.Task);
+        var operations = new KeyMoveOperations(node.Router, null!);
+        var waiting = operations.WaitUntilStartedAsync(Ct);
+        var left = NextMode(node);
+
+        waiting.IsCompleted.Should().BeFalse("the library has not started");
+        gate.SetResult(Parts(new FakeMigrationCache()));
+        await left.WaitAsync(Ct);
+
+        await waiting.WaitAsync(Ct);
+    }
+
+    [Fact]
     public async Task A_late_start_after_the_bound_leaves_bypass_by_the_normal_order()
     {
         var gate = new TaskCompletionSource<LibraryParts>();

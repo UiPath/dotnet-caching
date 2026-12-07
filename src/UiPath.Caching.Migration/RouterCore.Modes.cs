@@ -8,6 +8,9 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class RouterCore
 {
+    /// <summary>How long a wait for the first start lasts, while starts keep failing, before it reports the last failure.</summary>
+    internal static readonly TimeSpan StartWaitBound = TimeSpan.FromSeconds(30);
+
     private const int LibraryIndex = 0;
     private const int BypassIndex = 1;
 
@@ -24,6 +27,7 @@ internal sealed partial class RouterCore
     private readonly TaskCompletionSource _transitionsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<IPolledSource> _polled = [];
     private readonly TaskCompletionSource _firstAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _libraryStartedOnce = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Func<CancellationToken, Task<LibraryParts>>? _libraryFactory;
     private Exception? _lastStartFailure;
     private LibraryParts? _started;
@@ -70,6 +74,9 @@ internal sealed partial class RouterCore
     public RouterModeReason ModeReason => Mode == RouterMode.Library ? RouterModeReason.Default : CurrentReason();
 
     public bool LibraryStarted => Volatile.Read(ref _libraryDown) == 0;
+
+    /// <summary>Completes the first time a library start succeeds, and stays complete.</summary>
+    internal Task LibraryStartedOnce => _libraryStartedOnce.Task;
 
     /// <summary>The error of the last library start that failed; null before any did and once one succeeded. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
     internal Exception? LastStartFailure => Volatile.Read(ref _lastStartFailure);
@@ -671,6 +678,7 @@ internal sealed partial class RouterCore
         Volatile.Write(ref _started, parts);
         Volatile.Write(ref _libraryDown, 0);
         Volatile.Write(ref _lastStartFailure, null);
+        _libraryStartedOnce.TrySetResult();
         LogLibraryStarted();
         Run(ReconcileInBackground);
         return true;

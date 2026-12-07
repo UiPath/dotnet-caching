@@ -147,6 +147,27 @@ internal sealed class Router : IRouter, IAsyncDisposable
         return await service.RunAsync(group, direction, linked.Token).ConfigureAwait(false);
     }
 
+    /// <summary>Completes once a library start has succeeded, or at once when one has; ends with <see cref="OperationCanceledException"/> when the token is cancelled or the router begins to stop before a start, and with <see cref="InvalidOperationException"/> holding the last failure when starts have kept failing for the start wait bound.</summary>
+    internal async Task WaitUntilStartedAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                await _core.LibraryStartedOnce.WaitAsync(RouterCore.StartWaitBound, _core.Clock, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (TimeoutException) when (_core.LastStartFailure is { } failure)
+            {
+                throw new InvalidOperationException($"The library has not started after {RouterCore.StartWaitBound.TotalSeconds:0} seconds and the last start attempt failed; the start is still retried. The last failure is the inner exception.", failure);
+            }
+            catch (TimeoutException)
+            {
+                // No attempt failed: the start is still running, or a bypass flag keeps it off; both are waits, not faults.
+            }
+        }
+    }
+
     internal RoutedCache<T>? Find<T>(string cacheName)
         where T : class =>
         _caches.TryGetValue(cacheName, out var entry) ? entry.Cache as RoutedCache<T> : null;
