@@ -240,32 +240,71 @@ public sealed class GeneratedStorageStaleDropTests
     }
 
     [Fact]
-    public async Task Notes_that_ended_are_removed_at_the_cap_at_most_once_a_second()
+    public async Task A_note_that_ended_since_the_last_scan_frees_its_slot_for_the_next_key_at_once()
     {
         using var peers = new CachePeers { StaleCopies = true };
         var node = peers.Add("a", clock: _clock, localClock: _clock);
         node.Inner.IsConnected = false;
-        var instant = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromMilliseconds(1) };
-        for (var i = 0; i < Cap; i++)
-        {
-            await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey($"k{i}"), _ => Task.FromResult(KeptInMemory()), instant, Ct);
-        }
-
-        _clock.Advance(TimeSpan.FromMilliseconds(2));
-        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("first"), _ => Task.FromResult(KeptInMemory()), instant, Ct);
-        node.Cache.StaleDropNoteCount.Should().Be(1, "the first prune made room");
+        var brief = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromMilliseconds(100) };
         for (var i = 0; i < Cap - 1; i++)
         {
-            await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey($"again{i}"), _ => Task.FromResult(KeptInMemory()), instant, Ct);
+            await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey($"k{i}"), _ => Task.FromResult(KeptInMemory()), Policy, Ct);
         }
 
-        _clock.Advance(TimeSpan.FromMilliseconds(2));
-        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("early"), _ => Task.FromResult(KeptInMemory()), instant, Ct);
-        node.Cache.StaleDropNoteCount.Should().Be(Cap, "a second prune within the second is not made, so the key is not noted");
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("short"), _ => Task.FromResult(KeptInMemory()), brief, Ct);
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("refused"), _ => Task.FromResult(KeptInMemory()), brief, Ct);
+        node.Cache.StaleDropNoteCount.Should().Be(Cap, "the cap is full and no note has ended, so the key is refused");
 
+        _clock.Advance(TimeSpan.FromMilliseconds(200));
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("next"), _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+        var other = new CacheKey("other");
+        peers.Store.Stale[other.Name] = (Old, _clock.GetUtcNow() - TimeSpan.FromSeconds(1), _clock.GetUtcNow() + TimeSpan.FromHours(1));
+        node.Inner.IsConnected = true;
+
+        node.Cache.StaleDropNoteCount.Should().Be(Cap, "the ended notes made room, so the key has its own note");
+        (await node.Cache.GetOrAddAsync<string>(other, Throwing, Policy, Ct)).Should().Be(Old, "the key past the cap was noted, so no refusal of every copy is left over");
+    }
+
+    [Fact]
+    public async Task A_note_that_ends_before_every_other_note_still_frees_its_slot_after_a_prune_at_the_cap()
+    {
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        node.Inner.IsConnected = false;
+        var noted = new List<string>();
+        node.Cache.StaleDropNoted = noted.Add;
+        CachePolicy Brief(int milliseconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromMilliseconds(milliseconds) };
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("first"), _ => Task.FromResult(KeptInMemory()), Brief(100), Ct);
+        for (var i = 0; i < Cap - 1; i++)
+        {
+            await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey($"k{i}"), _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+        }
+
+        _clock.Advance(TimeSpan.FromMilliseconds(200));
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("short"), _ => Task.FromResult(KeptInMemory()), Brief(50), Ct);
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("next"), _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+
+        noted.Should().Contain("short", "the first prune freed the slot of the ended note");
+        noted.Should().Contain("next", "the note of the short key ended before every other, so its slot is freed for the next key");
+        node.Cache.StaleDropNoteCount.Should().Be(Cap);
+    }
+
+    [Fact]
+    public async Task A_note_made_after_a_read_began_is_not_ended_by_it()
+    {
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        var cache = node.Cache;
+        var began = cache.StaleDropNow();
         _clock.Advance(TimeSpan.FromSeconds(1));
-        await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("later"), _ => Task.FromResult(KeptInMemory()), instant, Ct);
-        node.Cache.StaleDropNoteCount.Should().Be(1, "a second after the last prune the ended notes are removed again");
+        cache.OweStaleDrop(Key.Name, Policy);
+
+        cache.ClearStaleDrop(Key.Name, began);
+        cache.StaleDropNoteCount.Should().Be(1, "the note is for a value made after the read began, which the read may not cover");
+
+        cache.ClearStaleDrop(Key.Name, cache.StaleDropNow());
+        cache.StaleDropNoteCount.Should().Be(0);
     }
 
     [Fact]
@@ -346,18 +385,59 @@ public sealed class GeneratedStorageStaleDropTests
     [Fact]
     public async Task A_value_read_from_the_shared_tier_ends_the_note_of_the_key()
     {
-        using var peers = new CachePeers { StaleCopies = true };
+        // No event is delivered, so no peer refresh reads the key: this call is the only reader.
+        using var peers = new CachePeers { StaleCopies = true, AutoDeliver = false };
         var node = peers.Add("a", clock: _clock, localClock: _clock);
         node.Inner.IsConnected = false;
         await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(KeptInMemory()), Policy, Ct);
         node.Cache.StaleDropNoteCount.Should().Be(1);
         node.Inner.IsConnected = true;
-        await peers.Add("b", clock: _clock, localClock: _clock).Cache.SetAsync(Key, Newer, Lifetime, Ct);
+        await peers.Add("b", clock: _clock, localClock: _clock).Cache.SetAsync(Key, Newer, Lifetime * 10, Ct);
         _clock.Advance(Lifetime + TimeSpan.FromSeconds(1));
 
         (await node.Cache.GetOrAddAsync<string>(Key, Throwing, Policy, Ct)).Should().Be(Newer);
 
         node.Cache.StaleDropNoteCount.Should().Be(0, "a value Redis holds has replaced the copy the note refused");
+    }
+
+    [Fact]
+    public async Task A_peer_refresh_that_reads_a_value_ends_the_note_of_the_key()
+    {
+        var telemetry = new Telemetry.RecordingTelemetryProvider();
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", telemetry: telemetry, clock: _clock, localClock: _clock);
+        node.Inner.IsConnected = false;
+        await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+        node.Cache.StaleDropNoteCount.Should().Be(1);
+        node.Inner.IsConnected = true;
+
+        await peers.Add("b", clock: _clock, localClock: _clock).Cache.SetAsync(Key, Newer, Lifetime * 10, Ct);
+        await CachePeers.Reported(node.Cache, telemetry, 1);
+
+        node.Cache.StaleDropNoteCount.Should().Be(0, "the refresh read the value that replaced the copy, whichever of the call and the refresh reads it first");
+    }
+
+    [Fact]
+    public async Task A_fill_that_lost_to_a_live_value_of_a_peer_takes_no_note()
+    {
+        using var peers = new CachePeers { StaleCopies = true, AutoDeliver = false };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        var peer = peers.Add("b", clock: _clock, localClock: _clock);
+        CopyInTheSharedTier(peers);
+        var stored = new GeneratedValue<string>(Generated, _clock.GetUtcNow() + Lifetime) { SkipFailSafe = true };
+
+        // The peer's value lands between the read and the fill, so the fill finds the key taken.
+        await node.Cache.GetOrAddWithExpirationAsync<string>(
+            Key,
+            async _ =>
+            {
+                await peer.Cache.SetAsync(Key, Newer, Lifetime, Ct);
+                return stored;
+            },
+            Policy,
+            Ct);
+
+        node.Cache.StaleDropNoteCount.Should().Be(0, "a live value of a peer replaced the copy, so nothing refuses it");
     }
 
     [Theory]
@@ -437,7 +517,7 @@ public sealed class GeneratedStorageStaleDropTests
                 }
                 else
                 {
-                    cache.ClearStaleDrop(name);
+                    cache.ClearStaleDrop(name, cache.StaleDropNow());
                 }
             }
 
@@ -447,8 +527,129 @@ public sealed class GeneratedStorageStaleDropTests
         cache.StaleDropNoteCount.Should().Be(cache.StaleDropEntries, "every note made and removed counted once");
     }
 
+    [Fact]
+    public void The_earliest_end_gate_holds_the_earliest_end_of_the_notes_that_remain_after_a_scan()
+    {
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        node.Inner.IsConnected = false;
+        var cache = node.Cache;
+        CachePolicy Brief(int seconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromSeconds(seconds) };
+        var start = cache.StaleDropNow();
+        cache.StaleDropEarliestEnd.Should().Be(long.MaxValue, "no note is made");
+
+        cache.OweStaleDrop("long", Brief(30));
+        cache.OweStaleDrop("short", Brief(10));
+        cache.StaleDropEarliestEnd.Should().Be(start + TimeSpan.FromSeconds(10).Ticks, "a note lowers the gate to its end");
+
+        _clock.Advance(TimeSpan.FromSeconds(15));
+        node.Inner.IsConnected = true;
+        cache.StaleDropEarliestEnd.Should().Be(start + TimeSpan.FromSeconds(30).Ticks, "the scan removed the note that ended and left the end of the one that remains");
+
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        node.Inner.IsConnected = true;
+        cache.StaleDropEarliestEnd.Should().Be(long.MaxValue, "no note remains, so no scan has anything to free");
+    }
+
+    [Fact]
+    public async Task A_fill_that_adopts_a_live_value_of_a_peer_ends_the_note_made_before_the_fill_began()
+    {
+        using var peers = new CachePeers { StaleCopies = true, AutoDeliver = false };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        var peer = peers.Add("b", clock: _clock, localClock: _clock);
+        CopyInTheSharedTier(peers);
+        node.Inner.IsConnected = false;
+        await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+        node.Cache.StaleDropNoteCount.Should().Be(1);
+        node.Inner.IsConnected = true;
+        _clock.Advance(Lifetime + TimeSpan.FromSeconds(1));
+        var stored = new GeneratedValue<string>(Generated, _clock.GetUtcNow() + Lifetime) { SkipFailSafe = true };
+
+        // The copy is refused by its note, so the read misses; the peer's value lands before the fill, which adopts it.
+        var result = await node.Cache.GetOrAddWithExpirationAsync<string>(
+            Key,
+            async _ =>
+            {
+                await peer.Cache.SetAsync(Key, Newer, Lifetime, Ct);
+                return stored;
+            },
+            Policy,
+            Ct);
+
+        result.Should().Be(Newer, "the fill lost to the value of the peer and adopted it");
+        node.Cache.StaleDropNoteCount.Should().Be(0, "the value of the peer replaced the copy the note refused, so an adopted fill ends the note");
+    }
+
+    [Fact]
+    public async Task A_note_made_after_a_confirmed_removal_began_is_not_ended_by_it()
+    {
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        CopyInTheSharedTier(peers);
+        node.Inner.DuringDrop = NoteLater(node);
+
+        await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+
+        node.Cache.StaleDropNoteCount.Should().Be(1, "the note is for a value made after the removal began, which the removal may not cover");
+    }
+
+    [Fact]
+    public async Task A_note_made_after_a_shared_write_began_is_not_ended_by_it()
+    {
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        CopyInTheSharedTier(peers);
+        node.Inner.DuringFill = NoteLater(node);
+        var stored = new GeneratedValue<string>(Generated, _clock.GetUtcNow() + Lifetime) { SkipFailSafe = true };
+
+        await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(stored), Policy, Ct);
+
+        node.Cache.StaleDropNoteCount.Should().Be(1, "the note is for a value made after the write began, which the write may not cover");
+    }
+
+    [Fact]
+    public async Task A_note_made_after_a_read_of_the_shared_tier_began_is_not_ended_by_it()
+    {
+        using var peers = new CachePeers { StaleCopies = true, AutoDeliver = false };
+        var node = peers.Add("a", clock: _clock, localClock: _clock);
+        await peers.Add("b", clock: _clock, localClock: _clock).Cache.SetAsync(Key, Newer, Lifetime * 10, Ct);
+        node.Inner.DuringRead = NoteLater(node);
+
+        (await node.Cache.GetOrAddAsync<string>(Key, Throwing, Policy, Ct)).Should().Be(Newer);
+
+        node.Cache.StaleDropNoteCount.Should().Be(1, "the note is for a value made after the read began, which the read may not cover");
+    }
+
+    [Fact]
+    public async Task A_note_made_after_a_peer_refresh_began_is_not_ended_by_it()
+    {
+        var telemetry = new Telemetry.RecordingTelemetryProvider();
+        using var peers = new CachePeers { StaleCopies = true };
+        var node = peers.Add("a", telemetry: telemetry, clock: _clock, localClock: _clock);
+        node.Inner.IsConnected = false;
+        await node.Cache.GetOrAddWithExpirationAsync<string>(Key, _ => Task.FromResult(KeptInMemory()), Policy, Ct);
+        node.Inner.IsConnected = true;
+        node.Inner.DuringRead = NoteLater(node);
+
+        await peers.Add("b", clock: _clock, localClock: _clock).Cache.SetAsync(Key, Newer, Lifetime * 10, Ct);
+        await CachePeers.Reported(node.Cache, telemetry, 1);
+
+        node.Cache.StaleDropNoteCount.Should().Be(1, "the note renewed during the refresh is for a value the refresh may not cover");
+    }
+
     private static Task<string?> Throwing(CancellationToken token) =>
         Task.FromException<string?>(new InvalidOperationException("down"));
+
+    // The note is made one second after whatever began before the hook runs, once.
+    private Action<string> NoteLater(CachePeers.Node node) =>
+        name =>
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            node.Cache.OweStaleDrop(name, Policy);
+            node.Inner.DuringRead = null;
+            node.Inner.DuringFill = null;
+            node.Inner.DuringDrop = null;
+        };
 
     private GeneratedValue<string> KeptInMemory() =>
         new(Generated, _clock.GetUtcNow() + Lifetime) { Storage = GeneratedStorage.MemoryOnly, SkipFailSafe = true };

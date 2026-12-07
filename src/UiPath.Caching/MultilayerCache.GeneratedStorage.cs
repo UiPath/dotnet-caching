@@ -62,7 +62,7 @@ internal sealed partial class MultilayerCache
     /// A value that skips fail-safe and is stored in both tiers replaces the expired copy only when the shared write happens. When it did not, as the tier reads as down, the write failed or
     /// the value is a null that is not cached, the copy stays and is refused as a failed removal is; when it did, the key's note ends.
     /// </summary>
-    private void SettleSkippedStore(string name, CachePolicy? skipped, bool written)
+    private void SettleSkippedStore(string name, CachePolicy? skipped, bool written, long began)
     {
         if (skipped is not { } original || !StaleCopy.Wanted(original) || !_innerTier.GivesStaleCopies)
         {
@@ -71,7 +71,7 @@ internal sealed partial class MultilayerCache
 
         if (written)
         {
-            ClearStaleDrop(name);
+            ClearStaleDrop(name, began);
         }
         else
         {
@@ -79,14 +79,34 @@ internal sealed partial class MultilayerCache
         }
     }
 
+    private long BeganSkippedStore(CachePolicy? skipped) => skipped is null ? 0 : StaleDropNow();
+
+    /// <summary>Settles the note of a fill and returns the entry it adopted, or <paramref name="entry"/>; not async, so the miss path keeps the state machine it had.</summary>
+    private ICacheEntry<T?> SettleFill<T>(string name, Filled<T> filled, ICacheEntry<T?> entry, CachePolicy policy, CachePolicy? skipped, long began, out bool announce)
+    {
+        SettleSkippedStore(name, skipped, filled.Won || filled.Removed || filled.Adopted is not null, began);
+        announce = filled.Won && AnnouncesFill(policy, name);
+        return filled.Adopted ?? entry;
+    }
+
+    /// <summary>A null that is not cached writes nothing, so the expired copy stays.</summary>
+    private void SettleUncachedNull<T>(string name, T? ret, CachePolicy? skipped, GenerationScope scope, long began)
+    {
+        if (skipped is not null && ret is null && !_multiLayerCacheOptions.CacheNullValues && !scope.IsAbandoned)
+        {
+            SettleSkippedStore(name, skipped, false, began);
+        }
+    }
+
     // The removal and the note follow the policy of the caller whose run generated the value. A key that callers read under different policies has the guarantee of that caller only: a reader
     // whose policy keeps copies in the shared tier, where the generating caller's did not, may adopt a copy the removal skipped. This limit is documented, and no per-key widest policy is kept.
     private async ValueTask<ICacheEntry<T?>> DropStaleCopyAsync<T>(IStaleCopyTier tier, CacheEntryOptions options, ICacheEntry<T?> entry, CachePolicy policy, CancellationToken token)
     {
+        var began = StaleDropNow();
         try
         {
             await tier.DropStaleCopyAsync<T>(options.CacheKey, token).ConfigureAwait(false);
-            ClearStaleDrop(options.CacheKey.Name);
+            ClearStaleDrop(options.CacheKey.Name, began);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

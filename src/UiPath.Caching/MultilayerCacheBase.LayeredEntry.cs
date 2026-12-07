@@ -261,6 +261,7 @@ public abstract partial class MultilayerCacheBase
         private async ValueTask<object?> FetchAndKeepStaleAwareAsync(TOptions options, CachePolicy policy, IInFlightRun run)
         {
             var name = options.CacheKey.Name;
+            var began = cache.StaleDropNow();
             var epoch = cache.KeepEpoch(options.TopicKey);
             var change = cache.KeepChange(name);
             var mark = cache.MarkInnerRead(name, options.TopicKey);
@@ -268,7 +269,7 @@ public abstract partial class MultilayerCacheBase
             if (fetched.Found)
             {
                 // A value Redis holds now has replaced the expired copy a failed removal left, so its note has no copy to refuse.
-                cache.ClearStaleDrop(name);
+                cache.ClearStaleDrop(name, began);
                 run.TryCommit((Entry: this, Options: options, Policy: policy, Fetched: fetched, Mark: mark), static s => s.Entry.Keep(s.Options, s.Policy, s.Fetched, s.Mark));
             }
             else if (fetched is IStaleMiss miss)
