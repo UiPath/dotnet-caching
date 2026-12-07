@@ -56,6 +56,19 @@ public sealed class KeyMoveStartupTests
     }
 
     [Theory]
+    [InlineData("1", 1)]
+    [InlineData(null, null)]
+    public async Task The_replica_count_under_the_router_section_reaches_the_key_move_node(string? replicas, int? expected)
+    {
+        await using var provider = Provider(App.InMemoryDefaultWithRedis, timing: replicas is null ? null : ("ExpectedReplicasPerMaster", replicas));
+
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.KeyMove!.Setup.State.ExpectedReplicasPerMaster.Should().Be(expected);
+        router.KeyMove.Setup.State.ExpectedReplicasFromSettings.Should().Be(replicas is not null, "only a count from the setting blocks a larger connected count");
+    }
+
+    [Theory]
     [InlineData(App.InMemoryDefaultWithRedis)]
     [InlineData(App.NoKeyMove)]
     public async Task A_configuration_that_needs_no_other_cache_starts(App app)

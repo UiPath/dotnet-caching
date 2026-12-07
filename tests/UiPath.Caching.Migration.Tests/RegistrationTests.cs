@@ -11,6 +11,9 @@ namespace UiPath.Caching.Migration.Tests;
 [Collection("RedisIntegration")]
 public sealed class RegistrationTests(RedisFixture fixture)
 {
+    private const string ReplicasSetting = "Router:KeyMove:ExpectedReplicasPerMaster";
+    private const string PolicySetting = "Router:KeyMove:EvictionPolicy";
+
     /// <summary>
     /// Every option and default of the library that the router's stack inherits. A new option or a changed default fails here: decide whether
     /// <see cref="RegistrationValidator"/> needs a rule for it, then update this list.
@@ -239,6 +242,71 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var twice = () => new RouterBuilder().Exclude("a", "r").Exclude("a", "r");
         twice.Should().Throw<ArgumentException>();
     }
+
+    [Fact]
+    public void Key_move_server_facts_are_read_from_the_router_section_over_the_setup()
+    {
+        var config = Settings((ReplicasSetting, " 1 "), (PolicySetting, " volatile-lru "));
+        var setup = new UiPath.Caching.KeyMove.KeyMoveStateOptions { ExpectedReplicasPerMaster = 2, EvictionPolicy = "noeviction", MarkerLimit = 7 };
+
+        var configured = RouterServiceCollectionExtensions.ReadKeyMoveState(setup, config.GetSection("Router"));
+        var unset = RouterServiceCollectionExtensions.ReadKeyMoveState(setup, config.GetSection("Other"));
+        var defaults = RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Other"));
+
+        configured.ExpectedReplicasPerMaster.Should().Be(1);
+        configured.ExpectedReplicasFromSettings.Should().BeTrue();
+        configured.EvictionPolicy.Should().Be("volatile-lru");
+        configured.MarkerLimit.Should().Be(7, "a setting changes only the server fact it names");
+        unset.Should().Be(setup);
+        defaults.ExpectedReplicasPerMaster.Should().BeNull();
+        defaults.ExpectedReplicasFromSettings.Should().BeFalse();
+        defaults.EvictionPolicy.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("0", "noeviction")]
+    [InlineData("1", "NoEviction")]
+    [InlineData("12", "volatile-lru")]
+    [InlineData("3", "allkeys-lfu")]
+    [InlineData("", "")]
+    [InlineData(null, "volatile-ttl")]
+    public void Valid_key_move_server_facts_pass_startup_validation(string? replicas, string? policy)
+    {
+        var config = Settings((ReplicasSetting, replicas), (PolicySetting, policy));
+
+        RegistrationValidator.KeyMoveViolations(config.GetSection("Router:KeyMove")).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("-1", null, "ExpectedReplicasPerMaster")]
+    [InlineData("1.5", null, "ExpectedReplicasPerMaster")]
+    [InlineData("two", null, "ExpectedReplicasPerMaster")]
+    [InlineData(null, "lru", "EvictionPolicy")]
+    [InlineData(null, "volatile-", "EvictionPolicy")]
+    [InlineData(null, "allkeys-lru;", "EvictionPolicy")]
+    [InlineData(null, "no eviction", "EvictionPolicy")]
+    public void An_invalid_key_move_server_fact_fails_startup_and_names_the_setting(string? replicas, string? policy, string setting)
+    {
+        var config = Settings((ReplicasSetting, replicas), (PolicySetting, policy));
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+
+        RegistrationValidator.KeyMoveViolations(config.GetSection("Router:KeyMove")).Should().ContainSingle().Which.Should().StartWith($"Router:KeyMove:{setting} must");
+        read.Should().Throw<InvalidOperationException>().WithMessage($"Router:KeyMove:{setting} must*");
+    }
+
+    [Fact]
+    public void Both_invalid_key_move_server_facts_are_reported_at_once()
+    {
+        var config = Settings((ReplicasSetting, "-1"), (PolicySetting, "lru"));
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage("*ExpectedReplicasPerMaster must*EvictionPolicy must*");
+    }
+
+    private static IConfigurationRoot Settings(params (string Key, string? Value)[] values) =>
+        new ConfigurationBuilder().AddInMemoryCollection(values.Where(value => value.Value is not null).ToDictionary(value => value.Key, value => value.Value)).Build();
 
     private static ICache RouterCache(ServiceProvider provider) =>
         provider.GetRequiredKeyedService<ICacheFactory>(RouterServiceCollectionExtensions.StackName).CreateCache(KnownCacheProviderNames.Redis);

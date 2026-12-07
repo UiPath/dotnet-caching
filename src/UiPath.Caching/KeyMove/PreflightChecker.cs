@@ -7,7 +7,11 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Checks every master before a forward transition.</summary>
 internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null)
 {
+    internal const string ReplicasMismatch = "replicas_mismatch";
     private const string ClockSkew = "clock_skew";
+    private const string EvictionPolicy = "eviction_policy";
+    private const string EvictionPolicyMismatch = "eviction_policy_mismatch";
+    private const string EvictionPolicyUnknown = "eviction_policy_unknown";
     private const string SourceLayoutInvalid = "source_layout_invalid";
     private const string SourceLayoutRequiresScripts = "source_layout_requires_scripts";
 
@@ -27,8 +31,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
             CheckReplicas(failures, master, probe);
-            CheckEviction(failures, master.Endpoint, probe, replicasOnly);
             var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, cancellationToken).ConfigureAwait(false);
+            CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? MultiplexerTopology.EvictionPolicyFromInfo(info), replicasOnly);
             if (!replicasOnly)
             {
                 memory.Add(PrimaryMemory.FromInfo(master.Endpoint, info, limit));
@@ -66,10 +70,11 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 {
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
                     CheckReplicas(failures, master, probe);
-                    CheckEviction(failures, master.Endpoint, probe, replicasOnly: false);
                     var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
                     identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
-                    memory.Add(await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false));
+                    var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false);
+                    memory.Add(reading);
+                    CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? infoPolicy, replicasOnly: false);
                     await CheckClockAsync(failures, master.Endpoint, clock, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (IsUnreadable(ex))
@@ -138,7 +143,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
-    private static async Task<InstanceMemoryReading> ReadPrimaryAsync(
+    // The reading, and the maxmemory-policy the admin INFO memory names: a connection without admin commands probes none.
+    private static async Task<(InstanceMemoryReading Reading, string? Policy)> ReadPrimaryAsync(
         List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, TimeProvider clock, CancellationToken cancellationToken)
     {
         var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
@@ -157,29 +163,18 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
 
         var reading = new InstanceMemoryReading(side, at, memory, probe.ConnectedReplicas, appendOnly);
+        var policy = MultiplexerTopology.EvictionPolicyFromInfo(info);
         if (side != RecordSide.Src)
         {
-            return reading;
+            return (reading, policy);
         }
 
         var keyspace = await server.InfoRawAsync("keyspace", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return reading with
+        return (reading with
         {
             DatasetBytes = PrimaryMemory.DatasetBytesFromInfo(info),
             DatasetKeys = InstanceKeyspace.Parse(keyspace).Values.Sum(),
-        };
-    }
-
-    private static void CheckReplicas(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe)
-    {
-        if (master.ConfiguredReplicas == MasterLayout.UnknownReplicas)
-        {
-            failures.Add(new PreflightFailure("replicas_unknown", $"{master.Endpoint}: the number of replicas is not configured"));
-        }
-        else if (probe.ConnectedReplicas < master.ConfiguredReplicas)
-        {
-            failures.Add(new PreflightFailure("replica_unhealthy", $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
-        }
+        }, policy);
     }
 
     private static bool IsSafePolicy(string policy) =>
@@ -258,23 +253,45 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
-    private void CheckEviction(List<PreflightFailure> failures, EndPoint master, MasterProbe probe, bool replicasOnly)
+    private void CheckReplicas(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe)
+    {
+        if (master.ConfiguredReplicas == MasterLayout.UnknownReplicas)
+        {
+            failures.Add(new PreflightFailure("replicas_unknown", $"{master.Endpoint}: the number of replicas is not configured"));
+        }
+        else if (probe.ConnectedReplicas < master.ConfiguredReplicas)
+        {
+            failures.Add(new PreflightFailure("replica_unhealthy", $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
+        }
+        else if (options.ExpectedReplicasFromSettings && probe.ConnectedReplicas > master.ConfiguredReplicas)
+        {
+            // A set count below the real one would let a barrier wait for fewer replicas than the primary has, or for none.
+            failures.Add(new PreflightFailure(ReplicasMismatch, $"{master.Endpoint}: {probe.ConnectedReplicas} replicas connected but {master.ConfiguredReplicas} configured"));
+        }
+    }
+
+    // The policy the server reports, by the probe or by the admin INFO, counts; the attested one stands in only when the server tells none, and is never trusted over a read.
+    private void CheckEviction(List<PreflightFailure> failures, EndPoint master, string? read, bool replicasOnly)
     {
         if (replicasOnly)
         {
             return;
         }
 
-        if (probe.MaxmemoryPolicy is null)
+        var attested = options.EvictionPolicy;
+        if (read is not null && attested is not null && !read.Equals(attested, StringComparison.OrdinalIgnoreCase))
         {
-            if (!options.EvictionPolicyAttested)
-            {
-                failures.Add(new PreflightFailure("eviction_policy_unknown", $"{master}: the connection cannot read maxmemory-policy and nothing attests it"));
-            }
+            failures.Add(new PreflightFailure(EvictionPolicyMismatch, $"{master}: the server reports {read} but configuration attests {attested}"));
         }
-        else if (!IsSafePolicy(probe.MaxmemoryPolicy))
+
+        var policy = read ?? attested;
+        if (policy is null)
         {
-            failures.Add(new PreflightFailure("eviction_policy", $"{master}: {probe.MaxmemoryPolicy} can evict control records"));
+            failures.Add(new PreflightFailure(EvictionPolicyUnknown, $"{master}: neither CONFIG GET nor INFO reads maxmemory-policy and nothing attests it"));
+        }
+        else if (!IsSafePolicy(policy))
+        {
+            failures.Add(new PreflightFailure(EvictionPolicy, read is null ? $"{master}: the attested {policy} can evict control records" : $"{master}: {policy} can evict control records"));
         }
     }
 

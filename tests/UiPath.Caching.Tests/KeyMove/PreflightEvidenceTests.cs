@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 public class PreflightEvidenceTests
 {
-    private static readonly KeyMoveStateOptions Options = new() { ExpectedReplicasPerMaster = 0, EvictionPolicyAttested = true, ClockSkewBound = Timeout.InfiniteTimeSpan };
+    private static readonly KeyMoveStateOptions Options = new() { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction", ClockSkewBound = Timeout.InfiniteTimeSpan };
     private static readonly EndPoint First = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 6379);
     private static readonly EndPoint Second = new IPEndPoint(IPAddress.Parse("10.0.0.2"), 6379);
 

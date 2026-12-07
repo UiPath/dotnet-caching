@@ -129,7 +129,7 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_stuck_forward_transition_resumes_only_when_the_barrier_confirms()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicy = "noeviction" };
         await using var kit = await DriverKit.CreateAsync(fixture, state: options);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 0;
@@ -160,7 +160,7 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
     [Fact]
     public async Task The_flag_back_abandons_a_transition_that_waits_at_a_failed_barrier_with_the_barriers_skipped()
     {
-        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicyAttested = true };
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50), EvictionPolicy = "noeviction" };
         await using var kit = await DriverKit.CreateAsync(fixture, state: options);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 0;

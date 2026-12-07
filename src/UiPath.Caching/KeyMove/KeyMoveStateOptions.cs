@@ -1,6 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class KeyMoveStateOptions
+internal sealed record KeyMoveStateOptions
 {
     internal static readonly TimeSpan DefaultClockSkewBound = TimeSpan.FromSeconds(2);
 
@@ -22,8 +22,11 @@ internal sealed class KeyMoveStateOptions
 
     public TimeSpan BarrierWait { get; init; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>Replicas configured for each master when the topology does not say; null reads them from the topology.</summary>
+    /// <summary>Replicas configured for each master (<c>KeyMove:ExpectedReplicasPerMaster</c>); null reads them from the cluster topology, and a standalone server then has no count.</summary>
     public int? ExpectedReplicasPerMaster { get; init; }
+
+    /// <summary>The count comes from <c>KeyMove:ExpectedReplicasPerMaster</c>, so a primary with more connected replicas than that blocks a start (<c>replicas_mismatch</c>).</summary>
+    public bool ExpectedReplicasFromSettings { get; init; }
 
     /// <summary>The bound of the Dst health read that runs immediately before the first Src write of a transition (<c>dst_preflight</c>); a read that exceeds it fails the step, which waits.</summary>
     public TimeSpan DstPreflightTimeout { get; init; } = TimeSpan.FromSeconds(2);
@@ -82,8 +85,8 @@ internal sealed class KeyMoveStateOptions
     /// <summary>How long a master that failed a barrier counts as failing for the way back.</summary>
     public TimeSpan BarrierFailureWindow { get; init; } = TimeSpan.FromMinutes(10);
 
-    /// <summary>The operator states in configuration that the eviction policy is <c>noeviction</c> or a <c>volatile-*</c> one.</summary>
-    public bool EvictionPolicyAttested { get; init; }
+    /// <summary>The <c>maxmemory-policy</c> the operator states in configuration (<c>KeyMove:EvictionPolicy</c>); it counts only when the server tells neither by <c>CONFIG GET</c> nor by <c>INFO memory</c>, and a policy the server reports that differs from it blocks a start.</summary>
+    public string? EvictionPolicy { get; init; }
 
     public bool ClockSkewChecked => ClockSkewBound != Timeout.InfiniteTimeSpan;
 
