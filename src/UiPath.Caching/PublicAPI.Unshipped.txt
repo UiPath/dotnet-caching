@@ -1,4 +1,5 @@
 #nullable enable
+static UiPath.Caching.Config.ValueSerializerBuilderExtensions.AddJsonValueSerializer(this UiPath.Caching.Config.ICachingBuilder! builder, string! name = "json-headered", System.Text.Json.JsonSerializerOptions? options = null) -> UiPath.Caching.Config.ICachingBuilder!
 static UiPath.Caching.Config.ValueSerializerBuilderExtensions.AddValueSerializer(this UiPath.Caching.Config.ICachingBuilder! builder, string! name, System.Collections.Generic.IReadOnlyList<int>! formatIds, System.Func<System.IServiceProvider!, UiPath.Caching.ICacheValueSerializer!>! factory) -> UiPath.Caching.Config.ICachingBuilder!
 UiPath.Caching.Config.ValueSerializerBuilderExtensions
 UiPath.Caching.Redis.ConnectionStateMonitor.ConnectionStateMonitor(UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, System.TimeSpan monitorInterval, System.TimeProvider! timeProvider, params UiPath.Caching.IConnectionState![]! connectionStates) -> void

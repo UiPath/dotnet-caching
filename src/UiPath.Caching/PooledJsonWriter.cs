@@ -81,7 +81,7 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
     }
 
     /// <summary>Mirrors the writer settings <see cref="JsonSerializer"/> derives from the options, so the bytes match.</summary>
-    private static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
+    internal static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
     {
         Encoder = options.Encoder,
         Indented = options.WriteIndented,

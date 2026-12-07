@@ -1,3 +1,4 @@
+using System.Text.Json;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Config;
@@ -48,6 +49,15 @@ public static class ValueSerializerBuilderExtensions
 
         bool IsReplaced(ValueSerializerRegistration r) =>
             r.Forwarded && (SameName(r.Name, name) || existing.Any(o => !o.Forwarded && SameName(o.Name, r.Name)));
+    }
+
+    /// <summary>Registers the default proxy's JSON behind format id <see cref="CacheValueFormats.Json"/> as <paramref name="name"/>, selectable per policy through <c>Serializer.Write</c>.</summary>
+    /// <remarks>With <paramref name="options"/> null it takes the <see cref="JsonSerializerOptions"/> the default proxy resolves from the container.</remarks>
+    public static ICachingBuilder AddJsonValueSerializer(this ICachingBuilder builder, string name = "json-headered", JsonSerializerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        return builder.AddValueSerializer(name, [CacheValueFormats.Json], sp => new JsonCacheValueSerializer(options ?? sp.GetService<JsonSerializerOptions>()));
     }
 
     private static bool SameName(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

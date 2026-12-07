@@ -124,6 +124,21 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         framed.Should().BeLessThanOrEqualTo(unframed + head + NoiseBytes, $"the unframed read allocated {unframed} B and the framed one {framed} B");
     }
 
+    [Fact]
+    public async Task A_framed_read_through_the_JSON_serializer_does_not_copy_the_value()
+    {
+        SkipUnlessAllocationsAreMeasured();
+        var inner = Headered(CacheValueFormats.Json, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(LongValue));
+        var unframedHits = await StoreAsync(Node(valueSerializer: new JsonCacheValueSerializer(null)), Fast, inner, Unframed);
+        var framedHits = await StoreAsync(Node(FrameClock.Client, new JsonCacheValueSerializer(null)), Fast, inner, DeadlineFrame);
+
+        var (unframed, framed) = await TotalPerHitAsync(unframedHits, framedHits);
+        var head = HeadInReply(inner.Length);
+
+        output.WriteLine($"{RuntimeTfm()}: unframed headered JSON hit {unframed} B, framed headered JSON hit {framed} B, deadline head in the reply {head} B");
+        framed.Should().BeLessThanOrEqualTo(unframed + head + NoiseBytes, $"the unframed read allocated {unframed} B and the framed one {framed} B");
+    }
+
     public void Dispose()
     {
         foreach (var node in _nodes)
@@ -303,7 +318,7 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         return [.. values.Select(value => (byte[]?)value)];
     }
 
-    private ICache Node(FrameClock frameClock = FrameClock.Server, PassthroughValueSerializer? valueSerializer = null)
+    private ICache Node(FrameClock frameClock = FrameClock.Server, ICacheValueSerializer? valueSerializer = null)
     {
         var node = new ServiceCollection()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))

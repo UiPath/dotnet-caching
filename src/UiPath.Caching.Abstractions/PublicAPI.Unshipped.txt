@@ -1,6 +1,7 @@
 #nullable enable
 const UiPath.Caching.CacheValueFormats.FirstConsumer = 16 -> int
 const UiPath.Caching.CacheValueFormats.FirstExtended = 256 -> int
+const UiPath.Caching.CacheValueFormats.Json = 1 -> int
 const UiPath.Caching.CacheValueFormats.JsonName = "json" -> string!
 const UiPath.Caching.CacheValueFormats.UnknownName = "unknown" -> string!
 const UiPath.Caching.CacheValueFormats.LastConsumer = 30 -> int
