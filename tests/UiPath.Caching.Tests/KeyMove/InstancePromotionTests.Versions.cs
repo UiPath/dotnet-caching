@@ -99,13 +99,13 @@ public sealed partial class InstancePromotionTests
     }
 
     // A witness whose two sides take the given server version, as a probe of an older or newer server would report it.
-    private static InstanceWitness VersionedWitness(TwoServerKit kit, Version version, IDatabase? src = null)
+    private static InstanceWitness VersionedWitness(TwoServerKit kit, Version version, IDatabase? src = null, IDatabase? dst = null)
     {
         var srcSide = Versioned(kit.SrcCapabilities);
         var dstSide = Versioned(kit.DstCapabilities);
         return new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time);
 
-        MoveScripts Scripts(RecordSide side) => side == RecordSide.Src ? srcSide.MoveScriptsOn(src ?? kit.RawSrc, "src") : dstSide.MoveScriptsOn(kit.RawDst, "dst");
+        MoveScripts Scripts(RecordSide side) => side == RecordSide.Src ? srcSide.MoveScriptsOn(src ?? kit.RawSrc, "src") : dstSide.MoveScriptsOn(dst ?? kit.RawDst, "dst");
 
         SideCapabilities Versioned(SideCapabilities side) => side with { Masters = [.. side.Masters.Select(master => master with { Version = version })] };
     }

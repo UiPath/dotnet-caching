@@ -94,7 +94,8 @@ internal sealed partial class MoveScripts
     // An absent-only publish takes a target with effects and no value for a delete, as a read does, and tells an equal value from another one.
     // An equal value counts as the source's only while it cannot outlive the source copy (see bounded). Codes 2 and 4 publish nothing and record the token
     // alone, so the replica wait and the witness that follow prove the copy or the delete the source copy then gives way to.
-    // A forward copy with a life leaves a copy record that expires with it and holds the source expiry its deadline was bounded by.
+    // A forward copy with a life leaves a copy record that holds the source expiry its deadline was bounded by. The record is set after the copy, so before 7.0,
+    // where time moves during a script, it never expires before the copy.
     private const string InstancePublishScript = WitnessDigestLua + """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
         if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
@@ -157,11 +158,11 @@ internal sealed partial class MoveScripts
           local at = string.format('%.0f', deadline)
           local copied = ARGV[3] == 'nx' and source >= 0
           if ARGV[12] == '1' then
-            if copied then redis.call('SET', KEYS[6], ARGV[13], 'PXAT', at) end
             redis.call('SET', KEYS[3], ARGV[4], 'PXAT', at)
+            if copied then redis.call('SET', KEYS[6], ARGV[13], 'PXAT', at) end
           else
-            if copied then redis.call('SET', KEYS[6], ARGV[13], 'PX', string.format('%.0f', left)) end
             redis.call('SET', KEYS[3], ARGV[4], 'PX', string.format('%.0f', left))
+            if copied then redis.call('SET', KEYS[6], ARGV[13], 'PX', string.format('%.0f', left)) end
           end
         end
         redis.call('SET', KEYS[2], ARGV[7], 'PX', ARGV[8])
@@ -541,7 +542,7 @@ internal sealed partial class MoveScripts
 
         if (await ServerTimeAsync(keys.Data).ConfigureAwait(false) < p.CapturedAt)
         {
-            return ClockMoved;
+            return await ClockRefusalAsync(keys, witnesses, id, p).ConfigureAwait(false);
         }
 
         var life = new Expiration(DateTimeOffset.FromUnixTimeMilliseconds(PublishDeadline(p)).UtcDateTime);
@@ -563,6 +564,31 @@ internal sealed partial class MoveScripts
                 // The deadline key expires at the deadline even if this cleanup cannot reach Redis.
             }
         }
+    }
+
+    // The script's order: the identity, the fence and the witness refuse before the clock does. Null when a read aborted and the attempt runs again.
+    private async Task<long?> ClockRefusalAsync(CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication p)
+    {
+        var transaction = _db.CreateTransaction();
+        var held = transaction.HashGetAsync(keys.Control, StateFields.Id, Master);
+        var fence = transaction.StringGetAsync(keys.Fence, Master);
+        var seen = transaction.SetMembersAsync(witnesses, Master);
+        if (!await ExecuteAllAsync(transaction, [held, fence, seen]).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (held.Result != id)
+        {
+            return IdentityMismatch;
+        }
+
+        if (fence.Result != p.Fence)
+        {
+            return FenceMoved;
+        }
+
+        return seen.Result.ToHashSet().SetEquals(p.Witnessed) ? ClockMoved : SourceMoved;
     }
 
     private async Task<long?> TryInstancePublishOnceAsync(
