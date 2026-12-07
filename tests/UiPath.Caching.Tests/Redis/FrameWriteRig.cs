@@ -521,6 +521,7 @@ internal sealed class FrameWriteRig : IAsyncDisposable
                 "CreateTransaction" => "MULTI",
                 "CreateBatch" => "BATCH",
                 "ExecuteAsync" when method.DeclaringType == typeof(ITransaction) => "EXEC",
+                "ExecuteAsync" when args is ["PTTL", ..] => "PTTL",
                 "ScriptEvaluateReadOnlyAsync" => "EVAL_RO",
                 "ScriptEvaluateAsync" => "EVAL",
                 "StringSetAsync" => "SET",

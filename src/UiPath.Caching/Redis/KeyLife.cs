@@ -8,6 +8,7 @@ internal readonly struct KeyLife
     private const byte JudgedKind = 3;
     private const byte EmbeddedKind = 4;
     private const byte ClientKind = 5;
+    private const byte CarriedKind = 6;
 
     private readonly long _ticks;
     private readonly long _sentAt;
@@ -34,6 +35,9 @@ internal readonly struct KeyLife
     /// <summary>A read under <c>FrameClock.Client</c>: the frame's own expiration on this node's clock judges it, and the Never sentinel is a miss.</summary>
     public static KeyLife Client { get; } = new(ClientKind, 0, 0, false);
 
+    /// <summary>An entry read under <c>FrameClock.Client</c> that sent one GET: a frame that carries the key's deadline is judged by it on this node's clock, the Never sentinel included; any other frame asks for another read.</summary>
+    public static KeyLife Carried { get; } = new(CarriedKind, 0, 0, false);
+
     public bool IsLate => _kind == LateKind;
 
     public bool IsAnchored => _kind == AnchoredKind;
@@ -43,6 +47,8 @@ internal readonly struct KeyLife
     public bool IsEmbedded => _kind == EmbeddedKind;
 
     public bool IsClient => _kind == ClientKind;
+
+    public bool IsCarried => _kind == CarriedKind;
 
     /// <summary>The deadline of a late read; null for a key without a TTL.</summary>
     public DateTimeOffset? Deadline => IsLate && _bounded ? new DateTimeOffset(_ticks, TimeSpan.Zero) : null;

@@ -7,6 +7,9 @@ internal sealed partial class RedisCache
 {
     bool IStaleCopyTier.GivesStaleCopies => EntryMetadataEnabled;
 
+    /// <summary>Whether an entry read under a format without a window starts with a GET or MGET that a deadline frame answers alone.</summary>
+    private bool OneGetEntryRead => _clientFrameClock && EntryMetadataEnabled && FrameWrites.Allowed;
+
     [OverloadResolutionPriority(1)]
     public ValueTask<T?> GetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
@@ -165,6 +168,11 @@ internal sealed partial class RedisCache
 
     private static bool StartsLikeFrame(in RedisValue value) =>
         !value.IsNull && value.Length() > 0 && ((ReadOnlyMemory<byte>)value).Span[0] == EntryFrame.Header;
+
+    /// <summary>Whether a first read under the client's clock needs the key's PTTL: a missing key, a frame with a window and a deadline frame still ahead of <paramref name="now"/> answer without it.</summary>
+    // A deadline that passed on this clock may be skew, so the server's TTL judges it.
+    private static bool NeedsTimeToLive(in RedisValue value, DateTimeOffset now) =>
+        !value.IsNull && !(TryReadFrame(value, out var frame, decodeETag: false) && (frame.HasWindow || (frame.HasDeadline && frame.Expiration > now)));
 
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -673,7 +681,7 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat =>
         format.Frame.Window > TimeSpan.Zero
             ? GetCacheEntryAnchoredAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token)
-            : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token);
+            : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token, oneGet: OneGetEntryRead);
 
     private ICacheEntry<T?> StartEntryRead<T>(
         CacheKey cacheKey, string methodName, out RedisKey redisKey, out TelemetryScope operation, out bool connected, CancellationToken token)
@@ -696,9 +704,9 @@ internal sealed partial class RedisCache
     private ValueTask<bool> RemoveUnreadableEntryAsync<T>(RedisKey key, RedisValue value, int unreadable, CancellationToken token) =>
         unreadable == 0 ? default : RemoveUnreadableAsync<T>(key, value, unreadable, token);
 
-    /// <summary>The entry read starting with a plain value and TTL pair.</summary>
+    /// <summary>The entry read starting with a plain value and TTL pair, or with <paramref name="oneGet"/> a GET that a deadline frame answers alone.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch. The entry value and shaped result types are separate type parameters.")]
-    private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token)
+    private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token, bool oneGet = false)
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
@@ -713,33 +721,53 @@ internal sealed partial class RedisCache
         var answered = false;
         try
         {
-            // Per attempt; boxed so the pipeline stays bool.
-            var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
-            var committed = await _read.ExecuteAsync(static async (s, token) =>
+            RedisValue value;
+            DateTimeOffset? expiration;
+            KeyLife life;
+            if (oneGet)
             {
-                token.ThrowIfCancellationRequested();
-                await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: false).ConfigureAwait(false);
-                return true;
-            },
-            (Self: this, Key: redisKey, Read: read),
-            default,
-            token).ConfigureAwait(false);
+                (value, life) = await ReadCarriedAsync(redisKey, token).ConfigureAwait(false);
+                if (!life.IsCarried && !life.IsLate)
+                {
+                    // The pipeline gave its default: an open circuit refused the GET or the PTTL.
+                    ret = UnconfirmedMiss<T>.Instance;
+                    return TShape.Of(ret, false, redisKey, operation);
+                }
 
-            if (!committed || read.Value is not { } result)
+                expiration = life.Deadline;
+            }
+            else
             {
-                // The pipeline gave its default: an open circuit refused the read.
-                ret = UnconfirmedMiss<T>.Instance;
-                return TShape.Of(ret, false, redisKey, operation);
+                // Per attempt; boxed so the pipeline stays bool.
+                var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+                var committed = await _read.ExecuteAsync(static async (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: false).ConfigureAwait(false);
+                    return true;
+                },
+                (Self: this, Key: redisKey, Read: read),
+                default,
+                token).ConfigureAwait(false);
+
+                if (!committed || read.Value is not { } result)
+                {
+                    // The pipeline gave its default: an open circuit refused the read.
+                    ret = UnconfirmedMiss<T>.Instance;
+                    return TShape.Of(ret, false, redisKey, operation);
+                }
+
+                (value, expiration) = result.Value;
+                life = KeyLife.Late(expiration);
             }
 
             answered = true;
-            var (value, expiration) = result.Value;
-            var (entry, readAgain, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, KeyLife.Late(expiration), expiration, format);
+            var (entry, readAgain, frameExpired, unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, expiration, format);
             if (readAgain)
             {
-                // A late read never accepts a frame with a window. The anchored read alone judges it, so until it answers the key may hold a value.
+                // Neither a late read nor a one-GET read accepts a frame with a window. The anchored read alone judges it, so until it answers the key may hold a value.
                 answered = false;
-                (value, var life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
+                (value, life) = await ReadAtomicAsync(redisKey, token).ConfigureAwait(false);
                 if (!life.IsAnchored)
                 {
                     // The pipeline gave its default: the anchored read was refused.
@@ -776,6 +804,144 @@ internal sealed partial class RedisCache
 
         return TShape.Of(ret, expired, redisKey, operation);
     }
+
+    /// <summary>The first read of an entry under the client's clock: one GET on the primary, then a PTTL only for a value that is neither a deadline frame still ahead nor one with a window. The default life is a refused read.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<(RedisValue Value, KeyLife Life)> ReadCarriedAsync(RedisKey redisKey, CancellationToken token)
+    {
+        var got = await _read.ExecuteAsync(static async (s, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            return (RedisValue?)await s.Self.Database.StringGetAsync(s.Key, CommandFlags.DemandMaster).ConfigureAwait(false);
+        },
+        (Self: this, Key: redisKey),
+        null,
+        token).ConfigureAwait(false);
+
+        if (got is not { } value)
+        {
+            return default;
+        }
+
+        if (!NeedsTimeToLive(value, Clock.GetUtcNow()))
+        {
+            return (value, KeyLife.Carried);
+        }
+
+        return await ReadTimeToLiveAsync(redisKey, token).ConfigureAwait(false) is { } timeToLive ? WithTimeToLive(value, timeToLive) : default;
+    }
+
+    /// <summary>The first read of a batch of entries under the client's clock, per slot. A default life is a key whose MGET or PTTL the server did not answer.</summary>
+    private async Task<(RedisValue[] Values, KeyLife[] Lives)> ReadCarriedManyAsync(RedisKey[] redisKeys, int[][] groups, CancellationToken token)
+    {
+        var values = new RedisValue[redisKeys.Length];
+        var lives = new KeyLife[redisKeys.Length];
+        await PerSlotAsync(
+            groups,
+            (Self: this, Keys: redisKeys, Values: values, Lives: lives, Token: token),
+            static (s, group) => s.Self.ReadCarriedSlotAsync(s.Keys, group, s.Values, s.Lives, s.Token),
+            false,
+            LogRedisCacheException).ConfigureAwait(false);
+        return (values, lives);
+    }
+
+    /// <summary>One slot of <see cref="ReadCarriedManyAsync"/>: one MGET on the primary, then one pipelined PTTL for each value that needs it. False when the pipeline refused the MGET.</summary>
+    private async ValueTask<bool> ReadCarriedSlotAsync(RedisKey[] redisKeys, int[] group, RedisValue[] values, KeyLife[] lives, CancellationToken token)
+    {
+        var got = await _read.ExecuteAsync(static async (s, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            return (RedisValue[]?)await s.Self.Database.StringGetAsync(s.Keys, CommandFlags.DemandMaster).ConfigureAwait(false);
+        },
+        (Self: this, Keys: Pick(redisKeys, group)),
+        null,
+        token).ConfigureAwait(false);
+
+        if (got is not { } read)
+        {
+            return false;
+        }
+
+        List<int>? late = null;
+        var now = Clock.GetUtcNow();
+        for (var j = 0; j < group.Length; j++)
+        {
+            var i = group[j];
+            values[i] = read[j];
+            if (NeedsTimeToLive(read[j], now))
+            {
+                (late ??= []).Add(i);
+            }
+            else
+            {
+                lives[i] = KeyLife.Carried;
+            }
+        }
+
+        if (late is null)
+        {
+            return true;
+        }
+
+        var positions = late.ToArray();
+        if (await ReadTimesToLiveAsync(Pick(redisKeys, positions), token).ConfigureAwait(false) is { } timesToLive)
+        {
+            for (var k = 0; k < positions.Length; k++)
+            {
+                var i = positions[k];
+                (values[i], lives[i]) = WithTimeToLive(values[i], timesToLive[k]);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>A value with its key's PTTL reply: -2 is a key that ended after the read, -1 a key without a TTL.</summary>
+    private (RedisValue Value, KeyLife Life) WithTimeToLive(in RedisValue value, long timeToLive) =>
+        timeToLive == -2 ? (RedisValue.Null, KeyLife.Carried) : (value, KeyLife.Late(LateDeadline(timeToLive, Clock)));
+
+    /// <summary>One PTTL on the primary, as Redis answers it: -2 for a missing key, -1 for a key without a TTL. Null when the pipeline refused it.</summary>
+    private ValueTask<long?> ReadTimeToLiveAsync(RedisKey key, CancellationToken token) =>
+        _read.ExecuteAsync(static async (s, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            // The raw reply: SE.Redis answers a missing key and a key without a TTL with the same null.
+            return (long?)(long)await s.Self.Database.ExecuteAsync("PTTL", [s.Key], CommandFlags.DemandMaster).ConfigureAwait(false);
+        },
+        (Self: this, Key: key),
+        null,
+        token);
+
+    /// <summary>As <see cref="ReadTimeToLiveAsync"/>, one PTTL per key, pipelined in one attempt. Null when the pipeline refused them.</summary>
+    private ValueTask<long[]?> ReadTimesToLiveAsync(RedisKey[] keys, CancellationToken token) =>
+        _read.ExecuteAsync(static async (s, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var sent = new Task<RedisResult>[s.Keys.Length];
+            for (var i = 0; i < sent.Length; i++)
+            {
+                sent[i] = s.Self.Database.ExecuteAsync("PTTL", [s.Keys[i]], CommandFlags.DemandMaster);
+            }
+
+            try
+            {
+                var timesToLive = new long[sent.Length];
+                for (var i = 0; i < sent.Length; i++)
+                {
+                    timesToLive[i] = (long)await sent[i].ConfigureAwait(false);
+                }
+
+                return (long[]?)timesToLive;
+            }
+            catch
+            {
+                Array.ForEach(sent, TaskObservation.Forget);
+                throw;
+            }
+        },
+        (Self: this, Keys: keys),
+        null,
+        token);
 
     /// <summary>The snapshot read: the plain pair, then the anchored read when the frame asks for it. Under a format with a window the anchored read on the master answers alone, with no plain pair first.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -998,27 +1164,37 @@ internal sealed partial class RedisCache
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
             var groups = SlotGroups(redisKeys, _logger);
-            // Under a format with a window no pair is sent: every key goes to the anchored read.
-            var groupReads = await PerSlotAsync(
-                format.Frame.Window > TimeSpan.Zero ? [] : groups,
-                (Self: this, Keys: redisKeys, Token: token),
-                static async (s, group) =>
-                {
-                    var read = new StrongBox<StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?>();
-                    var committed = await s.Self._read.ExecuteAsync(
-                    ReadManyAsync,
-                    (s.Self, Keys: Pick(s.Keys, group), Read: read),
-                    default,
-                    s.Token).ConfigureAwait(false);
-                    return committed ? read.Value : null;
-                },
-                null,
-                LogRedisCacheException).ConfigureAwait(false);
-            answered = true;
+            List<int>? again;
+            if (format.Frame.Window <= TimeSpan.Zero && OneGetEntryRead)
+            {
+                var carried = await ReadCarriedManyAsync(redisKeys, groups, token).ConfigureAwait(false);
+                answered = true;
+                again = RecordCarriedEntries(keys, carried, reads, retValues, format, ref unreadableKeys);
+            }
+            else
+            {
+                // Under a format with a window no pair is sent: every key goes to the anchored read.
+                var groupReads = await PerSlotAsync(
+                    format.Frame.Window > TimeSpan.Zero ? [] : groups,
+                    (Self: this, Keys: redisKeys, Token: token),
+                    static async (s, group) =>
+                    {
+                        var read = new StrongBox<StrongBox<(RedisValue[] Values, DateTimeOffset?[] Expirations)>?>();
+                        var committed = await s.Self._read.ExecuteAsync(
+                        ReadManyAsync,
+                        (s.Self, Keys: Pick(s.Keys, group), Read: read),
+                        default,
+                        s.Token).ConfigureAwait(false);
+                        return committed ? read.Value : null;
+                    },
+                    null,
+                    LogRedisCacheException).ConfigureAwait(false);
+                answered = true;
 
-            List<int>? again = format.Frame.Window > TimeSpan.Zero
-                ? [.. Enumerable.Range(0, keys.Length)]
-                : RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
+                again = format.Frame.Window > TimeSpan.Zero
+                    ? [.. Enumerable.Range(0, keys.Length)]
+                    : RecordEntryGroups(keys, redisKeys, groups, groupReads, reads, retValues, format, ref unreadableKeys);
+            }
 
             if (again is not null)
             {
@@ -1107,24 +1283,53 @@ internal sealed partial class RedisCache
             for (var j = 0; j < group.Length; j++)
             {
                 var i = group[j];
-                var (found, deserialized) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Late(expirations[j]), format, ref unreadableKeys, out var frame);
-                if (frame.ReadAgain)
+                if (RecordEntry(keys, i, values[j], KeyLife.Late(expirations[j]), expirations[j], reads, retValues, format, ref unreadableKeys))
                 {
                     (again ??= []).Add(i);
                 }
-
-                if (!found)
-                {
-                    continue;
-                }
-                reads[i].Hit = true;
-                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(
-                    keys[i],
-                    EntryOf(deserialized, frame.LogicalExpiration ?? Clock.ToDateTimeOffset(expirations[j]), frame));
             }
         }
 
         return again;
+    }
+
+    private List<int>? RecordCarriedEntries<T, TFormat>(CacheKey[] keys, (RedisValue[] Values, KeyLife[] Lives) batch, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+        where TFormat : struct, IValueFormat
+    {
+        List<int>? again = null;
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var life = batch.Lives[i];
+            if (!life.IsCarried && !life.IsLate)
+            {
+                // Its slot's MGET or its own PTTL went unanswered: the key may hold a value. The keys the server answered keep their entries.
+                retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(keys[i], UnconfirmedMiss<T>.Instance);
+                continue;
+            }
+
+            if (RecordEntry(keys, i, batch.Values[i], life, life.Deadline, reads, retValues, format, ref unreadableKeys))
+            {
+                (again ??= []).Add(i);
+            }
+        }
+
+        return again;
+    }
+
+    /// <summary>Records the entry of one key of a batch; true when its frame asks for the anchored read.</summary>
+    private bool RecordEntry<T, TFormat>(CacheKey[] keys, int i, RedisValue value, KeyLife life, DateTimeOffset? expiration, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, ICacheEntry<T?>>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+        where TFormat : struct, IValueFormat
+    {
+        var (found, deserialized) = InterpretBatchRead<T, TFormat>(reads[i].Key, value, life, format, ref unreadableKeys, out var frame);
+        if (found)
+        {
+            reads[i].Hit = true;
+            retValues[i] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(
+                keys[i],
+                EntryOf(deserialized, frame.LogicalExpiration ?? Clock.ToDateTimeOffset(expiration), frame));
+        }
+
+        return frame.ReadAgain;
     }
 
     private ICacheEntry<T?> DefaultEntry<T>() =>
