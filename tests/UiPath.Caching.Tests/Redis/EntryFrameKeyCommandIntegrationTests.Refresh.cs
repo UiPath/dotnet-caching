@@ -1092,6 +1092,38 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         name.Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData(16, RefreshTo.Later)]
+    [InlineData(18, RefreshTo.Later)]
+    [InlineData(20, RefreshTo.Later)]
+    [InlineData(22, RefreshTo.Later)]
+    [InlineData(16, RefreshTo.Never)]
+    [InlineData(18, RefreshTo.Never)]
+    [InlineData(20, RefreshTo.Never)]
+    [InlineData(22, RefreshTo.Never)]
+    public async Task An_open_gate_refresh_rewrites_only_the_deadline_for_every_deadline_flag(int flags, RefreshTo to)
+    {
+        await using var c = await RefreshBeginAsync(clientClock: true);
+        var etag = (flags & 4) != 0 ? "tag" : null;
+        var written = EntryFrame.WriteDeadline(RefreshJson, c.Rig.Manual.GetUtcNow() + TimeSpan.FromMinutes(5), EntryValidators.From(etag, (flags & 2) != 0 ? RefreshStamp : null), etag is null ? 0 : EntryFrame.MeasureETag(etag, out _));
+        written[2].Should().Be((byte)flags);
+        (await c.Rig.Db.StringSetAsync(c.Raw, written, TimeSpan.FromMinutes(5))).Should().BeTrue();
+
+        (await RefreshCallAsync(c, to)).Should().BeTrue();
+
+        var (bytes, ttl) = await RefreshRawAsync(c);
+        var deadline = RefreshDeadline(c, to);
+        var expected = new byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(expected, deadline == DateTimeOffset.MaxValue ? long.MaxValue : deadline.ToUnixTimeMilliseconds());
+        bytes!.Length.Should().Be(written.Length);
+        bytes[3..EntryFrame.DeadlineHeadLength].Should().Equal(expected);
+        bytes[..3].Should().Equal(written[..3]);
+        bytes[EntryFrame.DeadlineHeadLength..].Should().Equal(written[EntryFrame.DeadlineHeadLength..]);
+        EntryFrame.TryRead(bytes, out var frame).Should().BeTrue();
+        frame.Expiration.Should().Be(deadline);
+        AssertDeadlineTtl(ttl, to);
+    }
+
     /// <summary>The deadline a refresh to <paramref name="to"/> asks for, at the millisecond that a frame holds.</summary>
     private static DateTimeOffset RefreshDeadline(RefreshCase c, RefreshTo to)
     {
