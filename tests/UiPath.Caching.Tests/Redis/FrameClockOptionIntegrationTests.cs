@@ -190,6 +190,418 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         got.Should().BeNull();
     }
 
+    [Fact]
+    public async Task An_entry_read_of_a_deadline_frame_is_one_GET_and_reports_the_frame_deadline()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        var deadline = h.Time.GetUtcNow() + FrameHarness.Life;
+        await StoreDeadlineAsync(h, raw, deadline, KeyTtl);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+        var sent = h.Log.Take();
+
+        entry.Found.Should().BeTrue();
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().Be(ToMilliseconds(deadline), "the frame's deadline, not the key's longer TTL");
+        sent.Select(c => c.Command).Should().Equal("GET");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Fact]
+    public async Task An_entry_read_of_a_missing_key_is_one_GET()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        (await h.Db.KeyDeleteAsync(raw)).Should().BeTrue();
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IUnconfirmedMiss>("the server answered");
+        h.TakeLog().Should().Equal("GET");
+    }
+
+    [Theory]
+    [InlineData(Held.PlainValue)]
+    [InlineData(Held.FrameWithoutWindow)]
+    public async Task An_entry_read_of_an_unframed_value_adds_one_PTTL_and_reports_the_key_deadline(Held held)
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await StoreHeldAsync(h, raw, held);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+        var sent = h.Log.Take();
+
+        entry.Found.Should().BeTrue();
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().BeCloseTo(h.Time.GetUtcNow() + KeyTtl, TimeSpan.FromSeconds(5));
+        sent.Select(c => c.Command).Should().Equal("GET", "PTTL");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Fact]
+    public async Task An_entry_read_of_a_never_expiring_deadline_frame_reports_no_expiration()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await StoreDeadlineAsync(h, raw, DateTimeOffset.MaxValue, null);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Found.Should().BeTrue();
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().Be(DateTimeOffset.MaxValue);
+        h.TakeLog().Should().Equal("GET");
+    }
+
+    [Fact]
+    public async Task A_deadline_frame_past_its_expiration_on_this_clock_is_judged_by_the_key_TTL()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await StoreDeadlineAsync(h, raw, h.Time.GetUtcNow() + FrameHarness.Life, KeyTtl);
+        h.Time.Advance(FrameHarness.Passed);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+        var sent = h.Log.Take();
+
+        entry.Found.Should().BeTrue("the frame ended on this node's clock, but the key still lives on the server");
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().BeCloseTo(h.Time.GetUtcNow() + KeyTtl, TimeSpan.FromSeconds(5), "the key's deadline from the server, not the frame's");
+        sent.Select(c => c.Command).Should().Equal("GET", "PTTL");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Fact]
+    public async Task A_value_read_still_returns_a_deadline_frame_past_its_expiration_while_the_key_exists()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await StoreDeadlineAsync(h, raw, h.Time.GetUtcNow() + FrameHarness.Life, KeyTtl);
+        h.Time.Advance(FrameHarness.Passed);
+        h.ClearLog();
+
+        var got = await h.Redis.GetAsync<string>(key, Ct);
+
+        got.Should().Be(Stored, "a value read judges a frame without a window by its key alone");
+        h.TakeLog().Should().Equal("GET");
+    }
+
+    [Theory]
+    [InlineData(Scripts.Off)]
+    [InlineData(Scripts.On)]
+    public async Task A_server_clock_cache_reads_as_before(Scripts scripts)
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, scripts, o => Configure(o, FrameClock.Server));
+        var (key, raw) = await h.KeyAsync();
+        await StoreDeadlineAsync(h, raw, h.Time.GetUtcNow() + FrameHarness.Life, KeyTtl);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().BeCloseTo(h.Time.GetUtcNow() + KeyTtl, TimeSpan.FromSeconds(5), "the server's clock reports the key's TTL");
+        h.TakeLog().Select(c => c is "EVALSHA_RO" ? "EVAL_RO" : c).Should().Equal(scripts == Scripts.On ? ["EVAL_RO"] : ["GET", "PTTL"]);
+    }
+
+    [Theory]
+    [InlineData(Scripts.Off)]
+    [InlineData(Scripts.On)]
+    public async Task A_windowed_format_on_a_client_clock_cache_keeps_the_anchored_read(Scripts scripts)
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, scripts, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await h.StoreFrameAsync(raw, Stored, FrameHarness.Life, KeyTtl);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, Windowed, Ct);
+
+        entry.Value.Should().Be(Stored);
+        AnchoredLog(h.TakeLog(), scripts, true);
+    }
+
+    [Theory]
+    [InlineData(Scripts.Off)]
+    [InlineData(Scripts.On)]
+    public async Task An_entry_read_of_a_windowed_frame_reads_it_again_anchored(Scripts scripts)
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, scripts, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await h.StoreFrameAsync(raw, Stored, FrameHarness.Life, KeyTtl);
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+        var log = h.TakeLog();
+
+        entry.Value.Should().Be(Stored);
+        AnchoredLog(log, scripts, false);
+    }
+
+    [Fact]
+    public async Task Cancelling_between_the_GET_and_the_PTTL_cancels_the_read()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await h.StorePlainAsync(raw, Stored, KeyTtl);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        h.ClearLog();
+        h.Log.OnCommand = c =>
+        {
+            if (c == "GET")
+            {
+                cancel.Cancel();
+            }
+        };
+
+        var read = async () => await h.Redis.GetCacheEntryAsync<string>(key, null, cancel.Token);
+
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        h.TakeLog().Should().Equal("GET");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_refused_GET_or_PTTL_leaves_an_unconfirmed_miss(int refused)
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var node = await rig.NodeAsync(o => o.FrameClock = FrameClock.Client);
+        CacheKey key = $"uc:{Guid.NewGuid():N}";
+        rig.WriteGate.Close();
+        (await node.Cache.SetAsync(key, Stored, FrameHarness.Life, null, Ct)).Should().BeTrue();
+        rig.WriteGate.Open();
+        var reads = 0;
+        rig.Pipelines.GiveUpRead = () => ++reads == refused;
+        rig.Log.Take();
+
+        var entry = await node.Cache.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Should().BeAssignableTo<IUnconfirmedMiss>();
+        rig.Log.Take().Select(c => c.Command).Should().Equal(refused == 1 ? [] : ["GET"]);
+    }
+
+    [Fact]
+    public async Task An_entry_read_whose_key_ends_between_the_GET_and_the_PTTL_is_a_confirmed_miss()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        await h.StorePlainAsync(raw, Stored, KeyTtl);
+        h.ClearLog();
+        // The hook runs before the command is sent: the GET has read the value, the PTTL finds no key.
+        h.Log.OnCommand = c =>
+        {
+            if (c == "PTTL")
+            {
+                h.Db.KeyDelete(raw).Should().BeTrue();
+            }
+        };
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IUnconfirmedMiss>("the PTTL answered that the key is gone");
+        h.TakeLog().Should().Equal("GET", "PTTL");
+    }
+
+    [Fact]
+    public async Task An_entry_read_of_an_unframed_value_without_a_TTL_reports_no_expiration()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (key, raw) = await h.KeyAsync();
+        (await h.Db.StringSetAsync(raw, ((IByteCodecCache)h.Redis).Encode(Stored, null))).Should().BeTrue();
+        h.ClearLog();
+
+        var entry = await h.Redis.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Found.Should().BeTrue();
+        entry.Value.Should().Be(Stored);
+        entry.Expiration.Should().Be(DateTimeOffset.MaxValue);
+        h.TakeLog().Should().Equal("GET", "PTTL");
+    }
+
+    [Theory]
+    [InlineData(Scripts.Off)]
+    [InlineData(Scripts.On)]
+    public async Task A_client_clock_cache_with_entry_metadata_off_reads_with_GET_and_PTTL_as_before(Scripts scripts)
+    {
+        var server = await EntryReadLogAsync(FrameClock.Server);
+
+        var client = await EntryReadLogAsync(FrameClock.Client);
+
+        client.Should().Equal(server);
+
+        async Task<List<string>> EntryReadLogAsync(FrameClock clock)
+        {
+            await using var h = await FrameHarness.StartAsync(fixture, scripts, o =>
+            {
+                Configure(o, clock);
+                o.EntryMetadataEnabled = false;
+            });
+            var (key, raw) = await h.KeyAsync();
+            await h.StorePlainAsync(raw, Stored, KeyTtl);
+            h.ClearLog();
+
+            (await h.Redis.GetCacheEntryAsync<string>(key, null, Ct)).Value.Should().Be(Stored);
+            return [.. h.TakeLog().Select(c => c is "EVALSHA_RO" ? "EVAL_RO" : c)];
+        }
+    }
+
+    [Fact]
+    public async Task A_batch_of_deadline_frames_is_one_MGET()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var keys = new CacheKey[3];
+        var deadlines = new DateTimeOffset[3];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            (keys[i], var raw) = await h.KeyAsync();
+            deadlines[i] = h.Time.GetUtcNow() + FrameHarness.Life + TimeSpan.FromMinutes(i);
+            await StoreDeadlineAsync(h, raw, deadlines[i], KeyTtl);
+        }
+
+        h.ClearLog();
+
+        var entries = await h.Redis.GetCacheEntriesAsync<string>(keys, null, Ct);
+        var sent = h.Log.Take().Where(c => c.Command is "MGET" or "GET" or "PTTL").ToList();
+
+        entries.Select(e => e.Value.Value).Should().Equal(Stored, Stored, Stored);
+        entries.Select(e => e.Value.Expiration).Should().Equal(deadlines.Select(ToMilliseconds), "each frame's deadline, not the key's longer TTL");
+        sent.Select(c => c.Command).Should().Equal("MGET");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Fact]
+    public async Task A_mixed_batch_sends_a_PTTL_only_for_the_values_without_a_deadline()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var keys = new CacheKey[6];
+        var deadlines = new DateTimeOffset[3];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            (keys[i], var raw) = await h.KeyAsync();
+            switch (i)
+            {
+                case < 3:
+                    deadlines[i] = h.Time.GetUtcNow() + FrameHarness.Life + TimeSpan.FromMinutes(i);
+                    await StoreDeadlineAsync(h, raw, deadlines[i], KeyTtl);
+                    break;
+                case < 5:
+                    await h.StorePlainAsync(raw, Stored, KeyTtl + TimeSpan.FromMinutes(i));
+                    break;
+                default:
+                    (await h.Db.KeyDeleteAsync(raw)).Should().BeTrue();
+                    break;
+            }
+        }
+
+        h.ClearLog();
+
+        var entries = await h.Redis.GetCacheEntriesAsync<string>(keys, null, Ct);
+        var sent = h.Log.Take().Where(c => c.Command is "MGET" or "GET" or "PTTL").ToList();
+
+        var now = h.Time.GetUtcNow();
+        entries.Select(e => e.Value.Value).Should().Equal(Stored, Stored, Stored, Stored, Stored, null);
+        entries.Take(3).Select(e => e.Value.Expiration).Should().Equal(deadlines.Select(ToMilliseconds));
+        entries[3].Value.Expiration.Should().BeCloseTo(now + KeyTtl + TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(5));
+        entries[4].Value.Expiration.Should().BeCloseTo(now + KeyTtl + TimeSpan.FromMinutes(4), TimeSpan.FromSeconds(5));
+        entries[5].Value.Found.Should().BeFalse();
+        entries[5].Value.Should().NotBeAssignableTo<IUnconfirmedMiss>("the MGET answered that the key is missing");
+        sent.Select(c => c.Command).Should().Equal("MGET", "PTTL", "PTTL");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Fact]
+    public async Task A_batch_judges_a_deadline_past_this_clock_by_the_key_TTL()
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, Scripts.Off, o => Configure(o, FrameClock.Client));
+        var (ahead, aheadRaw) = await h.KeyAsync();
+        var (past, pastRaw) = await h.KeyAsync();
+        var deadline = h.Time.GetUtcNow() + FrameHarness.Passed + FrameHarness.Life;
+        await StoreDeadlineAsync(h, aheadRaw, deadline, KeyTtl);
+        await StoreDeadlineAsync(h, pastRaw, h.Time.GetUtcNow() + FrameHarness.Life, KeyTtl);
+        h.Time.Advance(FrameHarness.Passed);
+        h.ClearLog();
+
+        var entries = await h.Redis.GetCacheEntriesAsync<string>([ahead, past], null, Ct);
+        var sent = h.Log.Take().Where(c => c.Command is "MGET" or "GET" or "PTTL").ToList();
+
+        entries.Select(e => e.Value.Value).Should().Equal(Stored, Stored);
+        entries[0].Value.Expiration.Should().Be(ToMilliseconds(deadline), "the deadline in the value is still ahead");
+        entries[1].Value.Expiration.Should().BeCloseTo(h.Time.GetUtcNow() + KeyTtl, TimeSpan.FromSeconds(5), "the key's deadline from the server");
+        sent.Select(c => c.Command).Should().Equal("MGET", "PTTL");
+        sent.Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster));
+    }
+
+    [Theory]
+    [InlineData(Scripts.Off)]
+    [InlineData(Scripts.On)]
+    public async Task A_batch_on_a_server_clock_cache_reads_as_before(Scripts scripts)
+    {
+        await using var h = await FrameHarness.StartAsync(fixture, scripts, o => Configure(o, FrameClock.Server));
+        var keys = new CacheKey[3];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            (keys[i], var raw) = await h.KeyAsync();
+            await StoreDeadlineAsync(h, raw, h.Time.GetUtcNow() + FrameHarness.Life, KeyTtl);
+        }
+
+        h.ClearLog();
+
+        var entries = await h.Redis.GetCacheEntriesAsync<string>(keys, null, Ct);
+
+        entries.Should().OnlyContain(e => e.Value.Value == Stored && e.Value.Expiration > h.Time.GetUtcNow() + FrameHarness.Life, "the server's clock reports the key's TTL");
+        h.TakeLog().Select(c => c is "EVALSHA_RO" ? "EVAL_RO" : c).Should().Equal(scripts == Scripts.On ? ["EVAL_RO"] : ["MGET", "PTTL", "PTTL", "PTTL"]);
+    }
+
+    [Fact]
+    public async Task A_batch_with_the_gate_closed_reads_as_before()
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var node = await rig.NodeAsync(o => o.FrameClock = FrameClock.Client);
+        CacheKey[] keys = [$"gc:{Guid.NewGuid():N}", $"gc:{Guid.NewGuid():N}"];
+        foreach (var key in keys)
+        {
+            (await node.Cache.SetAsync(key, Stored, FrameHarness.Life, null, Ct)).Should().BeTrue();
+        }
+
+        rig.WriteGate.Close();
+        rig.Log.Take();
+
+        var entries = await node.Cache.GetCacheEntriesAsync<string>(keys, null, Ct);
+
+        entries.Should().OnlyContain(e => e.Value.Value == Stored);
+        rig.Log.Take().Select(c => c.Command).Where(c => c is "MGET" or "GET" or "PTTL").Should().Equal("MGET", "PTTL", "PTTL");
+    }
+
+    [Fact]
+    public async Task A_refused_PTTL_round_leaves_only_the_values_without_a_deadline_unconfirmed()
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var node = await rig.NodeAsync(o => o.FrameClock = FrameClock.Client);
+        CacheKey framed = $"rp:{Guid.NewGuid():N}";
+        CacheKey unframed = $"rp:{Guid.NewGuid():N}";
+        (await node.Cache.SetAsync(framed, Stored, FrameHarness.Life, null, Ct)).Should().BeTrue();
+        rig.WriteGate.Close();
+        (await node.Cache.SetAsync(unframed, Stored, FrameHarness.Life, null, Ct)).Should().BeTrue();
+        rig.WriteGate.Open();
+        var reads = 0;
+        rig.Pipelines.GiveUpRead = () => ++reads == 2;
+        rig.Log.Take();
+
+        var entries = await node.Cache.GetCacheEntriesAsync<string>([framed, unframed], null, Ct);
+
+        entries[0].Value.Value.Should().Be(Stored, "its deadline frame answered it");
+        entries[1].Value.Should().BeAssignableTo<IUnconfirmedMiss>();
+        rig.Log.Take().Select(c => c.Command).Where(c => c is "MGET" or "GET" or "PTTL").Should().Equal("MGET");
+    }
+
     // A plain value and a frame without a window are served; the rest is a miss, which a get-or-add fills.
     private static string? Expected(Probe probe, Held held)
     {
@@ -223,6 +635,19 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
                 break;
         }
     }
+
+    // A deadline frame written raw; a null TTL leaves the key without one.
+    private static async Task StoreDeadlineAsync(FrameHarness h, RedisKey raw, DateTimeOffset expiration, TimeSpan? keyTtl)
+    {
+        var bytes = EntryFrame.WriteDeadline(((IByteCodecCache)h.Redis).Encode(Stored, null), expiration, null, 0);
+        (await h.Db.StringSetAsync(raw, bytes)).Should().BeTrue();
+        if (keyTtl is { } ttl)
+        {
+            (await h.Db.KeyExpireAsync(raw, ttl)).Should().BeTrue();
+        }
+    }
+
+    private static DateTimeOffset ToMilliseconds(DateTimeOffset at) => DateTimeOffset.FromUnixTimeMilliseconds(at.ToUnixTimeMilliseconds());
 
     // Frames are read on a node that has the option on, and a frame is read as one with a window only under a policy that gives it one.
     // The fenced probe fills behind a tombstone fence, which a plain miss does not.

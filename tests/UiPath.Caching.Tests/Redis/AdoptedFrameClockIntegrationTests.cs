@@ -451,6 +451,139 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         }
     }
 
+    [Fact]
+    public async Task A_local_miss_reads_Redis_with_one_GET_and_keeps_the_value_until_the_frame_deadline()
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var clock = new ManualTimeProvider(rig.Manual.GetUtcNow());
+        var (writer, reader) = await ClientNodesAsync(rig, clock);
+        var cache = reader.Layered;
+        CacheKey key = $"lm:{Guid.NewGuid():N}";
+        (await writer.Cache.SetAsync(key, "A", FrameHarness.Life, null, Ct)).Should().BeTrue();
+        var deadline = clock.GetUtcNow() + FrameHarness.Life;
+        rig.Log.Take();
+
+        var entry = await cache.GetCacheEntryAsync<string>(key, null, Ct);
+
+        Reads(rig).Should().Equal("GET");
+        entry.Value.Should().Be("A");
+        entry.Expiration.Should().BeCloseTo(deadline, TimeSpan.FromSeconds(1), "the deadline in the value");
+
+        clock.Advance(FrameHarness.Life - TimeSpan.FromSeconds(1));
+        (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
+        Reads(rig).Should().BeEmpty("the local copy answers until the frame deadline");
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A", "the frame ended on this node's clock, so the server's TTL judges the key, which still lives");
+        Reads(rig).Should().Equal(["GET", "PTTL"], "the local copy ended at the frame deadline");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_GetOrAdd_miss_sends_no_PTTL(bool held)
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var (writer, reader) = await ClientNodesAsync(rig, new ManualTimeProvider(rig.Manual.GetUtcNow()));
+        CacheKey key = $"gm:{Guid.NewGuid():N}";
+        if (held)
+        {
+            (await writer.Cache.SetAsync(key, "A", FrameHarness.Life, null, Ct)).Should().BeTrue();
+        }
+
+        rig.Log.Take();
+        var ran = 0;
+
+        var got = await reader.Layered.GetOrAddAsync<string>(key, _ => { ran++; return Task.FromResult<string?>("B"); }, FrameHarness.Life, null, Ct);
+        var reads = Reads(rig);
+
+        got.Should().Be(held ? "A" : "B");
+        ran.Should().Be(held ? 0 : 1);
+        reads.Should().Equal("GET");
+    }
+
+    [Fact]
+    public async Task A_second_node_whose_clock_is_ahead_past_the_deadline_asks_the_server_and_keeps_the_value()
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var clock = new ManualTimeProvider(rig.Manual.GetUtcNow() + FrameHarness.Passed);
+        var (writer, reader) = await ClientNodesAsync(rig, clock);
+        var cache = reader.Layered;
+        CacheKey key = $"ga:{Guid.NewGuid():N}";
+        (await writer.Cache.SetAsync(key, "A", FrameHarness.Life, null, Ct)).Should().BeTrue();
+        rig.Log.Take();
+        var ran = 0;
+        Task<string?> Generate(CancellationToken _)
+        {
+            Interlocked.Increment(ref ran);
+            return Task.FromResult<string?>("B");
+        }
+
+        (await cache.GetOrAddAsync<string>(key, Generate, FrameHarness.Life, null, Ct)).Should().Be("A");
+
+        Reads(rig).Should().Equal("GET", "PTTL");
+        ran.Should().Be(0, "the server says the key lives");
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        (await cache.GetOrAddAsync<string>(key, Generate, FrameHarness.Life, null, Ct)).Should().Be("A");
+        Reads(rig).Should().BeEmpty("the local copy answers inside the key's remaining TTL");
+
+        clock.Advance(FrameHarness.Life - TimeSpan.FromMinutes(1));
+        (await cache.GetOrAddAsync<string>(key, Generate, FrameHarness.Life, null, Ct)).Should().Be("A");
+        Reads(rig).Should().Equal(["GET", "PTTL"], "the local copy ended with the key's TTL");
+        ran.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_node_whose_clock_is_far_behind_keeps_the_copy_no_longer_than_its_read_cap()
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        var cap = TimeSpan.FromHours(1);
+        var ahead = TimeSpan.FromHours(10);
+        var clock = new ManualTimeProvider(rig.Manual.GetUtcNow() - (ahead - FrameHarness.Life));
+        var (writer, reader) = await ClientNodesAsync(rig, clock, o => o.LocalMaxExpiration = cap);
+        var cache = reader.Layered;
+        CacheKey key = $"gb:{Guid.NewGuid():N}";
+        (await writer.Cache.SetAsync(key, "A", FrameHarness.Life, null, Ct)).Should().BeTrue();
+        rig.Log.Take();
+
+        var entry = await cache.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Expiration.Should().BeCloseTo(clock.GetUtcNow() + ahead, TimeSpan.FromSeconds(1), "the frame deadline on this node's clock");
+        Reads(rig).Should().Equal("GET");
+        (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
+        Reads(rig).Should().BeEmpty("the local copy answers");
+
+        clock.Advance(cap - TimeSpan.FromSeconds(1));
+        (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
+        Reads(rig).Should().BeEmpty("the local copy lasts until the read cap");
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
+        Reads(rig).Should().Equal(["GET"], "the local copy ended at the read cap");
+    }
+
+    [Theory]
+    [MemberData(nameof(BothScripts))]
+    public async Task A_layered_cache_with_distributed_fail_safe_keeps_the_anchored_read(Scripts scripts)
+    {
+        await using var rig = new FrameWriteRig(fixture);
+        if (scripts == Scripts.On)
+        {
+            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and PEXPIRETIME.");
+        }
+
+        var (writer, reader) = await ClientNodesAsync(rig, new ManualTimeProvider(rig.Manual.GetUtcNow()), scripts: scripts);
+        var policy = FrameWriteRig.Windowed();
+        CacheKey key = $"gf:{Guid.NewGuid():N}";
+        (await writer.Cache.SetAsync(key, "A", FrameHarness.Life, policy, Ct)).Should().BeTrue();
+        rig.Log.Take();
+
+        (await reader.Layered.GetAsync<string>(key, policy, Ct)).Should().Be("A");
+
+        Reads(rig).Select(c => c is "EVALSHA_RO" ? "EVAL_RO" : c).Should().Equal(scripts == Scripts.On ? ["EVAL_RO"] : ["MULTI", "GET", "PTTL", "EXEC"]);
+    }
+
     internal static CachePolicy RehydratePolicy(TimeSpan duration, double threshold) => new()
     {
         DistributedExpiration = duration,
@@ -525,6 +658,23 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         // Today's read first; the anchored read follows only when that one cannot end the frame (Task 2.3, G3).
         FrameHarness.ReadSends(log).Should().BeInRange(1, 2, "the local entry was not a hit: {0}", string.Join(",", log));
     }
+
+    // Two layered nodes over one Redis, both on the client clock: the writer on the rig's clock, the reader on its own.
+    /// <summary>Two client-clock nodes. The tests write through the writer's Redis tier: a layered write also publishes an invalidation, which can reach the reader after it kept its local copy.</summary>
+    private static async Task<(FrameWriteRig.Node Writer, FrameWriteRig.Node Reader)> ClientNodesAsync(FrameWriteRig rig, TimeProvider readerClock, Action<InMemoryRedisCacheOptions>? layered = null, Scripts scripts = Scripts.Off)
+    {
+        void Configure(RedisCacheOptions o)
+        {
+            o.FrameClock = FrameClock.Client;
+            o.ReadScriptsEnabled = scripts == Scripts.On;
+        }
+
+        return (await rig.NodeAsync(Configure), await rig.NodeAsync(Configure, layered: layered, clock: readerClock));
+    }
+
+    /// <summary>The reads the rig's nodes sent since the last take; writes and the cache's own streams are left out.</summary>
+    private static List<string> Reads(FrameWriteRig rig) =>
+        [.. rig.Log.Take().Select(c => c.Command).Where(c => c is "GET" or "MGET" or "PTTL" or "MULTI" or "EXEC" or "EVAL_RO" or "EVALSHA_RO")];
 
     private static Got Of(ICacheEntry<string?> entry) => new(entry.Found, entry.Value, false, entry.Found ? entry.Expiration : null);
 

@@ -637,7 +637,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         var validators = EntryValidators.From(entry.ETag, entry.LastModified);
         if (!entry.HasWindow)
         {
-            return JudgeUnwindowedFrame(life, validators, out frame);
+            return JudgeUnwindowedFrame(entry, life, validators, out frame);
         }
 
         MarkWindowedFrame();
@@ -659,7 +659,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
             return fresh;
         }
 
-        // A late deadline is never too early, so it may end the frame; it never proves it fresh. Unknown proves nothing.
+        // A late deadline is never too early, so it may end the frame; it never proves it fresh. Unknown and Carried prove nothing.
         var expired = life.IsLate && entry.LogicalExpiration(life.Deadline) <= Clock.GetUtcNow();
         frame = new FrameRead(true, true, !expired, expired, null, validators);
         return false;
@@ -693,8 +693,21 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         return (logical, until, fresh, observed);
     }
 
-    private bool JudgeUnwindowedFrame(KeyLife life, EntryValidators? validators, out FrameRead frame)
+    private bool JudgeUnwindowedFrame(in EntryFrame entry, KeyLife life, EntryValidators? validators, out FrameRead frame)
     {
+        if (life.IsCarried)
+        {
+            if (!entry.HasDeadline)
+            {
+                frame = new FrameRead(true, false, true, false, null, validators);
+                return false;
+            }
+
+            var fresh = entry.Expiration > Clock.GetUtcNow();
+            frame = new FrameRead(true, false, false, !fresh, entry.Expiration, validators);
+            return fresh;
+        }
+
         DateTimeOffset? expiration = null;
         if (life.IsAnchored && AnchoredDeadline(life, out var at) is { } end)
         {

@@ -159,6 +159,26 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
         (await WindowedCountAsync(ProviderOf(a))).Should().Be(1, "a frame with no TTL is out of reach: the documented limit");
     }
 
+    [Fact]
+    public async Task With_the_gate_closed_the_entry_read_sends_GET_and_PTTL_and_still_reads_a_deadline_frame()
+    {
+        var node = await _rig.NodeAsync(static o => o.FrameClock = FrameClock.Client);
+        var id = $"{_run}:{Guid.NewGuid():N}";
+        CacheKey key = id;
+        (await node.Cache.SetAsync(key, "v", Life, null, Ct)).Should().BeTrue();
+        var (bytes, _) = await _rig.ReadRawAsync(id);
+        bytes![..3].Should().Equal(0x0E, 0x01, 0x10);
+        _rig.WriteGate.Close();
+        _rig.Log.Take();
+
+        var entry = await node.Cache.GetCacheEntryAsync<string>(key, null, Ct);
+
+        entry.Found.Should().BeTrue();
+        entry.Value.Should().Be("v");
+        entry.Expiration.Should().BeCloseTo(_rig.Manual.GetUtcNow() + Life, TimeSpan.FromSeconds(5));
+        _rig.Log.Take().Select(c => c.Command).Should().Equal("GET", "PTTL");
+    }
+
     private static RedisCacheProvider ProviderOf(FrameWriteRig.Node node) =>
         ((Dictionary<string, ICacheProvider>)Providers.GetValue(node.Factory)!).Values.OfType<RedisCacheProvider>().Single();
 

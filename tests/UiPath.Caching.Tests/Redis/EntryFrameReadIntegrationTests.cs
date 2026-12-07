@@ -305,6 +305,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
                 "KeyTimeToLiveAsync" => "PTTL",
                 "CreateTransaction" => "MULTI",
                 "ExecuteAsync" when method.DeclaringType == typeof(ITransaction) => "EXEC",
+                "ExecuteAsync" when args is ["PTTL", ..] => "PTTL",
                 "ScriptEvaluateReadOnlyAsync" => "EVAL_RO",
                 "ScriptEvaluateAsync" => "EVAL",
                 "StringSetAsync" => "SET",
