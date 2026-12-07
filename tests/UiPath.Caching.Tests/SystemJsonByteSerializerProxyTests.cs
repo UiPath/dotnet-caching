@@ -78,6 +78,21 @@ public class SystemJsonByteSerializerProxyTests
     }
 
     [Fact]
+    public void DeserializeSpan_of_empty_bytes_is_default()
+    {
+        _proxy.DeserializeSpan<Poco>([]).Should().BeNull();
+        _proxy.DeserializeSpan<int>(ReadOnlySpan<byte>.Empty).Should().Be(0);
+    }
+
+    [Fact]
+    public void DeserializeSpan_reads_a_slice_as_Deserialize_reads_its_bytes()
+    {
+        var stored = Encoding.UTF8.GetBytes("xx\"text\"yy");
+
+        _proxy.DeserializeSpan<string>(stored.AsSpan(2, 6)).Should().Be(_proxy.Deserialize<string>(stored[2..8]));
+    }
+
+    [Fact]
     public void Poco_round_trips_as_utf8_json()
     {
         var value = new Poco("x", 42);
