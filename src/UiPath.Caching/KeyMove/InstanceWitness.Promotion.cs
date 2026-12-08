@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -11,7 +12,8 @@ internal sealed partial class InstanceWitness
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A forward capture that finds a marker runs the writer's cleanup instead and publishes nothing. A forward publish never lands on a destination that
+    /// A capture that finds a marker on its target runs the writer's cleanup instead and publishes nothing; a reverse unit cleans a marker of the source
+    /// the same way. A reverse unit whose delete of the destination copy landed also cleans a marker the source holds then. A forward publish never lands on a destination that
     /// holds effects: a delete, or an equal value that cannot outlive the source's, lets the source copy go; anything else keeps both copies.
     /// </para>
     /// <para>
@@ -52,13 +54,13 @@ internal sealed partial class InstanceWitness
         }
     }
 
-    /// <summary>The writer's cleanup of a marker (TCH, CLEAN1 through the source, WIT, CHK, CLEAN2), for a promoter or the sweeper of the forward two-copy states.</summary>
+    /// <summary>The writer's cleanup of a marker (TCH, CLEAN1 through the other side, WIT, CHK, CLEAN2), for a promoter or the sweeper of the two-copy states of either direction.</summary>
     /// <param name="changes">Connection changes on either instance; a change after this call starts ends the cleanup before CLEAN1.</param>
     internal async Task<InstancePromotionOutcome> CleanMarkerAsync(
         string group, string logical, StateRecord adopted, RedisValue marker, ConnectionChanges? changes, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
-        if (!adopted.Durable || adopted.Direction == MoverPasses.Reverse || adopted.State is not (KeyMoveStates.Copying or KeyMoveStates.Copied) || marker.IsNull)
+        if (!adopted.Durable || adopted.State is not (KeyMoveStates.Copying or KeyMoveStates.Copied) || marker.IsNull)
         {
             return InstancePromotionOutcome.Refused;
         }
@@ -71,7 +73,8 @@ internal sealed partial class InstanceWitness
         try
         {
             var mark = changes?.Current ?? 0;
-            return await CleanMarkerCoreAsync(group, logical, adopted.Id, marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
+            var reverse = adopted.Direction == MoverPasses.Reverse;
+            return await CleanMarkerCoreAsync(group, logical, adopted.Id, reverse, marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
         }
         catch (OwnershipLostException)
         {
@@ -111,14 +114,17 @@ internal sealed partial class InstanceWitness
 
     private static bool Abandons(PromotionUnit unit) => unit.Options.Changes is { } changes && changes.ChangedSince(unit.Mark);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The cleanup of a marker after a landed move of key {Key} in group {Group} failed; the marker stays for the sweeper.")]
+    private static partial void LogMarkerCleanupFailed(ILogger logger, Exception exception, string group, string key);
+
     private async Task<InstancePromotionOutcome> PromoteCoreAsync(PromotionUnit unit, CancellationToken cancellationToken)
     {
         var target = Keys(unit.Group, unit.Logical, unit.Target);
-        var capture = await scripts(unit.Target).InstanceCaptureAsync(target.Key.Effect, unit.Id, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds, checkMarker: !unit.Reverse)
+        var capture = await scripts(unit.Target).InstanceCaptureAsync(target.Key.Effect, unit.Id, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (capture.Code == MoveScripts.LiveSupersession)
         {
-            return await CleanMarkerCoreAsync(unit.Group, unit.Logical, unit.Id, capture.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
+            return await CleanMarkerCoreAsync(unit.Group, unit.Logical, unit.Id, unit.Reverse, capture.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
         }
 
         if (capture.Code != 0)
@@ -159,7 +165,37 @@ internal sealed partial class InstanceWitness
         var deleted = await CheckedStepAsync(
             unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.ReplicaWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
-        return AfterCheckedStep(deleted.Outcome, retires ? InstancePromotionOutcome.SourceRetired : InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
+        var result = AfterCheckedStep(deleted.Outcome, retires ? InstancePromotionOutcome.SourceRetired : InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
+        return unit.Reverse ? await CleanAfterDeleteAsync(unit, result, cancellationToken).ConfigureAwait(false) : result;
+    }
+
+    // After the reverse delete of the destination copy landed, a marker the source holds belongs to a write whose own delete of that copy found it gone: it is cleaned now.
+    // The move is done either way, so a cleanup that fails, or is cancelled, leaves its marker to the sweeper and the result stays.
+    private async Task<InstancePromotionOutcome> CleanAfterDeleteAsync(PromotionUnit unit, InstancePromotionOutcome moved, CancellationToken cancellationToken)
+    {
+        if (moved is not (InstancePromotionOutcome.Moved or InstancePromotionOutcome.SourceRetired))
+        {
+            return moved;
+        }
+
+        try
+        {
+            var keys = Keys(unit.Group, unit.Logical, unit.Target);
+            if (await scripts(unit.Target).InstanceSnapshotAsync(keys, unit.Id, InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is { Marker.IsNull: false } held)
+            {
+                _ = await CleanMarkerCoreAsync(unit.Group, unit.Logical, unit.Id, unit.Reverse, held.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex) || ex is OperationCanceledException or OwnershipLostException)
+        {
+            KeyMoveTelemetry.CountMarkerCleanupFailure(unit.Group);
+            if (logger is not null)
+            {
+                LogMarkerCleanupFailed(logger, ex, unit.Group, unit.Logical);
+            }
+        }
+
+        return moved;
     }
 
     // SNAP's own end, then VCHK: the second command reads the target's tokens and its witness of the source. The source tokens must cover that witness,
@@ -302,11 +338,14 @@ internal sealed partial class InstanceWitness
         return (proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown, code);
     }
 
-    // TCH on the destination, CLEAN1 through the source with its control check, WIT and CHK, then CLEAN2. The destination plane never deletes L.
-    private async Task<InstancePromotionOutcome> CleanMarkerCoreAsync(string group, string logical, string id, RedisValue marker, Func<bool> abandons, CancellationToken cancellationToken)
+    // TCH on the side that holds the marker, CLEAN1 through the other side with its control check, WIT and CHK, then CLEAN2. The marker side never deletes the other side's copy.
+    // The marker side is the destination forward, the source in reverse: the side the writer's marked write ended its first step on.
+    private async Task<InstancePromotionOutcome> CleanMarkerCoreAsync(
+        string group, string logical, string id, bool reverse, RedisValue marker, Func<bool> abandons, CancellationToken cancellationToken)
     {
-        var destination = Keys(group, logical, RecordSide.Dst);
-        if (await scripts(RecordSide.Dst).InstanceSnapshotAsync(destination, id, InstanceRead.Presence | InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } held)
+        var (holder, other) = reverse ? (RecordSide.Src, RecordSide.Dst) : (RecordSide.Dst, RecordSide.Src);
+        var holderKeys = Keys(group, logical, holder);
+        if (await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceRead.Presence | InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } held)
         {
             return InstancePromotionOutcome.Refused;
         }
@@ -316,17 +355,17 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.MarkerKept;
         }
 
-        if (await scripts(RecordSide.Src).InstanceSnapshotAsync(Keys(group, logical, RecordSide.Src), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker)
+        if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker)
             .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old)
         {
             return InstancePromotionOutcome.Refused;
         }
 
-        // TCH: a destination value outranks the source copy, as Mv4.tla TCH requires. Without one, the marker must be one of the destination's tokens:
-        // the writer sets it with the token of its destination write, in one step, so its write landed and its effect still outranks the source copy,
+        // TCH: a value on the marker side outranks the other copy, as Mv4.tla TCH requires. Without one, the marker must be one of that side's tokens:
+        // the writer sets it with the token of its write there, in one step, so its write landed and its effect still outranks the other copy,
         // which CLEAN1 then deletes, or proves absent. The model holds this as an invariant. A marker whose write has not landed is kept, so a writer
-        // between its source delete and its destination write keeps its marker.
-        if (held.Value.IsNull && !await MarkedEffectAsync(destination, id, marker, cancellationToken).ConfigureAwait(false))
+        // between its delete of the other copy and its write keeps its marker.
+        if (held.Value.IsNull && !await MarkedEffectAsync(holderKeys, holder, id, marker, cancellationToken).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.MarkerKept;
         }
@@ -338,7 +377,7 @@ internal sealed partial class InstanceWitness
 
         // CLEAN1 checks for a connection change before the script and before each watched attempt.
         var expected = new CheckedMoveExpectation(id, old.Fence, old.Value, old.Marker);
-        var deleted = await CheckedStepAsync(group, logical, RecordSide.Src, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(id), null, cancellationToken, abandons)
+        var deleted = await CheckedStepAsync(group, logical, other, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(id), null, cancellationToken, abandons)
             .ConfigureAwait(false);
         if (deleted.Outcome is not (CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied))
         {
@@ -351,8 +390,8 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Abandoned;
         }
 
-        var effect = destination.Key.Effect;
-        var cleared = await scripts(RecordSide.Dst).InstanceUnmarkAsync(effect.Control, effect.Marker, id, marker).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var effect = holderKeys.Key.Effect;
+        var cleared = await scripts(holder).InstanceUnmarkAsync(effect.Control, effect.Marker, id, marker).WaitAsync(cancellationToken).ConfigureAwait(false);
         return cleared switch
         {
             MoveScripts.Written => InstancePromotionOutcome.MarkerCleaned,
@@ -361,9 +400,9 @@ internal sealed partial class InstanceWitness
         };
     }
 
-    // Whether the destination holds the marker's own token: the effect of the write that set it, which a forward read ranks over the source copy.
-    private async Task<bool> MarkedEffectAsync(InstanceWitnessKeys destination, string id, RedisValue marker, CancellationToken cancellationToken) =>
-        await scripts(RecordSide.Dst).InstanceSnapshotAsync(destination, id, InstanceRead.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is { } tokens &&
+    // Whether the marker side holds the marker's own token: the effect of the write that set it, which a read ranks over the other copy.
+    private async Task<bool> MarkedEffectAsync(InstanceWitnessKeys holderKeys, RecordSide holder, string id, RedisValue marker, CancellationToken cancellationToken) =>
+        await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceRead.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is { } tokens &&
         tokens.Sample.Key.Tokens.Contains(marker);
 
     // A hold placed after this read and before the delete is not seen: the model gates only the start of a unit, and this read narrows the window.

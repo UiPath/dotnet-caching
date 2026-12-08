@@ -11,24 +11,7 @@ internal static class InstanceWritePrograms
             return InstanceWriteProgram.PlainSource;
         }
 
-        if (adopted.Direction == MoverPasses.Reverse)
-        {
-            if (adopted.State != KeyMoveStates.Preparing)
-            {
-                return InstanceWriteProgram.TargetThenSource;
-            }
-
-            return noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.Returning;
-        }
-
-        return adopted.State switch
-        {
-            KeyMoveStates.Preparing => InstanceWriteProgram.CheckedSource,
-            KeyMoveStates.Switching => noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.CheckedSource,
-            KeyMoveStates.Copying or KeyMoveStates.Copied => noOrigin && !delete ? InstanceWriteProgram.MarkedTarget : InstanceWriteProgram.SourceThenTarget,
-            KeyMoveStates.Done => adopted.Swept == adopted.Id ? InstanceWriteProgram.PlainTarget : InstanceWriteProgram.SweptTarget,
-            _ => InstanceWriteProgram.Closed,
-        };
+        return adopted.Direction == MoverPasses.Reverse ? Reverse(adopted, noOrigin, delete) : Forward(adopted, noOrigin, delete);
     }
 
     /// <summary>Whether the move runs in the state: every state but off and done, where the cache lives on one side.</summary>
@@ -48,4 +31,23 @@ internal static class InstanceWritePrograms
 
     /// <summary>Whether the program sends a command to the source.</summary>
     internal static bool TouchesSource(InstanceWriteProgram program) => program is not (InstanceWriteProgram.Closed or InstanceWriteProgram.PlainTarget);
+
+    private static InstanceWriteProgram Reverse(StateRecord adopted, bool noOrigin, bool delete)
+    {
+        if (adopted.State != KeyMoveStates.Preparing)
+        {
+            return noOrigin && !delete ? InstanceWriteProgram.MarkedSource : InstanceWriteProgram.TargetThenSource;
+        }
+
+        return noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.Returning;
+    }
+
+    private static InstanceWriteProgram Forward(StateRecord adopted, bool noOrigin, bool delete) => adopted.State switch
+    {
+        KeyMoveStates.Preparing => InstanceWriteProgram.CheckedSource,
+        KeyMoveStates.Switching => noOrigin ? InstanceWriteProgram.Closed : InstanceWriteProgram.CheckedSource,
+        KeyMoveStates.Copying or KeyMoveStates.Copied => noOrigin && !delete ? InstanceWriteProgram.MarkedTarget : InstanceWriteProgram.SourceThenTarget,
+        KeyMoveStates.Done => adopted.Swept == adopted.Id ? InstanceWriteProgram.PlainTarget : InstanceWriteProgram.SweptTarget,
+        _ => InstanceWriteProgram.Closed,
+    };
 }

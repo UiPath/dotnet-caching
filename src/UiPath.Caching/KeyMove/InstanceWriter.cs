@@ -14,6 +14,7 @@ namespace UiPath.Caching.KeyMove;
 /// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success. A write whose proof finds a witness or token lost breaks its
 /// group for that move on this writer: later writes under the same move id are <see cref="InstanceWriteOutcome.Closed"/>. A server that cannot serve
 /// ends a write Unknown or NotSent and is counted by the source breaker; it does not break the group.
+/// In the reverse two-copy states a no-origin write mirrors the marked program on the source, so a stop between its steps leaves the old or the new value, never neither.
 /// Called directly, an at-most-once cache that has an origin runs the origin-backed program and may read a miss between its two steps; a miss is legal for a cache.
 /// The instance move client binds every at-most-once cache as no-origin, so through it that case does not arise.
 /// </remarks>
@@ -82,7 +83,8 @@ internal sealed class InstanceWriter
             InstanceWriteProgram.PlainSource => await PlainAsync(call, RecordSide.Src, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.CheckedSource => await CheckedSourceAsync(call, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.SourceThenTarget => await TwoStepAsync(call, RecordSide.Src, RedisValue.Null, call.Value, cancellationToken).ConfigureAwait(false),
-            InstanceWriteProgram.MarkedTarget => await MarkedAsync(call, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.MarkedTarget => await MarkedAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.MarkedSource => await MarkedAsync(call, RecordSide.Src, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.SweptTarget => await SweptAsync(call, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.PlainTarget => await PlainAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.Returning => await TwoStepAsync(call, RecordSide.Dst, call.Value, RedisValue.Null, cancellationToken).ConfigureAwait(false),
@@ -288,34 +290,36 @@ internal sealed class InstanceWriter
         return await StepAsync(call, last, lastValue, SecondStep, Bump(mark: false), false, cancellationToken).ConfigureAwait(false) ?? InstanceWriteResult.Applied;
     }
 
-    // The no-origin write: the destination first with its token as the marker, then the source copy, then the marker is cleared while it is still this write's.
-    private async Task<InstanceWriteResult> MarkedAsync(WriteCall call, CancellationToken cancellationToken)
+    // The no-origin write: the new side first with its token as the marker, then the copy of the other side, then the marker is cleared while it is still this write's.
+    // Forward the new side is the destination, in reverse the source.
+    private async Task<InstanceWriteResult> MarkedAsync(WriteCall call, RecordSide marked, CancellationToken cancellationToken)
     {
         var room = await RoomAsync(call, cancellationToken).ConfigureAwait(false);
-        return room.Full ?? await FinishAsync(call, room, MarkedCoreAsync(call, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return room.Full ?? await FinishAsync(call, room, MarkedCoreAsync(call, marked, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<InstanceWriteResult> MarkedCoreAsync(WriteCall call, CancellationToken cancellationToken)
+    private async Task<InstanceWriteResult> MarkedCoreAsync(WriteCall call, RecordSide marked, CancellationToken cancellationToken)
     {
-        if (await StepAsync(call, RecordSide.Dst, call.Value, FirstStep, Bump(mark: true), true, cancellationToken).ConfigureAwait(false) is { } refused)
+        if (await StepAsync(call, marked, call.Value, FirstStep, Bump(mark: true), true, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
-        if (await StepAsync(call, RecordSide.Src, RedisValue.Null, SecondStep, null, false, cancellationToken).ConfigureAwait(false) is { } unproven)
+        var other = marked == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+        if (await StepAsync(call, other, RedisValue.Null, SecondStep, null, false, cancellationToken).ConfigureAwait(false) is { } unproven)
         {
             return unproven;
         }
 
         try
         {
-            return await _witness.UnmarkWriteAsync(call.Group, call.Logical, call.Id, call.Operation + FirstStep, cancellationToken).ConfigureAwait(false) == MoveScripts.IdentityMismatch
+            return await _witness.UnmarkWriteAsync(call.Group, call.Logical, marked, call.Id, call.Operation + FirstStep, cancellationToken).ConfigureAwait(false) == MoveScripts.IdentityMismatch
                 ? new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged)
                 : InstanceWriteResult.Applied;
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, RecordSide.Dst, first: false);
+            return Failed(ex, marked, first: false);
         }
     }
 

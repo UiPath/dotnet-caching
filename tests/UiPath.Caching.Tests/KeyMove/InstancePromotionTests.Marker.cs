@@ -92,8 +92,8 @@ public sealed partial class InstancePromotionTests
 
     [Theory]
     [InlineData(KeyMoveStates.Copied, "fwd", true)]
-    [InlineData(KeyMoveStates.Copying, MoverPasses.Reverse, false)]
-    public async Task The_sweeper_cleans_a_marker_only_in_the_forward_two_copy_states(string stage, string direction, bool cleans)
+    [InlineData(KeyMoveStates.Preparing, MoverPasses.Reverse, false)]
+    public async Task The_sweeper_cleans_a_marker_only_in_the_two_copy_states(string stage, string direction, bool cleans)
     {
         await using var kit = await OpenAsync(scripts: true);
         var state = (await kit.ReadStateAsync())! with { State = stage, Direction = direction };
