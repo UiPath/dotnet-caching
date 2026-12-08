@@ -11,6 +11,16 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : RouterTestBase
 {
     private const string First = "v1";
+    private const string Newer = "newer";
+
+    private static readonly TimeSpan Life = TimeSpan.FromSeconds(10);
+
+    public static TheoryData<string, bool> OneCopyStages => new()
+    {
+        { KeyMoveStates.Off, true },
+        { KeyMoveStates.Done, false },
+        { InstanceMoveRig.DoneSwept, false },
+    };
 
     // Durable, no origin, at most once, hard expiry, and whether a write is let through while the move runs.
     public static TheoryData<bool, bool, bool, bool, bool> Traits => new()
@@ -35,6 +45,69 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         (await routed.TryGetAsync("k", Ct)).Should().Be(new Item(First));
         (await routed.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.Committed);
         (await routed.TryGetAsync("k", Ct)).Should().BeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task Off_and_done_leave_the_cache_where_a_plain_client_would(string stage, bool onSource)
+    {
+        var side = onSource ? RecordSide.Src : RecordSide.Dst;
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var routed = Routed(rig);
+        var other = side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+
+        (await routed.SetAsync("k", new Item(First), CacheExpiry.After(Life), Ct)).Should().Be(WriteOutcome.Committed);
+        (await routed.TryCreateAsync("k", new Item("again"), cancellationToken: Ct)).Should().Be(AddOutcome.Exists);
+        (await routed.TryAddAsync("a", new Item(First), CacheExpiry.After(Life), Ct)).Should().BeTrue();
+        (await routed.TryAddAsync("a", new Item("again"), CacheExpiry.After(Life), Ct)).Should().BeFalse();
+        (await routed.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct)).Should().BeTrue();
+
+        (await rig.Raw(side).StringGetAsync(rig.Data(side, "k"))).Should().Be((RedisValue)First);
+        (await rig.Raw(side).KeyTimeToLiveAsync(rig.Data(side, "k")))!.Value.Should().BeGreaterThan(Life);
+        (await rig.Raw(side).KeyTimeToLiveAsync(rig.Data(side, "a")))!.Value.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThanOrEqualTo(Life);
+        (await rig.Raw(other).KeyExistsAsync(rig.Data(other, "k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_conditional_create_and_a_refresh_are_refused_while_the_move_runs()
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(KeyMoveStates.Copying);
+        var routed = Routed(rig);
+        (await routed.SetAsync("k", new Item(First), cancellationToken: Ct)).Should().Be(WriteOutcome.Committed);
+
+        var create = () => routed.TryAddAsync("a", new Item(First), default, Ct).AsTask();
+
+        await create.Should().ThrowAsync<CacheUnavailableException>();
+        (await routed.RefreshAsync("k", CacheExpiry.After(Life), Ct)).Should().BeFalse();
+        (await rig.Raw(RecordSide.Dst).KeyExistsAsync(rig.Data(RecordSide.Dst, "a"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task An_older_origin_load_does_not_replace_a_value_written_while_it_ran(string stage, bool onSource)
+    {
+        var side = onSource ? RecordSide.Src : RecordSide.Dst;
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var routed = Routed(rig);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var load = routed.GetOrAddAsync("k", Origin, cancellationToken: Ct).AsTask();
+        await started.Task.WaitAsync(Ct);
+        (await rig.Client.SetAsync("k", new Item(Newer), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        release.SetResult(new Item("older"));
+
+        (await load)!.Name.Should().Be(Newer);
+        (await rig.Raw(side).StringGetAsync(rig.Data(side, "k"))).Should().Be((RedisValue)Newer);
+
+        Task<Item?> Origin(CancellationToken token)
+        {
+            started.SetResult();
+            return release.Task;
+        }
     }
 
     [Theory]

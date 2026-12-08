@@ -15,6 +15,35 @@ internal sealed partial class MoveScripts
     /// <summary>PGET: a plain read of a one-copy state, from the primary.</summary>
     internal Task<RedisValue> PlainGetAsync(RedisKey key) => _db.StringGetAsync(key, Master);
 
+    /// <summary>PSETNX: a plain write of a one-copy state that never replaces a value; false when the key held one.</summary>
+    internal Task<bool> PlainSetIfAbsentAsync(RedisKey key, RedisValue value, long px)
+    {
+        CheckLife(px, nameof(px));
+        TimeSpan? expiry = px == NoExpiry ? null : TimeSpan.FromMilliseconds(px);
+        return _db.StringSetAsync(key, value, expiry, When.NotExists, Master);
+    }
+
+    /// <summary>PSWAP: replaces the value of a one-copy state only while it still holds <paramref name="expected"/>; false when it changed first.</summary>
+    internal async Task<bool> PlainSwapAsync(RedisKey key, RedisValue expected, RedisValue value, long px)
+    {
+        CheckLife(px, nameof(px));
+        TimeSpan? expiry = px == NoExpiry ? null : TimeSpan.FromMilliseconds(px);
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(key, expected));
+        _ = transaction.StringSetAsync(key, value, expiry, When.Always);
+        return await transaction.ExecuteAsync(Master).ConfigureAwait(false);
+    }
+
+    /// <summary>PPTTL: the remaining life of a one-copy state, from the primary; null for an absent key and for one with no expiry.</summary>
+    internal Task<TimeSpan?> PlainTimeToLiveAsync(RedisKey key) => _db.KeyTimeToLiveAsync(key, Master);
+
+    /// <summary>PEXPIRE: sets the remaining life of a one-copy state; false when the key is absent.</summary>
+    internal Task<bool> PlainExpireAsync(RedisKey key, long px)
+    {
+        CheckLife(px, nameof(px));
+        return _db.KeyExpireAsync(key, TimeSpan.FromMilliseconds(px), Master);
+    }
+
     /// <summary>PDEL: a plain delete of a one-copy state.</summary>
     internal Task<bool> PlainDeleteAsync(RedisKey key) => _db.KeyDeleteAsync(key, Master);
 

@@ -35,6 +35,17 @@ internal static class InstanceWritePrograms
     internal static bool Moving(StateRecord adopted) =>
         adopted.State != KeyMoveStates.Off && (adopted.Direction == MoverPasses.Reverse || adopted.State != KeyMoveStates.Done);
 
+    /// <summary>The side that holds the cache while no move runs: the source before the move starts, the destination once it is done; null while the move runs.</summary>
+    internal static RecordSide? PlainSide(StateRecord adopted)
+    {
+        if (Moving(adopted))
+        {
+            return null;
+        }
+
+        return adopted.State == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+    }
+
     /// <summary>Whether the program sends a command to the source.</summary>
     internal static bool TouchesSource(InstanceWriteProgram program) => program is not (InstanceWriteProgram.Closed or InstanceWriteProgram.PlainTarget);
 }

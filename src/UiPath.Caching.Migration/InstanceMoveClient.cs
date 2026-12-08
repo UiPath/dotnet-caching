@@ -5,7 +5,7 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The path client of a cache in an instance move group: reads and writes go where the adopted state puts them, and each operation is admitted through the epoch gate.</summary>
-internal sealed class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
+internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     where T : class
 {
     private const string SharedConnection = "The instance move runtime sends the reads and the effects of the {0} instance on one connection, so a read would queue behind the replica wait of an effect: give each its own multiplexer.";
@@ -92,14 +92,6 @@ internal sealed class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
         WriteAsync(key, RedisValue.Null, null, fill: false, cancellationToken);
-
-    // A conditional create is not sent: it may not write over a value or delete one.
-    public ValueTask<AddResult> TryCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
-        ValueTask.FromResult<AddResult>(AddOutcome.NotSent);
-
-    // A fill is a source write that leaves a value in place. Where both copies are live, or the cache lives on one side, it is not sent.
-    public ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken) =>
-        FillsOnSource(_runtime.State(_group)) ? WriteAsync(key, _codec.Encode(value), deadline, fill: true, cancellationToken) : ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
 
     private static void RequireOwnConnections(IInstanceMoveRuntime runtime)
     {
