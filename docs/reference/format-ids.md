@@ -20,6 +20,7 @@ A published plugin makes its ids an option with the row as the default, so an ap
 
 | Id | Kind | Owner | Name |
 |---|---|---|---|
+| `0x01` | Value | `UiPath.Caching` | `CacheValueFormats.Json` |
 | `0x02` | Value | `UiPath.Caching.MessagePack` | `MessagePackFormats.Value` |
 | `0x03` | Value | `UiPath.Caching.MessagePack` | `MessagePackFormats.ValueLz4` |
 | `0x02` | Event | `UiPath.Caching.MessagePack` | `MessagePackFormats.Event` |

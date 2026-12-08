@@ -564,6 +564,32 @@ inspected under them.
 
 A policy that sets no `Serializer` takes the default policy's `Write`, and one that sets only `Read` does too.
 
+### Headered JSON
+
+`AddJsonValueSerializer` registers JSON on the value serializer seam, under format id `0x01`. Behind the header it writes the
+bytes the default JSON proxy writes for the same value and options. With no `options` it takes the `JsonSerializerOptions`
+registered in the container, as the default proxy does.
+
+Headerless JSON stays the default. A cache that does not call `AddJsonValueSerializer` writes and reads the same bytes as before.
+Use the headered form when a policy writes JSON and must still migrate values on read, for example to move values off MessagePack.
+Nothing migrates toward headerless JSON.
+
+```csharp
+services.AddCaching(
+    b =>
+    {
+        b.AddRedis(_ => { });
+        b.AddJsonValueSerializer(); // registered as "json-headered"
+    },
+    o => o.Policies["Sessions"] = new CachePolicy
+    {
+        Serializer = new SerializerPolicy { Write = "json-headered", MigrateOnRead = true },
+    });
+```
+
+With `MigrateOnRead`, this policy rewrites each headerless JSON value it reads into the headered form. The rewrite loses nothing,
+because the payload is the proxy's bytes. A policy that writes `json` reads headered values and leaves them as they are.
+
 ### MessagePack
 
 `UiPath.Caching.MessagePack` is a ready `ICacheValueSerializer`: MessagePack, LZ4-compressed above a size threshold. It

@@ -52,6 +52,38 @@ public class ValueMigrationTests
     }
 
     [Fact]
+    public void A_policy_that_writes_the_headered_JSON_reads_headerless_JSON_and_migrates_it_on_read()
+    {
+        var (headered, resolver, sut) = HeaderedJson();
+        using var migration = sut;
+
+        var readable = resolver.For(Policy("json-headered", migrate: true), forWrite: false).Readable!;
+
+        resolver.Reader!.Read<string>(Json, readable).Value.Should().Be("x");
+        readable.MigrateTo.Should().BeSameAs(headered);
+        sut.Wants(headered, Json).Should().BeTrue();
+        sut.TryReencode<string>(Json, headered, out var payload).Should().BeTrue();
+        using (payload)
+        {
+            payload.Memory.ToArray().Should().Equal([CacheValueFormats.Json, .. Json], "the payload behind the header is the default proxy's bytes");
+        }
+    }
+
+    [Fact]
+    public void A_policy_that_writes_headerless_JSON_reads_the_headered_JSON_and_leaves_it()
+    {
+        var (headered, resolver, sut) = HeaderedJson();
+        using var migration = sut;
+        byte[] stored = [CacheValueFormats.Json, .. Json];
+
+        var readable = resolver.For(Policy("json", migrate: true, read: ["json", "json-headered"]), forWrite: false).Readable!;
+
+        resolver.Reader!.Read<string>(stored, readable).Value.Should().Be("x");
+        readable.MigrateTo.Should().BeNull("nothing is rewritten toward the headerless JSON");
+        sut.Wants(headered, stored).Should().BeFalse("a value already in the target's format is not wanted");
+    }
+
+    [Fact]
     public void A_policy_with_no_read_list_still_migrates_and_still_accepts_every_format()
     {
         var sut = Resolver();
@@ -246,6 +278,15 @@ public class ValueMigrationTests
 
     private static CachePolicy Policy(string write, bool? migrate, string[]? read = null) =>
         new() { Serializer = new SerializerPolicy { Write = write, Read = read, MigrateOnRead = migrate } };
+
+    private static (JsonCacheValueSerializer Headered, ValueFormatResolver Resolver, ValueMigration Migration) HeaderedJson()
+    {
+        var headered = new JsonCacheValueSerializer(null);
+        var registry = new ValueSerializerRegistry([RegistryEntry.Of("json-headered", headered)]);
+        var proxy = new SystemJsonByteSerializerProxy();
+        var migrator = new FormatMigrator(new RecordingTelemetryProvider(), Clock, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        return (headered, new ValueFormatResolver(proxy, registry, new CachePolicy()), new ValueMigration(migrator, new ValueRewriter(proxy, registry), registry, effective: null));
+    }
 
     private ValueSerializerRegistry Registry() => new([RegistryEntry.Of("fast", _fast), RegistryEntry.Of("other", _other)]);
 
