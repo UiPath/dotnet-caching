@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-// Reads take the other side first and always read it: from S1 on a member may be on either side, and by the add rule it is on one side only.
+// A member is on one side only by the add rule, so a read asks both sides, the other side first.
 internal sealed partial class KeyMoveSetClient
 {
     public ValueTask<T?> PopAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -80,29 +80,36 @@ internal sealed partial class KeyMoveSetClient
             nameof(PopAsync),
             async () =>
             {
-                var drained = await RunAsync(_r.Pop, () => sides.Data.Db.SetPopAsync(sides.Other, Master), token).ConfigureAwait(false);
+                var (answered, drained) = await TryPopOtherAsync(sides, () => sides.OtherData.Db.SetPopAsync(sides.Other, Master), token).ConfigureAwait(false);
                 if (!drained.IsNull)
                 {
                     return Deserialize<T>(drained);
                 }
 
                 // An empty pop proves the other side absent: a set vanishes with its last member, and nothing adds to it under this identity.
-                NoteAbsent(sides);
-                var popped = await RunAsync(_r.Pop, () => sides.Data.Db.SetPopAsync(sides.Target, Master), token).ConfigureAwait(false);
+                if (answered)
+                {
+                    NoteAbsent(sides);
+                }
+
+                var popped = await RunOnAsync(sides.TargetSide, _r.Pop, () => sides.TargetData.Db.SetPopAsync(sides.Target, Master), token).ConfigureAwait(false);
                 return popped.IsNull ? default : Deserialize<T>(popped);
             },
             default,
             static popped => popped is not null,
             token);
 
-    private ValueTask<IReadOnlyCollection<T?>> PopOnDrainAsync<T>(Sides sides, long count, CancellationToken token) =>
-        ObserveAsync<T, IReadOnlyCollection<T?>>(
+    // The members the other side gave stay in the answer when the target fails or the call is cancelled after them, so none is lost.
+    private ValueTask<IReadOnlyCollection<T?>> PopOnDrainAsync<T>(Sides sides, long count, CancellationToken token)
+    {
+        var popped = new List<T?>();
+        return ObserveAsync<T, IReadOnlyCollection<T?>>(
             nameof(PopAsync),
             async () =>
             {
-                var popped = new List<T?>();
-                AddAll(popped, await RunAsync(_r.Pop, () => sides.Data.Db.SetPopAsync(sides.Other, count, Master), token).ConfigureAwait(false));
-                if (popped.Count == 0)
+                var (answered, given) = await TryPopOtherAsync(sides, () => sides.OtherData.Db.SetPopAsync(sides.Other, count, Master), token).ConfigureAwait(false);
+                AddAll(popped, given ?? []);
+                if (answered && popped.Count == 0)
                 {
                     NoteAbsent(sides);
                 }
@@ -110,23 +117,33 @@ internal sealed partial class KeyMoveSetClient
                 if (popped.Count < count)
                 {
                     var rest = count - popped.Count;
-                    AddAll(popped, await RunAsync(_r.Pop, () => sides.Data.Db.SetPopAsync(sides.Target, rest, Master), token).ConfigureAwait(false));
+                    try
+                    {
+                        AddAll(popped, await RunOnAsync(sides.TargetSide, _r.Pop, () => sides.TargetData.Db.SetPopAsync(sides.Target, rest, Master), token).ConfigureAwait(false));
+                    }
+                    catch (Exception ex) when (popped.Count > 0 && (ex is CacheUnavailableException || (ex is OperationCanceledException && token.IsCancellationRequested)))
+                    {
+                        // The target is refused or the call was cancelled after the other side gave members.
+                    }
                 }
 
                 return popped;
             },
             [],
             static popped => popped.Count > 0,
-            token);
+            token,
+            () => popped);
+    }
 
     private ValueTask<IReadOnlyCollection<T?>> MembersOnDrainAsync<T>(Sides sides, CancellationToken token) =>
         ObserveAsync<T, IReadOnlyCollection<T?>>(
             nameof(MembersAsync),
             async () =>
             {
+                var (other, target) = await ReadBothAsync(sides, (data, key) => data.Db.SetMembersAsync(key, Master), token).ConfigureAwait(false);
                 var members = new List<T?>();
-                AddAll(members, await RunAsync(_r.Read, () => sides.Data.Db.SetMembersAsync(sides.Other, Master), token).ConfigureAwait(false));
-                AddAll(members, await RunAsync(_r.Read, () => sides.Data.Db.SetMembersAsync(sides.Target, Master), token).ConfigureAwait(false));
+                AddAll(members, other);
+                AddAll(members, target);
                 return members;
             },
             [],
@@ -138,19 +155,24 @@ internal sealed partial class KeyMoveSetClient
         var member = Serialize(item);
         return ObserveAsync<T, bool>(
             nameof(ContainsItemAsync),
-            async () => await RunAsync(_r.Read, () => sides.Data.Db.SetContainsAsync(sides.Other, member, Master), token).ConfigureAwait(false)
-                || await RunAsync(_r.Read, () => sides.Data.Db.SetContainsAsync(sides.Target, member, Master), token).ConfigureAwait(false),
+            async () =>
+            {
+                var (other, target) = await ReadBothAsync(sides, (data, key) => data.Db.SetContainsAsync(key, member, Master), token).ConfigureAwait(false);
+                return other || target;
+            },
             false,
             static hit => hit,
             token);
     }
 
-    // The other side first: a member popped there and added to the target in between is counted once, never missed, which target-first could do.
     private ValueTask<long> CountOnDrainAsync<T>(Sides sides, CancellationToken token) =>
         ObserveAsync<T, long>(
             nameof(CountAsync),
-            async () => await RunAsync(_r.Read, () => sides.Data.Db.SetLengthAsync(sides.Other, Master), token).ConfigureAwait(false)
-                + await RunAsync(_r.Read, () => sides.Data.Db.SetLengthAsync(sides.Target, Master), token).ConfigureAwait(false),
+            async () =>
+            {
+                var (other, target) = await ReadBothAsync(sides, (data, key) => data.Db.SetLengthAsync(key, Master), token).ConfigureAwait(false);
+                return other + target;
+            },
             0,
             static count => count > 0,
             token);
@@ -160,13 +182,13 @@ internal sealed partial class KeyMoveSetClient
             nameof(ContainsAsync),
             async () =>
             {
-                if (await RunAsync(_r.Read, () => sides.Data.Db.KeyExistsAsync(sides.Other, Master), token).ConfigureAwait(false))
+                var (other, target) = await ReadBothAsync(sides, (data, key) => data.Db.KeyExistsAsync(key, Master), token).ConfigureAwait(false);
+                if (!other)
                 {
-                    return true;
+                    NoteAbsent(sides);
                 }
 
-                NoteAbsent(sides);
-                return await RunAsync(_r.Read, () => sides.Data.Db.KeyExistsAsync(sides.Target, Master), token).ConfigureAwait(false);
+                return other || target;
             },
             false,
             static hit => hit,
@@ -225,12 +247,13 @@ internal sealed partial class KeyMoveSetClient
             return true;
         }
 
+        var ends = new[] { (sides.OtherData, sides.Other, sides.OtherControl, sides.OtherSide), (sides.TargetData, sides.Target, sides.TargetControl, sides.TargetSide) };
         for (; remove.Next < remove.Chunks.Length; remove.Next++)
         {
             var chunk = remove.Chunks[remove.Next];
-            foreach (var (set, control, side) in new[] { (sides.Other, sides.OtherControl, sides.OtherSide), (sides.Target, sides.TargetControl, sides.TargetSide) })
+            foreach (var (data, set, control, side) in ends)
             {
-                var code = await RunAsync(_r.Write, () => sides.Data.Scripts.SetRemoveAsync(set, control, sides.Id, side, chunk), token).ConfigureAwait(false);
+                var code = await RunOnAsync(side, _r.Write, () => data.Scripts.SetRemoveAsync(set, control, sides.Id, side, chunk), token).ConfigureAwait(false);
                 if (Replans(code))
                 {
                     return false;
@@ -252,10 +275,10 @@ internal sealed partial class KeyMoveSetClient
             var chunk = remove.Chunks[remove.Next];
             if (!otherAbsent)
             {
-                remove.Removed += await RunAsync(_r.Write, () => sides.Data.Db.SetRemoveAsync(sides.Other, chunk, Master), token).ConfigureAwait(false);
+                remove.Removed += await RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Db.SetRemoveAsync(sides.Other, chunk, Master), token).ConfigureAwait(false);
             }
 
-            remove.Removed += await RunAsync(_r.Write, () => sides.Data.Db.SetRemoveAsync(sides.Target, chunk, Master), token).ConfigureAwait(false);
+            remove.Removed += await RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Db.SetRemoveAsync(sides.Target, chunk, Master), token).ConfigureAwait(false);
         }
     }
 
@@ -273,13 +296,48 @@ internal sealed partial class KeyMoveSetClient
             async () =>
             {
                 var deleted = await Task.WhenAll(
-                    RunAsync(_r.Write, () => sides.Data.Db.KeyDeleteAsync(sides.Other, Master), token),
-                    RunAsync(_r.Write, () => sides.Data.Db.KeyDeleteAsync(sides.Target, Master), token)).ConfigureAwait(false);
+                    RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Db.KeyDeleteAsync(sides.Other, Master), token),
+                    RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Db.KeyDeleteAsync(sides.Target, Master), token)).ConfigureAwait(false);
                 return deleted[0] || deleted[1];
             },
             false,
             static deleted => deleted,
             token).ConfigureAwait(false);
+    }
+
+    // Both sides are asked together, the other side's command first. In an instance move a failure of either instance fails the call, as an unanswered read does the string client:
+    // no answer can be given for a set that one instance may still hold.
+    private async Task<(TResult Other, TResult Target)> ReadBothAsync<TResult>(Sides sides, Func<KeyMoveData, RedisKey, Task<TResult>> read, CancellationToken token)
+    {
+        var other = ReadEndAsync(sides.OtherSide, () => read(sides.OtherData, sides.Other), token);
+        var target = ReadEndAsync(sides.TargetSide, () => read(sides.TargetData, sides.Target), token);
+        await Task.WhenAll(other, target).ConfigureAwait(false);
+        return (await other.ConfigureAwait(false), await target.ConfigureAwait(false));
+    }
+
+    private async Task<TResult> ReadEndAsync<TResult>(string side, Func<Task<TResult>> read, CancellationToken token)
+    {
+        try
+        {
+            return await RunOnAsync(side, _r.Read, read, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (_p.Ends is not null && ex is RedisException or TimeoutException)
+        {
+            throw Unavailable(ex);
+        }
+    }
+
+    // The other side's pop; a side that was not read gives nothing, so the target's pop answers.
+    private async Task<(bool Read, TResult Value)> TryPopOtherAsync<TResult>(Sides sides, Func<Task<TResult>> pop, CancellationToken token)
+    {
+        try
+        {
+            return (true, await RunOnAsync(sides.OtherSide, _r.Pop, pop, token).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (OtherUnread(ex))
+        {
+            return (false, default!);
+        }
     }
 
     private T? Deserialize<T>(RedisValue value) => _r.Serializer.Deserialize<T>((byte[]?)value);

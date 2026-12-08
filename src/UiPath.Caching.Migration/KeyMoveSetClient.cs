@@ -1,3 +1,4 @@
+using System.Globalization;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Policies;
@@ -13,6 +14,9 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     private const int MaxReplans = 3;
     private const string BadArgument = "A drain script refused an argument of the set client.";
     private const string GaveUp = "The resilience pipeline gave up a drain call of the set client.";
+    private const string ClosedMessage = "Set cache '{0}' is closed while its group moves.";
+    private const string UnreachableMessage = "Set cache '{0}' cannot reach both sides while its group moves.";
+    private const string SourceDownMessage = "Set cache '{0}' cannot reach its source instance while its group moves.";
 
     private readonly KeyMoveSetClientParts _p;
     private readonly SetCacheRuntime _r;
@@ -88,7 +92,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
 
     private static async Task<long> NativeAddCoreAsync(Sides sides, RedisValue[] values, long? px)
     {
-        var transaction = sides.Data.Db.CreateTransaction();
+        var transaction = sides.TargetData.Db.CreateTransaction();
         var added = transaction.SetAddAsync(sides.Target, values, Master);
         _ = px is { } life ? transaction.KeyExpireAsync(sides.Target, TimeSpan.FromMilliseconds(life), Master) : transaction.KeyPersistAsync(sides.Target, Master);
         return await transaction.ExecuteAsync(Master).ConfigureAwait(false) ? await added.ConfigureAwait(false) : 0;
@@ -117,7 +121,36 @@ internal sealed partial class KeyMoveSetClient : ISetCache
 
     private RedisValue Serialize<T>(T item) => _r.Serializer.Serialize(item);
 
-    private CacheUnavailableException Unavailable() => new($"Set cache '{_p.CacheId}' is closed while its group moves.");
+    private CacheUnavailableException Unavailable(Exception? inner = null) =>
+        inner is null ? new(Describe(ClosedMessage)) : new(Describe(UnreachableMessage), inner);
+
+    private CacheUnavailableException SourceDown() => new(Describe(SourceDownMessage));
+
+    private string Describe(string format) => string.Format(CultureInfo.InvariantCulture, format, _p.CacheId);
+
+    // One command to a side; a command to the old side's instance asks the source breaker first and tells it when the source did not answer.
+    private async Task<TResult> RunOnAsync<TResult>(string side, IResiliencePipeline pipeline, Func<Task<TResult>> call, CancellationToken token)
+    {
+        if (side != DrainSides.Old || _p.SourceBreaker is not { } breaker)
+        {
+            return await RunAsync(pipeline, call, token).ConfigureAwait(false);
+        }
+
+        if (!breaker.Admits())
+        {
+            throw SourceDown();
+        }
+
+        try
+        {
+            return await RunAsync(pipeline, call, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (InstanceSourceBreaker.CountsAsDown(ex))
+        {
+            breaker.Failed();
+            throw;
+        }
+    }
 
     private async ValueTask<bool> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token) =>
         await AddOnDrainAsync<T>(plan, cacheKey, [Serialize(item)], _r.PolicyLife(policy), async () => await _p.Plain.AddAsync(cacheKey, item, policy, token).ConfigureAwait(false) ? 1 : 0, token).ConfigureAwait(false) > 0;
@@ -184,7 +217,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         {
             RedisValue[] values = [.. add.Pending.Select(i => add.Values[i])];
             add.Added += await OtherGoneAsync(sides, token).ConfigureAwait(false)
-                ? await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, values, add.Px), token).ConfigureAwait(false)
+                ? await RunOnAsync(sides.TargetSide, _r.Write, () => NativeAddCoreAsync(sides, values, add.Px), token).ConfigureAwait(false)
                 : await NativeRemnantAddAsync(sides, values, add.Px, token).ConfigureAwait(false);
             add.Pending = [];
             return true;
@@ -246,7 +279,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     }
 
     private Task<DrainPresence> CheckOtherAsync(Sides sides, RedisValue member, long? px, CancellationToken token) =>
-        RunAsync(_r.Write, () => sides.Data.Scripts.SetPresentAsync(sides.Other, sides.OtherControl, sides.Id, sides.OtherSide, member, px ?? MoveScripts.KeepExpiry), token);
+        RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Scripts.SetPresentAsync(sides.Other, sides.OtherControl, sides.Id, sides.OtherSide, member, px ?? MoveScripts.KeepExpiry), token);
 
     // After the other side's check: SEXPC or SADDC on the target. An add with no expiration gives a new target the other side's remaining life,
     // and none only when that side has none, so a move never makes a set that outlives the one it drains. No check means the other side is absent.
@@ -276,11 +309,11 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     }
 
     private Task<long> AddToTargetAsync(Sides sides, RedisValue member, long px, bool otherMayExist, CancellationToken token) =>
-        RunAsync(_r.Write, () => sides.Data.Scripts.SetAddAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, member, px, otherMayExist), token);
+        RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetAddAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, member, px, otherMayExist), token);
 
     private async Task<long> RefreshTargetAsync(Sides sides, long life, CancellationToken token)
     {
-        var refreshed = await RunAsync(_r.Write, () => sides.Data.Scripts.SetExpireAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, life, otherMayExist: true), token).ConfigureAwait(false);
+        var refreshed = await RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetExpireAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, life, otherMayExist: true), token).ConfigureAwait(false);
         return refreshed < 0 ? refreshed : 0;
     }
 
@@ -288,9 +321,9 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     // No script runs, so the call does not need the control records that RemoveGroup deletes.
     private async Task<long> NativeRemnantAddAsync(Sides sides, RedisValue[] values, long? px, CancellationToken token)
     {
-        var present = await Task.WhenAll(values.Select(v => RunAsync(_r.Read, () => sides.Data.Db.SetContainsAsync(sides.Other, v, Master), token))).ConfigureAwait(false);
+        var present = await Task.WhenAll(values.Select(v => RunOnAsync(sides.OtherSide, _r.Read, () => sides.OtherData.Db.SetContainsAsync(sides.Other, v, Master), token))).ConfigureAwait(false);
         RedisValue[] absent = [.. values.Where((_, i) => !present[i])];
-        return absent.Length == 0 ? 0 : await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, absent, px), token).ConfigureAwait(false);
+        return absent.Length == 0 ? 0 : await RunOnAsync(sides.TargetSide, _r.Write, () => NativeAddCoreAsync(sides, absent, px), token).ConfigureAwait(false);
     }
 
     // In done after the sweep nothing adds to the old side, so once it is gone the native add of the receiving side is safe; until then the check stays.
@@ -301,7 +334,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
             return true;
         }
 
-        if (await RunAsync(_r.Read, () => sides.Data.Db.KeyExistsAsync(sides.Other, Master), token).ConfigureAwait(false))
+        if (await RunOnAsync(sides.OtherSide, _r.Read, () => sides.OtherData.Db.KeyExistsAsync(sides.Other, Master), token).ConfigureAwait(false))
         {
             return false;
         }
@@ -335,7 +368,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     // The two sides of the key under the plan's state, as the drain scripts derive them from the control record; null without a connection.
     private Sides? SidesOf(KeyMovePlan plan, string key)
     {
-        if (plan.Act is not { } act || _p.Plane.Data is not { } data)
+        if (plan.Act is not { } act || EndsOf() is not { } ends)
         {
             return null;
         }
@@ -344,13 +377,33 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         var (targetKey, otherKey) = target == DrainSides.New ? (_p.StandardKey(key), _p.InPlaceKey(key)) : (_p.InPlaceKey(key), _p.StandardKey(key));
         var other = target == DrainSides.New ? DrainSides.Old : DrainSides.New;
         var native = act.State == KeyMoveStates.Done && act.Swept;
-        return new Sides(data, key, plan.Identity, act.Id, targetKey, target, data.Names.ControlFor(_p.Group, targetKey), otherKey, other, data.Names.ControlFor(_p.Group, otherKey), native);
+        var instance = _p.Ends is not null;
+        var (targetData, otherData) = target == DrainSides.New ? (ends.New, ends.Old) : (ends.Old, ends.New);
+        return new Sides(targetData, otherData, key, plan.Identity, act.Id, targetKey, target, targetData.Names.ControlFor(_p.Group, targetKey), otherKey, other, otherData.Names.ControlFor(_p.Group, otherKey), native)
+        {
+            NoHint = instance && act.NPop == 0 && _p.ControlsAgree?.Invoke(act.Id) != true,
+        };
+    }
+
+    // A format move keeps both sides on the plane's one connection; an instance move gives each its own.
+    private SetEnds? EndsOf()
+    {
+        if (_p.Ends is { } ends)
+        {
+            return ends();
+        }
+
+        return _p.Plane.Data is { } data ? new SetEnds(data, data) : null;
     }
 
     private Sides SidesOrClosed(KeyMovePlan plan, CacheKey cacheKey) => SidesOf(plan, Text(cacheKey)) ?? throw Unavailable();
 
     // The hint carries the plan's identity, and only an add reads it: its scripts refuse a call under an identity the state left.
-    private bool OtherAbsent(Sides sides) => _hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+    // In an instance move no hint stands in for the other instance's control record before the first pop, until the records are sampled to agree.
+    private bool OtherAbsent(Sides sides) => !sides.NoHint && _hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+
+    // The other side's instance did not answer, or its source is refused: that side stays unread and the target decides the call.
+    private bool OtherUnread(Exception ex) => _p.Ends is not null && ex is RedisException or TimeoutException or CacheUnavailableException;
 
     private void NoteAbsent(Sides sides) => _hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
@@ -378,7 +431,11 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         return result;
     }
 
-    private sealed record Sides(KeyMoveData Data, string Key, string Identity, string Id, RedisKey Target, string TargetSide, RedisKey TargetControl, RedisKey Other, string OtherSide, RedisKey OtherControl, bool Native);
+    private sealed record Sides(KeyMoveData TargetData, KeyMoveData OtherData, string Key, string Identity, string Id, RedisKey Target, string TargetSide, RedisKey TargetControl, RedisKey Other, string OtherSide, RedisKey OtherControl, bool Native)
+    {
+        /// <summary>An instance move before its first pop, with no sample that the control records agree: the other instance's record is checked on every add.</summary>
+        public bool NoHint { get; init; }
+    }
 
     private sealed class SetAdd(RedisValue[] values, long? px)
     {

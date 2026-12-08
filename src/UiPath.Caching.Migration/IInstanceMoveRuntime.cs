@@ -22,4 +22,10 @@ internal interface IInstanceMoveRuntime
     /// The unit is counted before the state is read, so a move that starts afterwards waits for the operation. <see cref="InstanceAdmission.Enter"/> does it.
     /// </summary>
     InstanceAdmission? Admit(string group);
+
+    /// <summary>Whether the latest sample of the group's control records on both instances shows the move with this id in one state; false until a sample says so, and again once it is too old.</summary>
+    bool ControlsAgree(string group, string id);
+
+    /// <summary>The database, scripts and names of one instance, for a set cache that drains between them; the source database is the view under the connector prefix.</summary>
+    KeyMoveData DataOf(RecordSide side);
 }

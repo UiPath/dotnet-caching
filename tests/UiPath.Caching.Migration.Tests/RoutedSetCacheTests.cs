@@ -70,6 +70,33 @@ public sealed class RoutedSetCacheTests : RouterTestBase
         plain.Calls.Should().Equal(expected);
     }
 
+    [Theory]
+    [MemberData(nameof(Names))]
+    public async Task A_cache_of_an_instance_move_group_refuses_each_call_until_the_library_attaches_and_after_a_start_that_failed(string name)
+    {
+        var plain = new RecordingSetCache();
+        var routed = new RoutedSetCache(NewCore(), Registration(plain), moves: false, instanceMove: true);
+
+        await FluentActions.Awaiting(() => Operations[name].Run(routed, Ct)).Should().ThrowAsync<CacheUnavailableException>();
+        routed.Prepare(Parts(new FakeMigrationCache())).Dispose();
+        await FluentActions.Awaiting(() => Operations[name].Run(routed, Ct)).Should().ThrowAsync<CacheUnavailableException>();
+
+        plain.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_builder_closes_a_set_cache_whose_group_has_an_instance_move()
+    {
+        var plain = new RecordingSetCache();
+        var builder = new RouterBuilder().AddSet(Registration(plain));
+        builder.InstanceMoveGroups.Add("g");
+        await using var router = new Router(NewCore(), builder.Registrations);
+
+        await FluentActions.Awaiting(async () => await router.GetSet("queue").CountAsync<string>(Key, Ct)).Should().ThrowAsync<CacheUnavailableException>();
+
+        plain.Calls.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task An_attachment_takes_effect_only_once_committed()
     {

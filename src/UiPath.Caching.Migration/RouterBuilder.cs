@@ -82,6 +82,9 @@ public sealed class RouterBuilder
 
     internal KeyMoveSetup? KeyMove { get; private set; }
 
+    /// <summary>The groups that have an instance move; a set cache of one starts closed, as a cache the key move setup names does.</summary>
+    internal HashSet<string> InstanceMoveGroups { get; } = new(StringComparer.Ordinal);
+
     internal IReadOnlyDictionary<string, RoutedEntry> Routed => _routed;
 
     /// <summary>The groups with a cache registered with no source.</summary>
@@ -255,7 +258,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration.Cache);
         RegisterSet(registration);
         _setCaches[registration.Name] = registration.Cache;
-        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name))));
+        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
         return this;
     }
 
@@ -272,7 +275,7 @@ public sealed class RouterBuilder
 
         RegisterSet(registration);
         _setFactories[registration.Name] = cache;
-        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration.With(ResolvedSet(registration.Name)), Moves(registration.Name))));
+        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration.With(ResolvedSet(registration.Name)), Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
         return this;
     }
 

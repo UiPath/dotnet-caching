@@ -418,6 +418,16 @@ public sealed partial class InstanceMoveGateTests
         (await CheckAsync(input)).Should().Contain(failure => failure.Reason.Contains(stream ? "stream_drain_requires" : "drain_requires_scripts", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task A_set_inventory_needs_scripts_on_the_destination_too()
+    {
+        var input = WithSource(Ready(), Inventory() with { Sets = 1 });
+        var caps = Caps();
+        input = input with { Destination = input.Destination with { Capabilities = caps with { Masters = [caps.Masters[0] with { Scripts = false }] } } };
+
+        (await CheckAsync(input)).Should().Contain(failure => failure.Reason.Contains("dst: drain_requires_scripts", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
