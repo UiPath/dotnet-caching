@@ -246,18 +246,29 @@ public sealed class ModeBoundsTests : RouterTestBase
         var logger = new RecordingLogger();
         var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
         var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
-        core.UseLibrary(_ => new TaskCompletionSource<LibraryParts>().Task);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        core.UseLibrary(_ =>
+        {
+            entered.TrySetResult();
+            return new TaskCompletionSource<LibraryParts>().Task;
+        });
+
+        // The start gives up waiting for the first attempt after its own bound.
+        var starting = Task.Run(router.Start, Ct);
 
         try
         {
+            await entered.Task.WaitAsync(Ct);
+            await clock.AdvanceUntilAsync(starting, TimeSpan.FromSeconds(1), Ct);
             var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
             await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
 
             clock.Advance(RouterCore.StartWaitBound);
             await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+            core.NoteStartPending();
 
             waiting.IsCompleted.Should().BeFalse("nothing failed, so a late start is a wait and not a fault");
-            logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Message.Contains("start attempt has not returned"), "a start that hangs is not silent");
+            logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains("start attempt has not returned")).Should().ContainSingle("a start that hangs is not silent, and is said once");
         }
         finally
         {
@@ -334,6 +345,163 @@ public sealed class ModeBoundsTests : RouterTestBase
         }
         finally
         {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_start_that_fails_after_the_bypass_flag_turned_on_leaves_no_failure_once_the_flag_clears()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var flag = new TestFlag();
+        var interval = TimeSpan.FromMilliseconds(100);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance) { BypassFlag = new PolledFlag(flag.ReadAsync, interval, clock) };
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var failures = 0;
+        core.StartFailed += _ =>
+        {
+            if (Interlocked.Increment(ref failures) == 2)
+            {
+                failed.TrySetResult();
+            }
+        };
+        core.UseLibrary(async cancellationToken =>
+        {
+            var attempt = Interlocked.Increment(ref attempts);
+            if (attempt == 2)
+            {
+                entered.TrySetResult();
+                await release.Task;
+            }
+
+            // A third attempt, once the flag clears, hangs: its outcome is not what the test reads.
+            if (attempt > 2)
+            {
+                await new TaskCompletionSource().Task.WaitAsync(cancellationToken);
+            }
+
+            throw new InvalidOperationException("no library");
+        });
+
+        // The first attempt fails at once, so the start returns and the flag is watched before the retry begins.
+        router.Start();
+
+        try
+        {
+            await clock.WaitForDelayAsync(TimeSpan.FromSeconds(1), Ct);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await entered.Task.WaitAsync(Ct);
+            await ChangeFlagAsync(core, flag, true, clock, interval);
+            release.SetResult();
+            await failed.Task.WaitAsync(Ct);
+            await ChangeFlagAsync(core, flag, false, clock, interval);
+
+            core.LastStartFailure.Should().BeNull("the attempt ended while the flag asked for no library, so its failure is not what is happening once the flag clears");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_reports_no_failure_when_the_bypass_flag_turns_on_and_off_during_the_retry_delay()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var flag = new TestFlag();
+        var interval = TimeSpan.FromMilliseconds(100);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance) { BypassFlag = new PolledFlag(flag.ReadAsync, interval, clock) };
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var attempts = 0;
+        core.UseLibrary(_ => Interlocked.Increment(ref attempts) == 1 ? throw new InvalidOperationException("no library") : Task.FromResult(Parts(new FakeMigrationCache())));
+        router.Start();
+
+        try
+        {
+            await clock.WaitForDelayAsync(TimeSpan.FromSeconds(1), Ct);
+
+            // Two polls of 100 ms each, so the 1 s retry delay has not ended.
+            await StepFlagAsync(core, flag, true, clock, interval);
+            await StepFlagAsync(core, flag, false, clock, interval);
+
+            core.LastStartFailure.Should().BeNull("the flag was on since the failed attempt, so the retry delay ends with nothing left to report");
+            attempts.Should().Be(1, "the retry delay has not ended");
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+            await clock.AdvanceUntilAsync(waiting, TimeSpan.FromSeconds(1), Ct);
+            attempts.Should().Be(2);
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_pending_start_is_logged_once_per_reason_and_again_when_a_reason_changes_or_comes_back()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var logger = new RecordingLogger();
+        var flag = new TestFlag();
+        var interval = TimeSpan.FromMilliseconds(100);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger) { BypassFlag = new PolledFlag(flag.ReadAsync, interval, clock) };
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => throw new InvalidOperationException("no library"));
+        router.Start();
+
+        try
+        {
+            // The failed attempt is cleared by the flag, so a host that waits is told it is pending and not that a start failed.
+            await clock.WaitForDelayAsync(TimeSpan.FromSeconds(1), Ct);
+            await StepFlagAsync(core, flag, true, clock, interval);
+            core.NoteStartPending();
+            core.NoteStartPending();
+            PendingLines(logger).Should().ContainSingle().Which.Should().Contain("bypass flag").And.NotContain("retry delay", "the same reason is said once, however many waiters note it");
+
+            await StepFlagAsync(core, flag, false, clock, interval);
+            core.NoteStartPending();
+            PendingLines(logger).Should().HaveCount(2).And.Subject.Last().Should().Contain("retry delay").And.NotContain("has not returned", "no attempt runs while the loop sleeps");
+
+            await StepFlagAsync(core, flag, true, clock, interval);
+            await StepFlagAsync(core, flag, false, clock, interval);
+            core.NoteStartPending();
+            PendingLines(logger).Should().HaveCount(3).And.Subject.Last().Should().Contain("retry delay", "the same reason after the flag changed and changed back is a new event");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_pending_start_names_the_attempt_while_the_parts_of_a_failed_attach_are_given_back()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var logger = new RecordingLogger();
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
+        var hash = new RoutedHashCache<Item>(core, new RouterHashCacheRegistration<Item> { Name = "h", Group = "g", Source = new FakeHashBackend([], Clock), RedisKey = key => $"l:h:{key}" });
+        var router = new Router(core, [("h", typeof(IHashCache<Item>), hash)]);
+        var host = new BlockedStopHost();
+
+        // No hash cache in the parts, so attaching fails and the started host is stopped, which does not return.
+        core.UseLibrary(_ => Task.FromResult(Parts(new FakeMigrationCache(), [host])));
+        var starting = Task.Run(router.Start, Ct);
+
+        try
+        {
+            await host.Stopping.WaitAsync(Ct);
+
+            core.NoteStartPending();
+
+            PendingLines(logger).Should().ContainSingle().Which.Should().Contain("has not returned").And.NotContain("retry delay");
+        }
+        finally
+        {
+            host.Release();
+            await clock.AdvanceUntilAsync(starting, TimeSpan.FromSeconds(1), Ct);
             await router.DisposeAsync();
         }
     }
@@ -700,6 +868,26 @@ public sealed class ModeBoundsTests : RouterTestBase
         }
     }
 
+    private static List<string> PendingLines(RecordingLogger logger) =>
+        [.. logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains("has not started after the start wait bound")).Select(e => e.Message)];
+
+    private static async Task StepFlagAsync(RouterCore core, TestFlag flag, bool value, SignalingTimeProvider clock, TimeSpan interval)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Seen() => changed.TrySetResult();
+        core.BypassFlag!.Changed += Seen;
+        try
+        {
+            flag.Value = value;
+            clock.Advance(interval);
+            await changed.Task.WaitAsync(Ct);
+        }
+        finally
+        {
+            core.BypassFlag.Changed -= Seen;
+        }
+    }
+
     private static async Task<Exception?> Outcome(Task task)
     {
         try
@@ -730,5 +918,23 @@ public sealed class ModeBoundsTests : RouterTestBase
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(bound);
         return await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
+    private sealed class BlockedStopHost : Microsoft.Extensions.Hosting.IHostedService
+    {
+        private readonly TaskCompletionSource _stopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Stopping => _stopping.Task;
+
+        public void Release() => _release.TrySetResult();
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            _stopping.TrySetResult();
+            return _release.Task;
+        }
     }
 }
