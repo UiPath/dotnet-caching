@@ -35,4 +35,36 @@ public sealed class MoveScriptsRuntimeErrorTests
         scripts.UsesScripts.Should().BeFalse();
         database.ReceivedWithAnyArgs().CreateTransaction(default);
     }
+
+    [Theory]
+    [InlineData("server")]
+    [InlineData("command_map")]
+    public async Task A_refused_eval_of_a_drain_script_reports_that_the_drain_needs_scripts(string refusal)
+    {
+        var database = Substitute.For<IDatabase>();
+        Exception refused = refusal == "server"
+            ? new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval' command")
+            : new RedisCommandException("This operation has been disabled in the command-map and cannot be used: EVAL");
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<RedisResult>(refused));
+        var scripts = new MoveScripts(database, useScripts: true, new Version(7, 0));
+
+        var act = async () => await scripts.SetAddAsync("set", "ctl", "id", DrainSides.New, "x", MoveScripts.KeepExpiry, true);
+
+        (await act.Should().ThrowAsync<DrainScriptsRequiredException>()).Which.InnerException.Should().BeSameAs(refused);
+        scripts.UsesScripts.Should().BeTrue("a drain script never turns scripts off for the other forms");
+        database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
+    }
+
+    [Fact]
+    public async Task A_cross_slot_drain_call_reaches_the_caller_as_it_is()
+    {
+        var database = Substitute.For<IDatabase>();
+        var crossSlot = new RedisCommandException("Multi-key operations must involve a single slot; keys can use 'hash tags' to help achieve this: 'set' and 'ctl'");
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<RedisResult>(crossSlot));
+        var scripts = new MoveScripts(database, useScripts: true, new Version(7, 0));
+
+        var act = async () => await scripts.StreamRetireAsync("stream", "ctl", "id", DrainSides.Old, null, []);
+
+        (await act.Should().ThrowAsync<RedisCommandException>()).Which.Should().BeSameAs(crossSlot);
+    }
 }
