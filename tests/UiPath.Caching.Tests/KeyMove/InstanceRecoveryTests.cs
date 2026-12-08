@@ -171,15 +171,24 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_closed_source_closes_a_live_mirror_only_once_the_done_state_is_swept(bool swept)
+    [InlineData("unswept")]
+    [InlineData("swept")]
+    [InlineData("other-token")]
+    [InlineData("other-epoch")]
+    public async Task A_closed_source_closes_a_live_mirror_only_once_the_done_state_of_its_certificate_is_swept(string state)
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
         var moved = await rk.MoveToS1Async();
-        var done = moved with { State = KeyMoveStates.Done, Swept = swept ? moved.Id : string.Empty };
-        var closed = $"closed|{InstanceRecoveryKit.Token}|inst|{done.Ep}:S5";
+        var swept = state == "swept";
+        var done = moved with { State = KeyMoveStates.Done, Swept = state == "unswept" ? string.Empty : moved.Id };
+        done = state switch
+        {
+            "other-token" => done with { Claim = "another-move-token" },
+            "other-epoch" => done with { Ep = moved.Ep + 1 },
+            _ => done,
+        };
+        var closed = $"closed|{InstanceRecoveryKit.Token}|inst|{moved.Ep}:S5";
         var open = $"open|{InstanceRecoveryKit.Token}|inst|";
         await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, closed);
         await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, open);

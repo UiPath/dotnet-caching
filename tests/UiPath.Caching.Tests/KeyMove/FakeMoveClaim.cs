@@ -7,7 +7,7 @@ internal sealed class FakeMoveClaim : IMoveClaim
     private readonly Lock _gate = new();
     private bool _opened;
 
-    public bool BindsPublication => false;
+    public bool BindsPublication { get; set; }
 
     public List<string> Calls { get; } = [];
 
@@ -66,7 +66,11 @@ internal sealed class FakeMoveClaim : IMoveClaim
         return Record("open", Open, fence);
     }
 
-    public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => Record("reopen", Reopen, fence);
+    public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        _opened |= Reopen == ClaimOutcome.Done;
+        return Record("reopen", Reopen, fence);
+    }
 
     public Task<ClaimOutcome> CertifyAsync(string group, string token, long ep, string terminal, LeaseFence? fence, CancellationToken cancellationToken) => Record($"cert:{terminal}", Certify, fence);
 

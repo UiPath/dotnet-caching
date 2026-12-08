@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
@@ -325,6 +326,287 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
         (await claim.StatusAsync(dk.Group, token, ct)).Should().Be(ClaimStatus.Absent);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task A_router_reopen_is_refused_while_the_peer_still_shows_an_instance_claim_the_local_promotion_dropped(bool source, bool peerOpen)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct);
+        var (_, _, _, remoteField) = Claims(kit, source);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var peerDb = source ? kit.RawDst : kit.RawSrc;
+        var key = kit.Placement.Claim(source ? RecordSide.Src : RecordSide.Dst).Key;
+        var field = "rt:" + kit.Group;
+        var closed = $"closed|{token}|rt|4:S5";
+        await db.HashSetAsync(key, field, closed);
+        if (peerOpen)
+        {
+            // The instance move opened both claims; a local promotion kept the router's CLOSED row and dropped the local instance OPEN.
+            await peerDb.HashSetAsync(kit.Placement.Claim(source ? RecordSide.Dst : RecordSide.Src).Key, remoteField, $"open|{MoveScripts.NewNonce()}|inst|");
+        }
+
+        var outcome = await claim.ReopenAsync(kit.Group, token, fence, ct);
+
+        outcome.Should().Be(peerOpen ? ClaimOutcome.Refused : ClaimOutcome.Done);
+        (await db.HashGetAsync(key, field)).ToString().Should().Be(peerOpen ? closed : $"open|{token}|rt|");
+    }
+
+    [Theory]
+    [InlineData(true, "peer-opens")]
+    [InlineData(false, "peer-opens")]
+    [InlineData(true, "generation-changes")]
+    [InlineData(false, "generation-changes")]
+    [InlineData(true, "generation-changes-after-write")]
+    [InlineData(false, "generation-changes-after-write")]
+    public async Task A_router_reopen_that_the_read_back_refuses_is_not_done_and_closes_again(bool source, string change)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct);
+        var (_, _, _, remoteField) = Claims(kit, source);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var peerDb = source ? kit.RawDst : kit.RawSrc;
+        var key = kit.Placement.Claim(source ? RecordSide.Src : RecordSide.Dst).Key;
+        var peerKey = kit.Placement.Claim(source ? RecordSide.Dst : RecordSide.Src).Key;
+        var field = "rt:" + kit.Group;
+        var closed = $"closed|{token}|rt|4:S5";
+        await db.HashSetAsync(key, field, closed);
+        var injected = false;
+        bool Opened() => db.HashGet(key, field).ToString().StartsWith("open|", StringComparison.Ordinal);
+        if (change == "generation-changes-after-write")
+        {
+            // The peer fails over after the write, before the read back takes any generation, so only the first read's pair shows it.
+            var peer = source ? RecordSide.Dst : RecordSide.Src;
+            kit.Generations.Rewrite = (side, _, generation) =>
+            {
+                injected |= Opened();
+                return injected && side == peer && generation is { } read ? read with { RunId = read.RunId + "#failover" } : generation;
+            };
+        }
+
+        // The check before the write passes; the peer changes before the read back.
+        kit.BeforeHashGetAllOf = (_, read) =>
+        {
+            if (change != "generation-changes-after-write" && read == peerKey && !injected && Opened())
+            {
+                injected = true;
+                if (change == "peer-opens")
+                {
+                    peerDb.HashSet(peerKey, remoteField, $"open|{MoveScripts.NewNonce()}|inst|");
+                }
+                else
+                {
+                    kit.Generations.Change(source ? RecordSide.Dst : RecordSide.Src);
+                }
+            }
+        };
+
+        var outcome = await claim.ReopenAsync(kit.Group, token, fence, ct);
+        kit.BeforeHashGetAllOf = null;
+        kit.Generations.Rewrite = null;
+
+        injected.Should().BeTrue("the reopen read again after its write");
+        outcome.Should().NotBe(ClaimOutcome.Done);
+        (await db.HashGetAsync(key, field)).ToString().Should().Be(closed, "a refused reopen leaves no OPEN to block the instance move's repair");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_router_reopen_lets_the_commit_guard_pass_only_on_the_generations_it_read(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct);
+        var local = source ? RecordSide.Src : RecordSide.Dst;
+        var db = source ? kit.RawSrc : kit.RawDst;
+        await db.HashSetAsync(kit.Placement.Claim(local).Key, "rt:" + kit.Group, $"closed|{token}|rt|4:S5");
+
+        (await claim.ReopenAsync(kit.Group, token, fence, ct)).Should().Be(ClaimOutcome.Done);
+        var localGeneration = (await kit.Generations.ReadAsync(local, ct))!.Value;
+        var marker = new ConnectionProof(1, localGeneration.RunId, localGeneration.ReplicationId);
+
+        (await claim.CommitGuardAsync(kit.Group, token, marker, ct)).Should().BeNull();
+        kit.Generations.Change(source ? RecordSide.Dst : RecordSide.Src);
+        (await claim.CommitGuardAsync(kit.Group, token, marker, ct))!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+    }
+
+    [Theory]
+    [InlineData(true, "open")]
+    [InlineData(false, "open")]
+    [InlineData(true, "lost")]
+    [InlineData(false, "lost")]
+    [InlineData(true, "older-idle")]
+    [InlineData(false, "older-idle")]
+    [InlineData(true, "own-pending")]
+    [InlineData(false, "own-pending")]
+    public async Task A_new_leader_reopens_an_open_or_lost_router_claim_and_its_commit_guard_passes(bool source, string row)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (_, tokens, fence, token) = await RouterAsync(kit, source, ct);
+        var claim = Leader(kit, source, tokens);
+        var local = source ? RecordSide.Src : RecordSide.Dst;
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var key = kit.Placement.Claim(local).Key;
+        var field = "rt:" + kit.Group;
+        if (row == "lost")
+        {
+            await db.HashDeleteAsync(key, field);
+        }
+        else
+        {
+            await db.HashSetAsync(key, field, row switch
+            {
+                "open" => $"open|{token}|rt|",
+                "own-pending" => $"pend|{token}|rt|",
+                _ => $"idle|{MoveScripts.NewNonce()}|rt|",
+            });
+        }
+
+        (await claim.ReopenAsync(kit.Group, token, fence, ct)).Should().Be(ClaimOutcome.Done);
+        (await db.HashGetAsync(key, field)).ToString().Should().Be($"open|{token}|rt|");
+        var localGeneration = (await kit.Generations.ReadAsync(local, ct))!.Value;
+        var marker = new ConnectionProof(1, localGeneration.RunId, localGeneration.ReplicationId);
+        (await claim.CommitGuardAsync(kit.Group, token, marker, ct)).Should().BeNull("the leader that resumes the flip holds only what its own reopen read");
+    }
+
+    [Theory]
+    [InlineData(true, "peer-claim")]
+    [InlineData(false, "peer-claim")]
+    [InlineData(true, "conflict-hold")]
+    [InlineData(false, "conflict-hold")]
+    public async Task A_lost_router_row_is_not_restored_while_the_peer_holds_a_claim_or_a_conflict_holds_the_group(bool source, string blocker)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct);
+        var (_, _, _, remoteField) = Claims(kit, source);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var peerDb = source ? kit.RawDst : kit.RawSrc;
+        var key = kit.Placement.Claim(source ? RecordSide.Src : RecordSide.Dst).Key;
+        await db.HashDeleteAsync(key, "rt:" + kit.Group);
+        if (blocker == "peer-claim")
+        {
+            await peerDb.HashSetAsync(kit.Placement.Claim(source ? RecordSide.Dst : RecordSide.Src).Key, remoteField, $"open|{MoveScripts.NewNonce()}|inst|");
+        }
+        else
+        {
+            await db.HashSetAsync(kit.LibraryPrefix + "claim-state", StateFields.HoldOp, RouterMoveClaim.ConflictReason);
+        }
+
+        (await claim.ReopenAsync(kit.Group, token, fence, ct)).Should().NotBe(ClaimOutcome.Done);
+        (await db.HashExistsAsync(key, "rt:" + kit.Group)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_refused_reopen_that_cannot_put_its_close_back_raises_an_alert(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var alerts = new ConcurrentQueue<KeyMoveAlert>();
+        var (claim, _, fence, token) = await RouterAsync(kit, source, ct, alert: alerts.Enqueue);
+        var (_, _, _, remoteField) = Claims(kit, source);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var peerDb = source ? kit.RawDst : kit.RawSrc;
+        var key = kit.Placement.Claim(source ? RecordSide.Src : RecordSide.Dst).Key;
+        var peerKey = kit.Placement.Claim(source ? RecordSide.Dst : RecordSide.Src).Key;
+        var field = "rt:" + kit.Group;
+        await db.HashSetAsync(key, field, $"closed|{token}|rt|4:S5");
+        var injected = false;
+        kit.BeforeHashGetAllOf = (_, read) =>
+        {
+            if (read == peerKey && !injected && db.HashGet(key, field).ToString().StartsWith("open|", StringComparison.Ordinal))
+            {
+                // The peer opens and the lease moves on before the read back, so the restore cannot write.
+                injected = true;
+                peerDb.HashSet(peerKey, remoteField, $"open|{MoveScripts.NewNonce()}|inst|");
+                db.StringSet(fence.Key, MoveScripts.NewNonce());
+            }
+        };
+
+        var outcome = await claim.ReopenAsync(kit.Group, token, fence, ct);
+        kit.BeforeHashGetAllOf = null;
+
+        injected.Should().BeTrue();
+        outcome.Should().NotBe(ClaimOutcome.Done);
+        (await db.HashGetAsync(key, field)).ToString().Should().Be($"open|{token}|rt|");
+        alerts.Should().ContainSingle(alert => alert.Code == RouterMoveClaim.ReopenLeftOpenReason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_refused_reopen_closes_again_when_its_certificate_is_written_but_not_confirmed(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (_, tokens, fence, token) = await RouterAsync(kit, source, ct);
+        var local = source ? RecordSide.Src : RecordSide.Dst;
+        var unconfirmed = false;
+        var alerts = new ConcurrentQueue<KeyMoveAlert>();
+        var claim = Leader(kit, source, tokens, UnconfirmedStore(kit, local, () => unconfirmed), alerts.Enqueue);
+        var (_, _, _, remoteField) = Claims(kit, source);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var peerDb = source ? kit.RawDst : kit.RawSrc;
+        var key = kit.Placement.Claim(local).Key;
+        var peerKey = kit.Placement.Claim(source ? RecordSide.Dst : RecordSide.Src).Key;
+        var field = "rt:" + kit.Group;
+        var closed = $"closed|{token}|rt|4:S5";
+        await db.HashSetAsync(key, field, closed);
+        kit.BeforeHashGetAllOf = (_, read) =>
+        {
+            if (read == peerKey && !unconfirmed && db.HashGet(key, field).ToString().StartsWith("open|", StringComparison.Ordinal))
+            {
+                // The peer opens before the read back, and from then on no claim write can be confirmed.
+                unconfirmed = true;
+                peerDb.HashSet(peerKey, remoteField, $"open|{MoveScripts.NewNonce()}|inst|");
+            }
+        };
+
+        var outcome = await claim.ReopenAsync(kit.Group, token, fence, ct);
+        kit.BeforeHashGetAllOf = null;
+
+        unconfirmed.Should().BeTrue();
+        outcome.Should().NotBe(ClaimOutcome.Done);
+        (await db.HashGetAsync(key, field)).ToString().Should().Be(closed);
+        alerts.Should().Contain(alert => alert.Code == "wait_skipped").And.NotContain(alert => alert.Code == RouterMoveClaim.ReopenLeftOpenReason);
+    }
+
+    private static ClaimStore UnconfirmedStore(TwoServerKit kit, RecordSide side, Func<bool> unconfirmed)
+    {
+        var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
+        var caps = side == RecordSide.Src ? kit.SrcCapabilities : kit.DstCapabilities;
+        var servers = InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, args) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServer) && args is [System.Net.EndPoint endpoint, ..]
+                ? NoRole(mux.GetServer(endpoint), unconfirmed)
+                : InterceptingProxy.Proceed);
+        var database = InterceptingProxy.Wrap(side == RecordSide.Src ? kit.SrcDb : kit.DstDb, (method, _) => method.Name == "get_Multiplexer" ? servers : InterceptingProxy.Proceed);
+        return new ClaimStore(database, kit.Placement.Claim(side).Key, caps.UseScripts(SideCapabilities.Label(side)), caps.Version) { BarrierRetries = 1 };
+    }
+
+    // Without a role answer the barrier never confirms, so the write is done but unconfirmed.
+    private static IServer NoRole(IServer server, Func<bool> unconfirmed) =>
+        InterceptingProxy.Wrap(server, (method, _) =>
+            unconfirmed() && method.Name == nameof(IServer.RoleAsync)
+                ? Task.FromException<Role>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the role read was cut"))
+                : InterceptingProxy.Proceed);
+
+    private static RouterMoveClaim Leader(TwoServerKit kit, bool source, StateAcquisitionTokens tokens, ClaimStore? store = null, Action<KeyMoveAlert>? alert = null)
+    {
+        var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
+        var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
+        var stateKey = kit.LibraryPrefix + "claim-state";
+        var evidence = new InstanceClaimEvidence(src, dst, kit.Generations);
+        return new RouterMoveClaim(store ?? (source ? src : dst), source ? kit.RawSrc : kit.RawDst, tokens, kit.Options, kit.Time, alert, instance: (evidence, source ? RecordSide.Src : RecordSide.Dst), stateKey: _ => stateKey);
+    }
+
     private static IServer PromotionInfo(IServer server, Func<bool> promoted) =>
         InterceptingProxy.Wrap(server, (method, args) =>
             promoted() && method.Name == nameof(IServer.ExecuteAsync) && args is ["INFO", ..]
@@ -360,7 +642,7 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
     }
 
     private static async Task<(RouterMoveClaim Claim, StateAcquisitionTokens Tokens, LeaseFence Fence, string Token)> RouterAsync(
-        TwoServerKit kit, bool source, CancellationToken cancellationToken, bool splitPrimaries = false)
+        TwoServerKit kit, bool source, CancellationToken cancellationToken, bool splitPrimaries = false, Action<KeyMoveAlert>? alert = null)
     {
         var src = kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities);
         var dst = kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities);
@@ -376,7 +658,7 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
 
         // A split places the claim on the other server, as a cluster does when the claim and state slots have different owners.
         var store = source != splitPrimaries ? src : dst;
-        var claim = new RouterMoveClaim(store, db, tokens, kit.Options, kit.Time, instance: (evidence, side), stateKey: _ => stateKey);
+        var claim = new RouterMoveClaim(store, db, tokens, kit.Options, kit.Time, alert, instance: (evidence, side), stateKey: _ => stateKey);
         var token = await claim.AcquireTokenAsync(kit.Group, fence, cancellationToken);
         token.Should().NotBeNull();
         return (claim, tokens, fence, token!);
