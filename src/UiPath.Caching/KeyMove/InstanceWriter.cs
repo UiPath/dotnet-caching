@@ -216,11 +216,12 @@ internal sealed class InstanceWriter
     // The witnessed pair of a two-copy state: the first side's effect, then BUMP of the other side, which replaces its fence.
     private async Task<InstanceWriteResult> TwoStepAsync(WriteCall call, RecordSide first, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
     {
-        if (await RoomAsync(call, cancellationToken).ConfigureAwait(false) is { } full)
-        {
-            return full;
-        }
+        var room = await RoomAsync(call, cancellationToken).ConfigureAwait(false);
+        return room.Full ?? await FinishAsync(call, room, TwoStepCoreAsync(call, first, firstValue, lastValue, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task<InstanceWriteResult> TwoStepCoreAsync(WriteCall call, RecordSide first, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
+    {
         if (await StepAsync(call, first, firstValue, FirstStep, null, true, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
@@ -233,11 +234,12 @@ internal sealed class InstanceWriter
     // The no-origin write: the destination first with its token as the marker, then the source copy, then the marker is cleared while it is still this write's.
     private async Task<InstanceWriteResult> MarkedAsync(WriteCall call, CancellationToken cancellationToken)
     {
-        if (await RoomAsync(call, cancellationToken).ConfigureAwait(false) is { } full)
-        {
-            return full;
-        }
+        var room = await RoomAsync(call, cancellationToken).ConfigureAwait(false);
+        return room.Full ?? await FinishAsync(call, room, MarkedCoreAsync(call, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
 
+    private async Task<InstanceWriteResult> MarkedCoreAsync(WriteCall call, CancellationToken cancellationToken)
+    {
         if (await StepAsync(call, RecordSide.Dst, call.Value, FirstStep, Bump(mark: true), true, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
@@ -260,26 +262,112 @@ internal sealed class InstanceWriter
         }
     }
 
+    // An applied write retires the tokens it took; any other end, a thrown one included, gives them back to the proven sets.
+    private async Task<InstanceWriteResult> FinishAsync(WriteCall call, Room room, Task<InstanceWriteResult> write, CancellationToken cancellationToken)
+    {
+        InstanceWriteResult result;
+        try
+        {
+            result = await write.ConfigureAwait(false);
+        }
+        catch
+        {
+            await ReturnTakenAsync(call, room.Src, room.Dst).ConfigureAwait(false);
+            throw;
+        }
+
+        if (result.Outcome == InstanceWriteOutcome.Applied)
+        {
+            await CompactAsync(call, room, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await ReturnTakenAsync(call, room.Src, room.Dst).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
     // Each step adds a token on its side and a witness on the other, so both sides need room for one more of each before the first step.
     // A concurrent writer can still fill a set between this check and the second step, which then ends Unknown.
-    private async Task<InstanceWriteResult?> RoomAsync(WriteCall call, CancellationToken cancellationToken)
+    // The same read takes each side's proven tokens once they are due, so the write retires them after its own effects are proven.
+    private async Task<Room> RoomAsync(WriteCall call, CancellationToken cancellationToken)
     {
-        var source = _witness.HasWitnessRoomAsync(call.Group, call.Logical, RecordSide.Src);
-        var destination = _witness.HasWitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst);
+        var source = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Src);
+        var destination = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst);
         try
         {
             await Task.WhenAll(source, destination).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Failure(ex))
         {
-            // Only reads were sent, so nothing was applied whichever side failed.
+            // Only reads and takes were sent, so nothing was applied whichever side failed. A side that answered gives its taken tokens back.
+            await ReturnTakenAsync(call, TakenOf(source), TakenOf(destination)).ConfigureAwait(false);
             var side = source.IsFaulted ? RecordSide.Src : RecordSide.Dst;
-            return Failed(ex, side, first: true) with { Outcome = InstanceWriteOutcome.NotSent };
+            return new Room(Failed(ex, side, first: true) with { Outcome = InstanceWriteOutcome.NotSent }, [], []);
         }
 
-        return await source.ConfigureAwait(false) && await destination.ConfigureAwait(false)
-            ? null
-            : new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity);
+        var (src, dst) = (await source.ConfigureAwait(false), await destination.ConfigureAwait(false));
+        if (src.HasRoom && dst.HasRoom)
+        {
+            return new Room(null, src.Proven, dst.Proven);
+        }
+
+        await ReturnTakenAsync(call, src.Proven, dst.Proven).ConfigureAwait(false);
+        return new Room(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity), [], []);
+
+        static RedisValue[] TakenOf(Task<WitnessRoom> room) => room.IsCompletedSuccessfully ? room.Result.Proven : [];
+    }
+
+    private Task ReturnTakenAsync(WriteCall call, RedisValue[] src, RedisValue[] dst) =>
+        Task.WhenAll(ReturnTakenAsync(call, RecordSide.Src, src), ReturnTakenAsync(call, RecordSide.Dst, dst));
+
+    // Best effort: tokens that fail to go back stay in the token sets until the cap refuses the key.
+    private async Task ReturnTakenAsync(WriteCall call, RecordSide side, RedisValue[] tokens)
+    {
+        if (tokens.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _witness.ReturnProvenAsync(call.Group, call.Logical, side, call.Id, tokens).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            // The write has its own result already.
+        }
+    }
+
+    // Per side, CMP1 on the peer, then CMP2 on the side: no read sees a witness whose token is gone. The write has its result already, so a side
+    // that does not finish gives its tokens back, and a later write retires them.
+    // A crash between the take and the retire leaves the taken tokens in both the token set and the peer witnesses, which is safe: it only skips their compaction.
+    private Task CompactAsync(WriteCall call, Room room, CancellationToken cancellationToken) =>
+        Task.WhenAll(CompactSideAsync(call, RecordSide.Src, room.Src, cancellationToken), CompactSideAsync(call, RecordSide.Dst, room.Dst, cancellationToken));
+
+    private async Task CompactSideAsync(WriteCall call, RecordSide side, RedisValue[] tokens, CancellationToken cancellationToken)
+    {
+        if (tokens.Length == 0)
+        {
+            return;
+        }
+
+        var retired = false;
+        try
+        {
+            retired = await _witness.RetirePeerWitnessesAsync(call.Group, call.Logical, side, call.Id, tokens, cancellationToken).ConfigureAwait(false) &&
+                await _witness.RetireTokensAsync(call.Group, call.Logical, side, call.Id, tokens, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            // Given back below.
+        }
+
+        if (!retired)
+        {
+            await ReturnTakenAsync(call, side, tokens).ConfigureAwait(false);
+        }
     }
 
     // One witnessed step: null when it landed and was proven, else the result that ends the write.
@@ -328,4 +416,6 @@ internal sealed class InstanceWriter
 
     internal readonly record struct WriteCall(
         string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, Func<RecordSide, RedisKey, CancellationToken, Task>? Wait);
+
+    private readonly record struct Room(InstanceWriteResult? Full, RedisValue[] Src, RedisValue[] Dst);
 }

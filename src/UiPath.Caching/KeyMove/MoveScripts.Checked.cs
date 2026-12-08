@@ -8,7 +8,7 @@ internal sealed partial class MoveScripts
     internal const int CheckedWatchAttempts = 32;
     internal const long DefaultCheckedTokenLifetime = 60_000;
 
-    // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token.
+    // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
     private const string WriterOption = "1";
 
     private const string CheckedEffectScript = WitnessDigestLua + """
@@ -33,6 +33,9 @@ internal sealed partial class MoveScripts
             or check('GET', KEYS[3]) ~= value(4)
             or check('GET', KEYS[4]) ~= value(6)) then return 0 end
           if ARGV[17] ~= '' and check('SCARD', KEYS[5]) ~= tonumber(ARGV[17]) then return 0 end
+          for i = 22, #ARGV do
+            if check('SISMEMBER', KEYS[5], ARGV[i]) ~= 1 then return 0 end
+          end
           if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
           return 1
         end
@@ -295,10 +298,11 @@ internal sealed partial class MoveScripts
         };
     }
 
-    // The conditions of a watched checked effect: the expectation, a token not yet recorded, and the token set's size when the expectation names one.
+    // The conditions of a watched checked effect: the expectation, a token not yet recorded, and the token set's size and members when the expectation names them.
     private static ConditionResult[] CheckedConditions(ITransaction transaction, CheckedMoveKeys keys, CheckedMoveExpectation expected, string token)
     {
         ConditionResult[] sized = expected.Tokens is { } size ? [transaction.AddCondition(Condition.SetLengthEqual(keys.Tokens, size))] : [];
+        ConditionResult[] held = [.. (expected.Members ?? []).Select(member => transaction.AddCondition(Condition.SetContains(keys.Tokens, member)))];
         ConditionResult[] copies = expected.IdentityOnly
             ? []
             :
@@ -313,6 +317,7 @@ internal sealed partial class MoveScripts
             .. copies,
             transaction.AddCondition(Condition.SetNotContains(keys.Tokens, token)),
             .. sized,
+            .. held,
         ];
     }
 
@@ -404,6 +409,7 @@ internal sealed partial class MoveScripts
                     index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
                     Option(expected.IdentityOnly), bump?.Fence ?? RedisValue.EmptyString,
                     bump is { } bumped ? bumped.FenceLife : RedisValue.EmptyString, Option(bump is { Mark: true }),
+                    .. expected.Members ?? [],
                 ],
                 Master).ConfigureAwait(false);
             return ReadCheckedReply(reply);

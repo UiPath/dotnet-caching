@@ -13,7 +13,8 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     private const string PublishStep = "if ARGV[3] == 'nx'";
     private const string EffectStep = "checked move command";
     private const string WitnessStep = "local limit = tonumber(ARGV[3])";
-    private const string CheckStep = "return redis.call('SISMEMBER', KEYS[2], ARGV[2])";
+    private const string RoomStep = "local room = redis.call('SCARD', KEYS[1]) < limit";
+    private const string CheckStep = "local present = redis.call('SISMEMBER', KEYS[2], ARGV[2])";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -229,13 +230,13 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     // Runs the work after the first script or transaction of this database has executed: the snapshot on the source.
     private static IDatabase AfterFirstCall(IDatabase database, Func<Task> after) => AtCall(database, 1, after: after);
 
-    // Runs work before or after the n-th script or transaction this database sends, on either path.
+    // Runs work before or after the n-th script or transaction this database sends, on either path. The room read before a write's first step is not counted.
     private static IDatabase AtCall(IDatabase database, int call, Func<Task>? before = null, Func<Task>? after = null)
     {
         var calls = 0;
         return InterceptingProxy.Wrap(database, (method, args) =>
         {
-            var script = method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string, RedisKey[], RedisValue[], CommandFlags];
+            var script = method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string text, RedisKey[], RedisValue[], CommandFlags] && !text.Contains(RoomStep, StringComparison.Ordinal);
             if ((!script && method.Name != nameof(IDatabase.CreateTransaction)) || Interlocked.Increment(ref calls) != call)
             {
                 return InterceptingProxy.Proceed;
@@ -316,7 +317,7 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     {
         var db = Raw(kit, side);
         var records = Records(kit, side, logical);
-        RedisKey[] keys = [records.Effect.Data, records.Effect.Fence, records.Effect.Marker, records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest];
+        RedisKey[] keys = [records.Effect.Data, records.Effect.Fence, records.Effect.Marker, records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest, records.Proven];
         var image = new List<(RedisKey Key, byte[]? Dump, TimeSpan? Ttl)>();
         foreach (var key in keys)
         {

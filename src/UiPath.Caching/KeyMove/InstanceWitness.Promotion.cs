@@ -153,9 +153,9 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Held;
         }
 
-        // CMPDEL: the source copy goes only while it still holds the snapshot, its fence, its marker and exactly as many tokens as the snapshot saw
-        // (Mv4.tla CMPDEL compares the counts), and only while no connection changed since CAP.
-        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length);
+        // CMPDEL: the source copy goes only while it still holds the snapshot, its fence, its marker and exactly the tokens the snapshot saw
+        // (a retire and a landed write keep the count, so every member is compared), and only while no connection changed since CAP.
+        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length, Members: snap.Sample.Key.Tokens);
         var deleted = await CheckedStepAsync(
             unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.ReplicaWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
@@ -186,8 +186,7 @@ internal sealed partial class InstanceWitness
 
         if (!peer.Covers(snap.Sample))
         {
-            reportRolled?.Invoke(unit.Group, unit.Logical, unit.Target);
-            return (InstancePromotionOutcome.TargetRolled, []);
+            return (await TargetMissAsync(unit, snap.Sample, peer, cancellationToken).ConfigureAwait(false), []);
         }
 
         return (null, peer.Key.PeerWitnesses ?? []);
@@ -213,7 +212,29 @@ internal sealed partial class InstanceWitness
         return snap.Life is MoveScripts.NoExpiry or >= 1 ? null : InstancePromotionOutcome.Expired;
     }
 
-    // A source effect witnessed between SNAP and VCHK is a miss of a healthy source. Its tokens now cover the witness, so the unit ends without a report.
+    // A target that lacks tokens the source witnessed is rolled only when they are missing in a new read and still witnessed after it. A retired token is a healthy
+    // target and a stale snapshot, so the unit ends without a report.
+    private async Task<InstancePromotionOutcome> TargetMissAsync(PromotionUnit unit, WitnessSample snapshot, WitnessSample peer, CancellationToken cancellationToken)
+    {
+        if (peer.Checkpoints.Covers(snapshot.Checkpoints))
+        {
+            if (await ConfirmRolledAsync(unit.Group, unit.Logical, unit.Target, Missing(snapshot.Key.PeerWitnesses, peer.Key.Tokens), unit.Id, cancellationToken).ConfigureAwait(false) is not { } confirmed)
+            {
+                return InstancePromotionOutcome.Refused;
+            }
+
+            if (confirmed.Length == 0)
+            {
+                return InstancePromotionOutcome.SourceChanged;
+            }
+        }
+
+        reportRolled?.Invoke(unit.Group, unit.Logical, unit.Target);
+        return InstancePromotionOutcome.TargetRolled;
+    }
+
+    // A source effect witnessed between SNAP and VCHK is a miss of a healthy source, and so is a token of the source that a compaction retired. The source is
+    // rolled only when its tokens still lack what the target witnessed in a new read (T3) and the target still witnesses it in a read after it (W4).
     private async Task<InstancePromotionOutcome> SourceMissAsync(PromotionUnit unit, WitnessSample peer, CancellationToken cancellationToken)
     {
         var source = Keys(unit.Group, unit.Logical, unit.Source);
@@ -225,6 +246,19 @@ internal sealed partial class InstanceWitness
         if (again.Sample.Covers(peer))
         {
             return InstancePromotionOutcome.SourceChanged;
+        }
+
+        if (again.Sample.Checkpoints.Covers(peer.Checkpoints))
+        {
+            if (await StillWitnessedAsync(unit.Group, unit.Logical, unit.Source, Missing(peer.Key.PeerWitnesses, again.Sample.Key.Tokens), unit.Id, cancellationToken).ConfigureAwait(false) is not { } confirmed)
+            {
+                return InstancePromotionOutcome.Refused;
+            }
+
+            if (confirmed.Length == 0)
+            {
+                return InstancePromotionOutcome.SourceChanged;
+            }
         }
 
         reportRolled?.Invoke(unit.Group, unit.Logical, unit.Source);
@@ -255,7 +289,7 @@ internal sealed partial class InstanceWitness
         }
 
         await WaitForReplicaAsync(unit.Options.ReplicaWait, unit.Target, effect.Data, cancellationToken).ConfigureAwait(false);
-        var proven = await ProveAsync(unit.Group, unit.Logical, unit.Target, local, effect, unit.Id, token, new CheckedMoveResult(CheckedMoveOutcome.Applied), cancellationToken).ConfigureAwait(false);
+        var proven = await ProveAsync(unit.Group, unit.Logical, unit.Target, local, target.Key with { Effect = effect, Proven = default }, unit.Id, token, new CheckedMoveResult(CheckedMoveOutcome.Applied), cancellationToken).ConfigureAwait(false);
         return (proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown, code);
     }
 
