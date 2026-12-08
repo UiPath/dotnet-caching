@@ -25,14 +25,17 @@ public sealed class KeyMoveFaultTests(RedisFixture fixture)
         await using var kit = await MoverKit.CreateAsync(fixture, cluster: true, clock: clock, interceptDb: pass.Observe);
         await SeedMoverAsync(kit);
         clock.Advance(TimeSpan.FromSeconds(1));
-        var faultKey = side == "N" ? kit.Kit.N(Keys[9]) : kit.Kit.L(Keys[9]);
+        RedisKey SideOf(string key) => side == "N" ? kit.Kit.N(key) : kit.Kit.L(key);
+        string[] order = [.. Keys[9..], .. Keys[..9]];
+        var faultKey = cluster.OnRestedShard(order.Select(SideOf));
+        var trigger = order.First(key => SideOf(key) == faultKey);
         var before = cluster.MasterOf(faultKey).EndPoint;
         var failedOver = false;
         var counting = new CountingTarget(kit.Target)
         {
             Before = async (key, _) =>
             {
-                if (key == Keys[9] && !failedOver)
+                if (key == trigger && !failedOver)
                 {
                     await cluster.FailoverAsync(faultKey);
                     failedOver = true;

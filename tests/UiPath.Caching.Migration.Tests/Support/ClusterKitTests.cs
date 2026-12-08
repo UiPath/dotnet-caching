@@ -13,7 +13,7 @@ public sealed class ClusterKitTests(RedisFixture fixture)
     public async Task A_failover_moves_the_slot_to_the_former_replica_and_a_replicated_value_stays(bool takeover)
     {
         await using var kit = await ClusterKit.CreateAsync();
-        var key = (RedisKey)("kit:failover:" + Guid.NewGuid().ToString("N"));
+        var key = kit.RestedKey("kit:failover:");
         var db = kit.Mux.GetDatabase();
         var before = kit.MasterOf(key);
         var formerReplica = kit.ReplicaOf(before);
@@ -25,6 +25,22 @@ public sealed class ClusterKitTests(RedisFixture fixture)
         after.EndPoint.Should().Be(formerReplica.EndPoint);
         kit.MasterOf(key).EndPoint.Should().Be(after.EndPoint);
         ((string?)await db.StringGetAsync(key)).Should().Be("v");
+    }
+
+    [Fact]
+    public async Task A_second_failover_of_the_same_shard_right_after_the_first_moves_the_slot_back()
+    {
+        await using var kit = await ClusterKit.CreateAsync();
+        var key = kit.RestedKey("kit:failback:");
+        var first = kit.MasterOf(key);
+        var second = kit.ReplicaOf(first);
+
+        // The first move takes over without an election, so only the second one elects, and it elects the first master.
+        (await kit.FailoverAsync(key, takeover: true)).EndPoint.Should().Be(second.EndPoint);
+        var back = await kit.FailoverAsync(key);
+
+        back.EndPoint.Should().Be(first.EndPoint);
+        kit.MasterOf(key).EndPoint.Should().Be(first.EndPoint);
     }
 
     [Fact]
