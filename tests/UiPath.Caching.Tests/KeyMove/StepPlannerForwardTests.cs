@@ -131,6 +131,19 @@ public class StepPlannerForwardTests
         cleared.AutoHoldClear.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("failure:dst:rolled")]
+    [InlineData("failure_limit:3")]
+    [InlineData("durable:src:wait")]
+    public async Task A_hold_of_the_instance_move_pause_is_left_to_the_pause(string hold)
+    {
+        var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained() };
+
+        var plan = await DecideAsync(Input(Copying with { HoldAuto = hold }, flag: Verdict(min: 3), mover: mover));
+
+        plan.AutoHoldClear.Should().BeFalse();
+    }
+
     [Fact]
     public async Task An_operator_hold_is_cleared_by_no_clean_pass()
     {

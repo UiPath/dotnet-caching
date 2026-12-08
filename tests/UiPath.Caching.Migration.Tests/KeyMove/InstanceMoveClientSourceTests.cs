@@ -129,12 +129,13 @@ public sealed class InstanceMoveClientSourceTests(TwoServerFixture fixture)
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         InstanceMoveRig? opened = null;
         RedisKey Gate() => opened!.Data(RecordSide.Src, "gate");
-        async Task Wait(RecordSide side, RedisKey key, CancellationToken token)
+        async Task<bool> Wait(RecordSide side, RedisKey key, CancellationToken token)
         {
             // A blocking command holds the effect connection as a replica wait does, and it is queued before the test reads.
             var blocked = opened!.Raw(RecordSide.Src).ExecuteAsync("BLPOP", Gate(), 0);
             entered.SetResult();
             await blocked;
+            return true;
         }
 
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Durable = true, ReplicaWait = Wait });

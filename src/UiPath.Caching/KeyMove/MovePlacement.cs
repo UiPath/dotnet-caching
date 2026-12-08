@@ -71,6 +71,15 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
         }
     }
 
+    /// <summary>The replica wait of a durable write: a side whose probe did not prove WAIT never confirms.</summary>
+    public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time)
+    {
+        options.Validate();
+        Func<RedisKey, long, Task<bool>>? srcWait = src.Wait ? (key, milliseconds) => WitnessScripts(RecordSide.Src).ReplicaWaitAsync(key, milliseconds) : null;
+        Func<RedisKey, long, Task<bool>>? dstWait = dst.Wait ? (key, milliseconds) => WitnessScripts(RecordSide.Dst).ReplicaWaitAsync(key, milliseconds) : null;
+        return new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, views.Changes, options, time);
+    }
+
     internal MoveScripts WitnessScripts(RecordSide side) =>
         (side == RecordSide.Src ? src : dst).MoveScriptsOn(Database(side), SideCapabilities.Label(side));
 

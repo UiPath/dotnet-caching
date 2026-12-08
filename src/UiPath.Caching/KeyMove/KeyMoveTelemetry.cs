@@ -18,6 +18,7 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.witness_busy");
     private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>("cache.keymove.contract_broken");
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
+    private static readonly Counter<long> ReplicaUnconfirmed = KeyMoveMeter.CreateCounter<long>("cache.keymove.replica_unconfirmed");
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
     private static readonly ObservableGauge<double> SweepPendingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.sweep_pending", SweepMeasurements, unit: "s");
@@ -50,6 +51,15 @@ internal static class KeyMoveTelemetry
         if (counter.Enabled)
         {
             counter.Add(1, new TagList { { "group", group }, { "side", SideCapabilities.Label(side) }, { "reason", reason } });
+        }
+    }
+
+    /// <summary>A durable write whose replica wait ran out of retries or time, so it ended unknown.</summary>
+    public static void CountReplicaUnconfirmed(RecordSide side)
+    {
+        if (ReplicaUnconfirmed.Enabled)
+        {
+            ReplicaUnconfirmed.Add(1, new TagList { { "side", SideCapabilities.Label(side) } });
         }
     }
 

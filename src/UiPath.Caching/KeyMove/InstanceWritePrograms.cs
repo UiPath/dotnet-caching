@@ -29,6 +29,18 @@ internal static class InstanceWritePrograms
         return adopted.State == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
     }
 
+    /// <summary>Whether the program writes both copies, with a witness after each effect.</summary>
+    internal static bool Witnessed(InstanceWriteProgram program) => program is InstanceWriteProgram.SourceThenTarget or InstanceWriteProgram.TargetThenSource
+        or InstanceWriteProgram.MarkedTarget or InstanceWriteProgram.MarkedSource or InstanceWriteProgram.Returning;
+
+    /// <summary>The sides whose replica wait the program needs for a durable cache: none while the cache lives on one server.</summary>
+    internal static (bool Src, bool Dst) WaitSides(InstanceWriteProgram program) => program switch
+    {
+        InstanceWriteProgram.Closed or InstanceWriteProgram.PlainSource or InstanceWriteProgram.PlainTarget => (false, false),
+        InstanceWriteProgram.CheckedSource => (true, false),
+        _ => (true, true),
+    };
+
     /// <summary>Whether the program sends a command to the source.</summary>
     internal static bool TouchesSource(InstanceWriteProgram program) => program is not (InstanceWriteProgram.Closed or InstanceWriteProgram.PlainTarget);
 

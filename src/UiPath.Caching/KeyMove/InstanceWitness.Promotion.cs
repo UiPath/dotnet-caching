@@ -163,7 +163,7 @@ internal sealed partial class InstanceWitness
         // (a retire and a landed write keep the count, so every member is compared), and only while no connection changed since CAP.
         var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length, Members: snap.Sample.Key.Tokens);
         var deleted = await CheckedStepAsync(
-            unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.ReplicaWait, cancellationToken, () => Abandons(unit))
+            unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.OptionalWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
         var result = AfterCheckedStep(deleted.Outcome, retires ? InstancePromotionOutcome.SourceRetired : InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
         return unit.Reverse ? await CleanAfterDeleteAsync(unit, result, cancellationToken).ConfigureAwait(false) : result;
@@ -318,6 +318,8 @@ internal sealed partial class InstanceWitness
         var publication = new InstancePublication(
             capture.Fence, snapshot.Value, snapshot.Life, capture.CapturedAt, !unit.Reverse, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds, token, snapshot.Expiry, witnessed);
         var index = Index(unit.Group, unit.Logical, unit.Target, target.Key.TokenDigest);
+        var wait = unit.Options.OptionalWait;
+        var mark = wait?.Mark(unit.Target) ?? 0;
         var code = await local.InstancePublishAsync(effect, target.Key.PeerWitnesses, unit.Id, publication, index, () => !Abandons(unit)).WaitAsync(cancellationToken).ConfigureAwait(false);
         if (code is not (MoveScripts.Published or MoveScripts.DestinationExists or MoveScripts.DestinationDeleted))
         {
@@ -326,7 +328,7 @@ internal sealed partial class InstanceWitness
 
         try
         {
-            await WaitForReplicaAsync(unit.Options.ReplicaWait, unit.Target, effect.Data, cancellationToken).ConfigureAwait(false);
+            await WaitForReplicaAsync(wait, unit.Target, effect.Data, mark, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
