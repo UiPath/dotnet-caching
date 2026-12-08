@@ -8,7 +8,7 @@ using UiPath.Caching.Migration.Tests.Support;
 namespace UiPath.Caching.Migration.Tests;
 
 /// <summary>A router node and a node with a direct cache of the same value type, on one Redis, as in a rolling deploy that mixes them.</summary>
-[Collection("RedisIntegration")]
+[Collection(CacheKeyCasingCollection.Name)]
 [Trait("Category", "Integration")]
 public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLifetime
 {
