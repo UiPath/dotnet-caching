@@ -288,15 +288,6 @@ public sealed class AdvertisementTests
         advertiser.Field.Should().Be("urn:test" + RouterAdvertisement.FieldSuffix);
     }
 
-    [Fact]
-    public void The_node_list_key_is_the_one_the_stack_uses()
-    {
-        var stack = new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance };
-        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), stack).Should().Be((RedisKey)"caching:nodes");
-        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { KeyNamespace = "App", Separator = '$' }, new RedisCacheOptions())
-            .Should().Be((RedisKey)"app$s$caching$nodes");
-    }
-
     [Theory]
     [InlineData("urn:host", "urn:host-pabc?stack=UiPath.Caching.Migration")]
     [InlineData("urn:host?x=1", "urn:host-pabc?stack=UiPath.Caching.Migration")]

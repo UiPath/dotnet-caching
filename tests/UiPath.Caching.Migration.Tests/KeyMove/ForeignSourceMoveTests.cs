@@ -619,7 +619,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await PutAsync(kit, "k", "previous");
         var cache = (ICache<Item>)node.Cache;
         var latest = new Item("latest");
-        var call = tryAdd ? cache.TryAddAsync("k", latest, Ct).AsTask() : cache.SetAsync([new(new CacheKey("k"), latest)], Ct).AsTask();
+        var call = WriteOnceAsync(cache, tryAdd, latest);
 
         var admitted = await CopyAtTransitionAsync(kit, held, call);
 
@@ -2082,6 +2082,10 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                 FailSafeAllowStaleReads = staleReads,
                 FailSafeTimeout = softTimeout,
             });
+
+    // Each ValueTask is awaited once, and the write starts before the first await, as a direct call does.
+    private static async Task<bool> WriteOnceAsync(ICache<Item> cache, bool tryAdd, Item value) =>
+        tryAdd ? await cache.TryAddAsync("k", value, Ct).ConfigureAwait(false) : await cache.SetAsync([new(new CacheKey("k"), value)], Ct).ConfigureAwait(false);
 
     private static async Task PutAsync(KeyMoveKit kit, string key, string? value, DateTimeOffset? fresh = null, DateTimeOffset? physical = null)
     {
