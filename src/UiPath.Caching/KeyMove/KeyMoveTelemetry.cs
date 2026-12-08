@@ -12,6 +12,7 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> MarkerOrphans = KeyMoveMeter.CreateCounter<long>("cache.keymove.marker_orphans");
     private static readonly Counter<long> ExceptionOperations = KeyMoveMeter.CreateCounter<long>("cache.keymove.exception_operations");
     private static readonly Counter<long> GateOverrides = KeyMoveMeter.CreateCounter<long>("cache.keymove.gate_overrides");
+    private static readonly Counter<long> MarkerCleanupFailures = KeyMoveMeter.CreateCounter<long>("cache.keymove.marker_cleanup_failures");
     private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
     private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.checked_busy");
     private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.witness_busy");
@@ -75,6 +76,15 @@ internal static class KeyMoveTelemetry
         if (count > 0 && MarkerOrphans.Enabled)
         {
             MarkerOrphans.Add(count, new TagList { { "group", group } });
+        }
+    }
+
+    /// <summary>A cleanup of a marker after a landed move that failed and left the marker to the sweeper.</summary>
+    public static void CountMarkerCleanupFailure(string group)
+    {
+        if (MarkerCleanupFailures.Enabled)
+        {
+            MarkerCleanupFailures.Add(1, new TagList { { "group", group } });
         }
     }
 

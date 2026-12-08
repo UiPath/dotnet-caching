@@ -191,9 +191,9 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
 
     private static InstancePromotionOptions Options(TwoServerKit kit) => new(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes);
 
-    private static InstanceWitness Witness(TwoServerKit kit, IDatabase? src = null, IDatabase? dst = null, Action<string, string, RecordSide>? report = null)
+    private static InstanceWitness Witness(TwoServerKit kit, IDatabase? src = null, IDatabase? dst = null, Action<string, string, RecordSide>? report = null, Microsoft.Extensions.Logging.ILogger? logger = null)
     {
-        return new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, report);
+        return new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, report, logger: logger);
 
         MoveScripts Scripts(RecordSide side) => side == RecordSide.Src
             ? kit.SrcCapabilities.MoveScriptsOn(src ?? kit.RawSrc, "src")

@@ -27,6 +27,9 @@ internal enum InstanceWriteProgram
     /// <summary>Reverse, preparing: the write or delete of the destination copy, then BUMP of the source with a delete, each witnessed.</summary>
     Returning,
 
-    /// <summary>Reverse two-copy: SDEL of the destination, then BUMP of the source, each witnessed.</summary>
+    /// <summary>Reverse two-copy, origin-backed write and every delete: SDEL of the destination, then BUMP of the source, each witnessed.</summary>
     TargetThenSource,
+
+    /// <summary>Reverse two-copy, no-origin write: BUMP of the source with the marker, SDEL of the destination copy, each witnessed, then UNMK.</summary>
+    MarkedSource,
 }

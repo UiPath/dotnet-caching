@@ -221,6 +221,7 @@ The meter `UiPath.Caching.KeyMove` has these counters:
 - `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
 - `cache.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
 - `cache.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
+- `cache.keymove.marker_cleanup_failures`, tagged `group`: cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
 - `cache.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
 - `cache.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
 - `cache.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.

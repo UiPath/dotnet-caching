@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -9,7 +10,8 @@ internal sealed partial class InstanceWitness(
     IGenerationSource generations,
     TimeProvider time,
     Action<string, string, RecordSide>? reportRolled = null,
-    int dedupeLimit = InstanceWitness.DefaultDedupeLimit)
+    int dedupeLimit = InstanceWitness.DefaultDedupeLimit,
+    ILogger? logger = null)
 {
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";

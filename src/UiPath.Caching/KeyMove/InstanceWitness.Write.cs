@@ -55,11 +55,11 @@ internal sealed partial class InstanceWitness
         return scripts(side).RetireTokensAsync(records.Effect.Control, records.Effect.Tokens, records.TokenDigest, records.Proven, records.Effect.Marker, id, tokens).WaitAsync(cancellationToken);
     }
 
-    /// <summary>UNMK: clears the marker a write set, while it is still that write's token. -1 identity, 0 replaced or gone, 1 cleared.</summary>
-    internal Task<long> UnmarkWriteAsync(string group, string logical, string id, string step, CancellationToken cancellationToken)
+    /// <summary>UNMK: clears the marker a write set on a side, while it is still that write's token. -1 identity, 0 replaced or gone, 1 cleared.</summary>
+    internal Task<long> UnmarkWriteAsync(string group, string logical, RecordSide side, string id, string step, CancellationToken cancellationToken)
     {
-        var effect = placement.Names(RecordSide.Dst).WitnessRecords(RecordSide.Dst, group, logical).Effect;
-        return scripts(RecordSide.Dst).InstanceUnmarkAsync(effect.Control, effect.Marker, id, WriteToken(id, step)).WaitAsync(cancellationToken);
+        var effect = placement.Names(side).WitnessRecords(side, group, logical).Effect;
+        return scripts(side).InstanceUnmarkAsync(effect.Control, effect.Marker, id, WriteToken(id, step)).WaitAsync(cancellationToken);
     }
 
     /// <summary>CHKC: whether a side's control record for the key still names the identity the write ran under.</summary>

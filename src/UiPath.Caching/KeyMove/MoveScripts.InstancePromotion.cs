@@ -34,13 +34,11 @@ internal sealed partial class MoveScripts
     // A watched read in which a millisecond passed between two reads that must share one: the attempt reads again.
     private const long Unsettled = long.MinValue;
 
-    // KEYS 1 control, 2 fence, 3 marker. ARGV 1 id, 2 nonce, 3 fence life, 4 '1' when a marker sends the unit to the cleanup.
+    // KEYS 1 control, 2 fence, 3 marker. ARGV 1 id, 2 nonce, 3 fence life. A marker sends the unit to the cleanup.
     private const string InstanceCaptureScript = """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return {-1} end
-        if ARGV[4] == '1' then
-          local marker = redis.call('GET', KEYS[3])
-          if marker then return {-4, marker} end
-        end
+        local marker = redis.call('GET', KEYS[3])
+        if marker then return {-4, marker} end
         local fence = redis.call('GET', KEYS[2]) or ARGV[2]
         redis.call('SET', KEYS[2], fence, 'PX', ARGV[3])
         local t = redis.call('TIME')
@@ -186,11 +184,10 @@ internal sealed partial class MoveScripts
     // PEXPIRETIME, from Redis 7.0.
     private bool ExpiryTime => _serverVersion is { } version && version >= ExpiryTimeMinimum;
 
-    /// <summary>CAP of an instance move: the fence in force, created from <paramref name="nonce"/> when absent, and the clock of the server that will publish.</summary>
-    /// <param name="checkMarker">Forward only: a marker answers <see cref="LiveSupersession"/> with its value before any fence is taken.</param>
-    internal async Task<InstanceCapture> InstanceCaptureAsync(CheckedMoveKeys keys, string id, string nonce, long fenceTtlMilliseconds, bool checkMarker)
+    /// <summary>CAP of an instance move: the fence in force, created from <paramref name="nonce"/> when absent, and the clock of the server that will publish; a marker answers <see cref="LiveSupersession"/> with its value before any fence is taken.</summary>
+    internal async Task<InstanceCapture> InstanceCaptureAsync(CheckedMoveKeys keys, string id, string nonce, long fenceTtlMilliseconds)
     {
-        var reply = await EvaluateAsync(InstanceCaptureScript, [keys.Control, keys.Fence, keys.Marker], [id, nonce, fenceTtlMilliseconds, checkMarker ? "1" : "0"]).ConfigureAwait(false);
+        var reply = await EvaluateAsync(InstanceCaptureScript, [keys.Control, keys.Fence, keys.Marker], [id, nonce, fenceTtlMilliseconds]).ConfigureAwait(false);
         if (reply is not null)
         {
             var parts = (RedisResult[]?)reply ?? [];
@@ -207,10 +204,7 @@ internal sealed partial class MoveScripts
         {
             var transaction = _db.CreateTransaction();
             transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, id));
-            if (checkMarker)
-            {
-                transaction.AddCondition(Condition.KeyNotExists(keys.Marker));
-            }
+            transaction.AddCondition(Condition.KeyNotExists(keys.Marker));
 
             // The fence in force keeps its value and takes a new life in one SET; a fence that changes before EXEC aborts the attempt.
             var held = await _db.StringGetAsync(keys.Fence, Master).ConfigureAwait(false);
@@ -222,7 +216,7 @@ internal sealed partial class MoveScripts
                 return new InstanceCapture(0, fence, RedisValue.Null, await ServerTimeAsync(keys.Data).ConfigureAwait(false));
             }
 
-            if (await CaptureRefusalAsync(keys, id, checkMarker).ConfigureAwait(false) is { } refused)
+            if (await CaptureRefusalAsync(keys, id).ConfigureAwait(false) is { } refused)
             {
                 return refused;
             }
@@ -532,11 +526,11 @@ internal sealed partial class MoveScripts
         return ReadSnapshot(identity.Result, value.Result, (left, WatchedExpiry(left, clock?.Result, again?.Result, absolute?.Result)), fence.Result, marker.Result, Array.ConvertAll(members, static set => set.Result));
     }
 
-    private async Task<InstanceCapture?> CaptureRefusalAsync(CheckedMoveKeys keys, string id, bool checkMarker)
+    private async Task<InstanceCapture?> CaptureRefusalAsync(CheckedMoveKeys keys, string id)
     {
         var batch = _db.CreateBatch();
         var held = batch.HashGetAsync(keys.Control, StateFields.Id, Master);
-        var marker = checkMarker ? batch.StringGetAsync(keys.Marker, Master) : Task.FromResult(RedisValue.Null);
+        var marker = batch.StringGetAsync(keys.Marker, Master);
         batch.Execute();
         await Task.WhenAll(held, marker).ConfigureAwait(false);
         if (held.Result != id)
