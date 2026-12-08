@@ -1199,6 +1199,111 @@ public sealed class InstanceMoveClaimMirrorTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task A_mirror_restore_keeps_a_later_move_that_opened_and_released_between_its_two_reads()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (claim, _) = Claim(kit);
+        var ct = TestContext.Current.CancellationToken;
+        var srcKey = kit.Placement.Claim(RecordSide.Src).Key;
+        var dstKey = kit.Placement.Claim(RecordSide.Dst).Key;
+        var later = $"idle|{MoveScripts.NewNonce()}|inst|";
+        (await claim.PendAsync(kit.Group, Token, "inst", null, ct)).Should().Be(ClaimOutcome.Done);
+        (await claim.OpenAsync(kit.Group, Token, false, null, ct)).Should().Be(ClaimOutcome.Done);
+        await kit.RawDst.HashDeleteAsync(dstKey, "imd:" + kit.Group);
+
+        // After the first of the two claim reads, this move releases and a later one opens and releases on both servers.
+        var reads = 0;
+        void Interleave()
+        {
+            if (++reads == 2)
+            {
+                kit.RawSrc.HashSet(srcKey, "im:" + kit.Group, later);
+                kit.RawDst.HashSet(dstKey, "imd:" + kit.Group, later);
+            }
+        }
+
+        kit.BeforeSrcHashGetAll = Interleave;
+        kit.BeforeDstHashGetAll = Interleave;
+        await claim.OpenAsync(kit.Group, Token, false, null, ct);
+        kit.BeforeSrcHashGetAll = null;
+        kit.BeforeDstHashGetAll = null;
+
+        (await kit.RawDst.HashGetAsync(dstKey, "imd:" + kit.Group)).ToString().Should().Be(later);
+    }
+
+    [Fact]
+    public async Task A_mirror_first_read_shows_a_later_move_on_the_source_once_it_settled_between_the_reads()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var reader = new InstanceClaimReader(kit.Conns.Claim(RecordSide.Src, kit.Placement, kit.SrcCapabilities), kit.Conns.Claim(RecordSide.Dst, kit.Placement, kit.DstCapabilities));
+        var srcKey = kit.Placement.Claim(RecordSide.Src).Key;
+        var dstKey = kit.Placement.Claim(RecordSide.Dst).Key;
+        var later = $"idle|{MoveScripts.NewNonce()}|inst|";
+        await kit.RawSrc.HashSetAsync(srcKey, "im:" + kit.Group, $"closed|{Token}|inst|3:S5");
+        var reads = 0;
+        void Interleave()
+        {
+            if (++reads == 2)
+            {
+                kit.RawSrc.HashSet(srcKey, "im:" + kit.Group, later);
+                kit.RawDst.HashSet(dstKey, "imd:" + kit.Group, later);
+            }
+        }
+
+        // The later move settles on both servers after the first of the two reads.
+        kit.BeforeSrcHashGetAll = Interleave;
+        kit.BeforeDstHashGetAll = Interleave;
+        var claims = await reader.ReadAsync(kit.Group, TestContext.Current.CancellationToken, mirrorFirst: true);
+        kit.BeforeSrcHashGetAll = null;
+        kit.BeforeDstHashGetAll = null;
+
+        claims.Src!.Token.Should().NotBe(Token, "the Src read after the mirror shows the later move");
+        claims.Mirror.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task An_ordinary_open_retry_restores_a_lost_source_from_a_mirror_that_is_still_pending()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (claim, _) = Claim(kit);
+        var ct = TestContext.Current.CancellationToken;
+        (await claim.PendAsync(kit.Group, Token, "inst", null, ct)).Should().Be(ClaimOutcome.Done);
+        await kit.RawSrc.HashDeleteAsync(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group);
+
+        (await claim.OpenAsync(kit.Group, Token, false, null, ct)).Should().Be(ClaimOutcome.Done);
+
+        (await kit.RawSrc.HashGetAsync(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group)).ToString().Should().Be($"open|{Token}|inst|");
+        (await kit.RawDst.HashGetAsync(kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + kit.Group)).ToString().Should().Be($"open|{Token}|inst|");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_source_restore_over_an_older_idle_needs_the_lease_fence(bool fenced)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (claim, _) = Claim(kit);
+        var (restoring, _) = Claim(kit, tokens: true);
+        var ct = TestContext.Current.CancellationToken;
+        var srcKey = kit.Placement.Claim(RecordSide.Src).Key;
+        var older = $"idle|{MoveScripts.NewNonce()}|inst|";
+        (await claim.PendAsync(kit.Group, Token, "inst", null, ct)).Should().Be(ClaimOutcome.Done);
+        (await claim.OpenAsync(kit.Group, Token, false, null, ct)).Should().Be(ClaimOutcome.Done);
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.HashSetAsync(srcKey, "im:" + kit.Group, older);
+        LeaseFence? fence = null;
+        if (fenced)
+        {
+            fence = new LeaseFence(kit.Placement.Lead(kit.Group).Key, MoveScripts.NewNonce());
+            await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
+        }
+
+        await restoring.OpenAsync(kit.Group, Token, true, fence, ct);
+
+        (await kit.RawSrc.HashGetAsync(srcKey, "im:" + kit.Group)).ToString().Should().Be(fenced ? $"open|{Token}|inst|" : older);
+    }
+
     // The commit hook as the driver builds it: the claim open, and a result of anything but done is a resumable stop.
     private static Func<CancellationToken, Task<TransitionResult?>> Hook(InstanceMoveClaim claim, TwoServerKit kit, string token) =>
         async ct => await claim.OpenAsync(kit.Group, token, restore: false, null, ct) switch
