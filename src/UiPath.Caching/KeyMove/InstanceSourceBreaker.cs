@@ -1,3 +1,5 @@
+using StackExchange.Redis;
+
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>
@@ -7,15 +9,19 @@ namespace UiPath.Caching.KeyMove;
 /// </summary>
 internal sealed class InstanceSourceBreaker
 {
+    private const string ReadOnlyReply = "READONLY";
+    private static readonly string[] Unavailable = ["LOADING", "MASTERDOWN", "CLUSTERDOWN", "OOM", "BUSY", "NOSCRIPT"];
+
     private readonly InstanceSourceBreakerOptions _options;
     private readonly TimeProvider _time;
     private readonly Func<CancellationToken, Task> _probe;
     private readonly Func<bool>? _connected;
     private readonly long[] _failures;
+    private readonly TimeSpan _openFor;
     private readonly Lock _gate = new();
     private int _next;
     private int _count;
-    private long _openedAt;
+    private long _openUntil;
     private int _origins;
     private volatile SourceBreakerState _state;
 
@@ -31,30 +37,52 @@ internal sealed class InstanceSourceBreaker
         _time = time;
         _probe = probe;
         _connected = connected;
+        _openFor = options.SrcDownOpenFor;
         _failures = new long[options.SrcDownBreaker];
     }
 
     internal SourceBreakerState State => _state;
 
+    /// <summary>Runs each time the breaker takes its lock, for tests.</summary>
+    internal Action? GateEntered { get; init; }
+
     /// <summary>The last probe, which ends within <see cref="InstanceSourceBreakerOptions.SrcDownOpenFor"/> on the injected clock.</summary>
     internal Task Probing { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Whether a failure means the source is down: no connection, no answer, or a server that replies it cannot serve.</summary>
+    internal static bool CountsAsDown(Exception exception) => exception switch
+    {
+        RedisConnectionException or TimeoutException => true,
+        RedisServerException => StartsWithAny(exception.Message, Unavailable),
+        _ => false,
+    };
+
+    /// <summary>Whether a side did not take the command: it counts as down, or it replies READONLY, as a replica does after a failover.</summary>
+    internal static bool LeavesSideUnanswered(Exception exception) =>
+        CountsAsDown(exception) || (exception is RedisServerException && exception.Message.StartsWith(ReadOnlyReply, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Whether a source command may be sent: the breaker is closed and the connection is up. An open breaker whose time is over starts its probe.</summary>
     internal bool Admits()
     {
-        if (_state != SourceBreakerState.Closed)
+        var state = _state;
+        if (state == SourceBreakerState.Closed)
         {
-            StartProbeIfDue();
-            return false;
+            return _connected?.Invoke() != false;
         }
 
-        return _connected?.Invoke() != false;
+        // A refused write reads the open time without the lock; only the one that finds it over takes the lock to start the probe.
+        if (state == SourceBreakerState.Open && _time.GetTimestamp() >= Volatile.Read(ref _openUntil))
+        {
+            StartProbeIfDue();
+        }
+
+        return false;
     }
 
     /// <summary>Counts one source failure: a command the source did not answer.</summary>
     internal void Failed()
     {
-        lock (_gate)
+        using (EnterGate())
         {
             if (_state != SourceBreakerState.Closed)
             {
@@ -89,11 +117,30 @@ internal sealed class InstanceSourceBreaker
     /// <summary>Ends an origin load that <see cref="TryEnterOrigin"/> admitted.</summary>
     internal void ExitOrigin() => Interlocked.Decrement(ref _origins);
 
+    private static bool StartsWithAny(string message, string[] codes)
+    {
+        for (var i = 0; i < codes.Length; i++)
+        {
+            if (message.StartsWith(codes[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private Lock.Scope EnterGate()
+    {
+        GateEntered?.Invoke();
+        return _gate.EnterScope();
+    }
+
     private void StartProbeIfDue()
     {
-        lock (_gate)
+        using (EnterGate())
         {
-            if (_state != SourceBreakerState.Open || _time.GetElapsedTime(_openedAt) < _options.SrcDownOpenFor)
+            if (_state != SourceBreakerState.Open || _time.GetTimestamp() < _openUntil)
             {
                 return;
             }
@@ -109,8 +156,8 @@ internal sealed class InstanceSourceBreaker
         bool answered;
         try
         {
-            using var deadline = new CancellationTokenSource(_options.SrcDownOpenFor, _time);
-            await _probe(deadline.Token).WaitAsync(_options.SrcDownOpenFor, _time).ConfigureAwait(false);
+            using var deadline = new CancellationTokenSource(_openFor, _time);
+            await _probe(deadline.Token).WaitAsync(_openFor, _time).ConfigureAwait(false);
             answered = true;
         }
         catch (Exception)
@@ -119,7 +166,7 @@ internal sealed class InstanceSourceBreaker
             answered = false;
         }
 
-        lock (_gate)
+        using (EnterGate())
         {
             if (answered)
             {
@@ -136,7 +183,7 @@ internal sealed class InstanceSourceBreaker
 
     private void OpenLocked(long now)
     {
-        _openedAt = now;
+        Volatile.Write(ref _openUntil, now + (long)(_openFor.TotalSeconds * _time.TimestampFrequency));
         _state = SourceBreakerState.Open;
     }
 }

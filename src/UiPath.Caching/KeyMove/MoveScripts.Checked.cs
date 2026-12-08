@@ -8,6 +8,8 @@ internal sealed partial class MoveScripts
     internal const int CheckedWatchAttempts = 32;
     internal const long DefaultCheckedTokenLifetime = 60_000;
 
+    private const string ExecAbortReply = "EXECABORT";
+
     // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
     private const string WriterOption = "1";
 
@@ -106,6 +108,9 @@ internal sealed partial class MoveScripts
     internal static bool CheckedWriteWasNotSent(Exception exception) =>
         exception is OperationCanceledException or RedisCommandException ||
         (exception is RedisTimeoutException or RedisConnectionException && !WriteMayHaveBeenSent(exception));
+
+    internal static bool QueueAborted(Exception exception) =>
+        exception is RedisServerException && exception.Message.StartsWith(ExecAbortReply, StringComparison.OrdinalIgnoreCase);
 
     internal Task<CheckedMoveResult> CheckedEffectAsync(
         CheckedMoveKeys keys,
@@ -227,7 +232,28 @@ internal sealed partial class MoveScripts
         return await ExecuteAllAsync(transaction, [write]).ConfigureAwait(false) ? Written : ExpectationFailed;
     }
 
-    private static bool QueueAborted(RedisServerException exception) => exception.Message.StartsWith("EXECABORT", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether the primary leaves a write unanswered: the client hides what the server refused at queue time behind EXECABORT, so a write sent alone to the same primary shows it.</summary>
+    internal async Task<bool> WriteLeavesSideUnansweredAsync(RedisKey key) => await WriteRefusalAsync(key).ConfigureAwait(false) is not null;
+
+    /// <summary>The error a write of nothing to <paramref name="key"/> gets when the primary cannot serve it, else null; the write leaves any value, life or absence as it is.</summary>
+    /// <remarks>A user without the <c>SETRANGE</c> grant gets <c>NOPERM</c>, which is no refusal to serve, so a queue-time refusal stays unblamed for that user.</remarks>
+    internal async Task<Exception?> WriteRefusalAsync(RedisKey key)
+    {
+        try
+        {
+            _ = await _db.StringSetRangeAsync(key, 0, RedisValue.EmptyString, Master).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return InstanceSourceBreaker.LeavesSideUnanswered(ex) ? ex : null;
+        }
+        catch (RedisCommandException)
+        {
+            // A command map without SETRANGE refuses the probe in the client; no server refusal is known then.
+            return null;
+        }
+    }
 
     private static bool WriteMayHaveBeenSent(Exception exception) => exception switch
     {
@@ -333,13 +359,16 @@ internal sealed partial class MoveScripts
         return replaced.Mark ? Task.WhenAll(fence, transaction.StringSetAsync(keys.Marker, token, null, When.Always, Master)) : fence;
     }
 
-    // An EXEC the server aborted or denied applied nothing; any other failure leaves the outcome unknown.
-    private static CheckedMoveResult FailedExec(Exception exception)
+    // An EXEC the server aborted or denied applied nothing, and a primary that refused the queued command leaves its side unanswered; any other failure leaves the outcome unknown.
+    private async Task<CheckedMoveResult> FailedExecAsync(Exception exception, RedisKey near)
     {
-        var outcome = exception is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server))
-            ? CheckedMoveOutcome.Refused
-            : CheckedMoveOutcome.Unknown;
-        return new CheckedMoveResult(outcome, exception.Message) { Unanswered = WriteMayHaveBeenSent(exception) };
+        if (exception is RedisServerException server && (QueueAborted(server) || RedisUtils.IsDenied(server)))
+        {
+            var unanswered = QueueAborted(server) && await WriteLeavesSideUnansweredAsync(near).ConfigureAwait(false);
+            return new CheckedMoveResult(CheckedMoveOutcome.Refused, exception.Message) { Unanswered = unanswered };
+        }
+
+        return new CheckedMoveResult(CheckedMoveOutcome.Unknown, exception.Message) { Unanswered = WriteMayHaveBeenSent(exception) };
     }
 
     private async Task<CheckedMoveResult> CheckedEffectCoreAsync(
@@ -463,7 +492,7 @@ internal sealed partial class MoveScripts
             _ = add.Exception;
             _ = retain.Exception;
             _ = metadata.Exception;
-            return FailedExec(ex);
+            return await FailedExecAsync(ex, keys.Tokens).ConfigureAwait(false);
         }
 
         if (!executed)
@@ -483,7 +512,7 @@ internal sealed partial class MoveScripts
         }
         catch (Exception ex) when (ex is RedisServerException || WriteMayHaveBeenSent(ex))
         {
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { Unanswered = ex is not RedisServerException };
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { Unanswered = ex is not RedisServerException || InstanceSourceBreaker.LeavesSideUnanswered(ex) };
         }
     }
 

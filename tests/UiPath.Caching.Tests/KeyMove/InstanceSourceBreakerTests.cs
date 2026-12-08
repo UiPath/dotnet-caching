@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -148,6 +149,91 @@ public sealed class InstanceSourceBreakerTests
         options.SrcDownOriginCap.Should().Be(64);
         FluentActions.Invoking(() => new InstanceSourceBreaker(options with { SrcDownBreaker = 0 }, new ManualTimeProvider(), _ => Task.CompletedTask))
             .Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_refused_write_never_takes_the_lock(bool halfOpen)
+    {
+        var time = new ManualTimeProvider();
+        var locks = 0;
+        var breaker = new InstanceSourceBreaker(Small, time, _ => new TaskCompletionSource().Task) { GateEntered = () => locks++ };
+        Open(breaker);
+        if (halfOpen)
+        {
+            time.Advance(Small.SrcDownOpenFor);
+            breaker.Admits().Should().BeFalse();
+            breaker.State.Should().Be(SourceBreakerState.HalfOpen);
+        }
+
+        var before = locks;
+        breaker.Admits().Should().BeFalse();
+        breaker.Admits().Should().BeFalse();
+
+        locks.Should().Be(before);
+    }
+
+    [Fact]
+    public void An_open_breaker_whose_time_is_over_takes_the_lock_once_to_start_its_probe()
+    {
+        var time = new ManualTimeProvider();
+        var locks = 0;
+        var breaker = new InstanceSourceBreaker(Small, time, _ => new TaskCompletionSource().Task) { GateEntered = () => locks++ };
+        Open(breaker);
+        time.Advance(Small.SrcDownOpenFor);
+        var before = locks;
+
+        breaker.Admits().Should().BeFalse();
+
+        locks.Should().Be(before + 1);
+    }
+
+    [Fact]
+    public void The_failure_count_that_opens_the_breaker_has_an_upper_bound()
+    {
+        FluentActions.Invoking(() => new InstanceSourceBreaker(Small with { SrcDownBreaker = 1000 }, new ManualTimeProvider(), _ => Task.CompletedTask)).Should().NotThrow();
+        FluentActions.Invoking(() => new InstanceSourceBreaker(Small with { SrcDownBreaker = 1001 }, new ManualTimeProvider(), _ => Task.CompletedTask))
+            .Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void The_open_period_has_an_upper_bound()
+    {
+        var day = TimeSpan.FromDays(1);
+
+        FluentActions.Invoking(() => new InstanceSourceBreaker(Small with { SrcDownOpenFor = day }, new ManualTimeProvider(), _ => Task.CompletedTask)).Should().NotThrow();
+        FluentActions.Invoking(() => new InstanceSourceBreaker(Small with { SrcDownOpenFor = day + TimeSpan.FromTicks(1) }, new ManualTimeProvider(), _ => Task.CompletedTask))
+            .Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void A_server_that_cannot_serve_counts_as_down_and_a_client_error_or_a_cancellation_does_not()
+    {
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "LOADING Redis is loading the dataset in memory")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "MASTERDOWN Link with MASTER is down")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "CLUSTERDOWN The cluster is down")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'.")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "BUSY Redis is busy running a script.")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOSCRIPT No matching script. Please use EVAL.")).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR syntax error")).Should().BeFalse();
+        InstanceSourceBreaker.CountsAsDown(new RedisCommandException("bad command")).Should().BeFalse();
+        InstanceSourceBreaker.CountsAsDown(new OperationCanceledException()).Should().BeFalse();
+        InstanceSourceBreaker.CountsAsDown(new TimeoutException()).Should().BeTrue();
+        InstanceSourceBreaker.CountsAsDown(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "gone")).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_replica_that_replies_readonly_leaves_its_side_unanswered_without_counting_as_down()
+    {
+        var readOnly = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "READONLY You can't write against a read only replica.");
+
+        InstanceSourceBreaker.CountsAsDown(readOnly).Should().BeFalse();
+        InstanceSourceBreaker.LeavesSideUnanswered(readOnly).Should().BeTrue();
+        InstanceSourceBreaker.LeavesSideUnanswered(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "LOADING Redis is loading the dataset in memory")).Should().BeTrue();
+        InstanceSourceBreaker.LeavesSideUnanswered(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR syntax error")).Should().BeFalse();
+        InstanceSourceBreaker.LeavesSideUnanswered(new RedisCommandException("READONLY")).Should().BeFalse();
+        InstanceSourceBreaker.LeavesSideUnanswered(new OperationCanceledException()).Should().BeFalse();
     }
 
     private static void Open(InstanceSourceBreaker breaker)

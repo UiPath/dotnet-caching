@@ -288,7 +288,16 @@ internal sealed partial class InstanceWitness
             return (AfterPublish(code), code);
         }
 
-        await WaitForReplicaAsync(unit.Options.ReplicaWait, unit.Target, effect.Data, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WaitForReplicaAsync(unit.Options.ReplicaWait, unit.Target, effect.Data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The publish has landed, so the caller's cancellation during the wait leaves an unknown outcome, as in the writer steps and the proof.
+            return (InstancePromotionOutcome.Unknown, code);
+        }
+
         var proven = await ProveAsync(unit.Group, unit.Logical, unit.Target, local, target.Key with { Effect = effect, Proven = default }, unit.Id, token, new CheckedMoveResult(CheckedMoveOutcome.Applied), cancellationToken).ConfigureAwait(false);
         return (proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown, code);
     }

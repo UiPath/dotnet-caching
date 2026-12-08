@@ -15,6 +15,7 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
     private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.checked_busy");
     private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.witness_busy");
+    private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>("cache.keymove.contract_broken");
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
@@ -48,6 +49,15 @@ internal static class KeyMoveTelemetry
         if (counter.Enabled)
         {
             counter.Add(1, new TagList { { "group", group }, { "side", SideCapabilities.Label(side) }, { "reason", reason } });
+        }
+    }
+
+    /// <summary>A write that lost its contract on a side, after which the writer refuses the group.</summary>
+    public static void CountContractBroken(string group, RecordSide side)
+    {
+        if (ContractBroken.Enabled)
+        {
+            ContractBroken.Add(1, new TagList { { "group", group }, { "side", SideCapabilities.Label(side) } });
         }
     }
 

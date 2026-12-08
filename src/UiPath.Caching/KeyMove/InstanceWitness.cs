@@ -11,6 +11,9 @@ internal sealed partial class InstanceWitness(
     Action<string, string, RecordSide>? reportRolled = null,
     int dedupeLimit = InstanceWitness.DefaultDedupeLimit)
 {
+    private const string PeerWitnessUnverified = "The peer witness could not be verified.";
+    private const string LocalTokenUnverified = "The local effect token could not be verified.";
+
     internal InstanceWitnessKeys Keys(string group, string logical, RecordSide side)
     {
         var names = placement.Names(side);
@@ -131,6 +134,29 @@ internal sealed partial class InstanceWitness(
 
     private static bool Unreachable(Exception exception) => exception is RedisException or TimeoutException;
 
+    // A transaction the server discarded hides its cause, so a write sent alone to the same primary tells a refusal to serve from a client error.
+    private static async Task<bool> LeavesSideUnansweredAsync(Exception exception, MoveScripts at, RedisKey near, CancellationToken cancellationToken)
+    {
+        if (InstanceSourceBreaker.LeavesSideUnanswered(exception))
+        {
+            return true;
+        }
+
+        if (!MoveScripts.QueueAborted(exception))
+        {
+            return false;
+        }
+
+        try
+        {
+            return await at.WriteLeavesSideUnansweredAsync(near).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     // The effect, an optional replica wait, then the witness on the peer and the check of the token on this side.
     private async Task<CheckedMoveResult> CheckedStepAsync(
         string group,
@@ -167,7 +193,7 @@ internal sealed partial class InstanceWitness(
         }
         catch (OperationCanceledException ex)
         {
-            // The effect has landed, so the caller's cancellation during the wait leaves an unknown outcome, as in the proof.
+            // The effect has landed, so the caller's cancellation during the wait leaves an unknown outcome, as in the proof and the publish.
             return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
         }
 
@@ -186,7 +212,7 @@ internal sealed partial class InstanceWitness(
         {
             if (!await scripts(other).WriteWitnessAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest)).WaitAsync(cancellationToken).ConfigureAwait(false))
             {
-                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The peer witness could not be verified.");
+                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, PeerWitnessUnverified) { LostContract = true };
             }
 
             asked = side;
@@ -201,12 +227,13 @@ internal sealed partial class InstanceWitness(
                 reportRolled?.Invoke(group, logical, side);
             }
 
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, "The local effect token could not be verified.");
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, LocalTokenUnverified) { LostContract = true };
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException or OperationCanceledException)
         {
             // The local effect has landed and its index entry with it, so a cancellation here is an unknown outcome, not a refusal.
-            var unanswered = ex is RedisConnectionException or TimeoutException;
+            var (at, near) = asked == side ? (local, effect.Control) : (scripts(other), peer.Effect.Control);
+            var unanswered = await LeavesSideUnansweredAsync(ex, at, near, cancellationToken).ConfigureAwait(false);
             return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { UnansweredSide = unanswered ? asked : null };
         }
     }

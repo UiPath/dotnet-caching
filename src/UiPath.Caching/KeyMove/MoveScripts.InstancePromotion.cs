@@ -311,7 +311,7 @@ internal sealed partial class MoveScripts
             var transaction = _db.CreateTransaction();
             transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
             transaction.AddCondition(Condition.StringEqual(marker, expected));
-            if (await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(marker, Master)]).ConfigureAwait(false))
+            if (await ExecuteUnmarkAsync(transaction, marker).ConfigureAwait(false))
             {
                 return Written;
             }
@@ -485,6 +485,24 @@ internal sealed partial class MoveScripts
     // The persistent token and its index entry, as the script's record function adds them.
     private static List<Task> RecordToken(ITransaction transaction, CheckedMoveKeys keys, InstancePublication p, WitnessIndex index) =>
         [transaction.SetAddAsync(keys.Tokens, p.Token, Master), transaction.KeyPersistAsync(keys.Tokens, Master), QueueCheckedMetadata(transaction, null, index)];
+
+    // A transaction the server discarded at queue time throws what the primary refuses with when a write is sent alone, so the caller blames the side as for the effect.
+    private async Task<bool> ExecuteUnmarkAsync(ITransaction transaction, RedisKey marker)
+    {
+        try
+        {
+            return await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(marker, Master)]).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (QueueAborted(ex))
+        {
+            if (await WriteRefusalAsync(marker).ConfigureAwait(false) is { } refusal)
+            {
+                throw refusal;
+            }
+
+            throw;
+        }
+    }
 
     // SNAP without scripts: one transaction with the same reads as the script.
     private async Task<InstanceSnapshot?> WatchedSnapshotAsync(CheckedMoveKeys effect, RedisKey[] sets, string id, InstanceRead read)
