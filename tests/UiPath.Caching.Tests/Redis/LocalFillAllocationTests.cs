@@ -18,10 +18,12 @@ public sealed class LocalFillAllocationTests(RedisContainerFixture fixture, ITes
     // Measured on Microsoft.NETCore.App 10.0.15 (net10.0) and 11.0.0 (net11.0), with StackExchange.Redis 3.5.0, Microsoft.Extensions.Caching.Memory
     // 10.0.15 and 11.0.0, and Redis server 7.4.12. Another runtime or client version may allocate differently, so measure again before moving a pin.
     // Server clock, net10.0: 3848 B before the local copy was trimmed, 3440 B after. net11.0: 3440 B after.
-    private const long ServerClockBytes = 3440;
+    // The reader that starts the shared read runs it itself, and the key of the read is smaller: 3032 B on both.
+    private const long ServerClockBytes = 3032;
 
     // The client clock reads the entry with one GET, whose command no longer costs a task. net10.0: 3512 B before, 2928 B after. net11.0: 2928 B after.
-    private const long ClientClockBytes = 2928;
+    // With the shared read as above: 2520 B on both.
+    private const long ClientClockBytes = 2520;
 
     // The counter is process-wide, so background work of the Redis client adds a few bytes per read.
     private const long NoiseBytes = 48;

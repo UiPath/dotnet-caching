@@ -198,6 +198,10 @@ public abstract partial class MultilayerCacheBase
             return publishing.IsCompletedSuccessfully ? publishing : AwaitPublishAsync(publishing, options);
         }
 
+        /// <summary>The key readers share an inner read under: reads that keep a hit for different local lifetimes are not shared.</summary>
+        private static InFlightKey SharedReadKey(TOptions options, Type entryType, CachePolicy policy) =>
+            new(options.CacheKey.Name, entryType, policy.LocalExpirationOnRead ?? policy.LocalExpiration, policy.LocalExpirationDisconnected);
+
         /// <summary>A source that ends with <paramref name="ct"/> or after <paramref name="budget"/>; <paramref name="timeout"/> is the budget's own source, set only when the clock is not the system one.</summary>
         private static CancellationTokenSource LinkReadBudget(TimeProvider clock, TimeSpan budget, CancellationToken ct, out CancellationTokenSource? timeout)
         {
@@ -230,13 +234,48 @@ public abstract partial class MultilayerCacheBase
 
         private LoggedKey Logged(TOptions options) => LoggedKey.For(cache._masker, options.CallerKey, options.CacheKey.Name, shape.EntryType);
 
-        private async ValueTask<ICacheEntry<TValue>> FetchSharedInnerAsync(TOptions options, CachePolicy policy) =>
+        /// <summary>The inner read concurrent readers of one key share. A reader whose token cannot cancel, and that finds no read in progress, runs the read itself.</summary>
+        private ValueTask<ICacheEntry<TValue>> FetchSharedInnerAsync(TOptions options, CachePolicy policy) =>
+            !options.Token.CanBeCanceled
+            && cache._innerReads.TryStart(SharedReadKey(options, shape.EntryType, policy), out var run)
+                ? FetchAndEndAsync(options, policy, run)
+                : FetchThroughRunAsync(options, policy);
+
+        /// <summary>As <see cref="FetchAndKeepAsync"/>, run by the reader that started the read, which ends the run itself before its own task completes: out of the table and settled for the readers that joined.</summary>
+        /// <remarks>Only for a token that cannot cancel: the reader never leaves, so the run needs no token of its own and its commit always runs. That reader awaits this one task, with no task of the run between and no cast of its result.</remarks>
+        private async ValueTask<ICacheEntry<TValue>> FetchAndEndAsync(TOptions options, CachePolicy policy, IInFlightEnd<object?> run)
+        {
+            ICacheEntry<TValue> fetched;
+            try
+            {
+                // The read and its commit are those of FetchAndKeepAsync, written again here. A call to it would cost this reader a second task, 224 B per read that yields.
+                var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
+                fetched = await shape.ReadInnerAsync(options, policy).ConfigureAwait(false);
+                if (fetched.Found)
+                {
+                    run.TryCommit((Entry: this, Options: options, Policy: policy, Fetched: fetched, Mark: mark), static s => s.Entry.Keep(s.Options, s.Policy, s.Fetched, s.Mark));
+                }
+            }
+            catch (Exception ex)
+            {
+                // A failure before the read first yields ends the run here too, so no run is left behind.
+                run.Fail(ex);
+                throw;
+            }
+
+            run.Complete(fetched);
+            return fetched;
+        }
+
+        /// <summary>The shared read through its run: a reader that can cancel starts it, and any reader that finds one in progress joins it.</summary>
+        private async ValueTask<ICacheEntry<TValue>> FetchThroughRunAsync(TOptions options, CachePolicy policy) =>
             (ICacheEntry<TValue>)(await cache._innerReads.RunAsync(
-                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpirationOnRead ?? policy.LocalExpiration, policy.LocalExpirationDisconnected),
+                SharedReadKey(options, shape.EntryType, policy),
                 (Entry: this, Options: options, Policy: policy),
                 static (state, run) => state.Entry.FetchAndKeepAsync(state.Options.Token == run.Token ? state.Options : state.Options.WithToken(run.Token), state.Policy, run),
                 options.Token).ConfigureAwait(false))!;
 
+        /// <summary>The read and its commit, as the work of a run that <see cref="InFlight{TKey, TResult}"/> ends. <see cref="FetchAndEndAsync"/> holds the same steps for the reader that ends its run itself, so a change to either goes to both.</summary>
         private async ValueTask<object?> FetchAndKeepAsync(TOptions options, CachePolicy policy, IInFlightRun run)
         {
             var mark = cache.MarkInnerRead(options.CacheKey.Name, options.TopicKey);
@@ -252,7 +291,7 @@ public abstract partial class MultilayerCacheBase
 
         private async ValueTask<ICacheEntry<TValue>> FetchSharedStaleAwareAsync(TOptions options, CachePolicy policy) =>
             (ICacheEntry<TValue>)(await cache._staleInnerReads.RunAsync(
-                new InFlightKey(options.CacheKey.Name, shape.EntryType, policy.LocalExpirationOnRead ?? policy.LocalExpiration, policy.LocalExpirationDisconnected),
+                SharedReadKey(options, shape.EntryType, policy),
                 (Entry: this, Options: options, Policy: policy),
                 static (state, run) => state.Entry.FetchAndKeepStaleAwareAsync(state.Options.Token == run.Token ? state.Options : state.Options.WithToken(run.Token), state.Policy, run),
                 options.Token).ConfigureAwait(false))!;
