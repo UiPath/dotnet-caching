@@ -5,6 +5,7 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>
 /// The control-checked scripts of the drain switch for set caches and streams. Each takes its data key and the control record of that key's slot, so it
 /// runs on one slot of one server. They have no transaction fallback: a server that refuses scripts gets <see cref="DrainScriptsRequiredException"/>.
+/// Each refuses with <see cref="ExitFenced"/> on a control fenced for an exit.
 /// </summary>
 internal sealed partial class MoveScripts
 {
@@ -162,7 +163,8 @@ internal sealed partial class MoveScripts
     // The largest whole number a script takes: Lua prints a larger one in exponent form, and a deadline this far off still fits PEXPIRE.
     private const string MaxWhole = "99999999999999";
 
-    // The target side of the control record c = HMGET ctl id dur np dir st, then the identity and durable checks every drain script begins with.
+    // The target side of the control record c = HMGET ctl id dur np dir st xf ep, then the identity, durable and exit fence checks every drain script begins with.
+    // A fenced control refuses with the exit fence reply, -18.
     private const string DrainPrefix = $$"""
         local function target(c)
           if c[3] == '0' then return '{{DrainSides.Old}}' end
@@ -170,9 +172,10 @@ internal sealed partial class MoveScripts
           if c[5] == '{{KeyMoveStates.Preparing}}' then return '{{DrainSides.New}}' end
           return '{{DrainSides.Old}}'
         end
-        local c = redis.call('HMGET', KEYS[2], '{{StateFields.Id}}', '{{StateFields.Durable}}', '{{StateFields.RecordNPop}}', '{{StateFields.Direction}}', '{{StateFields.State}}')
+        local c = redis.call('HMGET', KEYS[2], '{{StateFields.Id}}', '{{StateFields.Durable}}', '{{StateFields.RecordNPop}}', '{{StateFields.Direction}}', '{{StateFields.State}}', '{{ExitFenceEpochField}}', '{{StateFields.Ep}}')
         if c[1] ~= ARGV[1] then return -1 end
         if c[2] ~= '1' then return -3 end
+        if c[6] and tonumber(c[6]) > (tonumber(c[7]) or 0) then return -18 end
         local function whole(v)
           local n = tonumber(v)
           if n and n % 1 == 0 and n >= -1 and n <= {{MaxWhole}} then return n end

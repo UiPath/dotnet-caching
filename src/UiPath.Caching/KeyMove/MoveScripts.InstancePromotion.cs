@@ -35,8 +35,10 @@ internal sealed partial class MoveScripts
     private const long Unsettled = long.MinValue;
 
     // KEYS 1 control, 2 fence, 3 marker. ARGV 1 id, 2 nonce, 3 fence life. A marker sends the unit to the cleanup.
-    private const string InstanceCaptureScript = """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return {-1} end
+    private const string InstanceCaptureScript = ControlLiveLua + """
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return {exit_fenced} end
+        if control == 'changed' then return {-1} end
         local marker = redis.call('GET', KEYS[3])
         if marker then return {-4, marker} end
         local fence = redis.call('GET', KEYS[2]) or ARGV[2]
@@ -94,8 +96,10 @@ internal sealed partial class MoveScripts
     // alone, so the replica wait and the witness that follow prove the copy or the delete the source copy then gives way to.
     // A forward copy with a life leaves a copy record that holds the source expiry its deadline was bounded by. The record is set after the copy, so before 7.0,
     // where time moves during a script, it never expires before the copy.
-    private const string InstancePublishScript = WitnessDigestLua + """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
+    private const string InstancePublishScript = ControlLiveLua + WitnessDigestLua + """
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control == 'changed' then return -1 end
         if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
         if redis.call('SCARD', KEYS[5]) ~= #ARGV - 13 then return -14 end
         for i = 14, #ARGV do
@@ -168,8 +172,10 @@ internal sealed partial class MoveScripts
         """;
 
     // KEYS 1 control, 2 marker. ARGV 1 id, 2 the marker the unit captured.
-    private const string InstanceUnmarkScript = """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
+    private const string InstanceUnmarkScript = ControlLiveLua + """
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control == 'changed' then return -1 end
         if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
         redis.call('DEL', KEYS[2])
         return 1
@@ -195,7 +201,8 @@ internal sealed partial class MoveScripts
             {
                 0 => new InstanceCapture(0, (RedisValue)parts[1], RedisValue.Null, (long)parts[2]),
                 LiveSupersession => new InstanceCapture(LiveSupersession, RedisValue.Null, (RedisValue)parts[1], 0),
-                _ => new InstanceCapture(IdentityMismatch, RedisValue.Null, RedisValue.Null, 0),
+                ExitFenced => RefusedCapture(ExitFenced),
+                _ => RefusedCapture(IdentityMismatch),
             };
         }
 
@@ -204,6 +211,7 @@ internal sealed partial class MoveScripts
         {
             var transaction = _db.CreateTransaction();
             transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, id));
+            RequireUnfenced(transaction, keys.Control);
             transaction.AddCondition(Condition.KeyNotExists(keys.Marker));
 
             // The fence in force keeps its value and takes a new life in one SET; a fence that changes before EXEC aborts the attempt.
@@ -304,15 +312,17 @@ internal sealed partial class MoveScripts
         {
             var transaction = _db.CreateTransaction();
             transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+            RequireUnfenced(transaction, control);
             transaction.AddCondition(Condition.StringEqual(marker, expected));
             if (await ExecuteUnmarkAsync(transaction, marker).ConfigureAwait(false))
             {
                 return Written;
             }
 
-            if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
+            var status = WatchedExitGuard(await _db.HashGetAsync(control, ExitGuardFields, Master).ConfigureAwait(false), id);
+            if (status != Written)
             {
-                return IdentityMismatch;
+                return status;
             }
 
             return await _db.StringGetAsync(marker, Master).ConfigureAwait(false) != expected ? FenceMoved : null;
@@ -464,21 +474,26 @@ internal sealed partial class MoveScripts
         return copy.Before == copy.After ? copy.Before >= 0 && left <= copy.Before : null;
     }
 
-    // The identity, the fence and the witness of the source a watched step of the publish runs under.
-    private static void Guard(ITransaction transaction, CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication p)
+    // The identity, the fence and the witness of the source a watched step of the publish runs under; returns the exit fence condition.
+    private static ConditionResult Guard(ITransaction transaction, CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication p)
     {
         transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, id));
+        var unfenced = RequireUnfenced(transaction, keys.Control);
         transaction.AddCondition(Condition.StringEqual(keys.Fence, p.Fence));
         transaction.AddCondition(Condition.SetLengthEqual(witnesses, p.Witnessed.Length));
         foreach (var witnessed in p.Witnessed)
         {
             transaction.AddCondition(Condition.SetContains(witnesses, witnessed));
         }
+
+        return unfenced;
     }
 
     // The persistent token and its index entry, as the script's record function adds them.
     private static List<Task> RecordToken(ITransaction transaction, CheckedMoveKeys keys, InstancePublication p, WitnessIndex index) =>
         [transaction.SetAddAsync(keys.Tokens, p.Token, Master), transaction.KeyPersistAsync(keys.Tokens, Master), QueueCheckedMetadata(transaction, null, index)];
+
+    private static InstanceCapture RefusedCapture(long code) => new(code, RedisValue.Null, RedisValue.Null, 0);
 
     // A transaction the server discarded at queue time throws what the primary refuses with when a write is sent alone, so the caller blames the side as for the effect.
     private async Task<bool> ExecuteUnmarkAsync(ITransaction transaction, RedisKey marker)
@@ -529,13 +544,14 @@ internal sealed partial class MoveScripts
     private async Task<InstanceCapture?> CaptureRefusalAsync(CheckedMoveKeys keys, string id)
     {
         var batch = _db.CreateBatch();
-        var held = batch.HashGetAsync(keys.Control, StateFields.Id, Master);
+        var held = batch.HashGetAsync(keys.Control, ExitGuardFields, Master);
         var marker = batch.StringGetAsync(keys.Marker, Master);
         batch.Execute();
         await Task.WhenAll(held, marker).ConfigureAwait(false);
-        if (held.Result != id)
+        var status = WatchedExitGuard(held.Result, id);
+        if (status != Written)
         {
-            return new InstanceCapture(IdentityMismatch, RedisValue.Null, RedisValue.Null, 0);
+            return RefusedCapture(status);
         }
 
         return marker.Result.IsNull ? null : new InstanceCapture(LiveSupersession, RedisValue.Null, marker.Result, 0);
@@ -582,7 +598,7 @@ internal sealed partial class MoveScripts
     private async Task<long?> ClockRefusalAsync(CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication p)
     {
         var transaction = _db.CreateTransaction();
-        var held = transaction.HashGetAsync(keys.Control, StateFields.Id, Master);
+        var held = transaction.HashGetAsync(keys.Control, ExitGuardFields, Master);
         var fence = transaction.StringGetAsync(keys.Fence, Master);
         var seen = transaction.SetMembersAsync(witnesses, Master);
         if (!await ExecuteAllAsync(transaction, [held, fence, seen]).ConfigureAwait(false))
@@ -590,9 +606,10 @@ internal sealed partial class MoveScripts
             return null;
         }
 
-        if (held.Result != id)
+        var status = WatchedExitGuard(held.Result, id);
+        if (status != Written)
         {
-            return IdentityMismatch;
+            return status;
         }
 
         if (fence.Result != p.Fence)
@@ -659,7 +676,7 @@ internal sealed partial class MoveScripts
     {
         var copy = CopyRecord(keys);
         var transaction = _db.CreateTransaction();
-        var held = transaction.HashGetAsync(keys.Control, StateFields.Id, Master);
+        var held = transaction.HashGetAsync(keys.Control, ExitGuardFields, Master);
         var fence = transaction.StringGetAsync(keys.Fence, Master);
         var seen = transaction.SetMembersAsync(witnesses, Master);
         var value = transaction.StringGetAsync(keys.Data, Master);
@@ -676,9 +693,10 @@ internal sealed partial class MoveScripts
 
         // The clock of the target's own server, read after the life left, so the deadline compare never favours the copy.
         var now = await ServerTimeAsync(keys.Data).ConfigureAwait(false);
-        if (held.Result != id)
+        var status = WatchedExitGuard(held.Result, id);
+        if (status != Written)
         {
-            return IdentityMismatch;
+            return status;
         }
 
         if (fence.Result != p.Fence)
@@ -700,7 +718,7 @@ internal sealed partial class MoveScripts
     private async Task<long> RecordOnlyAsync(CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication p, WitnessIndex index, long code, PublishTarget target)
     {
         var transaction = _db.CreateTransaction();
-        Guard(transaction, keys, witnesses, id, p);
+        var unfenced = Guard(transaction, keys, witnesses, id, p);
         transaction.AddCondition(Condition.SetLengthEqual(keys.Tokens, target.Tokens));
         if (code == DestinationExists)
         {
@@ -712,7 +730,12 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(Condition.KeyNotExists(keys.Data));
         }
 
-        return await ExecuteAllAsync(transaction, RecordToken(transaction, keys, p, index)).ConfigureAwait(false) ? code : Unsettled;
+        if (await ExecuteAllAsync(transaction, RecordToken(transaction, keys, p, index)).ConfigureAwait(false))
+        {
+            return code;
+        }
+
+        return unfenced.WasSatisfied ? Unsettled : ExitFenced;
     }
 
     // The target as a refused watched publish reads it, with the server clock read after the life left.

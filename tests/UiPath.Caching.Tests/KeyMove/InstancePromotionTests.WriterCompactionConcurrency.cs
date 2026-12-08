@@ -22,12 +22,13 @@ public sealed partial class InstancePromotionTests
     public async Task A_room_read_on_the_script_path_is_a_single_command_per_side()
     {
         await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "one-trip";
         var sent = new List<string>();
         var src = Recording(kit.RawSrc, sent);
         var dst = Recording(kit.RawDst, sent);
 
-        var room = await Task.WhenAll(Witness(kit, src, dst).WitnessRoomAsync(kit.Group, logical, RecordSide.Src), Witness(kit, src, dst).WitnessRoomAsync(kit.Group, logical, RecordSide.Dst));
+        var room = await Task.WhenAll(Witness(kit, src, dst).WitnessRoomAsync(kit.Group, logical, RecordSide.Src, state.Id), Witness(kit, src, dst).WitnessRoomAsync(kit.Group, logical, RecordSide.Dst, state.Id));
 
         room.Should().OnlyContain(side => side.HasRoom);
         sent.Should().Equal(nameof(IDatabase.ScriptEvaluateAsync), nameof(IDatabase.ScriptEvaluateAsync));
@@ -44,8 +45,8 @@ public sealed partial class InstancePromotionTests
         var witness = Witness(kit);
         await FillProvenAsync(Writer(kit), kit, state, logical, OriginBacked);
 
-        var first = await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Src);
-        var second = await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Src);
+        var first = await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Src, state.Id);
+        var second = await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Src, state.Id);
 
         using var scope = new AssertionScope();
         first.HasRoom.Should().BeTrue();
@@ -53,7 +54,7 @@ public sealed partial class InstancePromotionTests
         second.HasRoom.Should().BeTrue();
         second.Proven.Should().BeEmpty();
         (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, logical).Proven)).Should().BeFalse();
-        (await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Dst)).Proven.Should().HaveCount(MoveScripts.CompactAt);
+        (await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Dst, state.Id)).Proven.Should().HaveCount(MoveScripts.CompactAt);
     }
 
     [Fact]

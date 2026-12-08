@@ -9,6 +9,9 @@ internal sealed partial class MoveScripts
     // Keep every proof during the two-copy window. Once full, refuse additions instead of pruning.
     internal const int WitnessTokenLimit = 4096;
 
+    /// <summary>A watched write that aborted while every condition held: a watched key changed under it, so its result is unknown. Never a script reply.</summary>
+    internal const long WatchAborted = long.MinValue + 1;
+
     // A set's digest holds its size and the sum of a 40-bit hash per member, so two sets of equal size and sum are equal for a read's purposes.
     // A write that the scripts do not see deletes the digest, and a missing digest over a non-empty set is never trusted.
     private const string WitnessDigestLua = """
@@ -40,8 +43,10 @@ internal sealed partial class MoveScripts
         return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
         """;
 
-    private const string WitnessScript = WitnessDigestLua + """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+    private const string WitnessScript = ControlLiveLua + WitnessDigestLua + """
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control == 'changed' then return 0 end
         local limit = tonumber(ARGV[3])
         local size = redis.call('SCARD', KEYS[2])
         if size + #ARGV - 3 > limit then
@@ -56,8 +61,10 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    private const string CheckWitnessTokenScript = """
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
+    private const string CheckWitnessTokenScript = ControlLiveLua + """
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control == 'changed' then return -1 end
         local present = redis.call('SISMEMBER', KEYS[2], ARGV[2])
         if present == 1 and KEYS[3] then redis.call('SADD', KEYS[3], ARGV[2]) end
         return present
@@ -68,9 +75,11 @@ internal sealed partial class MoveScripts
         return {redis.call('SMEMBERS', KEYS[2]), redis.call('SMEMBERS', KEYS[3])}
         """;
 
-    private const string RepairWitnessLua = WitnessDigestLua + """
+    private const string RepairWitnessLua = ControlLiveLua + WitnessDigestLua + """
         local function apply_repair(KEYS, ARGV)
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' or
             redis.call('HGET', KEYS[1], 'ep') ~= ARGV[2] or redis.call('HGET', KEYS[1], 'dur') ~= '1' then return 0 end
         if redis.call('GET', KEYS[2]) == ARGV[1] then return 1 end
         local retired = {}
@@ -96,22 +105,27 @@ internal sealed partial class MoveScripts
     private const string RepairWitnessBatchScript = RepairWitnessLua + """
         -- repair witness slot batch
         for i = 2, #KEYS, 6 do
-            if apply_repair({KEYS[1], unpack(KEYS, i, i + 5)}, ARGV) ~= 1 then return 0 end
+            local applied = apply_repair({KEYS[1], unpack(KEYS, i, i + 5)}, ARGV)
+            if applied ~= 1 then return applied end
         end
         return 1
         """;
 
-    private const string RetireWitnessScript = """
+    private const string RetireWitnessScript = ControlLiveLua + """
         -- retire witness
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' then return 0 end
         redis.call('DEL', unpack(KEYS, 3))
         redis.call('SREM', KEYS[2], ARGV[2])
         return 1
         """;
 
-    private const string ReplaceRepairWitnessesScript = WitnessDigestLua + """
+    private const string ReplaceRepairWitnessesScript = ControlLiveLua + WitnessDigestLua + """
         -- replace repair witnesses
-        if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] or
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' or
             redis.call('HGET', KEYS[1], 'ep') ~= ARGV[2] or redis.call('HGET', KEYS[1], 'dur') ~= '1' then return 0 end
         local receipt = redis.call('GET', KEYS[3])
         local retired = {}
@@ -143,6 +157,22 @@ internal sealed partial class MoveScripts
         }
     }
 
+    /// <summary>The refusal of a watched witness write, read from its conditions alone, and whether the set was at capacity.</summary>
+    internal static (long Code, bool AtCapacity) WitnessRefusal(bool identity, bool unfenced, bool held, bool? room)
+    {
+        if (!unfenced)
+        {
+            return (ExitFenced, false);
+        }
+
+        if (identity && held && room != false)
+        {
+            return (WatchAborted, false);
+        }
+
+        return (ExpectationFailed, identity && room == false);
+    }
+
     /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns. The checkpoint sets are always read in full.</summary>
     internal async Task<WitnessSample?> SampleWitnessAsync(InstanceWitnessKeys keys, string id, bool readData, bool full = true)
     {
@@ -167,7 +197,10 @@ internal sealed partial class MoveScripts
             : new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], default, ReadWitnessSets(parts, 6), ReadWitnessSummary(parts));
     }
 
-    internal async Task<bool> WriteWitnessAsync(RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index = null)
+    internal async Task<bool> WriteWitnessAsync(RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index = null) =>
+        await WriteWitnessResultAsync(control, witnesses, id, tokens, index).ConfigureAwait(false) == Written;
+
+    internal async Task<long> WriteWitnessResultAsync(RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index = null)
     {
         RequireIndexName(index);
         tokens = tokens.Length > 1 ? [.. tokens.Distinct()] : tokens;
@@ -175,18 +208,18 @@ internal sealed partial class MoveScripts
         var reply = await EvaluateAsync(WitnessScript, keys, [id, index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, .. tokens]).ConfigureAwait(false);
         if (reply is not null)
         {
-            return (long)reply == Written;
+            return (long)reply;
         }
 
-        var (applied, atCapacity) = await TryWriteWitnessAsync(control, witnesses, id, tokens, index, []).ConfigureAwait(false);
+        var (code, atCapacity) = await TryWriteWitnessAsync(control, witnesses, id, tokens, index, []).ConfigureAwait(false);
         if (!atCapacity)
         {
-            return applied;
+            return code;
         }
 
         // A replay at capacity can still prove its tokens. WATCH their membership in the retry.
         var existing = (await _db.SetMembersAsync(witnesses, Master).ConfigureAwait(false)).ToHashSet();
-        return (await TryWriteWitnessAsync(control, witnesses, id, tokens, index, [.. tokens.Where(existing.Contains)]).ConfigureAwait(false)).Applied;
+        return (await TryWriteWitnessAsync(control, witnesses, id, tokens, index, [.. tokens.Where(existing.Contains)]).ConfigureAwait(false)).Code;
     }
 
     internal async IAsyncEnumerable<RedisValue> ScanWitnessKeysAsync(RedisKey index, [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -218,32 +251,39 @@ internal sealed partial class MoveScripts
         }
     }
 
-    /// <summary>Returns null when the control identity refuses the check.</summary>
+    internal async Task<bool?> CheckWitnessTokenAsync(RedisKey control, RedisKey tokens, string id, RedisValue token, RedisKey proven = default) =>
+        await CheckWitnessTokenResultAsync(control, tokens, id, token, proven).ConfigureAwait(false) switch
+        {
+            Written => true,
+            IdentityMismatch or ExitFenced => null,
+            _ => false,
+        };
+
     /// <param name="proven">When given, a present token joins this set of proven tokens in the same step.</param>
-    internal async Task<bool?> CheckWitnessTokenAsync(RedisKey control, RedisKey tokens, string id, RedisValue token, RedisKey proven = default)
+    internal async Task<long> CheckWitnessTokenResultAsync(RedisKey control, RedisKey tokens, string id, RedisValue token, RedisKey proven = default)
     {
         RedisKey[] keys = proven == default(RedisKey) ? [control, tokens] : [control, tokens, proven];
         var reply = await EvaluateAsync(CheckWitnessTokenScript, keys, [id, token]).ConfigureAwait(false);
         if (reply is not null)
         {
-            return (long)reply == IdentityMismatch ? null : (long)reply == Written;
+            return (long)reply;
         }
 
         if (proven != default(RedisKey) && await ProveWatchedAsync(control, tokens, proven, id, token).ConfigureAwait(false))
         {
-            return true;
+            return Written;
         }
 
         var transaction = _db.CreateTransaction();
-        var identity = transaction.HashGetAsync(control, StateFields.Id, Master);
+        var identity = transaction.HashGetAsync(control, ExitGuardFields, Master);
         var present = transaction.SetContainsAsync(tokens, token, Master);
-        if (!await ExecuteAllAsync(transaction, [identity, present]).ConfigureAwait(false) ||
-            await identity.ConfigureAwait(false) != id)
+        if (!await ExecuteAllAsync(transaction, [identity, present]).ConfigureAwait(false))
         {
-            return null;
+            return IdentityMismatch;
         }
 
-        return await present.ConfigureAwait(false);
+        var status = WatchedExitGuard(identity.Result, id);
+        return status == Written && !present.Result ? ExpectationFailed : status;
     }
 
     internal async Task<WitnessSets?> ReadCheckpointAsync(CheckpointKeys keys, string id, bool requireCommitted = true)
@@ -320,6 +360,7 @@ internal sealed partial class MoveScripts
 
         var transaction = _db.CreateTransaction();
         transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+        RequireUnfenced(transaction, control);
         return await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(remove, Master), transaction.SetRemoveAsync(index.Key, index.Member, Master)]).ConfigureAwait(false);
     }
 
@@ -343,6 +384,7 @@ internal sealed partial class MoveScripts
     {
         var transaction = _db.CreateTransaction();
         transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+        RequireUnfenced(transaction, control);
         transaction.AddCondition(Condition.SetContains(tokens, token));
         return await ExecuteAllAsync(transaction, [transaction.SetAddAsync(proven, token, Master)]).ConfigureAwait(false);
     }
@@ -386,21 +428,28 @@ internal sealed partial class MoveScripts
                     ParseDigest(await peerDigest.ConfigureAwait(false))));
     }
 
-    private async Task<(bool Applied, bool AtCapacity)> TryWriteWitnessAsync(
+    private async Task<(long Code, bool AtCapacity)> TryWriteWitnessAsync(
         RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index, RedisValue[] existing)
     {
         var transaction = _db.CreateTransaction();
         var identity = transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
-        foreach (var token in existing)
+        var unfenced = RequireUnfenced(transaction, control);
+        ConditionResult[] contains = existing.Length == 0 ? [] : new ConditionResult[existing.Length];
+        for (var i = 0; i < existing.Length; i++)
         {
-            transaction.AddCondition(Condition.SetContains(witnesses, token));
+            contains[i] = transaction.AddCondition(Condition.SetContains(witnesses, existing[i]));
         }
 
         var additions = tokens.Length - existing.Length;
         var room = additions == 0 ? null : transaction.AddCondition(Condition.SetLengthLessThan(witnesses, WitnessTokenLimit - additions + 1));
         var metadata = QueueCheckedMetadata(transaction, null, index);
         var applied = await ExecuteAllAsync(transaction, [metadata, transaction.SetAddAsync(witnesses, tokens, Master)]).ConfigureAwait(false);
-        return (applied, !applied && identity.WasSatisfied && room?.WasSatisfied == false);
+        if (applied)
+        {
+            return (Written, false);
+        }
+
+        return WitnessRefusal(identity.WasSatisfied, unfenced.WasSatisfied, Array.TrueForAll(contains, static held => held.WasSatisfied), room?.WasSatisfied);
     }
 
     private async Task<bool?> TryWitnessRepairAsync(
@@ -418,6 +467,7 @@ internal sealed partial class MoveScripts
         var identity = transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, state.Id));
         var epoch = transaction.AddCondition(Condition.HashEqual(control, StateFields.Ep, state.Ep));
         var committed = transaction.AddCondition(Condition.HashEqual(control, StateFields.Durable, "1"));
+        var unfenced = RequireUnfenced(transaction, control);
         var received = transaction.AddCondition(Condition.StringNotEqual(receipt, state.Id));
         transaction.AddCondition(Condition.SetLengthEqual(remove[0], tokens.Length));
         foreach (var token in tokens)
@@ -445,7 +495,7 @@ internal sealed partial class MoveScripts
             return true;
         }
 
-        if (!identity.WasSatisfied || !epoch.WasSatisfied || !committed.WasSatisfied)
+        if (!identity.WasSatisfied || !epoch.WasSatisfied || !committed.WasSatisfied || !unfenced.WasSatisfied)
         {
             return false;
         }
@@ -468,6 +518,7 @@ internal sealed partial class MoveScripts
         var identity = transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, state.Id));
         var epoch = transaction.AddCondition(Condition.HashEqual(control, StateFields.Ep, state.Ep));
         var committed = transaction.AddCondition(Condition.HashEqual(control, StateFields.Durable, "1"));
+        var unfenced = RequireUnfenced(transaction, control);
         transaction.AddCondition(Condition.StringEqual(receipt, priorReceipt));
         transaction.AddCondition(Condition.SetLengthEqual(witnesses, tokens.Length));
         foreach (var token in tokens)
@@ -483,7 +534,7 @@ internal sealed partial class MoveScripts
             return true;
         }
 
-        return identity.WasSatisfied && epoch.WasSatisfied && committed.WasSatisfied ? null : false;
+        return identity.WasSatisfied && epoch.WasSatisfied && committed.WasSatisfied && unfenced.WasSatisfied ? null : false;
     }
 
     internal readonly record struct WitnessRepairFlush(RedisKey Receipt, RedisKey[] Remove, RedisKey Digest);

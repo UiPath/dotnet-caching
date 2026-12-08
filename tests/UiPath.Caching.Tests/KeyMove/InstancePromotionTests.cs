@@ -13,7 +13,7 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     private const string PublishStep = "if ARGV[3] == 'nx'";
     private const string EffectStep = "checked move command";
     private const string WitnessStep = "local limit = tonumber(ARGV[3])";
-    private const string RoomStep = "local room = redis.call('SCARD', KEYS[1]) < limit";
+    private const string RoomStep = "local room = redis.call('SCARD', KEYS[2]) < limit";
     private const string CheckStep = "local present = redis.call('SISMEMBER', KEYS[2], ARGV[2])";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

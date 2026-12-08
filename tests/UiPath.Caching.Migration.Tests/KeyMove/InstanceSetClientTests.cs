@@ -186,6 +186,32 @@ public sealed class InstanceSetClientTests(TwoServerFixture fixture)
         (await kit.Db(RecordSide.Dst).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_add_on_a_fenced_target_counts_nothing_and_is_refused_after_three_attempts(bool reverse)
+    {
+        var target = reverse ? RecordSide.Src : RecordSide.Dst;
+        var attempts = 0;
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, (side, db) => side != target ? db : UiPath.Caching.Tests.KeyMove.InterceptingProxy.Wrap(db, (method, _) =>
+        {
+            if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
+            {
+                Interlocked.Increment(ref attempts);
+            }
+
+            return UiPath.Caching.Tests.KeyMove.InterceptingProxy.Proceed;
+        }));
+        var control = kit.Rig.Kit.Placement.Names(kit.Target).ControlFor(kit.Rig.Kit.Group, kit.SetKey);
+        await kit.Db(kit.Target).HashSetAsync(control, MoveScripts.ExitFenceEpochField, kit.State.Ep + 1);
+        Volatile.Write(ref attempts, 0);
+
+        await FluentActions.Awaiting(() => kit.Client.AddAsync<string>(Key, "x", null, Ct).AsTask()).Should().ThrowAsync<CacheUnavailableException>();
+
+        attempts.Should().Be(3);
+        (await kit.Db(kit.Target).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_group_with_no_adopted_state_is_closed_to_writes_and_reads()
     {

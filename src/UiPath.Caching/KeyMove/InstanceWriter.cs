@@ -352,9 +352,12 @@ internal sealed class InstanceWriter
 
         try
         {
-            return await _witness.UnmarkWriteAsync(call.Group, call.Logical, marked, call.Id, call.Operation + FirstStep, cancellationToken).ConfigureAwait(false) == MoveScripts.IdentityMismatch
-                ? new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged)
-                : InstanceWriteResult.Applied;
+            return await _witness.UnmarkWriteAsync(call.Group, call.Logical, marked, call.Id, call.Operation + FirstStep, cancellationToken).ConfigureAwait(false) switch
+            {
+                MoveScripts.ExitFenced => new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ExitFenced),
+                MoveScripts.IdentityMismatch => new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged),
+                _ => InstanceWriteResult.Applied,
+            };
         }
         catch (Exception ex) when (Failure(ex))
         {
@@ -394,8 +397,8 @@ internal sealed class InstanceWriter
     // The same read takes each side's proven tokens once they are due, so the write retires them after its own effects are proven.
     private async Task<Room> RoomAsync(WriteCall call, CancellationToken cancellationToken)
     {
-        var source = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Src);
-        var destination = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst);
+        var source = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Src, call.Id);
+        var destination = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst, call.Id);
         try
         {
             await Task.WhenAll(source, destination).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -414,9 +417,19 @@ internal sealed class InstanceWriter
             return new Room(null, src.Proven, dst.Proven);
         }
 
+        await ReturnTakenAsync(call, src.Proven, dst.Proven).ConfigureAwait(false);
+        if (src.Fenced || dst.Fenced)
+        {
+            return new Room(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ExitFenced), [], []);
+        }
+
+        if (src.IdentityChanged || dst.IdentityChanged)
+        {
+            return new Room(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged), [], []);
+        }
+
         CountFull(call.Group, src.HasRoom, RecordSide.Src);
         CountFull(call.Group, dst.HasRoom, RecordSide.Dst);
-        await ReturnTakenAsync(call, src.Proven, dst.Proven).ConfigureAwait(false);
         return new Room(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity), [], []);
 
         static RedisValue[] TakenOf(Task<WitnessRoom> room) => room.IsCompletedSuccessfully ? room.Result.Proven : [];
