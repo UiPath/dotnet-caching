@@ -113,6 +113,9 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         GetOrAddMiss,
         TryAdd,
         ManySet,
+        FencedGetOrAddFill,
+        Stamped,
+        Replace,
     }
 
     public static TheoryData<Fill, Fenced7> FencedFills
@@ -1291,17 +1294,51 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
     [InlineData(ClientWrite.GetOrAddMiss)]
     [InlineData(ClientWrite.TryAdd)]
     [InlineData(ClientWrite.ManySet)]
+    [InlineData(ClientWrite.FencedGetOrAddFill)]
+    [InlineData(ClientWrite.Stamped)]
+    [InlineData(ClientWrite.Replace)]
     public async Task A_client_clock_cache_stores_a_deadline_frame_whose_expiration_is_the_key_deadline(ClientWrite call)
     {
-        var node = await ClientClockNodeAsync();
+        // The tombstone fences the get-or-add, which sends its fill and its replace of an unreadable value through FillGenerated.
+        var fenced = call is ClientWrite.FencedGetOrAddFill or ClientWrite.Replace;
+        var node = await _rig.NodeAsync(o =>
+        {
+            o.FrameClock = FrameClock.Client;
+            o.RemoveTombstone = fenced ? TimeSpan.FromSeconds(1) : null;
+        });
         var (id, key) = NewKey();
+        object? stamp = null;
+        RedisKey raw = default;
+        if (call == ClientWrite.Stamped)
+        {
+            (_, stamp) = await node.Redis.ReadStampedAsync<string>(key, null, Ct);
+        }
+        else if (call == ClientWrite.Replace)
+        {
+            // The raw key is found by a scan, so a seed names it before the generator plants the unreadable value.
+            (await node.Cache.SetAsync(key, "seed", Life, null, Ct)).Should().BeTrue();
+            raw = _rig.Raw(id);
+            await _rig.Db.KeyDeleteAsync(raw);
+        }
+
         var at = Now;
 
         var stored = call switch
         {
             ClientWrite.Set => await node.Cache.SetAsync(key, "v", Life, null, Ct),
-            ClientWrite.GetOrAddMiss => await node.Cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>("v"), Life, null, Ct) == "v",
+            ClientWrite.GetOrAddMiss or ClientWrite.FencedGetOrAddFill => await node.Cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>("v"), Life, null, Ct) == "v",
             ClientWrite.TryAdd => await node.Cache.TryAddAsync(key, "v", Life, null, Ct),
+            ClientWrite.Stamped => await node.Redis.WriteIfStampAsync(key, "v", at + Life, null, stamp, Ct) == StampedWrite.Won,
+            ClientWrite.Replace => await node.Cache.GetOrAddAsync<string>(
+                key,
+                _ =>
+                {
+                    _rig.Db.StringSet(raw, "not json{", TimeSpan.FromHours(1));
+                    return Task.FromResult<string?>("v");
+                },
+                Life,
+                null,
+                Ct) == "v",
             _ => await node.Cache.SetAsync([new KeyValuePair<CacheKey, string?>(key, "v")], Life, null, Ct),
         };
 

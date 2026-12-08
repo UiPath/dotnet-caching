@@ -590,6 +590,11 @@ services.AddCaching(
 With `MigrateOnRead`, this policy rewrites each headerless JSON value it reads into the headered form. The rewrite loses nothing,
 because the payload is the proxy's bytes. A policy that writes `json` reads headered values and leaves them as they are.
 
+On a cache with `FrameClock = Client` and `EntryMetadataEnabled`, every value written while the frame write gate is open sits in an
+entry frame. `MigrateOnRead` and `SweepFormatsAsync` leave a frame as it is, so this migration rewrites no framed value there. Such a
+value changes format only when it is written again. The inventory counts it as `frame`, so it does not show the migration's progress.
+A value that never expires, or that `RefreshAsync` keeps alive, never migrates.
+
 ### MessagePack
 
 `UiPath.Caching.MessagePack` is a ready `ICacheValueSerializer`: MessagePack, LZ4-compressed above a size threshold. It
