@@ -30,7 +30,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         {
             Witness = reads,
             Breaker = Breaker,
-            Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), options.ReplicaWait ?? ((_, _, _) => Task.CompletedTask)),
+            Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), new ReplicaWaitHook(options.ReplicaWait ?? ((_, _, _) => Task.FromResult(true)))),
         };
         Client = new InstanceMoveClient<Item>(kit.Group, Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, Runtime, kit.Time, () => Settle);
     }
@@ -123,7 +123,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
 
         public InstanceSourceBreaker? Breaker { get; init; }
 
-        public Func<RecordSide, RedisKey, CancellationToken, Task>? ReplicaWait { get; init; }
+        public Func<RecordSide, RedisKey, CancellationToken, Task<bool>>? ReplicaWait { get; init; }
 
         public Func<IDatabase, IDatabase> ReadsOnSrc { get; init; } = database => database;
 

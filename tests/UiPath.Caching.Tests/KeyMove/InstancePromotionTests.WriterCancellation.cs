@@ -81,10 +81,10 @@ public sealed partial class InstancePromotionTests
 
     // A writer whose replica wait is where the caller cancels: after the first effect landed.
     private static InstanceWriter CancellingWriter(TwoServerKit kit, CancellationTokenSource caller) =>
-        new(Witness(kit), Breaker(kit), TimeSpan.FromHours(1), (_, _, token) =>
+        new(Witness(kit), Breaker(kit), TimeSpan.FromHours(1), new ReplicaWaitHook((_, _, token) =>
         {
             caller.Cancel();
             token.ThrowIfCancellationRequested();
-            return Task.CompletedTask;
-        });
+            return Task.FromResult(true);
+        }));
 }

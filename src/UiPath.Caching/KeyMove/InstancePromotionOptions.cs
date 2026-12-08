@@ -16,4 +16,7 @@ internal sealed record InstancePromotionOptions(
     internal long FenceTtlMilliseconds { get; } = FenceTtl >= TimeSpan.FromMilliseconds(1)
         ? (long)FenceTtl.TotalMilliseconds
         : throw new ArgumentOutOfRangeException(nameof(FenceTtl), FenceTtl, "A fence lives at least 1 ms.");
+
+    /// <summary><see cref="ReplicaWait"/> as a step's wait that always goes on: a promotion never stops on its answer or its failure.</summary>
+    internal IReplicaWait? OptionalWait => ReplicaWait is { } wait ? new OptionalReplicaWait(wait) : null;
 }

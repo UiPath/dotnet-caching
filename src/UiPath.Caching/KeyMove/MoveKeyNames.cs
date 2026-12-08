@@ -240,6 +240,13 @@ internal sealed class MoveKeyNames
         return Cluster ? $"{LibraryPrefix}{Keyspace}:{{{SlotTags.For(_prefixSlot ?? slot)}}}:ctl:{group}" : $"{LibraryPrefix}{Keyspace}:ctl:{group}";
     }
 
+    /// <summary>The short-lived key a durability probe writes in <paramref name="slot"/>, so it lands on the primary that owns that slot.</summary>
+    public RedisKey DurabilityProbe(string group, int slot)
+    {
+        ValidateName(group, nameof(group));
+        return Cluster ? $"{LibraryPrefix}{Keyspace}:{{{SlotTags.For(slot)}}}:durable:{group}" : $"{LibraryPrefix}{Keyspace}:durable:{group}";
+    }
+
     /// <summary>The slots that hold the group's control records: one under a tagged prefix or without a cluster, otherwise every slot.</summary>
     public IReadOnlyList<int> SlotSet()
     {

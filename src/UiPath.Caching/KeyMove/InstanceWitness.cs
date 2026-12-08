@@ -13,6 +13,7 @@ internal sealed partial class InstanceWitness(
     int dedupeLimit = InstanceWitness.DefaultDedupeLimit,
     ILogger? logger = null)
 {
+    internal const string ReplicaUnconfirmed = "replica_unconfirmed";
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 
@@ -98,21 +99,21 @@ internal sealed partial class InstanceWitness(
             final.Dst.Key.Tokens.Length == final.Src.Key.PeerWitnesses.Length;
     }
 
-    private static async Task WaitForReplicaAsync(Func<RecordSide, RedisKey, CancellationToken, Task>? wait, RecordSide side, RedisKey data, CancellationToken cancellationToken)
+    // Whether the replica wait confirmed the effect; true with no wait. A failure of the hook, its own cancellation included, is not a confirmation; only the caller's cancellation throws.
+    private static async Task<bool> WaitForReplicaAsync(IReplicaWait? wait, RecordSide side, RedisKey data, long mark, CancellationToken cancellationToken)
     {
         if (wait is null)
         {
-            return;
+            return true;
         }
 
         try
         {
-            await wait(side, data, cancellationToken).ConfigureAwait(false);
+            return await wait.ConfirmAsync(side, data, mark, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            // A replica wait only shortens the window of a loss, so any failure of the hook, its own cancellation included, goes on to WIT and CHK.
-            // Only the caller's cancellation ends the step. One that fails leaves the default tier, and the witness still proves the effect.
+            return false;
         }
     }
 
@@ -168,7 +169,7 @@ internal sealed partial class InstanceWitness(
         RedisValue value,
         long lifetime,
         string token,
-        Func<RecordSide, RedisKey, CancellationToken, Task>? wait,
+        IReplicaWait? wait,
         CancellationToken cancellationToken,
         Func<bool>? abandons = null,
         CheckedBump? bump = null,
@@ -177,6 +178,7 @@ internal sealed partial class InstanceWitness(
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = scripts(side);
         Func<bool>? owned = abandons is null ? null : () => !abandons();
+        var mark = wait?.Mark(side) ?? 0;
         var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned, bump)
             .ConfigureAwait(false);
         if (result.BusyReason is { } busyReason)
@@ -191,7 +193,11 @@ internal sealed partial class InstanceWitness(
 
         try
         {
-            await WaitForReplicaAsync(wait, side, records.Effect.Data, cancellationToken).ConfigureAwait(false);
+            // An effect the replica wait did not confirm ends unknown, with no witness, so it is never acknowledged.
+            if (!await WaitForReplicaAsync(wait, side, records.Effect.Data, mark, cancellationToken).ConfigureAwait(false))
+            {
+                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ReplicaUnconfirmed);
+            }
         }
         catch (OperationCanceledException ex)
         {

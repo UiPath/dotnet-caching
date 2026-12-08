@@ -60,7 +60,7 @@ internal sealed partial class InstanceWitness
         var snap = snapshot.GetValueOrDefault();
         var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length);
         var deleted = await CheckedStepAsync(
-            unit.Group, unit.Logical, RecordSide.Src, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.ReplicaWait, cancellationToken, () => Abandons(unit))
+            unit.Group, unit.Logical, RecordSide.Src, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.OptionalWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
         return AfterCheckedStep(deleted.Outcome, InstancePromotionOutcome.SourceRetired, InstancePromotionOutcome.SourceChanged);
     }

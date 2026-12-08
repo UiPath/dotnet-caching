@@ -26,6 +26,7 @@
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\ScriptedGenerations.cs" Link="Support\TwoServers\ScriptedGenerations.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\InterceptingProxy.cs" Link="Support\TwoServers\InterceptingProxy.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeRoles.cs" Link="Support\TwoServers\FakeRoles.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ReplicaWaitHook.cs" Link="Support\TwoServers\ReplicaWaitHook.cs" />
   </ItemGroup>
 
   <ItemGroup>

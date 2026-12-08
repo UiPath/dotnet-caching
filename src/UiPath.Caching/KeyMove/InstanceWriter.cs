@@ -30,12 +30,12 @@ internal sealed class InstanceWriter
     private readonly InstanceWitness _witness;
     private readonly InstanceSourceBreaker _breaker;
     private readonly long _fenceLife;
-    private readonly Func<RecordSide, RedisKey, CancellationToken, Task>? _replicaWait;
+    private readonly IReplicaWait? _replicaWait;
     private volatile bool _anyBroken;
 
     /// <param name="fenceLife">The life of the fence a BUMP leaves.</param>
-    /// <param name="replicaWait">The replica wait after each effect of a durable cache. Without it, a no-origin or at-most-once cache is closed while the move runs.</param>
-    internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, Func<RecordSide, RedisKey, CancellationToken, Task>? replicaWait = null)
+    /// <param name="replicaWait">The replica wait after each effect of a durable cache while the move runs; a write it does not confirm ends unknown. Without it, a no-origin or at-most-once cache is closed while the move runs.</param>
+    internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, IReplicaWait? replicaWait = null)
     {
         ArgumentNullException.ThrowIfNull(witness);
         ArgumentNullException.ThrowIfNull(breaker);
@@ -80,13 +80,13 @@ internal sealed class InstanceWriter
     {
         return program switch
         {
-            InstanceWriteProgram.PlainSource => await PlainAsync(call, RecordSide.Src, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.PlainSource => await PlainAsync(call, RecordSide.Src, waits: false, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.CheckedSource => await CheckedSourceAsync(call, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.SourceThenTarget => await TwoStepAsync(call, RecordSide.Src, RedisValue.Null, call.Value, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.MarkedTarget => await MarkedAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.MarkedSource => await MarkedAsync(call, RecordSide.Src, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.SweptTarget => await SweptAsync(call, cancellationToken).ConfigureAwait(false),
-            InstanceWriteProgram.PlainTarget => await PlainAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false),
+            InstanceWriteProgram.PlainTarget => await PlainAsync(call, RecordSide.Dst, waits: false, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.Returning => await TwoStepAsync(call, RecordSide.Dst, call.Value, RedisValue.Null, cancellationToken).ConfigureAwait(false),
             InstanceWriteProgram.TargetThenSource => await TwoStepAsync(call, RecordSide.Dst, RedisValue.Null, call.Value, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, UnknownProgram, program)),
@@ -97,6 +97,8 @@ internal sealed class InstanceWriter
     private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || ((cache.NoOrigin || cache.AtMostOnce) && !cache.Durable);
 
     private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
+
+    private static long Mark(WriteCall call, RecordSide side) => call.Wait?.Mark(side) ?? 0;
 
     private static void CountFull(string group, bool hasRoom, RecordSide side)
     {
@@ -135,8 +137,20 @@ internal sealed class InstanceWriter
             return refused;
         }
 
+        if (cache.Durable && WaitKnownToFail(program))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
+        }
+
         var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null, onlyIfAbsent);
         return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
+    }
+
+    // A WAIT known to fail would hold the effect's connection for its whole timeout on every durable write, so such a write sends no effect.
+    private bool WaitKnownToFail(InstanceWriteProgram program)
+    {
+        var (src, dst) = InstanceWritePrograms.WaitSides(program);
+        return _replicaWait is { } wait && ((src && wait.KnownFailing(RecordSide.Src)) || (dst && wait.KnownFailing(RecordSide.Dst)));
     }
 
     // The move's cache rules and the source breaker, before any command: a closed state, a pending state, a cache the move refuses, a no-origin cache on hold, an unhealthy source.
@@ -179,35 +193,44 @@ internal sealed class InstanceWriter
             : null;
     }
 
-    // PSET or PDEL of a one-copy state, with no identity.
-    private async Task<InstanceWriteResult> PlainAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken)
+    // PSET or PDEL of a one-copy state, with no identity. Off and done after the sweep keep the cache on one server and wait for no replica.
+    private async Task<InstanceWriteResult> PlainAsync(WriteCall call, RecordSide side, bool waits, CancellationToken cancellationToken)
     {
         var data = _witness.Effect(call.Group, call.Logical, side).Data;
         var scripts = _witness.ScriptsOf(side);
+        var mark = Mark(call, side);
         try
         {
             // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.
             cancellationToken.ThrowIfCancellationRequested();
             await (call.Value.IsNull ? scripts.PlainDeleteAsync(data) : scripts.PlainSetAsync(data, call.Value, call.Lifetime)).ConfigureAwait(false);
-            return InstanceWriteResult.Applied;
         }
         catch (Exception ex) when (Failure(ex))
         {
             return Failed(ex, side, first: true);
         }
+
+        return !waits || await WaitForReplicaAsync(call, side, mark, cancellationToken).ConfigureAwait(false)
+            ? InstanceWriteResult.Applied
+            : new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed);
     }
 
     // SSET or SDEL of the source copy under the source identity, then CHKC: an S1 or S2 write is acknowledged only after the destination record is compared.
     private async Task<InstanceWriteResult> CheckedSourceAsync(WriteCall call, CancellationToken cancellationToken)
     {
+        var mark = Mark(call, RecordSide.Src);
         if (await SourceIdentityStepAsync(call, call.Value, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
+        if (!await WaitForReplicaAsync(call, RecordSide.Src, mark, cancellationToken).ConfigureAwait(false))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed);
+        }
+
         try
         {
-            await WaitForReplicaAsync(call, cancellationToken).ConfigureAwait(false);
             return await _witness.HoldsControlAsync(call.Group, call.Logical, RecordSide.Dst, call.Id, cancellationToken).ConfigureAwait(false)
                 ? InstanceWriteResult.Applied
                 : new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged);
@@ -218,33 +241,39 @@ internal sealed class InstanceWriter
         }
     }
 
-    // The replica wait of a durable cache after a source step with no witness. It only shortens the window of a loss, so a failure goes on.
-    private async Task WaitForReplicaAsync(WriteCall call, CancellationToken cancellationToken)
+    // A step with no witness: whether the replica wait of a durable cache confirmed the landed effect, true with no wait. A failure or a cancellation is no confirmation.
+    private async Task<bool> WaitForReplicaAsync(WriteCall call, RecordSide side, long mark, CancellationToken cancellationToken)
     {
         if (call.Wait is not { } wait)
         {
-            return;
+            return true;
         }
 
         try
         {
-            await wait(RecordSide.Src, _witness.Effect(call.Group, call.Logical, RecordSide.Src).Data, cancellationToken).ConfigureAwait(false);
+            return await wait.ConfirmAsync(side, _witness.Effect(call.Group, call.Logical, side).Data, mark, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        catch (Exception ex) when (Failure(ex))
         {
-            // As in the witnessed steps: any failure of the hook, its own cancellation included, goes on to the destination compare.
+            return false;
         }
     }
 
     // Done before the sweep: SDEL of the source copy under the source identity, then the plain write of the destination.
     private async Task<InstanceWriteResult> SweptAsync(WriteCall call, CancellationToken cancellationToken)
     {
+        var mark = Mark(call, RecordSide.Src);
         if (await SourceIdentityStepAsync(call, RedisValue.Null, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
-        var result = await PlainAsync(call, RecordSide.Dst, cancellationToken).ConfigureAwait(false);
+        if (!await WaitForReplicaAsync(call, RecordSide.Src, mark, cancellationToken).ConfigureAwait(false))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed);
+        }
+
+        var result = await PlainAsync(call, RecordSide.Dst, waits: true, cancellationToken).ConfigureAwait(false);
         return result.Outcome == InstanceWriteOutcome.NotSent ? result with { Outcome = InstanceWriteOutcome.Unknown } : result;
     }
 
@@ -496,7 +525,7 @@ internal sealed class InstanceWriter
     }
 
     internal readonly record struct WriteCall(
-        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, Func<RecordSide, RedisKey, CancellationToken, Task>? Wait, bool OnlyIfAbsent = false);
+        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false);
 
     private readonly record struct Room(InstanceWriteResult? Full, RedisValue[] Src, RedisValue[] Dst);
 }

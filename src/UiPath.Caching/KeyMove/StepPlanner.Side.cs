@@ -45,8 +45,9 @@ internal static partial class StepPlanner
             {
                 set = cause;
             }
-            else if (cause is null && state.HoldAuto.Length > 0)
+            else if (cause is null && state.HoldAuto.Length > 0 && !InstanceMovePause.IsOwn(state.HoldAuto))
             {
+                // The instance move's pause lifts its own holds.
                 clear = !state.HoldAuto.StartsWith("canary", StringComparison.Ordinal) || await CleanPassAsync(i).ConfigureAwait(false);
             }
         }
