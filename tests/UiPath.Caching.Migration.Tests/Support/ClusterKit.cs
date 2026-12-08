@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
@@ -107,7 +108,7 @@ internal sealed class ClusterKit : IAsyncDisposable
         {
             await server.ExecuteAsync("SHUTDOWN", "NOSAVE");
         }
-        catch (RedisConnectionException ex) when (ex.FailureType == ConnectionFailureType.SocketClosed)
+        catch (RedisConnectionException ex) when (ClosedByShutdown(ex))
         {
             // The server closes the connection as it stops.
         }
@@ -243,6 +244,11 @@ internal sealed class ClusterKit : IAsyncDisposable
             throw;
         }
     }
+
+    // A stop closes the socket, or resets it when the server exits with unread input, such as a heartbeat sent with the SHUTDOWN.
+    internal static bool ClosedByShutdown(RedisConnectionException ex) =>
+        ex.FailureType == ConnectionFailureType.SocketClosed
+        || (ex.FailureType == ConnectionFailureType.SocketFailure && ex.InnerException is IOException { InnerException: SocketException { SocketErrorCode: SocketError.ConnectionReset } });
 
     internal static async Task<string> ReadRunIdAsync(IServer server) =>
         (await server.InfoAsync("server")).SelectMany(section => section).Single(field => field.Key == "run_id").Value;
