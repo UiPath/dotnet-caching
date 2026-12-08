@@ -12,13 +12,15 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 
     private readonly RouterCore _core;
     private readonly RouterSetCacheRegistration _registration;
+    private readonly ISetCache _cache;
     private volatile ISetCache? _library;
 
     public RoutedSetCache(RouterCore core, RouterSetCacheRegistration registration, bool moves)
     {
         _core = core;
         _registration = registration;
-        _library = moves ? null : registration.Cache;
+        _cache = registration.Cache ?? throw new ArgumentException($"Set cache '{registration.Name}' has no cache.", nameof(registration));
+        _library = moves ? null : _cache;
         core.Register(this);
     }
 
@@ -26,7 +28,7 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 
     public TopicKey? Topic => null;
 
-    public string Name => _registration.Cache.Name;
+    public string Name => _cache.Name;
 
     internal ISetCache? Library => _library;
 
@@ -147,14 +149,15 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
     // The drain switch when the key move setup binds the cache; the application's set cache otherwise.
     private ISetCache LibraryClient(LibraryParts library)
     {
-        if (library.KeyMove is not { } plane || library.Binder?.BindSet(_registration.Name) is not { } keys || _registration.Cache is not RedisSetCache redis)
+        if (library.KeyMove is not { } plane || library.Binder?.BindSet(_registration.Name) is not { } keys || _cache is not RedisSetCache redis)
         {
-            return _registration.Cache;
+            return _cache;
         }
 
         return new KeyMoveSetClient(new KeyMoveSetClientParts(_registration.Group, _registration.Name, keys.InPlace, keys.Standard, redis, plane, _core.Clock, SetCacheRuntime.Of(redis))
         {
             Options = library.Binder.Options,
+            KeysOnNewSide = keys.KeysOnNewSide,
         });
     }
 

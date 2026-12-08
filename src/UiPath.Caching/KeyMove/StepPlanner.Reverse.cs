@@ -4,9 +4,10 @@ internal static partial class StepPlanner
 {
     private const string StagePending = "stage_pending";
 
-    // X6: preparing or switching back to off; nothing was moved. A group releases any held claim on the way.
-    private static StepPlan Reverse6(StepInput i) =>
-        new(StepKind.Transit, new TransitionSpec("X6", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Binding: BindingChange.ClearAll));
+    // X6: preparing or switching back to off; nothing was moved, so the new side holds no set. A group releases any held claim on the way.
+    private static async Task<StepPlan> Reverse6Async(StepInput i) =>
+        await SetsLeftAsync(i, DrainSides.New, ReceivingNotEmpty, KeyMoveGateIds.WayBackSetsDrained).ConfigureAwait(false)
+        ?? new(StepKind.Transit, new TransitionSpec("X6", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Binding: BindingChange.ClearAll));
 
     // X7: copying or copied to returning through the reverse gates, or a stored forced reverse.
     private static StepPlan Reverse7(StepInput i, StageDriverOptions options)
@@ -91,6 +92,11 @@ internal static partial class StepPlanner
         if (withoutRefill.Length > 0)
         {
             return StepPlan.Wait("reverse_blocked", $"release_noorigin_residue:{string.Join(',', withoutRefill)}");
+        }
+
+        if (await SetsLeftAsync(i, DrainSides.New, ReceivingNotEmpty, KeyMoveGateIds.WayBackSetsDrained).ConfigureAwait(false) is { } sets)
+        {
+            return sets;
         }
 
         return new StepPlan(StepKind.Transit, new TransitionSpec("X10", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Pre: PreStep.SweepStandard, Binding: BindingChange.ClearAll));

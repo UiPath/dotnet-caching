@@ -62,7 +62,11 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         return plan.Mode == KeyMoveMode.Plain ? _p.Plain.AddAsync(cacheKey, items, expiration, policy, token) : AddOnDrainAsync(plan, cacheKey, items, expiration, policy, token);
     }
 
-    internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+    internal KeyMovePlan PlanFor(bool write)
+    {
+        var plan = KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+        return _p.KeysOnNewSide && plan.Mode is not (KeyMoveMode.Plain or KeyMoveMode.Wait or KeyMoveMode.Unavailable) ? OnNewKeys(plan) : plan;
+    }
 
     private static string Text(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentNullException(nameof(cacheKey)) : cacheKey.Name;
 
@@ -72,6 +76,9 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     private static bool Replans(long code) => code is MoveScripts.IdentityMismatch or MoveScripts.DrainSideMismatch or MoveScripts.DrainNotDurable;
 
     private static long Checked(long code) => code == MoveScripts.DrainBadArgument ? throw new InvalidOperationException(BadArgument) : code;
+
+    // A cache that keys the new side has no old side to drain once the group is done; before that it would skip the drain switch, so it is closed.
+    private static KeyMovePlan OnNewKeys(KeyMovePlan plan) => plan with { Mode = plan.Mode == KeyMoveMode.Done ? KeyMoveMode.Plain : KeyMoveMode.Unavailable };
 
     private static MoveSide SideOf(string side) => side == DrainSides.New ? MoveSide.Standard : MoveSide.InPlace;
 
@@ -145,7 +152,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         }
 
         var add = new SetAdd(values, life == TimeSpan.MaxValue ? null : Milliseconds(life));
-        return await ObserveAsync<T, long>(nameof(AddAsync), () => PlaceAsync(plan, key, add, plain, token), 0, static added => added > 0, token).ConfigureAwait(false);
+        return await ObserveAsync<T, long>(nameof(AddAsync), () => PlaceAsync(plan, key, add, plain, token), 0, static added => added > 0, token, () => add.Added).ConfigureAwait(false);
     }
 
     private async ValueTask<long> PlaceAsync(KeyMovePlan plan, string key, SetAdd add, Func<ValueTask<long>> plain, CancellationToken token)
@@ -173,9 +180,12 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     // True when every member is placed; false when a script refused under an identity or side that changed, and the members left are planned again.
     private async Task<bool> AddOnceAsync(Sides sides, SetAdd add, CancellationToken token)
     {
-        if (sides.Native && await OtherGoneAsync(sides, token).ConfigureAwait(false))
+        if (sides.Native)
         {
-            add.Added += await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, [.. add.Pending.Select(i => add.Values[i])], add.Px), token).ConfigureAwait(false);
+            RedisValue[] values = [.. add.Pending.Select(i => add.Values[i])];
+            add.Added += await OtherGoneAsync(sides, token).ConfigureAwait(false)
+                ? await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, values, add.Px), token).ConfigureAwait(false)
+                : await NativeRemnantAddAsync(sides, values, add.Px, token).ConfigureAwait(false);
             add.Pending = [];
             return true;
         }
@@ -274,6 +284,15 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         return refreshed < 0 ? refreshed : 0;
     }
 
+    // An old set left in done after the sweep can only shrink, so a member found there stays there and the rest go to the receiving side.
+    // No script runs, so the call does not need the control records that RemoveGroup deletes.
+    private async Task<long> NativeRemnantAddAsync(Sides sides, RedisValue[] values, long? px, CancellationToken token)
+    {
+        var present = await Task.WhenAll(values.Select(v => RunAsync(_r.Read, () => sides.Data.Db.SetContainsAsync(sides.Other, v, Master), token))).ConfigureAwait(false);
+        RedisValue[] absent = [.. values.Where((_, i) => !present[i])];
+        return absent.Length == 0 ? 0 : await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, absent, px), token).ConfigureAwait(false);
+    }
+
     // In done after the sweep nothing adds to the old side, so once it is gone the native add of the receiving side is safe; until then the check stays.
     private async Task<bool> OtherGoneAsync(Sides sides, CancellationToken token)
     {
@@ -335,8 +354,8 @@ internal sealed partial class KeyMoveSetClient : ISetCache
 
     private void NoteAbsent(Sides sides) => _hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
-    // Times the call and reports it as the set cache does; a failure of Redis is logged and answers <paramref name="failed"/>.
-    private async ValueTask<TResult> ObserveAsync<T, TResult>(string method, Func<ValueTask<TResult>> call, TResult failed, Func<TResult, bool> hit, CancellationToken token)
+    // Times the call and reports it as the set cache does; a failure of Redis is logged and answers <paramref name="failed"/>, or what <paramref name="done"/> counts was already written.
+    private async ValueTask<TResult> ObserveAsync<T, TResult>(string method, Func<ValueTask<TResult>> call, TResult failed, Func<TResult, bool> hit, CancellationToken token, Func<TResult>? done = null)
     {
         var operation = new TelemetryScope(_r.Telemetry, _p.Clock, Name, method, typeof(T));
         var result = failed;
@@ -349,6 +368,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         {
             operation.Stop();
             _r.LogFailure(ex);
+            result = done is null ? failed : done();
         }
         finally
         {

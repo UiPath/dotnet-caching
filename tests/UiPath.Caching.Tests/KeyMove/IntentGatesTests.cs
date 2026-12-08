@@ -146,6 +146,19 @@ public class IntentGatesTests
     }
 
     [Fact]
+    public async Task Close_waits_for_a_node_whose_build_lacks_the_set_cache_even_when_the_planner_has_no_set_check()
+    {
+        var state = State("S4", nPop: 1, caches: "a+q", residue: new Dictionary<string, long> { ["a"] = 0, ["q"] = 0 }).With((StateFields.CopiedAt, "0"));
+        var nodes = new[] { Advert("ready", fl: 5, ca: "a,q", acks: state), Advert("older", fl: 5, ca: "a", acks: state) };
+        var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0), ("q", 0)) };
+
+        var plan = await DecideAsync(Input(state, nodes, flag: CloseIntent, mover: mover, sets: null));
+
+        plan.Spec.Should().BeNull();
+        Waits(plan, "close_pending", "close.in_place_readers:older");
+    }
+
+    [Fact]
     public async Task A_stored_close_force_cannot_bypass_soak_or_canary()
     {
         var recent = DateTimeOffset.UnixEpoch.AddDays(29).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);

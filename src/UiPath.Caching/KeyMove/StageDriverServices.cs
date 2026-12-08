@@ -5,6 +5,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="Upkeep">Rebuilds control records when the managed cache set changes.</param>
 /// <param name="Retire">The retire gate; without it the reverse stays in returning.</param>
 /// <param name="Sweeper">Runs the retire sweep of the markers of the retiring generation in returning.</param>
+/// <param name="Sets">The drained side of the set caches, for C9, the receiving-side checks and the approved discard.</param>
 /// <param name="Alert">Told of every alert the first time it appears and again after <c>RepeatAlertAfter</c>.</param>
 internal sealed record StageDriverServices(
     StateStore Store,
@@ -29,4 +30,5 @@ internal sealed record StageDriverServices(
     Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? DryRun = null,
     Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? CompleteSweep = null,
     Func<string, IReadOnlyList<string>>? SourceLayoutScripts = null,
-    Func<string, bool>? HoldsDrainCaches = null);
+    Func<string, bool>? HoldsDrainCaches = null,
+    SetDrainGate? Sets = null);

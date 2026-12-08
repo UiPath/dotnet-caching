@@ -17,4 +17,7 @@ internal sealed record KeyMoveSetClientParts(
     SetCacheRuntime Runtime)
 {
     public KeyMoveOptions Options { get; init; } = new();
+
+    /// <summary>The application's set cache already keys the new side, which is right only once the group is done.</summary>
+    public bool KeysOnNewSide { get; init; }
 }

@@ -35,6 +35,39 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_done_group_whose_set_cache_still_keys_the_old_side_is_kept_until_the_cache_keys_the_new_side()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var state = await Walk(kit, ("S1", "fwd", 0), ("S3", "fwd", 1), ("S4", "fwd", 1), ("S5", "fwd", 1));
+        await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.Swept, state.Id)], []);
+        var oldKeys = SetCache(kit.Group, k => "l:q:" + k);
+        var otherGroup = SetCache("elsewhere", k => "l:q:" + k);
+
+        (await Removal(kit, caches: [oldKeys]).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.SetCachesOnOldKeys, "a node without the group would read the old side");
+        (await kit.Store.ReadAsync(kit.Group, Ct)).Should().NotBeNull();
+        (await Removal(kit, caches: [otherGroup]).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.Removed, "only the group's own set caches count");
+    }
+
+    [Fact]
+    public async Task A_done_group_whose_set_cache_keys_the_new_side_is_removed()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var state = await Walk(kit, ("S1", "fwd", 0), ("S3", "fwd", 1), ("S4", "fwd", 1), ("S5", "fwd", 1));
+        await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.Swept, state.Id)], []);
+
+        (await Removal(kit, caches: [SetCache(kit.Group, k => "n:q:" + k)]).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.Removed);
+    }
+
+    [Fact]
+    public async Task An_off_group_with_a_set_cache_on_the_old_side_is_removed()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        await kit.InitAsync("a");
+
+        (await Removal(kit, caches: [SetCache(kit.Group, k => "l:q:" + k)]).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.Removed, "nothing moved, so the old side is where the sets are");
+    }
+
+    [Fact]
     public async Task An_S5_group_is_removed_only_after_its_sweep_completed()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
@@ -140,6 +173,9 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
         return state;
     }
 
-    private GroupRemoval Removal(StateKit kit, Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? drop = null) =>
-        new(kit.Store, kit.Scripts, new MoveScripts(kit.ControlDb, true, fixture.ServerVersion), kit.Names, drop);
+    private static KeyMoveCache SetCache(string group, Func<string, string> inPlace) =>
+        new("q", group, true, false, false, null, "l:q:*", inPlace, k => k, "n:q:*", k => "n:q:" + k, k => k, Kind: KeyMoveKind.Set);
+
+    private GroupRemoval Removal(StateKit kit, Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? drop = null, IReadOnlyList<KeyMoveCache>? caches = null) =>
+        new(kit.Store, kit.Scripts, new MoveScripts(kit.ControlDb, true, fixture.ServerVersion), kit.Names, drop, caches);
 }

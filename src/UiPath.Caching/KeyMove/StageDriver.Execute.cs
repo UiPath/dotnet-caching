@@ -1,3 +1,4 @@
+using System.Globalization;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -8,6 +9,8 @@ internal sealed partial class StageDriver
     internal const string ClaimRefused = "the move claim refused to open";
 
     private const string StartBlockedAlert = "start_blocked";
+    private const string DrainDiscarded = "drain_discarded";
+    private const string DrainDiscardVoid = "drain_discard_void";
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
@@ -62,8 +65,32 @@ internal sealed partial class StageDriver
             StepKind.Resume => await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false),
             StepKind.ColdStart => await ColdStartAsync(group, state, input, cancellationToken).ConfigureAwait(false),
             StepKind.RebuildCaches => await RebuildCachesAsync(group, state, plan, cancellationToken).ConfigureAwait(false),
+            StepKind.DiscardSets => await DiscardSetsAsync(group, state, plan).ConfigureAwait(false),
             _ => null,
         };
+    }
+
+    // The discard is logged with what it deleted; a set whose count changed voids the approval, which the operator gives again.
+    private async Task<TransitionResult?> DiscardSetsAsync(string group, StateRecord state, StepPlan plan)
+    {
+        if (services.Sets is not { } sets || plan.Discard is not var (side, residue))
+        {
+            return null;
+        }
+
+        var (deleted, isVoid) = await sets.DiscardAsync(group, state, side, residue).ConfigureAwait(false);
+        if (deleted > 0)
+        {
+            KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.DrainDiscard);
+            Notify(group, DrainDiscarded, string.Create(CultureInfo.InvariantCulture, $"{side}:deleted={deleted},approved={residue}"));
+        }
+
+        if (isVoid)
+        {
+            Notify(group, DrainDiscardVoid, $"{side}:{residue}");
+        }
+
+        return null;
     }
 
     private async Task<TransitionResult?> RunDryRunAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)

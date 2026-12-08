@@ -290,7 +290,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             () => services.Data.InspectStandardAsync(group, cancellationToken),
             drain,
             inventory,
-            () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)));
+            () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
+            services.Sets is { } sets && sets.Holds(group) ? side => sets.ResidueAsync(group, state.Id, side, cancellationToken) : null);
     }
 
     private async Task<IReadOnlyList<NodeAdvert>> ReadAdvertsAsync(string group, CancellationToken cancellationToken)

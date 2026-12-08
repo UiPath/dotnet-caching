@@ -48,6 +48,10 @@ internal sealed class KeyMoveSetKit : IAsyncDisposable
     public KeyMoveSetClient NewNode() =>
         new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.L, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)));
 
+    // A node whose set cache already keys the new side.
+    public KeyMoveSetClient NewKeysNode() =>
+        new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.N, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)) { KeysOnNewSide = true });
+
     // A node whose drain path runs with the serializer, pipelines and expiration of a real set cache.
     public KeyMoveSetClient NodeOf(ISetCache plain, SetCacheRuntime runtime) =>
         new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.L, Kit.N, plain, Kit.Plane, Kit.Clock, runtime));

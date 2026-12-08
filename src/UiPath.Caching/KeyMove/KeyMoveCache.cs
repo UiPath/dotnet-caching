@@ -29,6 +29,11 @@ internal sealed record KeyMoveCache(
     TimeSpan? MoveMinTtl = null,
     KeyMoveKind Kind = KeyMoveKind.String)
 {
+    private static readonly string[] Probes = ["k", "a:b"];
+
+    /// <summary>The cache already writes the keys of the new side in place, as a set cache does once its application moved to them after the move.</summary>
+    public bool KeysOnNewSide => Probes.All(probe => FormatInPlace(probe) == FormatStandard(probe));
+
     public KeyMoveKind? InPlaceKind { get; init; }
 
     public string? SourceLayoutValidation { get; init; }

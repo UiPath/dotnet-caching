@@ -194,7 +194,7 @@ internal sealed partial class KeyMoveSetClient
         }
 
         var remove = new SetRemove([.. values.Chunk(MoveScripts.MaxDrainMembers)]);
-        return await ObserveAsync<T, long>(nameof(RemoveItemsAsync), () => SweepAsync(plan, key, remove, plain, token), 0, static removed => removed > 0, token).ConfigureAwait(false);
+        return await ObserveAsync<T, long>(nameof(RemoveItemsAsync), () => SweepAsync(plan, key, remove, plain, token), 0, static removed => removed > 0, token, () => remove.Removed).ConfigureAwait(false);
     }
 
     private async ValueTask<long> SweepAsync(KeyMovePlan plan, string key, SetRemove remove, Func<ValueTask<long>> plain, CancellationToken token)
@@ -219,6 +219,12 @@ internal sealed partial class KeyMoveSetClient
     // False when a script refused under an identity that changed; a repeat of the chunk removes nothing twice.
     private async Task<bool> RemoveOnceAsync(Sides sides, SetRemove remove, CancellationToken token)
     {
+        if (sides.Native)
+        {
+            await NativeRemoveAsync(sides, remove, token).ConfigureAwait(false);
+            return true;
+        }
+
         for (; remove.Next < remove.Chunks.Length; remove.Next++)
         {
             var chunk = remove.Chunks[remove.Next];
@@ -235,6 +241,22 @@ internal sealed partial class KeyMoveSetClient
         }
 
         return true;
+    }
+
+    // In done after the sweep no script is needed to remove from either side, so the call does not need the control records that RemoveGroup deletes.
+    private async Task NativeRemoveAsync(Sides sides, SetRemove remove, CancellationToken token)
+    {
+        var otherAbsent = OtherAbsent(sides);
+        for (; remove.Next < remove.Chunks.Length; remove.Next++)
+        {
+            var chunk = remove.Chunks[remove.Next];
+            if (!otherAbsent)
+            {
+                remove.Removed += await RunAsync(_r.Write, () => sides.Data.Db.SetRemoveAsync(sides.Other, chunk, Master), token).ConfigureAwait(false);
+            }
+
+            remove.Removed += await RunAsync(_r.Write, () => sides.Data.Db.SetRemoveAsync(sides.Target, chunk, Master), token).ConfigureAwait(false);
+        }
     }
 
     private async ValueTask<bool> DeleteOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, CancellationToken token)

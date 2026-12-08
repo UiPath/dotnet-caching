@@ -3,6 +3,7 @@ namespace UiPath.Caching.KeyMove;
 internal static partial class StepPlanner
 {
     private const string ReplicaUnhealthy = "replica_unhealthy";
+    private const string ClosePending = "close_pending";
 
     private static async Task<StepPlan> StageStepAsync(StepInput i, StageDriverOptions options, StepSide side)
     {
@@ -72,7 +73,7 @@ internal static partial class StepPlanner
             return StartBlocked(failures);
         }
 
-        var blocked = await StartGates.StandardEmptyAsync(i).ConfigureAwait(false);
+        var blocked = await StartGates.StandardEmptyAsync(i).ConfigureAwait(false) ?? await ReceivingSetsAsync(i).ConfigureAwait(false);
         if (blocked is not null)
         {
             return StartBlocked([blocked]);
@@ -99,7 +100,7 @@ internal static partial class StepPlanner
     {
         if (i.Flag.Lowered is <= 2)
         {
-            return Reverse6(i);
+            return await Reverse6Async(i).ConfigureAwait(false);
         }
 
         if (FlagBlocks(i, 3) is { } blocked)
@@ -137,7 +138,7 @@ internal static partial class StepPlanner
     {
         if (i.Flag.Lowered is <= 2)
         {
-            return Reverse6(i);
+            return await Reverse6Async(i).ConfigureAwait(false);
         }
 
         if (FlagBlocks(i, 3) is { } blocked)
@@ -249,7 +250,12 @@ internal static partial class StepPlanner
 
         if (failures.Count > 0)
         {
-            return StepPlan.Wait("close_pending", string.Join(',', failures));
+            return StepPlan.Wait(ClosePending, string.Join(',', failures));
+        }
+
+        if (await SetsLeftAsync(i, DrainSides.Old, ClosePending, KeyMoveGateIds.CloseSetsDrained).ConfigureAwait(false) is { } sets)
+        {
+            return sets;
         }
 
         if (await StartGates.ReplicasAsync(i).ConfigureAwait(false) is { } preflight)
