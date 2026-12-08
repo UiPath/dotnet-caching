@@ -25,6 +25,9 @@ internal sealed partial class MoveScripts
 
     internal static readonly Version FallbackMinimum = new(6, 0, 9);
 
+    // From this version a full memory refuses only the commands that store data when they are queued in a transaction; before it, every queued command.
+    internal static readonly Version QueuedDeleteMinimum = new(7, 4);
+
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
     private readonly IDatabase _db;

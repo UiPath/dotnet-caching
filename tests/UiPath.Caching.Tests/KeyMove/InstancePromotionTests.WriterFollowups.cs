@@ -153,9 +153,9 @@ public sealed partial class InstancePromotionTests
     // A marked write has no reverse program on this branch, so its unmark runs on the destination only.
     [Theory]
     [InlineData(ReadOnlyReply, ReadOnlyReply)]
-    [InlineData(OutOfMemoryReply, OutOfMemoryReply)]
+    [InlineData(OutOfMemoryReply, null)]
     [InlineData(OtherReply, ExecAbortReply)]
-    public async Task An_unmark_the_server_discards_names_what_the_primary_refuses_with_and_blames_no_source(string reply, string reason)
+    public async Task An_unmark_the_server_discards_names_what_the_primary_refuses_with_and_blames_no_source(string reply, string? reason)
     {
         await using var kit = await OpenAsync(scripts: false);
         var state = (await kit.ReadStateAsync())!;
@@ -170,7 +170,7 @@ public sealed partial class InstancePromotionTests
         var second = await writer.WriteAsync(kit.Group, logical, NoOriginCache, state, "v2", MoveScripts.NoExpiry, Ct);
 
         using var scope = new AssertionScope();
-        first.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, reason));
+        first.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, reason ?? (BelowQueuedDelete(kit.DstCapabilities.Version) ? OutOfMemoryReply : ExecAbortReply)));
         breaker.State.Should().Be(SourceBreakerState.Closed);
         second.Outcome.Should().NotBe(InstanceWriteOutcome.Closed);
         second.Reason.Should().NotBe(InstanceWriteResult.ContractBroken);
@@ -347,6 +347,7 @@ public sealed partial class InstancePromotionTests
 
     // The n-th transaction of this database fails its EXEC as the client does when the server refused a queued command: EXECABORT, with no word of the cause
     // (the queued tasks fail with the same text, RedisTransaction.TransactionProcessor in StackExchange.Redis 3.5.0). The write of nothing sent alone afterwards, as the writer sends it, gets the refusal.
+    // A lone HDEL is served under a full memory on every version and SETRANGE is not, so an out of memory refusal reaches the second only.
     private static IDatabase DiscardAtCall(IDatabase database, int call, Exception? refusal)
     {
         var calls = 0;
@@ -356,6 +357,11 @@ public sealed partial class InstancePromotionTests
             if (discarded && refusal is not null && method.Name == nameof(IDatabase.StringSetRangeAsync))
             {
                 return Task.FromException<RedisValue>(refusal);
+            }
+
+            if (discarded && refusal is not null && method.Name == nameof(IDatabase.HashDeleteAsync) && !refusal.Message.StartsWith("OOM", StringComparison.Ordinal))
+            {
+                return Task.FromException<bool>(refusal);
             }
 
             if (method.Name != nameof(IDatabase.CreateTransaction) || Interlocked.Increment(ref calls) != call)

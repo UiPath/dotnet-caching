@@ -46,6 +46,14 @@ internal sealed class InstanceWriter
         _replicaWait = replicaWait;
     }
 
+    // What a discarded source transaction is probed with: nothing when the step probed already, a write that a full memory does not refuse (from Redis 7.4) after deletes alone, one that it does after any store.
+    private enum SourceProbe
+    {
+        None,
+        Delete,
+        Write,
+    }
+
     /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
 
@@ -95,6 +103,8 @@ internal sealed class InstanceWriter
 
     // The start gate's rule, held again at every write: a hard expiry, or a no-origin or at-most-once cache without the durable tier.
     private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || ((cache.NoOrigin || cache.AtMostOnce) && !cache.Durable);
+
+    private static SourceProbe ProbeOf(RedisValue value) => value.IsNull ? SourceProbe.Delete : SourceProbe.Write;
 
     private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
 
@@ -193,7 +203,7 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, side, first: true);
+            return await FailedAsync(call, ex, side, first: true, cancellationToken, ProbeOf(call.Value)).ConfigureAwait(false);
         }
     }
 
@@ -214,7 +224,7 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, RecordSide.Dst, first: false);
+            return await FailedAsync(call, ex, RecordSide.Dst, first: false, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -268,7 +278,7 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, RecordSide.Src, first: true);
+            return await FailedAsync(call, ex, RecordSide.Src, first: true, cancellationToken, ProbeOf(value)).ConfigureAwait(false);
         }
     }
 
@@ -319,7 +329,8 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, marked, first: false);
+            // The unmark probed the primary itself when its transaction was discarded.
+            return await FailedAsync(call, ex, marked, first: false, cancellationToken, SourceProbe.None).ConfigureAwait(false);
         }
     }
 
@@ -365,7 +376,7 @@ internal sealed class InstanceWriter
             // Only reads and takes were sent, so nothing was applied whichever side failed. A side that answered gives its taken tokens back.
             await ReturnTakenAsync(call, TakenOf(source), TakenOf(destination)).ConfigureAwait(false);
             var side = source.IsFaulted ? RecordSide.Src : RecordSide.Dst;
-            return new Room(Failed(ex, side, first: true) with { Outcome = InstanceWriteOutcome.NotSent }, [], []);
+            return new Room(await FailedAsync(call, ex, side, first: true, cancellationToken).ConfigureAwait(false) with { Outcome = InstanceWriteOutcome.NotSent }, [], []);
         }
 
         var (src, dst) = (await source.ConfigureAwait(false), await destination.ConfigureAwait(false));
@@ -445,7 +456,7 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return Failed(ex, side, first);
+            return await FailedAsync(call, ex, side, first, cancellationToken, SourceProbe.Write).ConfigureAwait(false);
         }
 
         if (result.UnansweredSide == RecordSide.Src)
@@ -484,15 +495,29 @@ internal sealed class InstanceWriter
     private CheckedBump Bump(bool mark) => new(MoveScripts.NewNonce(), _fenceLife, mark);
 
     // A command that was never sent leaves a first step unapplied; anything else may have landed. A source that is down, silent or unable to serve counts for the breaker, a command that never reached it included: that is how an unreachable source shows.
-    private InstanceWriteResult Failed(Exception exception, RecordSide side, bool first)
+    // A transaction the server discarded hides its cause, so a write of nothing sent alone to the same primary tells a refusal to serve from a client error.
+    private async Task<InstanceWriteResult> FailedAsync(WriteCall call, Exception exception, RecordSide side, bool first, CancellationToken cancellationToken, SourceProbe probe = SourceProbe.Delete)
     {
-        if (side == RecordSide.Src && InstanceSourceBreaker.LeavesSideUnanswered(exception))
+        await CountSourceFailureAsync(call, exception, side, probe, cancellationToken).ConfigureAwait(false);
+        var outcome = first && MoveScripts.CheckedWriteWasNotSent(exception) ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
+        return new InstanceWriteResult(outcome, exception.Message);
+    }
+
+    // The witness keys are built only for a discarded transaction that is probed.
+    private async Task CountSourceFailureAsync(WriteCall call, Exception exception, RecordSide side, SourceProbe probe, CancellationToken cancellationToken)
+    {
+        if (side != RecordSide.Src)
+        {
+            return;
+        }
+
+        var unanswered = InstanceSourceBreaker.LeavesSideUnanswered(exception) ||
+            (probe != SourceProbe.None && MoveScripts.QueueAborted(exception) && await InstanceWitness.LeavesSideUnansweredAsync(
+                exception, _witness.ScriptsOf(side), _witness.Effect(call.Group, call.Logical, side).Control, cancellationToken, memoryBound: probe == SourceProbe.Write).ConfigureAwait(false));
+        if (unanswered)
         {
             _breaker.Failed();
         }
-
-        var outcome = first && MoveScripts.CheckedWriteWasNotSent(exception) ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
-        return new InstanceWriteResult(outcome, exception.Message);
     }
 
     internal readonly record struct WriteCall(
