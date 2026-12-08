@@ -6,7 +6,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The drained side of a group's set caches: what it still holds, read from the masters, and its approved discard through SDELD.</summary>
 /// <remarks>Within one identity the drained side only shrinks, so a residue is reused for <see cref="ReuseFor"/>, then recounted on its own keys; only an empty recount scans the masters again.</remarks>
 /// <param name="control">The database under the connector prefix, where the set keys and control records are.</param>
-internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time)
+/// <param name="sidesOnInstances">The two sides are two instances, so a cache whose key is the same on both still has an old side to drain.</param>
+internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time, bool sidesOnInstances = false)
 {
     public static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(30);
 
@@ -78,7 +79,7 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
         : cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false;
 
     // A cache that already keys the new side has no old side: its live sets are never counted, so a discard can never reach them.
-    private KeyMoveCache[] SetCaches(string group) => [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && !c.KeysOnNewSide)];
+    private KeyMoveCache[] SetCaches(string group) => [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && (sidesOnInstances || !c.KeysOnNewSide))];
 
     private async Task<SetResidue> RecountAsync(SetResidue known)
     {

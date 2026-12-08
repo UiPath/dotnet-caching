@@ -1,3 +1,4 @@
+using System.Globalization;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
@@ -8,19 +9,24 @@ namespace UiPath.Caching.Migration;
 /// every call until the library is up, since a node that does not know its group's state must not add to either side; any other is served at once.</summary>
 internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 {
+    private const string InstanceMoveNeedsRedis = "Set cache '{0}' is in a group with an instance move, so it must be the Redis-only set cache.";
     private const string NoClear = "A set cache has no clear through the router: remove its keys with RemoveAsync.";
 
     private readonly RouterCore _core;
     private readonly RouterSetCacheRegistration _registration;
     private readonly ISetCache _cache;
+    private readonly bool _inKeyMoveGroup;
     private volatile ISetCache? _library;
 
-    public RoutedSetCache(RouterCore core, RouterSetCacheRegistration registration, bool moves)
+    /// <param name="moves">The key move setup names the cache.</param>
+    /// <param name="instanceMove">The cache's group has an instance move; like a named cache, it serves nothing until the library attaches.</param>
+    public RoutedSetCache(RouterCore core, RouterSetCacheRegistration registration, bool moves, bool instanceMove = false)
     {
         _core = core;
         _registration = registration;
         _cache = registration.Cache ?? throw new ArgumentException($"Set cache '{registration.Name}' has no cache.", nameof(registration));
-        _library = moves ? null : _cache;
+        _inKeyMoveGroup = moves;
+        _library = moves || instanceMove ? null : _cache;
         core.Register(this);
     }
 
@@ -146,9 +152,14 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
         // The application's set cache belongs to the application.
     }
 
-    // The drain switch when the key move setup binds the cache; the application's set cache otherwise.
+    // The drain switch across the two instances of an instance move, or on one instance when the key move setup binds the cache; the application's set cache otherwise.
     private ISetCache LibraryClient(LibraryParts library)
     {
+        if (library.InstanceMoves?.Invoke(_registration.Group) is { } runtime)
+        {
+            return InstanceClientFor(library, runtime);
+        }
+
         if (library.KeyMove is not { } plane || library.Binder?.BindSet(_registration.Name) is not { } keys || _cache is not RedisSetCache redis)
         {
             return _cache;
@@ -158,6 +169,26 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
         {
             Options = library.Binder.Options,
             KeysOnNewSide = keys.KeysOnNewSide,
+        });
+    }
+
+    private KeyMoveSetClient InstanceClientFor(LibraryParts library, IInstanceMoveRuntime runtime)
+    {
+        if (_inKeyMoveGroup && library.KeyMove is not null)
+        {
+            throw RoutedCache<object>.InstanceMoveWithKeyMovePlane(_registration.Name);
+        }
+
+        if (_cache is not RedisSetCache redis)
+        {
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, InstanceMoveNeedsRedis, _registration.Name));
+        }
+
+        return new KeyMoveSetClient(new KeyMoveSetClientParts(_registration.Group, _registration.Name, _registration.RedisKey, _registration.RedisKey, redis, new InstanceMovePlane(runtime), _core.Clock, SetCacheRuntime.Of(redis))
+        {
+            Ends = () => new SetEnds(runtime.DataOf(RecordSide.Src), runtime.DataOf(RecordSide.Dst)),
+            SourceBreaker = runtime.Breaker,
+            ControlsAgree = id => runtime.ControlsAgree(_registration.Group, id),
         });
     }
 

@@ -109,6 +109,27 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_batch_pop_whose_target_fails_or_is_cancelled_after_the_other_side_answers_the_members_it_took()
+    {
+        await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
+        await kit.UseAsync(Key);
+        await kit.StateAsync(KeyMoveStates.Copying);
+        await kit.Db.SetAddAsync(kit.L(Key), ["a", "b"]);
+        await kit.Db.SetAddAsync(kit.N(Key), "c");
+        kit.Pops.Before = call => _ = call == 2 ? throw new RedisException("down") : 0;
+
+        (await kit.Client.PopAsync<string>(Key, 5, null, Ct)).Order(StringComparer.Ordinal).Should().Equal("a", "b");
+        kit.Failures.Should().HaveCount(1);
+
+        await kit.Db.SetAddAsync(kit.L(Key), ["d", "e"]);
+        using var cancel = new CancellationTokenSource();
+        kit.Pops.Before = call => _ = call == 4 ? Cancelled(cancel) : 0;
+
+        (await kit.Client.PopAsync<string>(Key, 5, null, cancel.Token)).Order(StringComparer.Ordinal).Should().Equal("d", "e");
+        (await kit.MembersAsync(kit.N(Key))).Should().Equal("c");
+    }
+
+    [Fact]
     public async Task Members_contains_count_and_exists_read_both_sides()
     {
         await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
@@ -556,5 +577,11 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         {
             kit.Db.HashSet(control, StateFields.Id, kit.Kit.Id);
         }
+    }
+
+    private static int Cancelled(CancellationTokenSource source)
+    {
+        source.Cancel();
+        return 0;
     }
 }

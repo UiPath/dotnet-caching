@@ -20,6 +20,11 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public InstanceSourceBreaker Breaker { get; init; } = null!;
 
+    public bool Agrees { get; set; }
+
+    // The database, scripts and names of each instance, for a set cache; a test that moves no set sets none.
+    public Func<RecordSide, KeyMoveData> Data { get; set; } = _ => throw new InvalidOperationException("The stub has no data for a set cache.");
+
     // Parts that reach no server, each side of the witness and of the writer on a connection of its own, or on one shared connection.
     public static InstanceMoveRuntimeStub Detached(TimeProvider time, bool sharedConnection = false, InstanceSourceBreaker? source = null)
     {
@@ -30,6 +35,17 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
         var writer = new InstanceWriter(new InstanceWitness(null!, _ => new MoveScripts(effects, true, null), null!, time), breaker, TimeSpan.FromHours(1));
         return new InstanceMoveRuntimeStub { Witness = witness, Writer = writer, Breaker = breaker };
     }
+
+    // A stub whose data is a placeholder that no command reaches.
+    public InstanceMoveRuntimeStub WithData()
+    {
+        Data = _ => new KeyMoveData(null!, null!, null!, () => 0, () => true);
+        return this;
+    }
+
+    public bool ControlsAgree(string group, string id) => Agrees;
+
+    public KeyMoveData DataOf(RecordSide side) => Data(side);
 
     public StateRecord? State(string group) => Current;
 
