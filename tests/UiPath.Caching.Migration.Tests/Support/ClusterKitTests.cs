@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
@@ -115,6 +116,32 @@ public sealed class ClusterKitTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task Restart_takes_a_reset_connection_as_the_stop_it_asked_for()
+    {
+        await using var kit = await ClusterKit.CreateAsync();
+        var replica = kit.ReplicaOf(kit.MasterOf("kit:restart:reset"));
+        var runId = await ClusterKit.ReadRunIdAsync(replica);
+        var server = InterceptingProxy.Wrap(replica, (method, args) =>
+            method.Name == nameof(IServer.ExecuteAsync) && Equals(args[0], "SHUTDOWN")
+                ? ResetAfterAsync(replica.ExecuteAsync("SHUTDOWN", "NOSAVE"))
+                : InterceptingProxy.Proceed);
+
+        await kit.RestartAsync(server);
+
+        (await ClusterKit.ReadRunIdAsync(replica)).Should().NotBe(runId);
+    }
+
+    [Fact]
+    public void A_socket_failure_that_is_not_a_reset_is_not_taken_for_the_stop()
+    {
+        ClusterKit.ClosedByShutdown(Failure(ConnectionFailureType.SocketClosed, null)).Should().BeTrue();
+        ClusterKit.ClosedByShutdown(Failure(ConnectionFailureType.SocketFailure, new IOException("reset", new SocketException((int)SocketError.ConnectionReset)))).Should().BeTrue();
+        ClusterKit.ClosedByShutdown(Failure(ConnectionFailureType.SocketFailure, new IOException("refused", new SocketException((int)SocketError.ConnectionRefused)))).Should().BeFalse();
+        ClusterKit.ClosedByShutdown(Failure(ConnectionFailureType.SocketFailure, null)).Should().BeFalse();
+        ClusterKit.ClosedByShutdown(Failure(ConnectionFailureType.UnableToConnect, new IOException("reset", new SocketException((int)SocketError.ConnectionReset)))).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Polling_retries_redis_command_timeouts()
     {
         var attempts = 0;
@@ -224,5 +251,23 @@ public sealed class ClusterKitTests(RedisFixture fixture)
         await db.StringSetAsync(key, "v");
 
         TimeProvider.System.GetElapsedTime(started).Should().BeGreaterThan(TimeSpan.FromMilliseconds(400));
+    }
+
+    private static RedisConnectionException Failure(ConnectionFailureType type, Exception? inner) =>
+        new(type, CommandFlags.None, "The connection failed.", inner, CommandStatus.Sent);
+
+    // The real stop, reported as the reset a server gives when it exits with unread input on the socket.
+    private static async Task<RedisResult> ResetAfterAsync(Task<RedisResult> shutdown)
+    {
+        try
+        {
+            await shutdown;
+        }
+        catch (RedisConnectionException)
+        {
+            // The stop closed the connection, as it does.
+        }
+
+        throw Failure(ConnectionFailureType.SocketFailure, new IOException("Connection reset by peer.", new SocketException((int)SocketError.ConnectionReset)));
     }
 }
