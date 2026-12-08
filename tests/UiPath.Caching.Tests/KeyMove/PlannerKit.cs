@@ -37,6 +37,12 @@ internal static class PlannerKit
         return state.With((StateFields.ApprovalPrefix + kind, approval.Encode()));
     }
 
+    public static StateRecord ApprovedDiscard(this StateRecord state, SetResidue residue)
+    {
+        var approval = new Approval(ApprovalKinds.DrainDiscard, state.Identity, residue.Digest, "op", "ok");
+        return state.With((StateFields.ApprovalPrefix + ApprovalKinds.DrainDiscard, approval.Encode()));
+    }
+
     public static StateRecord With(this StateRecord state, params (string Field, string Value)[] fields)
     {
         var values = new Dictionary<string, string>(state.Values ?? new Dictionary<string, string>(), StringComparer.Ordinal);
@@ -119,7 +125,8 @@ internal static class PlannerKit
         FakeMoverStatus? mover = null,
         PreflightResult? preflight = null,
         string? conflict = null,
-        RetireVerdict? retire = null)
+        RetireVerdict? retire = null,
+        Func<string, Task<SetResidue>>? sets = null)
     {
         facts ??= new FakeGroupFacts();
         data ??= new FakeGroupData();
@@ -142,7 +149,8 @@ internal static class PlannerKit
             () => data.InspectStandardAsync(Group, CancellationToken.None),
             () => mover.DrainAsync(Group, state, CancellationToken.None),
             () => mover.ResidueInventoryAsync(Group, CancellationToken.None),
-            () => Task.FromResult(retire ?? RetireVerdict.Done));
+            () => Task.FromResult(retire ?? RetireVerdict.Done),
+            sets);
     }
 
     // The S0 state with a recent dry run, so every start gate holds.

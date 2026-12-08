@@ -339,6 +339,7 @@ public static class RouterServiceCollectionExtensions
 
         try
         {
+            builder.ResolveSets(root);
             ValidateLibraryOptions(root, builder, section, logger);
             var setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;

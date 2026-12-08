@@ -1,0 +1,102 @@
+using UiPath.Caching.KeyMove;
+using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+// C9 and the receiving-side checks: a step that leaves a side behind waits until that side of the set caches holds no set, or deletes what an approval covers.
+public class StepPlannerSetsTests
+{
+    private static readonly StateRecord Preparing = State("S1", ep: 11, prev: "S0:none:0:10:id10");
+    private static readonly StateRecord Switching = State("S2", ep: 12, prev: "S1:fwd:0:11:id11");
+    private static readonly StateRecord Copied = State("S4", ep: 14, nPop: 1, prev: "S3:fwd:1:13:id13").With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 0 } };
+    private static readonly StateRecord CopiedBack = State("S4", "rev", ep: 17, nPop: 1, prev: "S3:rev:1:16:id16", residue: new Dictionary<string, long> { ["a"] = 0 }).With((StateFields.ResidueId, "id17"));
+    private static readonly SetResidue Left = new([("l:queue:a", 2), ("l:queue:b", 1)]);
+
+    public static TheoryData<string> Steps() => ["X5", "X6", "X6 from switching", "X10"];
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task A_step_waits_while_the_side_it_leaves_holds_a_set(string step)
+    {
+        var (state, side, code, gate, input) = Case(step);
+        var asked = new List<string>();
+
+        var plan = await DecideAsync(input(state, Sets(asked, Left)));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(code, $"{gate}:sets=2,members=3"));
+        asked.Should().Equal(side);
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task A_step_runs_once_the_side_it_leaves_holds_no_set(string step)
+    {
+        var (state, _, _, _, input) = Case(step);
+
+        var plan = await DecideAsync(input(state, Sets([], SetResidue.None)));
+
+        plan.Spec!.Code.Should().Be(step.Split(' ')[0]);
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task An_approval_that_covers_the_sets_left_deletes_them_and_one_that_does_not_is_void(string step)
+    {
+        var (state, side, code, gate, input) = Case(step);
+
+        var plan = await DecideAsync(input(state.ApprovedDiscard(Left), Sets([], Left)));
+
+        plan.Kind.Should().Be(StepKind.DiscardSets);
+        plan.Discard.Should().Be((side, Left));
+
+        var popped = new SetResidue([("l:queue:a", 1), ("l:queue:b", 1)]);
+        var stale = await DecideAsync(input(state.ApprovedDiscard(Left), Sets([], popped)));
+        stale.Kind.Should().Be(StepKind.None, "a pop since the approval changed what it covers");
+        stale.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(code, $"{gate}:sets=2,members=2"));
+
+        var earlier = state with { Ep = state.Ep - 1, Id = "id" + (state.Ep - 1) };
+        var other = await DecideAsync(input(state.With((StateFields.ApprovalPrefix + ApprovalKinds.DrainDiscard, new Approval(ApprovalKinds.DrainDiscard, earlier.Identity, Left.Digest, "op", "ok").Encode())), Sets([], Left)));
+        other.Kind.Should().Be(StepKind.None, "an approval of another identity covers nothing");
+    }
+
+    [Fact]
+    public async Task The_start_refuses_a_set_on_the_new_side()
+    {
+        var asked = new List<string>();
+
+        var plan = await DecideAsync(Input(ReadyOff(), sets: Sets(asked, Left)));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("start_blocked", $"{KeyMoveGateIds.StartReceivingSets}:receiving_not_empty:sets=2,members=3"));
+        asked.Should().Equal(DrainSides.New);
+        (await DecideAsync(Input(ReadyOff(), sets: Sets([], SetResidue.None)))).Spec!.Code.Should().Be("X1");
+    }
+
+    [Fact]
+    public async Task A_group_with_no_set_cache_reads_no_side()
+    {
+        (await DecideAsync(Input(ReadyOff()))).Spec!.Code.Should().Be("X1");
+        (await DecideAsync(Case("X5").Input(Case("X5").State, null))).Spec!.Code.Should().Be("X5");
+    }
+
+    private static (StateRecord State, string Side, string Code, string Gate, Func<StateRecord, Func<string, Task<SetResidue>>?, StepInput> Input) Case(string step)
+    {
+        var drained = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0)), Inventory = new Dictionary<string, long> { ["a"] = 0 } };
+        return step switch
+        {
+            "X5" => (Copied, DrainSides.Old, "close_pending", KeyMoveGateIds.CloseSetsDrained, (s, sets) => Input(s, flag: Verdict(min: 5, confirmed: TimeSpan.FromHours(1)), mover: drained, sets: sets)),
+            "X6" => (Preparing, DrainSides.New, "receiving_not_empty", KeyMoveGateIds.WayBackSetsDrained, (s, sets) => Input(s, flag: Verdict(min: 3, lowered: 2), sets: sets)),
+            "X6 from switching" => (Switching, DrainSides.New, "receiving_not_empty", KeyMoveGateIds.WayBackSetsDrained, (s, sets) => Input(s, flag: Verdict(min: 3, lowered: 2), sets: sets)),
+            _ => (CopiedBack, DrainSides.New, "receiving_not_empty", KeyMoveGateIds.WayBackSetsDrained, (s, sets) => Input(s, mover: drained, sets: sets)),
+        };
+    }
+
+    private static Func<string, Task<SetResidue>> Sets(List<string> asked, SetResidue residue) => side =>
+    {
+        asked.Add(side);
+        return Task.FromResult(residue);
+    };
+
+    private static Task<StepPlan> DecideAsync(StepInput input) => StepPlanner.DecideAsync(input, Defaults);
+}

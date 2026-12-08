@@ -1,6 +1,7 @@
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names)
+/// <param name="sets">The set caches' drained side, which a discard approval is bound to; null when the node has no set cache.</param>
+internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, SetDrainGate? sets = null)
 {
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
 
@@ -30,12 +31,12 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
             return ApproveResult.NoState;
         }
 
-        if (!Applies(kind, state))
+        if (!Applies(kind, state) || await EvidenceAsync(group, kind, state, cancellationToken).ConfigureAwait(false) is not { } evidence)
         {
             return ApproveResult.NotApplicable;
         }
 
-        var approval = new Approval(kind, state.Identity, string.Empty, operatorId, confirm);
+        var approval = new Approval(kind, state.Identity, evidence, operatorId, confirm);
         var code = await scripts.FieldsAsync(names.State(group), state.Id, [(StateFields.ApprovalPrefix + kind, approval.Encode())], []).ConfigureAwait(false);
         return code switch
         {
@@ -64,8 +65,26 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
 
     private static bool Applies(string kind, StateRecord state) => kind switch
     {
+        ApprovalKinds.DrainDiscard => SetDrainGate.DrainedSide(state) is not null,
         ApprovalKinds.ForceReverse => state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "fwd" },
         ApprovalKinds.Abandon => state.State == KeyMoveStates.Done,
         _ => false,
     };
+
+    // A discard covers the sets the drained side holds now; with none there is nothing to approve.
+    private async Task<string?> EvidenceAsync(string group, string kind, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (kind != ApprovalKinds.DrainDiscard)
+        {
+            return string.Empty;
+        }
+
+        if (sets is null || SetDrainGate.DrainedSide(state) is not { } side)
+        {
+            return null;
+        }
+
+        var residue = await sets.ResidueAsync(group, state.Id, side, cancellationToken).ConfigureAwait(false);
+        return residue.IsEmpty ? null : residue.Digest;
+    }
 }

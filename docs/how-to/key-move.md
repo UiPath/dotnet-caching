@@ -128,6 +128,9 @@ Set timing overrides under `KeyMove` in the section passed to `AddCachingRouter`
 | --- | --- | --- |
 | `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. | `reverse although a node does not meet the reverse gates` |
 | `abandon` | Starts a closed group cold when every managed cache accepts a refill. | `abandon the move and start every cache of the group cold` |
+| `drain_discard` | Deletes the sets a set cache leaves on the side the next step leaves behind: the old side at Close, the new side on the way back to Off. It covers the sets and member counts at the time of the approval, and a pop or remove since voids it. | `delete the members left on the drained side of the group's set caches` |
+
+Close waits until the old side of every set cache holds no set (`close.sets_drained`), so a set that is only read, never popped, blocks it until a `drain_discard`. The start refuses a set on the new side (`start.receiving_sets`), and the way back to Off waits for the new side to be empty (`receiving_not_empty`, gate `way_back.sets_drained`). `RemoveGroup` refuses a done group while this build's set cache still keys its sets on the old side: switch the set cache to the new keys first. Switch them only after Close: before the group is done, a set cache on the new keys refuses every call, and the set close checks and `drain_discard` skip it.
 
 Instance-move enrollment is an internal registration seam. The first-enable event must be persisted as a one-shot event outside both move instances before the application can drive it. Enable writes and spends the enrollment pair under the destination lease. Init can finish an interrupted first enable or refresh an existing Off identity. It refuses to create Off from absence after enrollment is spent.
 
@@ -144,6 +147,7 @@ Common codes:
 - `start_blocked`: a start gate fails.
 - `stage_pending`: the stage waits for the mover, such as `copied:drain.confirming_pass`.
 - `close_pending`: a close gate fails.
+- `receiving_not_empty`: the new side of a set cache holds a set on the way back to Off.
 - `reverse_blocked`: a reverse gate fails.
 - `held`: an operator or automatic hold.
 - `gate_override`: a forced reverse went past a node gate.

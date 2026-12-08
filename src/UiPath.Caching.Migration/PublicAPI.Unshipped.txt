@@ -324,6 +324,7 @@ UiPath.Caching.Migration.KeyMoveStatus.Reverse.init -> void
 UiPath.Caching.Migration.KeyMoveStatus.Stage.get -> UiPath.Caching.Migration.KeyMoveStage
 UiPath.Caching.Migration.KeyMoveStatus.Stage.init -> void
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.Abandon = "abandon" -> string!
+const UiPath.Caching.Migration.KeyMoveApprovalKinds.DrainDiscard = "drain_discard" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.ForceReverse = "force_reverse" -> string!
 override UiPath.Caching.Migration.KeyMoveDryRun.Equals(object? obj) -> bool
 override UiPath.Caching.Migration.KeyMoveDryRun.GetHashCode() -> int
@@ -442,8 +443,9 @@ UiPath.Caching.Migration.IClearableKeyMoveSource<T>
 UiPath.Caching.Migration.IClearableKeyMoveSource<T>.AcquireMoveWriteAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable?>
 UiPath.Caching.Migration.IRouter.GetSet(string! cacheName) -> UiPath.Caching.ISetCache!
 UiPath.Caching.Migration.RouterBuilder.AddSet(UiPath.Caching.Migration.RouterSetCacheRegistration! registration) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterBuilder.AddSet(UiPath.Caching.Migration.RouterSetCacheRegistration! registration, System.Func<System.IServiceProvider!, UiPath.Caching.ISetCache!>! cache) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.RouterSetCacheRegistration
-UiPath.Caching.Migration.RouterSetCacheRegistration.Cache.get -> UiPath.Caching.ISetCache!
+UiPath.Caching.Migration.RouterSetCacheRegistration.Cache.get -> UiPath.Caching.ISetCache?
 UiPath.Caching.Migration.RouterSetCacheRegistration.Cache.init -> void
 UiPath.Caching.Migration.RouterSetCacheRegistration.Group.get -> string!
 UiPath.Caching.Migration.RouterSetCacheRegistration.Group.init -> void

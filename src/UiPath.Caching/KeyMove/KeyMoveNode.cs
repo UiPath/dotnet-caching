@@ -389,7 +389,7 @@ internal sealed class KeyMoveNode
             new StateRecovery(store, store, records, sequence, _time),
             new ClearCoordinator(store, stateScripts, controlScripts, records, names, state, _time),
             new KeyMoveSweep(scanner, _setup.KeySpace, control, names),
-            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync),
+            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync, _setup.Caches),
             control,
             units,
             new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
@@ -397,7 +397,8 @@ internal sealed class KeyMoveNode
             scanner,
             claim ?? _setup.Claim,
             claimConnection,
-            new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time));
+            new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
+            new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time));
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
@@ -457,7 +458,8 @@ internal sealed class KeyMoveNode
                 StartDryRun,
                 wiring.DoneSweep.CompleteAsync,
                 group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
-                group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set)),
+                group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),
+                wiring.Sets),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),
@@ -470,7 +472,7 @@ internal sealed class KeyMoveNode
     }
 
     private KeyMoveRuntime RuntimeOf(Wiring w) =>
-        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
+        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, w.Sets), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
 
     // The connector replaces its connection after a failure and on a forced reconnect, and disposes the old one: the services are rebuilt over the new one, keeping the leases and their tokens.
     private async Task RunRewireAsync(string[] names, CancellationToken cancellationToken)
@@ -756,5 +758,6 @@ internal sealed class KeyMoveNode
         MasterScanner Scanner,
         IMoveClaim? Claim,
         IConnectionMultiplexer? ClaimConnection,
-        DoneSweep DoneSweep);
+        DoneSweep DoneSweep,
+        SetDrainGate Sets);
 }

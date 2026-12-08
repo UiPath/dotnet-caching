@@ -376,6 +376,65 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         (await kit.MembersAsync(kit.N(Key))).Should().Equal("z");
     }
 
+    // Once RemoveGroup deletes the control records a node that saw done keeps its plan, so in done after the sweep no call may need a script.
+    [Fact]
+    public async Task After_the_sweep_adds_and_removes_need_no_control_record_while_an_old_set_remains()
+    {
+        await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
+        await kit.UseAsync(Key);
+        await kit.StateAsync(KeyMoveStates.Done, swept: true);
+        await kit.Db.SetAddAsync(kit.L(Key), ["x", "w"]);
+        await kit.Db.KeyDeleteAsync([kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N(Key)), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.L(Key))]);
+
+        (await kit.Client.AddAsync<string>(Key, ["x", "y"], null, Ct)).Should().Be(1, "x stays on the old side");
+        (await kit.Client.RemoveItemsAsync(Key, ["w", "y"], Ct)).Should().Be(2);
+
+        (await kit.MembersAsync(kit.L(Key))).Should().Equal("x");
+        (await kit.Db.KeyExistsAsync(kit.N(Key))).Should().BeFalse();
+        kit.Failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task After_the_sweep_a_remove_skips_the_old_side_while_it_is_known_absent()
+    {
+        await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
+        await kit.UseAsync(Key);
+        await kit.StateAsync(KeyMoveStates.Done, swept: true);
+        (await kit.Client.AddAsync<string>(Key, ["x", "y"], null, Ct)).Should().Be(2, "the add finds the old side gone");
+        var writes = kit.Writes.Calls;
+
+        (await kit.Client.RemoveItemsAsync(Key, ["x"], Ct)).Should().Be(1);
+
+        (kit.Writes.Calls - writes).Should().Be(1, "only the new side is written");
+        (await kit.MembersAsync(kit.N(Key))).Should().Equal("y");
+    }
+
+        // A failure part way answers what was already written, as the set cache would have counted it.
+    [Fact]
+    public async Task A_redis_failure_after_the_first_chunk_answers_the_members_already_added_or_removed()
+    {
+        await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
+        await kit.UseAsync(Key);
+        await kit.StateAsync(KeyMoveStates.Copying);
+        var members = Enumerable.Range(0, MoveScripts.MaxDrainMembers + 1).Select(i => "m" + i).ToArray();
+        kit.Writes.Before = call => FailAt(call, (2 * MoveScripts.MaxDrainMembers) + 1);
+
+        (await kit.Client.AddAsync<string>(Key, members, null, Ct)).Should().Be(MoveScripts.MaxDrainMembers, "the first chunk was written before the failure");
+
+        await kit.Db.SetAddAsync(kit.L(Key), [.. members.Select(m => (RedisValue)m)]);
+        kit.Writes.Before = call => FailAt(call, (2 * MoveScripts.MaxDrainMembers) + 4);
+        (await kit.Client.RemoveItemsAsync(Key, members, Ct)).Should().Be(2 * MoveScripts.MaxDrainMembers, "both sides of the first chunk were removed before the failure");
+        kit.Failures.Should().HaveCount(2);
+
+        static void FailAt(int call, int failing)
+        {
+            if (call == failing)
+            {
+                throw new RedisException("down");
+            }
+        }
+    }
+
     // Each failure answers as the set cache does: nothing written, nothing found, and one log line.
     [Fact]
     public async Task A_redis_failure_on_the_drain_path_is_logged_and_answers_as_the_set_cache_does()
@@ -471,6 +530,22 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
     }
 
     // Call n runs under an older identity on the target's control record, and the next call under the right one again.
+    [Fact]
+    public async Task A_set_cache_on_the_new_keys_is_served_plain_once_done_and_refused_before()
+    {
+        await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
+        await kit.UseAsync(Key);
+        var client = kit.NewKeysNode();
+        await kit.StateAsync(KeyMoveStates.Copying);
+
+        await FluentActions.Awaiting(async () => await client.AddAsync<string>(Key, "x", null, Ct)).Should().ThrowAsync<CacheUnavailableException>("before Close its keys would skip the drain switch");
+
+        await kit.StateAsync(KeyMoveStates.Done);
+        await client.AddAsync<string>(Key, "x", null, Ct);
+        kit.Plain.Calls.Should().Equal("AddAsync");
+        (await kit.Db.KeyExistsAsync(kit.N(Key))).Should().BeFalse("the plain cache serves it");
+    }
+
     private static void RefuseCall(KeyMoveSetKit kit, RedisKey control, int call, int refused)
     {
         if (call == refused)

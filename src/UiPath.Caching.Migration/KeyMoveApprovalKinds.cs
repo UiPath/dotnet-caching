@@ -11,6 +11,9 @@ public static class KeyMoveApprovalKinds
     /// <summary>Abandons a done move and starts every cache of the group cold; only for caches that accept a refill.</summary>
     public const string Abandon = ApprovalKinds.Abandon;
 
+    /// <summary>Deletes the sets left on the side a step leaves behind, which a membership-only set cache never empties; the approval covers the sets and member counts of that moment.</summary>
+    public const string DrainDiscard = ApprovalKinds.DrainDiscard;
+
     /// <summary>The exact confirmation text for <paramref name="kind"/>, or null for an unknown kind.</summary>
     public static string? ConfirmTextOf(string kind) => ApprovalKinds.ConfirmTexts.GetValueOrDefault(kind);
 }

@@ -5,7 +5,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary><c>RemoveGroup</c>, the one command that deletes control records and the state, for a off group or a done group whose sweep completed.</summary>
 /// <remarks>The claim field goes first, the records next and the state last, so a command that stopped half way is repeated from the state it left.</remarks>
 /// <param name="dropClaim">CLAIMDROP of the move claim, which another change owns; null when the group takes no claim.</param>
-internal sealed class GroupRemoval(StateStore store, MoveScripts stateScripts, MoveScripts controlScripts, MoveKeyNames names, Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? dropClaim = null)
+/// <param name="caches">The caches this node registers, whose set caches must key on the new side before a done group goes.</param>
+internal sealed class GroupRemoval(StateStore store, MoveScripts stateScripts, MoveScripts controlScripts, MoveKeyNames names, Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? dropClaim = null, IReadOnlyList<KeyMoveCache>? caches = null)
 {
     private const int Batch = 512;
 
@@ -20,6 +21,12 @@ internal sealed class GroupRemoval(StateStore store, MoveScripts stateScripts, M
         if (!state.Durable || !terminal)
         {
             return RemoveOutcome.NotApplicable;
+        }
+
+        // Without the group a node plans plain, and a set has no origin to refill from: its members on the new side would be stranded.
+        if (state.State == KeyMoveStates.Done && caches?.Any(c => c.Group == group && c.Kind == KeyMoveKind.Set && !c.KeysOnNewSide) == true)
+        {
+            return RemoveOutcome.SetCachesOnOldKeys;
         }
 
         // Nothing is touched under a lease that is gone or a state that moved since it was read.

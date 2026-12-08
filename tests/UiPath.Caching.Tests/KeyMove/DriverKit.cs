@@ -8,8 +8,9 @@ internal sealed class DriverKit : IAsyncDisposable
 {
     private readonly StageDriverServices _services;
 
-    private DriverKit(StateKit kit, StageDriverOptions options, bool withMonitor, Func<ITransitionSequence, ITransitionSequence>? wrapSequence, bool sweeper, Func<StateKit, MarkerSweeper>? sweeperFactory)
+    private DriverKit(StateKit kit, StageDriverOptions options, bool withMonitor, Func<ITransitionSequence, ITransitionSequence>? wrapSequence, bool sweeper, Func<StateKit, MarkerSweeper>? sweeperFactory, Func<StateKit, SetDrainGate>? sets)
     {
+        var drain = sets?.Invoke(kit);
         if (withMonitor)
         {
             Monitor = new GroupStateMonitor(kit.Store, kit.Options, kit.Time);
@@ -20,9 +21,9 @@ internal sealed class DriverKit : IAsyncDisposable
         Options = options;
         Fleet = new SimulatedFleet(kit.Store, kit.Group);
         Facts = new FakeGroupFacts();
-        _services = new StageDriverServices(kit.Store, kit.Scripts, kit.Names, wrapSequence is null ? kit.Sequence : wrapSequence(kit.Sequence), kit.Preflight, kit.Ledger, Fleet, Facts, Claim, Data, Mover, _ => LeaseCheck?.Invoke() ?? HoldsLease, Monitor, null, a => Alerts.Add((a.Code, a.Detail)), _ => Fence, kit.Upkeep, new RetireGate(kit.ControlDb, kit.Names, kit.Options, kit.Time), sweeperFactory?.Invoke(kit) ?? (sweeper ? new MarkerSweeper(kit.ControlDb, kit.Scripts, kit.Names, kit.Options, kit.Time) : null), RunDryRunAsync);
+        _services = new StageDriverServices(kit.Store, kit.Scripts, kit.Names, wrapSequence is null ? kit.Sequence : wrapSequence(kit.Sequence), kit.Preflight, kit.Ledger, Fleet, Facts, Claim, Data, Mover, _ => LeaseCheck?.Invoke() ?? HoldsLease, Monitor, null, a => Alerts.Add((a.Code, a.Detail)), _ => Fence, kit.Upkeep, new RetireGate(kit.ControlDb, kit.Names, kit.Options, kit.Time), sweeperFactory?.Invoke(kit) ?? (sweeper ? new MarkerSweeper(kit.ControlDb, kit.Scripts, kit.Names, kit.Options, kit.Time) : null), RunDryRunAsync, Sets: drain);
         Driver = CreateDriver();
-        Commands = new StageCommands(kit.Store, kit.Scripts, kit.Names);
+        Commands = new StageCommands(kit.Store, kit.Scripts, kit.Names, drain);
     }
 
     public StateKit Kit { get; }
@@ -60,10 +61,10 @@ internal sealed class DriverKit : IAsyncDisposable
 
     public int DryRuns { get; private set; }
 
-    public static async Task<DriverKit> CreateAsync(RedisContainerFixture fixture, bool useScripts = true, StageDriverOptions? options = null, KeyMoveStateOptions? state = null, bool withMonitor = false, Func<ITransitionSequence, ITransitionSequence>? wrapSequence = null, bool retireSweeper = true, Func<StateKit, MarkerSweeper>? sweeperFactory = null)
+    public static async Task<DriverKit> CreateAsync(RedisContainerFixture fixture, bool useScripts = true, StageDriverOptions? options = null, KeyMoveStateOptions? state = null, bool withMonitor = false, Func<ITransitionSequence, ITransitionSequence>? wrapSequence = null, bool retireSweeper = true, Func<StateKit, MarkerSweeper>? sweeperFactory = null, Func<StateKit, SetDrainGate>? sets = null)
     {
         var kit = await StateKit.StandaloneAsync(fixture, useScripts, state ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" });
-        return new DriverKit(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, withMonitor, wrapSequence, retireSweeper, sweeperFactory);
+        return new DriverKit(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, withMonitor, wrapSequence, retireSweeper, sweeperFactory, sets);
     }
 
     public StageDriver CreateDriver(IMoveClaim? claim = null, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? completeSweep = null, ITransitionSequence? sequence = null) =>

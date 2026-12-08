@@ -18,4 +18,7 @@ internal enum StepKind
 
     /// <summary>X12 in preparing or switching for the cache set every fresh node advertises, which differs from the stored one.</summary>
     RebuildCaches,
+
+    /// <summary>Deletes the sets an approved discard covers on the side a step leaves behind.</summary>
+    DiscardSets,
 }

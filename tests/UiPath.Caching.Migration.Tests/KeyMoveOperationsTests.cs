@@ -71,7 +71,7 @@ public class KeyMoveOperationsTests
     {
         var kinds = typeof(KeyMoveApprovalKinds).GetFields().Select(f => (string)f.GetRawConstantValue()!).ToArray();
 
-        kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon);
+        kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon, ApprovalKinds.DrainDiscard);
     }
 
     [Fact]

@@ -3,6 +3,7 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Everything the step logic reads for one group at one instant; the expensive reads are lazy and asked for only when a step is otherwise ready.</summary>
 /// <param name="ViewStable">How long the advertised membership and freshness has been unchanged.</param>
 /// <param name="DurZeroFor">How long the stored identity has shown <c>dur=0</c>; null when it is durable.</param>
+/// <param name="SetResidue">What one side of the group's set caches holds; null when the group has none.</param>
 /// <param name="Conflict">The reconciliation verdict (<c>identity_conflict</c>, <c>commit_mismatch</c>) or null.</param>
 internal sealed record StepInput(
     string Group,
@@ -21,4 +22,5 @@ internal sealed record StepInput(
     Func<Task<(long Owned, bool Blocked)>> StandardInventory,
     Func<Task<DrainReport?>> Drain,
     Func<Task<IReadOnlyDictionary<string, long>>> ResidueInventory,
-    Func<Task<RetireVerdict>> Retire);
+    Func<Task<RetireVerdict>> Retire,
+    Func<string, Task<SetResidue>>? SetResidue = null);

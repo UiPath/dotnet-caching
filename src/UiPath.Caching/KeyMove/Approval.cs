@@ -6,9 +6,13 @@ internal sealed record Approval(string Kind, string Identity, string Evidence, s
     public static Approval? Of(StateRecord state, string kind) => TryParse(kind, state.Field(StateFields.ApprovalPrefix + kind));
 
     public static Approval? ValidFor(StateRecord state, string kind) =>
-        ApprovalKinds.ConfirmTexts.ContainsKey(kind) && Of(state, kind) is { Evidence.Length: 0 } approval && approval.Identity == state.Identity
+        ApprovalKinds.ConfirmTexts.ContainsKey(kind) && Of(state, kind) is { } approval && (approval.Evidence.Length == 0 || kind == ApprovalKinds.DrainDiscard) && approval.Identity == state.Identity
             ? approval
             : null;
+
+    /// <summary>True when a discard approval of the current identity covers exactly <paramref name="residue"/>; a residue that changed since voids it.</summary>
+    public static bool Covers(StateRecord state, SetResidue residue) =>
+        !residue.IsEmpty && ValidFor(state, ApprovalKinds.DrainDiscard) is { } approval && approval.Evidence == residue.Digest;
 
     public static Approval? TryParse(string kind, string text)
     {

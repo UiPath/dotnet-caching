@@ -4,6 +4,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Queue.Config;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -18,16 +19,15 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task A_router_from_the_container_serves_the_set_cache_and_binds_its_drain_switch()
+    public async Task A_router_from_the_container_builds_the_set_cache_serves_it_and_binds_its_drain_switch()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
         var space = "kmset" + Guid.NewGuid().ToString("N")[..8];
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var clock = new ObservedClock(await KeyMoveKit.ServerTimeAsync(mux.GetDatabase()));
-        var (app, redis) = RealSetCache.Create(fixture.ConnectionString, space);
-        await using var appServices = app;
-        await using var services = Router(fixture.ConnectionString, space, redis, clock);
+        await using var services = Router(fixture.ConnectionString, space, clock);
         var router = services.GetRequiredService<IRouter>();
+        var redis = (RedisSetCache)services.GetRequiredService<IQueueCacheFactory>().CreateSetCache(KnownCacheProviderNames.Redis);
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
         (await services.GetRequiredService<IKeyMoveOperations>().InitializeAsync("g", Ct)).Should().BeTrue();
         await ((Router)router).KeyMove!.Monitor.StepAsync("g", Ct);
@@ -61,7 +61,7 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
             .And.BeGreaterThan(await kit.ReferenceAsync(runtime.PolicyLife(null) / 2));
     }
 
-    private static ServiceProvider Router(string connection, string space, RedisSetCache redis, TimeProvider clock)
+    private static ServiceProvider Router(string connection, string space, TimeProvider clock)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -74,13 +74,13 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
             ["RouterCaching:SourceUri"] = "urn:" + space,
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton(clock);
-        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis());
+        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis().AddQueueRedis());
         services.AddCachingRouter(
             configuration,
             router => router
                 .UseLibraryWhen(_ => true)
                 .UseSourceConnection(() => throw new NotSupportedException())
-                .AddSet(new RouterSetCacheRegistration { Name = Key, Group = "g", Cache = redis, RedisKey = key => $"{space}:se:{key}" })
+                .AddSet(new RouterSetCacheRegistration { Name = Key, Group = "g", RedisKey = key => $"{space}:se:{key}" }, provider => provider.GetRequiredService<IQueueCacheFactory>().CreateSetCache(KnownCacheProviderNames.Redis))
                 .UseKeyMove(new Off(), moves => moves.UseLibraryKeyPrefix(space + ":").AddGroup("g").OnAlert(_ => { }).AddCache(new KeyMoveCacheRegistration
                 {
                     Name = Key,
