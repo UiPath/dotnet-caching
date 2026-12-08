@@ -10,6 +10,9 @@ internal readonly record struct CheckedMoveResult(CheckedMoveOutcome Outcome, st
     /// <summary>The server took a command and did not answer, so the outcome is unknown.</summary>
     public bool Unanswered { get; init; }
 
+    /// <summary>The proof of a landed effect found its witness or its token lost.</summary>
+    public bool LostContract { get; init; }
+
     /// <summary>The instance that took a command of a witnessed step and did not answer, when one did.</summary>
     public RecordSide? UnansweredSide { get; init; }
 }

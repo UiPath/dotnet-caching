@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using StackExchange.Redis;
 
@@ -10,7 +11,9 @@ namespace UiPath.Caching.KeyMove;
 /// Writer rule: every forward two-copy write and delete ends on the destination with BUMP, which replaces the fence in the effect's own step, and no
 /// forward effect leaves a live value on the source. A promotion relies on it: a publish that captured the old fence is refused, and a read ranks the
 /// destination first. A step refused before anything landed is <see cref="InstanceWriteOutcome.NotSent"/>; one refused or not proven after an
-/// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success.
+/// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success. A write whose proof finds a witness or token lost breaks its
+/// group for that move on this writer: later writes under the same move id are <see cref="InstanceWriteOutcome.Closed"/>. A server that cannot serve
+/// ends a write Unknown or NotSent and is counted by the source breaker; it does not break the group.
 /// Called directly, an at-most-once cache that has an origin runs the origin-backed program and may read a miss between its two steps; a miss is legal for a cache.
 /// The instance move client binds every at-most-once cache as no-origin, so through it that case does not arise.
 /// </remarks>
@@ -21,10 +24,13 @@ internal sealed class InstanceWriter
     private const string SecondStep = ":2";
     private const string UnknownProgram = "The write program {0} has no steps.";
 
+    // The move id that lost its contract, by group; a state with another id is a new move and writes again.
+    private readonly ConcurrentDictionary<string, string> _broken = new(StringComparer.Ordinal);
     private readonly InstanceWitness _witness;
     private readonly InstanceSourceBreaker _breaker;
     private readonly long _fenceLife;
     private readonly Func<RecordSide, RedisKey, CancellationToken, Task>? _replicaWait;
+    private volatile bool _anyBroken;
 
     /// <param name="fenceLife">The life of the fence a BUMP leaves.</param>
     /// <param name="replicaWait">The replica wait after each effect of a durable cache. Without it, a no-origin or at-most-once cache is closed while the move runs.</param>
@@ -58,7 +64,7 @@ internal sealed class InstanceWriter
     }
 
     /// <summary>Writes <paramref name="value"/>, or deletes the key when it is null, under the state the node has adopted.</summary>
-    /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>.</param>
+    /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>; a delete ignores it.</param>
     internal Task<InstanceWriteResult> WriteAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
         WriteAsync(group, logical, cache, adopted, value, lifetime, onlyIfAbsent: false, cancellationToken);
@@ -90,18 +96,32 @@ internal sealed class InstanceWriter
 
     private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
 
+    private static void CountFull(string group, bool hasRoom, RecordSide side)
+    {
+        if (!hasRoom)
+        {
+            KeyMoveTelemetry.CountCheckedBusy(group, side, CheckedMoveResult.TokenCapacity);
+        }
+    }
+
     private async Task<InstanceWriteResult> WriteAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, bool onlyIfAbsent, CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(adopted);
-        if (lifetime != MoveScripts.NoExpiry)
+        if (!value.IsNull && lifetime != MoveScripts.NoExpiry)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, 1);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsBroken(group, adopted.Id))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ContractBroken);
+        }
+
         var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, value.IsNull);
         if (onlyIfAbsent && program != InstanceWriteProgram.CheckedSource)
         {
@@ -350,6 +370,8 @@ internal sealed class InstanceWriter
             return new Room(null, src.Proven, dst.Proven);
         }
 
+        CountFull(call.Group, src.HasRoom, RecordSide.Src);
+        CountFull(call.Group, dst.HasRoom, RecordSide.Dst);
         await ReturnTakenAsync(call, src.Proven, dst.Proven).ConfigureAwait(false);
         return new Room(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity), [], []);
 
@@ -427,6 +449,8 @@ internal sealed class InstanceWriter
             _breaker.Failed();
         }
 
+        BreakOnContract(call, side, result);
+
         return result.Outcome switch
         {
             CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied => null,
@@ -437,12 +461,28 @@ internal sealed class InstanceWriter
         };
     }
 
+    private bool IsBroken(string group, string id) =>
+        _anyBroken && _broken.TryGetValue(group, out var broken) && string.Equals(broken, id, StringComparison.Ordinal);
+
+    // Only a proof that finds its witness or token lost breaks the group; an error, a timeout or a cancellation says nothing about the contract.
+    private void BreakOnContract(WriteCall call, RecordSide side, CheckedMoveResult result)
+    {
+        if (!result.LostContract)
+        {
+            return;
+        }
+
+        _broken[call.Group] = call.Id;
+        _anyBroken = true;
+        KeyMoveTelemetry.CountContractBroken(call.Group, side);
+    }
+
     private CheckedBump Bump(bool mark) => new(MoveScripts.NewNonce(), _fenceLife, mark);
 
-    // A command that was never sent leaves a first step unapplied; anything else may have landed. A source that did not answer counts for the breaker.
+    // A command that was never sent leaves a first step unapplied; anything else may have landed. A source that is down, silent or unable to serve counts for the breaker, a command that never reached it included: that is how an unreachable source shows.
     private InstanceWriteResult Failed(Exception exception, RecordSide side, bool first)
     {
-        if (side == RecordSide.Src && exception is RedisConnectionException or TimeoutException)
+        if (side == RecordSide.Src && InstanceSourceBreaker.LeavesSideUnanswered(exception))
         {
             _breaker.Failed();
         }

@@ -24,7 +24,7 @@ internal enum InstanceWriteProgram
     /// <summary>Done and swept: PSET or PDEL of the destination.</summary>
     PlainTarget,
 
-    /// <summary>Returning: SSET or SDEL of the destination, then BUMP of the source with a delete, each witnessed.</summary>
+    /// <summary>Reverse, preparing: the write or delete of the destination copy, then BUMP of the source with a delete, each witnessed.</summary>
     Returning,
 
     /// <summary>Reverse two-copy: SDEL of the destination, then BUMP of the source, each witnessed.</summary>

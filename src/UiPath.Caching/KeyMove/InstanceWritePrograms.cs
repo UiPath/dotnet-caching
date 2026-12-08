@@ -3,7 +3,7 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Chooses the writer program of a state.</summary>
 internal static class InstanceWritePrograms
 {
-    /// <summary>The program a write runs under an adopted state: Closed covers a no-origin write or delete in switching and in returning.</summary>
+    /// <summary>The program a write runs under an adopted state: Closed covers a no-origin write or delete in forward switching and in reverse preparing.</summary>
     internal static InstanceWriteProgram Of(StateRecord adopted, bool noOrigin, bool delete)
     {
         if (adopted.State == KeyMoveStates.Off)

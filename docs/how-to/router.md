@@ -135,6 +135,7 @@ Meter `UiPath.Caching.KeyMove` includes these counters.
 - `cache.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and completed forced reverse operations.
 - `cache.keymove.canary_keys`, tagged `group`, counts keys each inventory pass finds were written after all nodes stopped writing to the source side.
 - `cache.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
+- `cache.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
 - `cache.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
 
 ## Key move stage checks

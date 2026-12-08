@@ -5,7 +5,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class InstanceWitness
 {
     /// <summary>One step of a writer program in a two-copy state: the effect under the control identity alone, WIT on the peer, then CHK on this side.</summary>
-    /// <param name="step">Names the step within the write; the token is the identity's prefix and the step, so a retry of the step resumes it.</param>
+    /// <param name="step">Names the step, operation id included; the token is the identity's prefix and the step. Only a call that repeats the whole step resumes it: the writer gives each call a fresh operation id, so its retry adds new tokens.</param>
     /// <param name="bump">Replaces the fence and, when marking, sets the marker to the token, in the effect's own atomic step.</param>
     /// <param name="wait">The replica wait after the effect, before WIT and CHK; null waits for nothing.</param>
     internal Task<CheckedMoveResult> WriteStepAsync(

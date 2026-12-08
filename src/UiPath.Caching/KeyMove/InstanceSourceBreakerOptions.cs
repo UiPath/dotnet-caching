@@ -3,6 +3,9 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The source breaker of an instance move and the cap on origin loads while it is not closed. Restart settings.</summary>
 internal sealed record InstanceSourceBreakerOptions
 {
+    // The breaker keeps one timestamp per failure it counts.
+    private const int MaxBreaker = 1000;
+
     // A probe's deadline and its wait both take a timer, which cannot run for longer than this.
     private static readonly TimeSpan MaxOpenFor = TimeSpan.FromDays(1);
 
@@ -21,6 +24,7 @@ internal sealed record InstanceSourceBreakerOptions
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(SrcDownBreaker, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(SrcDownBreaker, MaxBreaker);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(SrcDownWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(SrcDownOpenFor, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(SrcDownOpenFor, MaxOpenFor);
