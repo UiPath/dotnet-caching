@@ -12,6 +12,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private const string RetrySuperseded = "retry_superseded";
     private const string RetryExhausted = "retry_exhausted";
     private const string ReverseCreateCrossSlot = "reverse_create_cross_slot";
+    private const string ReverseCreateUndoFailed = "reverse_create_undo_failed";
 
     private readonly KeyMoveClientParts<T> _p;
     private readonly KeyMoveOptions _options;

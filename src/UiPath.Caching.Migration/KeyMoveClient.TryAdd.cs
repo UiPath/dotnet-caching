@@ -115,6 +115,34 @@ internal sealed partial class KeyMoveClient<T>
         return ResultOf(result);
     }
 
+    // The two slots are checked by two scripts, so a peer can write the in-place row between them. Anything but an absent row undoes the create, only while its fence holds this create's nonce and it holds this value, and the add reports why.
+    internal async ValueTask<long> ConfirmCrossSlotCreateAsync(KeyMoveData data, FencedKeys source, FencedKeys standard, string identity, MoveScripts.ReverseCreate create)
+    {
+        long status;
+        try
+        {
+            status = await data.Scripts.CheckReverseSourceAbsentAsync(source, identity, _p.CacheId).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            await UndoCrossSlotCreateAsync(data, standard, create).ConfigureAwait(false);
+            throw;
+        }
+
+        if (status == MoveScripts.Published)
+        {
+            return status;
+        }
+
+        if (status == MoveScripts.DestinationExists)
+        {
+            Count(ReverseCreateCrossSlot);
+        }
+
+        await UndoCrossSlotCreateAsync(data, standard, create).ConfigureAwait(false);
+        return status;
+    }
+
     private static bool EncodesInPlaceCreate(KeyMoveMode mode) =>
         mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS4;
 
@@ -145,6 +173,20 @@ internal sealed partial class KeyMoveClient<T>
         KeyMoveMode.Preparing or KeyMoveMode.Switching => [true],
         _ => [false, true, false],
     };
+
+    // An undo that fails leaves the created value live, so the add reports Unknown.
+    private async ValueTask UndoCrossSlotCreateAsync(KeyMoveData data, FencedKeys standard, MoveScripts.ReverseCreate create)
+    {
+        try
+        {
+            _ = await data.Scripts.DeleteStandardIfFencedAsync(standard, create.Nonce, create.Value).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Count(ReverseCreateUndoFailed);
+            throw;
+        }
+    }
 
     private async ValueTask<DateTimeOffset?> ReadExpirationAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
@@ -438,9 +480,13 @@ internal sealed partial class KeyMoveClient<T>
         token.ThrowIfCancellationRequested();
         var standard = Fenced(data, request.Standard);
         var create = new MoveScripts.ReverseCreate(bytes, px, MoveScripts.NewNonce(), FenceTtlMs, observation);
-        return crossSlot
-            ? await data.Scripts.CreateStandardIfAbsentAsync(standard, request.Identity, _p.CacheId, create).ConfigureAwait(false)
-            : await data.Scripts.CreateReverseStandardAsync(source, standard, request.Identity, _p.CacheId, create, layout).ConfigureAwait(false);
+        if (!crossSlot)
+        {
+            return await data.Scripts.CreateReverseStandardAsync(source, standard, request.Identity, _p.CacheId, create, layout).ConfigureAwait(false);
+        }
+
+        var created = await data.Scripts.CreateStandardIfAbsentAsync(standard, request.Identity, _p.CacheId, create).ConfigureAwait(false);
+        return created == MoveScripts.Published ? await ConfirmCrossSlotCreateAsync(data, source, standard, request.Identity, create).ConfigureAwait(false) : created;
     }
 
     private async ValueTask<MoveScripts.ReverseCreateObservation?> ObserveReverseCreateAsync(KeyMoveData data, string key, RedisKey fence, ReverseCreateRequest request, CancellationToken token)
@@ -479,7 +525,7 @@ internal sealed partial class KeyMoveClient<T>
         if (status == MoveScripts.DestinationExists)
         {
             Count(ReverseCreateCrossSlot);
-            return MoveScripts.GateRefused;
+            return MoveScripts.DestinationExists;
         }
 
         // The standard slot can create only under the same identity, with no retirement to perform.
