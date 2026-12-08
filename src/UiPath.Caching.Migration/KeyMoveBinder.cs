@@ -8,6 +8,8 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
 {
     private readonly KeyMoveOptions _options = options ?? new();
 
+    public KeyMoveOptions Options => _options;
+
     public Func<string, string>? StandardKeyWithParts(string name) =>
         caches.FirstOrDefault(c => c.Name == name && c.HasStandardParts)?.FormatStandard;
 
@@ -62,6 +64,10 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
         RegisterHash(name, binding);
         return binding;
     }
+
+    /// <summary>The key maps of the set cache named <paramref name="name"/> to its old and new side, or null when it is not a key move cache.</summary>
+    public (Func<string, string> InPlace, Func<string, string> Standard)? BindSet(string name) =>
+        caches.FirstOrDefault(c => c.Name == name) is { } cache ? (cache.FormatInPlace, cache.FormatStandard) : null;
 
     /// <summary>Tells the inventory how to judge the values of a cache, for a binding that did not come from <see cref="Bind{T}"/> too.</summary>
     public void Register<T>(string name, KeyMoveBinding<T> binding)

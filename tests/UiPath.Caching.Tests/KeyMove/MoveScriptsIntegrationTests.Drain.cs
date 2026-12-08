@@ -27,7 +27,7 @@ public partial class MoveScriptsIntegrationTests
         (await env.Scripts.SetAddAsync(set, env.Ctl, MoveTestEnvironment.Id, other, "x", MoveScripts.KeepExpiry, true)).Should().Be(MoveScripts.DrainSideMismatch);
         (await env.Db.KeyExistsAsync(set)).Should().BeFalse("the other side is add-closed");
         (await env.Scripts.SetAddAsync(set, env.Ctl, MoveTestEnvironment.Id, target, "x", MoveScripts.KeepExpiry, true)).Should().Be(1);
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, target, "x", MoveScripts.KeepExpiry)).Should().Be(MoveScripts.DrainSideMismatch);
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, target, "x", MoveScripts.KeepExpiry)).Code.Should().Be(MoveScripts.DrainSideMismatch);
         (await env.Scripts.StreamAddAsync(env.Make("stream"), env.Ctl, MoveTestEnvironment.Id, other, null, false, [new("f", "v")])).Code.Should().Be(MoveScripts.DrainSideMismatch);
     }
 
@@ -55,19 +55,22 @@ public partial class MoveScriptsIntegrationTests
         await using var env = await DrainEnvironmentAsync();
         var set = env.Make("set");
 
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute)).Should().Be(2, "there is no set");
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute)).Should().Be(new DrainPresence(2, -2), "there is no set");
         (await env.Db.KeyExistsAsync(set)).Should().BeFalse();
         await env.Db.SetAddAsync(set, "y");
         await env.Db.KeyExpireAsync(set, TimeSpan.FromSeconds(10));
 
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute)).Should().Be(0, "the set exists without x");
+        var absent = await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute);
+        absent.Code.Should().Be(0, "the set exists without x");
+        absent.RemainingMs.Should().BeGreaterThan(10_000, "the answer carries the life after the refresh");
         (await PttlAsync(env, set)).Should().BeGreaterThan(10_000, "an earlier deadline is extended");
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", MoveScripts.KeepExpiry)).RemainingMs.Should().BeGreaterThan(10_000, "a keep leaves the deadline");
         await env.Db.SetAddAsync(set, "x");
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", 10_000)).Should().Be(1);
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", 10_000)).Code.Should().Be(1);
         (await PttlAsync(env, set)).Should().BeGreaterThan(10_000, "extend-only never shortens");
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", MoveScripts.NoExpiry)).Should().Be(1);
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", MoveScripts.NoExpiry)).Should().Be(new DrainPresence(1, -1));
         (await PttlAsync(env, set)).Should().Be(-1, "a refresh with no expiration wins");
-        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute)).Should().Be(1);
+        (await env.Scripts.SetPresentAsync(set, env.Ctl, MoveTestEnvironment.Id, Old, "x", Minute)).Code.Should().Be(1);
         (await PttlAsync(env, set)).Should().Be(-1, "a key with no deadline keeps none");
     }
 
@@ -500,7 +503,7 @@ public partial class MoveScriptsIntegrationTests
 
     private static async Task<long> RunAsync(MoveTestEnvironment env, string script, RedisKey key, string id) => script switch
     {
-        "present" => await env.Scripts.SetPresentAsync(key, env.Ctl, id, Old, "x", Minute),
+        "present" => (await env.Scripts.SetPresentAsync(key, env.Ctl, id, Old, "x", Minute)).Code,
         "add" => await env.Scripts.SetAddAsync(key, env.Ctl, id, New, "x", Minute, true),
         "expire" => await env.Scripts.SetExpireAsync(key, env.Ctl, id, New, Minute, true),
         "remove" => await env.Scripts.SetRemoveAsync(key, env.Ctl, id, Old, ["x"]),

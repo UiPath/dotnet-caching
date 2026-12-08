@@ -440,3 +440,15 @@ UiPath.Caching.Migration.IKeyMoveSource<T>.MoveWriteScript.get -> string!
 UiPath.Caching.Migration.IKeyMoveSource<T>.MoveMatchScript.get -> string!
 UiPath.Caching.Migration.IClearableKeyMoveSource<T>
 UiPath.Caching.Migration.IClearableKeyMoveSource<T>.AcquireMoveWriteAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable?>
+UiPath.Caching.Migration.IRouter.GetSet(string! cacheName) -> UiPath.Caching.ISetCache!
+UiPath.Caching.Migration.RouterBuilder.AddSet(UiPath.Caching.Migration.RouterSetCacheRegistration! registration) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.RouterSetCacheRegistration
+UiPath.Caching.Migration.RouterSetCacheRegistration.Cache.get -> UiPath.Caching.ISetCache!
+UiPath.Caching.Migration.RouterSetCacheRegistration.Cache.init -> void
+UiPath.Caching.Migration.RouterSetCacheRegistration.Group.get -> string!
+UiPath.Caching.Migration.RouterSetCacheRegistration.Group.init -> void
+UiPath.Caching.Migration.RouterSetCacheRegistration.Name.get -> string!
+UiPath.Caching.Migration.RouterSetCacheRegistration.Name.init -> void
+UiPath.Caching.Migration.RouterSetCacheRegistration.RedisKey.get -> System.Func<string!, string!>!
+UiPath.Caching.Migration.RouterSetCacheRegistration.RedisKey.init -> void
+UiPath.Caching.Migration.RouterSetCacheRegistration.RouterSetCacheRegistration() -> void

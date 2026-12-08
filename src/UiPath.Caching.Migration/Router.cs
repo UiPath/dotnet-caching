@@ -107,6 +107,17 @@ internal sealed class Router : IRouter, IAsyncDisposable
             ?? throw new InvalidOperationException(IsHash(entry.Type) ? $"Cache '{cacheName}' holds hashes of {entry.Type.GenericTypeArguments[0].Name}, not {typeof(T).Name}." : $"Cache '{cacheName}' is not a hash cache: use Get.");
     }
 
+    public ISetCache GetSet(string cacheName)
+    {
+        _core.ThrowIfStopped();
+        if (!_caches.TryGetValue(cacheName, out var entry))
+        {
+            throw new KeyNotFoundException($"No cache named '{cacheName}' is registered with the router.");
+        }
+
+        return entry.Cache as ISetCache ?? throw new InvalidOperationException($"Cache '{cacheName}' is not a set cache.");
+    }
+
     /// <summary>Refuses new calls and cleans up once, whoever asks and whatever they cancel. The wait is bounded; a call or a pending key that outlives the bound keeps the router's resources alive until it has ended.</summary>
     public Task StopAsync(CancellationToken cancellationToken)
     {

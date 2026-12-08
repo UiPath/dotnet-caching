@@ -286,7 +286,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.OwnScope,
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
-            replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group)),
+            replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true),
             () => services.Data.InspectStandardAsync(group, cancellationToken),
             drain,
             inventory,

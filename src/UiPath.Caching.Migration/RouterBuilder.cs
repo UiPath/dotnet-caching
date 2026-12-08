@@ -3,6 +3,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
@@ -18,6 +19,8 @@ public sealed class RouterBuilder
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _setNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ISetCache> _setCaches = new(StringComparer.Ordinal);
     private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
 
@@ -85,6 +88,9 @@ public sealed class RouterBuilder
 
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
+
+    /// <summary>The names registered with <see cref="AddSet"/>.</summary>
+    internal IReadOnlySet<string> SetNames => _setNames;
 
     public RouterBuilder Add<T>(RouterCacheRegistration<T> registration)
         where T : class
@@ -238,6 +244,31 @@ public sealed class RouterBuilder
 
         _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, version, previous, registration.StandardKeyFormat, registration.Parts) { Sourceless = registration.WithoutSource };
         _registrations.Add(core => (registration.Name, typeof(IHashCache<T>), new RoutedHashCache<T>(core, registration, version)));
+        return this;
+    }
+
+    /// <summary>Registers a set cache: <see cref="IRouter.GetSet"/> returns it. Its keys move by the drain switch and are never copied, so its group's moves need Redis scripting.</summary>
+    public RouterBuilder AddSet(RouterSetCacheRegistration registration)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        ArgumentNullException.ThrowIfNull(registration.Cache);
+        ArgumentNullException.ThrowIfNull(registration.RedisKey);
+        if (_excluded.ContainsKey(registration.Name))
+        {
+            throw new ArgumentException($"Cache '{registration.Name}' is listed as excluded, so it cannot also be registered.", nameof(registration));
+        }
+
+        if (!_names.Add(registration.Name))
+        {
+            throw new ArgumentException($"A cache named '{registration.Name}' is already registered.", nameof(registration));
+        }
+
+        _setNames.Add(registration.Name);
+        _setCaches[registration.Name] = registration.Cache;
+        _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, Version: null);
+        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name))));
         return this;
     }
 
@@ -404,12 +435,18 @@ public sealed class RouterBuilder
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames);
         }
 
         if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
         {
             throw new NotSupportedException($"Cache '{sourceCache.Name}' uses an in-place source and cannot join a key move.");
+        }
+
+        // The drain switch writes Redis itself, so a cache with a memory tier would keep members it no longer holds.
+        if (KeyMove?.Caches.FirstOrDefault(cache => _setCaches.TryGetValue(cache.Name, out var set) && set is not RedisSetCache) is { } layered)
+        {
+            throw new NotSupportedException($"Set cache '{layered.Name}' joins a key move, so its cache must be the Redis-only RedisSetCache.");
         }
 
         return KeyMove;
@@ -507,6 +544,9 @@ public sealed class RouterBuilder
         _ = VersionedRedisKeys.Create(format, parts, version, redisKey, name, parameterName);
         return (version, previous);
     }
+
+    // True when the key move setup names the cache, so it waits for the library to learn its group's state.
+    private bool Moves(string name) => KeyMove?.Caches.Any(cache => string.Equals(cache.Name, name, StringComparison.Ordinal)) == true;
 
     private string? ReadVersion(Func<string>? provider, string name, string parameterName)
     {

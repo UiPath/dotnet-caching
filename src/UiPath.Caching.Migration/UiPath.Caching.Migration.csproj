@@ -16,5 +16,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\UiPath.Caching\UiPath.Caching.csproj" />
+    <ProjectReference Include="..\UiPath.Caching.Queue\UiPath.Caching.Queue.csproj" />
   </ItemGroup>
 </Project>

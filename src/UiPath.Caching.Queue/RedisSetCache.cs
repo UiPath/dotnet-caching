@@ -53,6 +53,19 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
     public string Name => KnownCacheProviderNames.Redis;
 
+    // What a key move's drain switch takes from this cache, so its calls serialize, expire, retry, log and report as this cache's own.
+    internal ISerializerProxy<byte[]> Serializer => _serializer;
+
+    internal IResiliencePipeline ReadPipeline => _read;
+
+    internal IResiliencePipeline WritePipeline => _write;
+
+    internal IResiliencePipeline PopPipeline => _pop;
+
+    internal ICachingTelemetryProvider TelemetryProvider => Telemetry;
+
+    internal Action<Exception> LogFailure => _logFailure;
+
     public async ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
@@ -248,6 +261,8 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         var redisKey = ToRedisKey(cacheKey, token);
         return RunAsync(_read, StartOperation<T>(), static (s, token) => s.Self.Database.KeyExistsAsync(s.Key, s.Self.ReadFlagsFor(s.Key)).AsValueTask(), (Self: this, Key: redisKey), false, static hit => hit, _logFailure, token);
     }
+
+    internal TimeSpan LifeFor(CachePolicy? policy) => PolicyDuration(policy);
 
     private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration)
     {
