@@ -496,6 +496,182 @@ public class InFlightTests
         flights.Count.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Readers_that_join_a_run_its_starter_runs_itself_share_the_end_the_starter_gives_it(bool joinersCancel, bool fails)
+    {
+        var flights = new InFlight<string, int>();
+        var failure = new InvalidOperationException("the work failed");
+        var joinerRuns = 0;
+
+        flights.TryStart("k", out var run).Should().BeTrue("no run holds the key");
+        var joiners = Enumerable.Range(0, 9)
+            .Select(_ => flights.RunAsync("k", 0, (_, _) => new ValueTask<int>(Interlocked.Increment(ref joinerRuns)), Token(joinersCancel)).AsTask())
+            .ToArray();
+        var whileOpen = (Runs: flights.Count, Ended: joiners.Count(joiner => joiner.IsCompleted));
+        if (fails)
+        {
+            run!.Fail(failure);
+        }
+        else
+        {
+            run!.Complete(42);
+        }
+
+        foreach (var joiner in joiners)
+        {
+            var failed = await Record.ExceptionAsync(() => joiner);
+            failed.Should().BeSameAs(fails ? failure : null);
+        }
+
+        if (!fails)
+        {
+            (await Task.WhenAll(joiners)).Should().AllBeEquivalentTo(42);
+        }
+
+        whileOpen.Should().Be((1, 0), "the run ends only through its starter");
+        joinerRuns.Should().Be(0, "a reader that finds the run joins it and runs no work");
+        flights.Count.Should().Be(0, "a run that ended leaves the table, failed or not");
+        flights.TryStart("k", out var fresh).Should().BeTrue("a reader that arrives after the run ended starts a new one");
+        fresh!.Complete(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_joiner_that_cancels_leaves_a_run_its_starter_runs_itself_going(bool stayerCancels)
+    {
+        var flights = new InFlight<string, int>();
+        using var leaving = new CancellationTokenSource();
+        var joinerRuns = 0;
+        ValueTask<int> Join(CancellationToken token) => flights.RunAsync("k", 0, (_, _) => new ValueTask<int>(Interlocked.Increment(ref joinerRuns)), token);
+
+        flights.TryStart("k", out var run).Should().BeTrue();
+        var leaver = Join(leaving.Token).AsTask();
+        var stayer = Join(Token(stayerCancels)).AsTask();
+        await leaving.CancelAsync();
+
+        await leaver.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+        run!.Token.CanBeCanceled.Should().BeFalse("the starter cannot leave, so nothing can cancel its run");
+        stayer.IsCompleted.Should().BeFalse();
+        flights.Count.Should().Be(1, "the run goes on for the starter and the reader that stayed");
+        run.TryCommit(0, static _ => { }).Should().BeTrue("the starter still runs the work when it comes to commit");
+        run.Complete(7);
+        (await stayer).Should().Be(7);
+        joinerRuns.Should().Be(0);
+        flights.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_run_its_starter_runs_itself_goes_on_when_its_only_joiner_cancels()
+    {
+        var flights = new InFlight<string, int>();
+        using var leaving = new CancellationTokenSource();
+        var joinerRuns = 0;
+        ValueTask<int> Join(CancellationToken token) => flights.RunAsync("k", 0, (_, _) => new ValueTask<int>(Interlocked.Increment(ref joinerRuns)), token);
+
+        flights.TryStart("k", out var run).Should().BeTrue();
+        var leaver = Join(leaving.Token).AsTask();
+        await leaving.CancelAsync();
+        await leaver.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+
+        var late = Join(Ct).AsTask();
+        flights.Count.Should().Be(1);
+        run!.Complete(7);
+
+        (await late).Should().Be(7, "a reader after the one that left still joins the starter's run");
+        joinerRuns.Should().Be(0);
+        flights.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_reader_whose_token_cannot_cancel_takes_no_key_a_run_holds()
+    {
+        var flights = new InFlight<string, int>();
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = flights.RunAsync("k", release, static (r, _) => new ValueTask<int>(r.Task), Ct).AsTask();
+
+        flights.TryStart("k", out var second).Should().BeFalse("a run a reader that can cancel started holds the key");
+        second.Should().BeNull();
+        flights.Count.Should().Be(1);
+        release.SetResult(1);
+        await holder;
+
+        flights.TryStart("k", out var own).Should().BeTrue("the run ended, so the key is free");
+        flights.TryStart("k", out var third).Should().BeFalse("a run its starter runs itself holds the key too");
+        third.Should().BeNull();
+        flights.Count.Should().Be(1);
+        own!.Complete(2);
+        flights.Count.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_run_its_starter_ends_with_no_reader_joined_leaves_no_run_behind(bool fails)
+    {
+        var flights = new InFlight<string, int>();
+
+        for (var read = 1; read <= 2; read++)
+        {
+            flights.TryStart("k", out var run).Should().BeTrue("each reader finds no run and starts its own");
+            if (fails)
+            {
+                run!.Fail(new InvalidOperationException("now"));
+            }
+            else
+            {
+                run!.Complete(read);
+            }
+
+            flights.Count.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public void Keys_that_differ_in_any_part_are_different_and_a_lifetime_that_is_not_set_is_not_zero()
+    {
+        var minute = TimeSpan.FromMinutes(1);
+        var key = new InFlightKey("k", typeof(string), minute, null);
+
+        key.Should().Be(new InFlightKey("k", typeof(string), TimeSpan.FromSeconds(60), null));
+        key.GetHashCode().Should().Be(new InFlightKey("k", typeof(string), TimeSpan.FromSeconds(60), null).GetHashCode());
+        new InFlightKey("k", typeof(string), null, null).Should().Be(new InFlightKey("k", typeof(string), null, null));
+        var others = new[]
+        {
+            new InFlightKey("other", typeof(string), minute, null),
+            new InFlightKey("k", typeof(int), minute, null),
+            new InFlightKey("k", typeof(string), null, null),
+            new InFlightKey("k", typeof(string), TimeSpan.Zero, null),
+            new InFlightKey("k", typeof(string), minute, TimeSpan.Zero),
+            new InFlightKey("k", typeof(string), minute, minute),
+            new InFlightKey("k", typeof(string), null, minute),
+            new InFlightKey("k", typeof(string), TimeSpan.Zero, TimeSpan.Zero),
+            new InFlightKey("k", typeof(string), TimeSpan.MaxValue, null),
+        };
+
+        others.Should().OnlyHaveUniqueItems();
+        others.Should().NotContain(key);
+    }
+
+    [Fact]
+    public void A_key_with_the_lowest_lifetime_there_is_differs_from_one_with_that_lifetime_not_set()
+    {
+        var unset = new InFlightKey("k", typeof(string), null, null);
+        var lowest = new InFlightKey("k", typeof(string), TimeSpan.MinValue, TimeSpan.MinValue);
+
+        new InFlightKey("k", typeof(string), TimeSpan.MinValue, null).Should().NotBe(unset);
+        new InFlightKey("k", typeof(string), null, TimeSpan.MinValue).Should().NotBe(unset);
+        lowest.Should().NotBe(unset);
+        lowest.Should().Be(new InFlightKey("k", typeof(string), TimeSpan.MinValue, TimeSpan.MinValue));
+        lowest.GetHashCode().Should().Be(new InFlightKey("k", typeof(string), TimeSpan.MinValue, TimeSpan.MinValue).GetHashCode());
+    }
+
+    private static CancellationToken Token(bool cancels) => cancels ? Ct : CancellationToken.None;
+
     /// <summary>Work that ends its run itself, as a generation does: out of the table with its result or failure before its task completes.</summary>
     private static async ValueTask<int> EndOwn(TaskCompletionSource<int> release, IInFlightEnd<int> run)
     {

@@ -196,8 +196,12 @@ public sealed class LocalTierLifetimeTests : IDisposable
         (await _cache.GetAsync<string>("k", policy, Ct)).Should().Be(Stored, "the value another writer stored is a read copy, kept past the write cap");
     }
 
-    [Fact]
-    public async Task Reads_that_share_one_inner_read_while_the_tier_reads_as_down_keep_the_same_cap()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Reads_that_share_one_inner_read_while_the_tier_reads_as_down_keep_the_same_cap(bool starterCancels, bool joinerCancels)
     {
         var inner = RedisLikeTier.For<ICache, IConnectionState>();
         ((IConnectionState)inner).IsConnected.Returns(false);
@@ -210,7 +214,8 @@ public sealed class LocalTierLifetimeTests : IDisposable
         var writeCapOnly = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(5), LocalExpirationDisconnected = disconnected };
         var readCap = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(1), LocalExpirationOnRead = TimeSpan.FromMinutes(5), LocalExpirationDisconnected = disconnected };
 
-        var both = Task.WhenAll(ReadAsync(cache, writeCapOnly), ReadAsync(cache, readCap));
+        // A reader whose token cannot cancel runs the read it starts itself, and the cap is the same either way.
+        var both = Task.WhenAll(ReadAsync(cache, writeCapOnly, starterCancels ? Ct : CancellationToken.None), ReadAsync(cache, readCap, joinerCancels ? Ct : CancellationToken.None));
         release.SetResult(new TestCacheEntry<string?> { Value = Value, Expiration = _clock.GetUtcNow() + InnerLife, Found = true });
         (await both).Should().Equal(Value, Value);
         reads.Should().Be(1, "both calls share one read");
@@ -351,7 +356,7 @@ public sealed class LocalTierLifetimeTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static async Task<string?> ReadAsync(MultilayerCache cache, CachePolicy policy) => await cache.GetAsync<string>("k", policy, Ct);
+    private static async Task<string?> ReadAsync(MultilayerCache cache, CachePolicy policy, CancellationToken token) => await cache.GetAsync<string>("k", policy, token);
 
     private async Task WriteAsync(OwnWrite write, CachePolicy policy)
     {

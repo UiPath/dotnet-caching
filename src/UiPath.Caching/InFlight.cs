@@ -71,6 +71,19 @@ internal sealed class InFlight<TKey, TResult>
         return false;
     }
 
+    /// <summary>As <see cref="TryReserve"/>, with a lookup of the key first, so a caller that finds a run allocates none. For a caller whose token cannot cancel and that runs the work itself.</summary>
+    /// <remarks>Nothing can cancel or abandon a reserved run, as for the starter of <see cref="RunAsync{TState}(TKey, TState, Func{TState, IInFlightRun, ValueTask{TResult}}, CancellationToken)"/> with such a token, who never leaves. The starter awaits its own work, so the run builds no task for it.</remarks>
+    public bool TryStart(TKey key, [NotNullWhen(true)] out IInFlightEnd<TResult>? run)
+    {
+        if (_flights.ContainsKey(key))
+        {
+            run = null;
+            return false;
+        }
+
+        return TryReserve(key, out run);
+    }
+
     /// <summary>When each run in progress ends, for tests.</summary>
     internal Task[] Completions() => [.. _flights.Values.Select(f => f.Completion)];
 

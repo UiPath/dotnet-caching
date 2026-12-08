@@ -10,10 +10,12 @@ namespace UiPath.Caching.Tests;
 public class StaleReadInnerPolicyTests
 {
     /// <summary>The fewest bytes a layered <c>GetAsync</c> that misses both tiers allocates over the fake inner tier. The same test measured the same bytes on net8.0 and net10.0 on the base without the option.</summary>
-    private const long PlainReadMissBytes = 352;
+    /// <remarks>352 B on that base. 32 B less since the key of the shared read got smaller.</remarks>
+    private const long PlainReadMissBytes = 320;
 
     /// <summary>The fewest bytes a layered <c>GetCacheEntryAsync</c> that misses both tiers allocates over the fake inner tier. The same test measured the same bytes on net8.0 and net10.0 on the base without the option.</summary>
-    private const long PlainEntryReadMissBytes = 352;
+    /// <remarks>352 B on that base, and 32 B less for the same reason.</remarks>
+    private const long PlainEntryReadMissBytes = 320;
 
     private const int Rounds = 200;
 

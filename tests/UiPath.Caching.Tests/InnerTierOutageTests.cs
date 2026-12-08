@@ -12,13 +12,38 @@ public class InnerTierOutageTests
 {
     private static readonly ManualTimeProvider Clock = new();
 
+    // Far longer than a round of a stress test takes on a loaded machine. A reader that nobody wakes then fails its test and does not hang the run.
+    private static readonly TimeSpan StressBound = TimeSpan.FromSeconds(30);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     // A waiter past the lock timeout runs the generator itself, which a loaded machine would otherwise reach.
     private static InMemoryCacheOptions WaitingOutTheGenerator => new() { LocalSingleFlightTimeout = TimeSpan.FromSeconds(30) };
 
-    [Fact]
-    public async Task Concurrent_cold_reads_of_one_key_share_one_inner_read()
+    // Whether the reader that starts a shared read, then the reader that joins it, passes a token that can cancel. A reader whose token cannot cancel runs the read it starts itself.
+    public static TheoryData<bool, bool> ReaderTokens() => new()
+    {
+        { false, false },
+        { false, true },
+        { true, false },
+        { true, true },
+    };
+
+    // As ReaderTokens, then whether the inner read yields before it ends, and whether it fails.
+    public static TheoryData<bool, bool, bool, bool> ReadersAndEndings()
+    {
+        var rows = new TheoryData<bool, bool, bool, bool>();
+        for (var row = 0; row < 16; row++)
+        {
+            rows.Add((row & 8) != 0, (row & 4) != 0, (row & 2) != 0, (row & 1) != 0);
+        }
+
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(ReaderTokens))]
+    public async Task Concurrent_cold_reads_of_one_key_share_one_inner_read(bool starterCancels, bool joinersCancel)
     {
         var inner = RedisLikeTier.For<ICache>();
         var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -27,13 +52,377 @@ public class InnerTierOutageTests
             .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(release.Task); });
         using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
 
-        var callers = Enumerable.Range(0, 10).Select(_ => cache.GetAsync<string>("user:42", policy: null, Ct).AsTask()).ToArray();
+        var starterRead = cache.GetAsync<string>("user:42", policy: null, Token(starterCancels));
+        var starter = starterRead.AsTask();
+        var joiners = Enumerable.Range(0, 9).Select(_ => cache.GetAsync<string>("user:42", policy: null, Token(joinersCancel)).AsTask()).ToArray();
+
+        // Counted while the read is open and checked once it is released, so a failure leaves no read behind.
+        var whileOpen = cache.RunsInFlight;
         release.SetResult(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) });
 
-        (await Task.WhenAll(callers)).Should().AllBe("v");
+        (await starter).Should().Be("v");
+        (await Task.WhenAll(joiners)).Should().AllBe("v");
+        whileOpen.Should().Be(1, "every reader waits on the one read its starter holds");
         reads.Should().Be(1);
-        (await cache.GetAsync<string>("user:42", policy: null, Ct)).Should().Be("v", "the shared read keeps the hit locally");
+        cache.RunsInFlight.Should().Be(0);
+        (await cache.GetAsync<string>("user:42", policy: null, Token(starterCancels))).Should().Be("v", "the shared read keeps the hit locally");
         reads.Should().Be(1);
+    }
+
+    [Theory]
+    [MemberData(nameof(ReaderTokens))]
+    public async Task A_failed_shared_read_reaches_every_reader_and_the_next_reader_reads_again(bool starterCancels, bool joinerCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new InvalidOperationException("the inner tier failed");
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(release.Task); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        var starterRead = cache.GetAsync<string>("user:42", policy: null, Token(starterCancels));
+        var starter = starterRead.AsTask();
+        var joiner = cache.GetAsync<string>("user:42", policy: null, Token(joinerCancels)).AsTask();
+        release.SetException(failure);
+
+        (await starter.Invoking(t => t).Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        (await joiner.Invoking(t => t).Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        reads.Should().Be(1);
+        cache.RunsInFlight.Should().Be(0, "a failed read leaves no run behind");
+
+        release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        release.SetResult(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) });
+        (await cache.GetAsync<string>("user:42", policy: null, Token(starterCancels))).Should().Be("v");
+        reads.Should().Be(2, "a reader that arrives after the read ended starts a new one");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shared_read_that_throws_before_it_yields_leaves_no_run_behind(bool readerCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var failure = new InvalidOperationException("the inner tier failed");
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<ICacheEntry<string?>>>(_ => { Interlocked.Increment(ref reads); throw failure; });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        for (var read = 1; read <= 2; read++)
+        {
+            var call = () => cache.GetAsync<string>("user:42", policy: null, Token(readerCancels)).AsTask();
+
+            (await call.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+            reads.Should().Be(read, "each reader finds no read in progress and starts its own");
+            cache.RunsInFlight.Should().Be(0);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shared_read_that_misses_before_it_yields_leaves_no_run_behind(bool readerCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        for (var read = 1; read <= 2; read++)
+        {
+            (await cache.GetAsync<string>("user:42", policy: null, Token(readerCancels))).Should().BeNull();
+            reads.Should().Be(read, "a miss is not kept, and a reader after it finds no read in progress");
+            cache.RunsInFlight.Should().Be(0);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shared_read_that_hits_before_it_yields_is_kept_locally(bool readerCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) }); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        (await cache.GetAsync<string>("user:42", policy: null, Token(readerCancels))).Should().Be("v");
+        cache.RunsInFlight.Should().Be(0);
+        (await cache.GetAsync<string>("user:42", policy: null, Token(readerCancels))).Should().Be("v");
+        reads.Should().Be(1, "the second reader is served by the local copy");
+    }
+
+    [Theory]
+    [MemberData(nameof(ReadersAndEndings))]
+    public async Task A_reader_that_arrives_before_the_shared_read_first_yields_shares_it(bool starterCancels, bool joinerCancels, bool yields, bool fails)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new InvalidOperationException("the inner tier failed");
+        var found = new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) };
+        var reads = 0;
+        MultilayerCache? reading = null;
+        Task<string?>? joiner = null;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // The second reader calls from inside the first one's inner read, before that read has returned its task.
+                if (Interlocked.Increment(ref reads) == 1)
+                {
+                    joiner = reading!.GetAsync<string>("user:42", policy: null, Token(joinerCancels)).AsTask();
+                }
+
+                if (yields)
+                {
+                    return new ValueTask<ICacheEntry<string?>>(release.Task);
+                }
+
+                return fails ? throw failure : new ValueTask<ICacheEntry<string?>>(found);
+            });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        reading = cache;
+
+        var starterRead = cache.GetAsync<string>("user:42", policy: null, Token(starterCancels));
+        var starter = starterRead.AsTask();
+        if (yields && fails)
+        {
+            release.SetException(failure);
+        }
+        else if (yields)
+        {
+            release.SetResult(found);
+        }
+
+        joiner.Should().NotBeNull("the inner read ran before the first call returned");
+        if (fails)
+        {
+            (await starter.Invoking(t => t).Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+            (await joiner!.Invoking(t => t).Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        }
+        else
+        {
+            (await starter, await joiner!).Should().Be(("v", "v"));
+        }
+
+        reads.Should().Be(1, "the reader that arrived inside the read joined it");
+        cache.RunsInFlight.Should().Be(0);
+
+        var later = await Record.ExceptionAsync(() => cache.GetAsync<string>("user:42", policy: null, Token(starterCancels)).AsTask());
+        later.Should().BeSameAs(fails ? failure : null);
+        reads.Should().Be(fails ? 2 : 1, "a reader after a failed read starts a new one, and one after a hit is served by the local copy");
+        cache.RunsInFlight.Should().Be(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(ReaderTokens))]
+    public async Task A_reader_that_cancels_leaves_the_shared_read_going_for_its_starter_and_the_others(bool starterCancels, bool stayerCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readToken = CancellationToken.None;
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(call => { Interlocked.Increment(ref reads); readToken = call.Arg<CancellationToken>(); return new ValueTask<ICacheEntry<string?>>(release.Task); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        using var leaving = new CancellationTokenSource();
+
+        var starterRead = cache.GetAsync<string>("user:42", policy: null, Token(starterCancels));
+        var starter = starterRead.AsTask();
+        var leaver = cache.GetAsync<string>("user:42", policy: null, leaving.Token).AsTask();
+        var stayer = cache.GetAsync<string>("user:42", policy: null, Token(stayerCancels)).AsTask();
+        await leaving.CancelAsync();
+
+        // What the reader that left changed is looked at while the read is open and checked once it is released, so a failure leaves no read behind.
+        var left = await Record.ExceptionAsync(() => leaver);
+        var whileOpen = (Cancelled: readToken.IsCancellationRequested, StarterDone: starter.IsCompleted, StayerDone: stayer.IsCompleted);
+        var runsWhileOpen = cache.RunsInFlight;
+        release.SetResult(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) });
+        (await starter, await stayer).Should().Be(("v", "v"));
+        left.Should().BeAssignableTo<OperationCanceledException>("the reader that cancelled stops waiting");
+        whileOpen.Should().Be((false, false, false), "the starter and another reader still waited for the read");
+        runsWhileOpen.Should().Be(1, "the read stays in the table for them");
+        readToken.CanBeCanceled.Should().Be(starterCancels, "a starter that cannot cancel never leaves, so nothing can cancel the read it runs");
+        reads.Should().Be(1);
+        (await cache.GetAsync<string>("user:42", policy: null, Token(starterCancels))).Should().Be("v", "the read a reader left still keeps the hit locally");
+        reads.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shared_read_goes_on_when_the_only_reader_that_joined_it_cancels(bool starterCancels)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(release.Task); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        using var leaving = new CancellationTokenSource();
+
+        var starterRead = cache.GetAsync<string>("user:42", policy: null, Token(starterCancels));
+        var starter = starterRead.AsTask();
+        var leaver = cache.GetAsync<string>("user:42", policy: null, leaving.Token).AsTask();
+        await leaving.CancelAsync();
+        var left = await Record.ExceptionAsync(() => leaver);
+        var late = cache.GetAsync<string>("user:42", policy: null, Ct).AsTask();
+
+        // Looked at while the read is open and checked once it is released, so a failure leaves no read behind.
+        var whileOpen = (Runs: cache.RunsInFlight, StarterDone: starter.IsCompleted, LateDone: late.IsCompleted);
+        release.SetResult(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) });
+        (await starter, await late).Should().Be(("v", "v"), "a reader after the one that left still joins the starter's read");
+        left.Should().BeAssignableTo<OperationCanceledException>("the reader that cancelled stops waiting");
+        whileOpen.Should().Be((1, false, false), "the starter still waited for the read");
+        reads.Should().Be(1);
+        cache.RunsInFlight.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Many_concurrent_readers_of_one_key_share_one_inner_read_in_every_round(int cancellableEvery)
+    {
+        const int Readers = 64;
+        const int Rounds = 200;
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(Volatile.Read(ref release).Task); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+
+        try
+        {
+            for (var round = 0; round < Rounds; round++)
+            {
+                // A key per round, since the hit of a round is kept locally. The readers start together and the read stays open until each of them waits on it.
+                var key = (CacheKey)$"user:{round}";
+                var value = $"v{round}";
+                Volatile.Write(ref release, new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously));
+                Volatile.Write(ref reads, 0);
+                var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var waiting = new CountdownEvent(Readers);
+                var allWaiting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var readers = Enumerable.Range(0, Readers).Select(reader => Task.Run(
+                    async () =>
+                    {
+                        await start.Task;
+                        var cancels = cancellableEvery != 0 && reader % cancellableEvery == 0;
+                        ValueTask<string?> read;
+                        try
+                        {
+                            read = cache.GetAsync<string>(key, policy: null, Token(cancels));
+                        }
+                        catch (Exception ex)
+                        {
+                            // A read that throws before it returns its task never waits. The round is told at once, so the test fails with this exception and not at its bound.
+                            allWaiting.TrySetException(ex);
+                            throw;
+                        }
+
+                        if (waiting.Signal())
+                        {
+                            allWaiting.SetResult(true);
+                        }
+
+                        return await read;
+                    },
+                    Ct)).ToArray();
+                start.SetResult();
+
+                // Counted while the read is open and checked once it is released. The read is released whatever happened, so a failure leaves no reader waiting.
+                int whileOpen;
+                try
+                {
+                    await WithinAsync(allWaiting.Task, $"Round {round}: the arrival of every reader at the open read");
+                    whileOpen = Volatile.Read(ref reads);
+                }
+                finally
+                {
+                    release.SetResult(new TestCacheEntry<string?> { Value = value, Expiration = Clock.GetUtcNow().AddMinutes(5) });
+                }
+
+                var values = await WithinAsync(Task.WhenAll(readers), $"Round {round}: the readers of the released read");
+                whileOpen.Should().Be(1, $"round {round}: every reader waits and the read is still open");
+                values.Should().AllBe(value);
+                Volatile.Read(ref reads).Should().Be(1, $"round {round}: no reader read again");
+            }
+        }
+        catch
+        {
+            LeaveRunTablesUnwatched();
+            throw;
+        }
+    }
+
+    /// <summary>The end of a shared read raced against readers that still arrive, with no read held open: the read ends before it yields or after, with a value or a failure.</summary>
+    /// <remarks>
+    /// What this can show, on the interleavings a run happens to produce: a reader that is never woken, a read left in the table when its round is over,
+    /// and a reader handed a value or a failure that is not of its round. A key is read in two rounds, a failing one and then one that finds the value,
+    /// so a failed read left behind would hand the second round the failure of the first.
+    /// What it cannot show: that one inner read is shared, since a reader that arrives after a read ended starts a new one by design. It also cannot show
+    /// that no interleaving breaks these, since it only samples them.
+    /// </remarks>
+    [Fact]
+    public async Task Readers_that_arrive_while_a_shared_read_ends_get_the_outcome_of_their_round_and_none_hangs()
+    {
+        const int Readers = 64;
+        const int ReadsPerReader = 4;
+        const int Rounds = 200;
+        var inner = RedisLikeTier.For<ICache>();
+        var current = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => EndingRead(Volatile.Read(ref current)));
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        using var neverCancelled = new CancellationTokenSource();
+
+        try
+        {
+            for (var round = 0; round < Rounds; round++)
+            {
+                Volatile.Write(ref current, round);
+                inner.ClearReceivedCalls();
+                var key = (CacheKey)$"user:{round / 2}";
+                var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var readers = Enumerable.Range(0, Readers).Select(reader => Task.Run(
+                    async () =>
+                    {
+                        // Every second reader cannot cancel, so readers of both kinds start reads and join them. Each reads again at once, so readers arrive while reads end.
+                        await start.Task;
+                        var token = reader % 2 == 0 ? CancellationToken.None : neverCancelled.Token;
+                        var outcomes = new string[ReadsPerReader];
+                        for (var read = 0; read < ReadsPerReader; read++)
+                        {
+                            try
+                            {
+                                outcomes[read] = $"value {await cache.GetAsync<string>(key, policy: null, token)}";
+                            }
+                            catch (InvalidOperationException ex)
+                            {
+                                outcomes[read] = $"failure {ex.Message}";
+                            }
+                        }
+
+                        return outcomes;
+                    },
+                    Ct)).ToArray();
+                start.SetResult();
+
+                var outcomes = await WithinAsync(Task.WhenAll(readers), $"Round {round}: the readers of a read that ends while they arrive");
+                var expected = ReadFails(round) ? $"failure round {round}" : $"value v{round}";
+                outcomes.SelectMany(perReader => perReader).Should().AllBe(expected, $"round {round}: each reader gets what a read of this round ended with");
+                cache.RunsInFlight.Should().Be(0, $"round {round}: every reader is back, so no read is left");
+            }
+        }
+        catch
+        {
+            LeaveRunTablesUnwatched();
+            throw;
+        }
     }
 
     [Fact]
@@ -55,6 +444,28 @@ public class InnerTierOutageTests
         reads.Should().Be(2, "each keeps the hit with its own policy's local lifetime");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_cold_read_with_the_lowest_local_lifetime_there_is_reads_apart_from_one_with_that_lifetime_not_set(bool whileDisconnected)
+    {
+        var inner = RedisLikeTier.For<ICache>();
+        var release = new TaskCompletionSource<ICacheEntry<string?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<string?>>(release.Task); });
+        using var cache = InMemoryMultilayer.Cache(inner: inner, clock: Clock);
+        var lowest = whileDisconnected ? new CachePolicy { LocalExpirationDisconnected = TimeSpan.MinValue } : new CachePolicy { LocalExpiration = TimeSpan.MinValue };
+
+        var unsetRead = cache.GetAsync<string>("user:42", new CachePolicy(), Ct);
+        var unset = unsetRead.AsTask();
+        var lowestLived = cache.GetAsync<string>("user:42", lowest, Ct).AsTask();
+        release.SetResult(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddMinutes(5) });
+
+        (await unset, await lowestLived).Should().Be(("v", "v"));
+        reads.Should().Be(2, "a lifetime that is set, however low, is not one that is not set");
+    }
+
     [Fact]
     public async Task Concurrent_cold_reads_with_equivalent_policies_share_one_inner_read()
     {
@@ -74,8 +485,9 @@ public class InnerTierOutageTests
         reads.Should().Be(1, "two policies built separately with the same local lifetime read alike");
     }
 
-    [Fact]
-    public async Task Concurrent_cold_hash_reads_of_different_fields_share_one_inner_read()
+    [Theory]
+    [MemberData(nameof(ReaderTokens))]
+    public async Task Concurrent_cold_hash_reads_of_different_fields_share_one_inner_read(bool starterCancels, bool joinerCancels)
     {
         var inner = RedisLikeTier.For<IHashCache>();
         var release = new TaskCompletionSource<ICacheEntry<IDictionary<string, string?>>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -84,9 +496,9 @@ public class InnerTierOutageTests
             .Returns(_ => { Interlocked.Increment(ref reads); return new ValueTask<ICacheEntry<IDictionary<string, string?>>>(release.Task); });
         using var cache = InMemoryMultilayer.HashCache(inner: inner, clock: Clock);
 
-        var aRead = cache.GetItemAsync<string>("user:42", "a", policy: null, Ct);
+        var aRead = cache.GetItemAsync<string>("user:42", "a", policy: null, Token(starterCancels));
         var a = aRead.AsTask();
-        var b = cache.GetItemAsync<string>("user:42", "b", policy: null, Ct).AsTask();
+        var b = cache.GetItemAsync<string>("user:42", "b", policy: null, Token(joinerCancels)).AsTask();
         release.SetResult(new TestCacheEntry<IDictionary<string, string?>>
         {
             Value = new Dictionary<string, string?> { ["a"] = "1", ["b"] = "2" },
@@ -820,6 +1232,45 @@ public class InnerTierOutageTests
     [Fact]
     public void The_connection_monitor_is_on_by_default() =>
         new CacheOptions().ConnectionMonitorEnabled.Should().BeTrue();
+
+    private static CancellationToken Token(bool cancels) => cancels ? Ct : CancellationToken.None;
+
+    /// <summary>Waits for <paramref name="work"/> within <see cref="StressBound"/> and the test's token, and fails the test by name of what did not finish.</summary>
+    private static async Task<T> WithinAsync<T>(Task<T> work, string what)
+    {
+        try
+        {
+            return await work.WaitAsync(StressBound, Ct);
+        }
+        catch (TimeoutException)
+        {
+            throw new Xunit.Sdk.XunitException($"{what} did not finish within {StressBound.TotalSeconds:0} s.");
+        }
+    }
+
+    /// <summary>For a stress test that failed. The wait for run tables after each test has no bound, so a run the failure left in the table would hang it and hide the failure.</summary>
+    private static void LeaveRunTablesUnwatched() => RunTables.Take(TestContext.Current.Test!.UniqueID);
+
+    // Rounds take turns: the read fails after it yields, finds the value before it yields, fails before it yields, finds the value after it yields.
+    private static bool ReadFails(int round) => round % 2 == 0;
+
+    private static ValueTask<ICacheEntry<string?>> EndingRead(int round)
+    {
+        if (round % 4 is 0 or 3)
+        {
+            return EndingReadAfterYieldAsync(round);
+        }
+
+        return ReadFails(round) ? throw new InvalidOperationException($"round {round}") : new ValueTask<ICacheEntry<string?>>(FoundIn(round));
+    }
+
+    private static async ValueTask<ICacheEntry<string?>> EndingReadAfterYieldAsync(int round)
+    {
+        await Task.Yield();
+        return ReadFails(round) ? throw new InvalidOperationException($"round {round}") : FoundIn(round);
+    }
+
+    private static TestCacheEntry<string?> FoundIn(int round) => new() { Value = $"v{round}", Expiration = Clock.GetUtcNow().AddMinutes(5) };
 
     private static async Task IgnoreCancellation(Func<Task> call)
     {
