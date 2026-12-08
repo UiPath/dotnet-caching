@@ -1,0 +1,170 @@
+using UiPath.Caching.Broadcast;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
+
+namespace UiPath.Caching.Migration;
+
+/// <summary>A set cache of the router: the application's set cache, or the drain switch while its group moves. A cache that the key move setup names refuses
+/// every call until the library is up, since a node that does not know its group's state must not add to either side; any other is served at once.</summary>
+internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
+{
+    private const string NoClear = "A set cache has no clear through the router: remove its keys with RemoveAsync.";
+
+    private readonly RouterCore _core;
+    private readonly RouterSetCacheRegistration _registration;
+    private volatile ISetCache? _library;
+
+    public RoutedSetCache(RouterCore core, RouterSetCacheRegistration registration, bool moves)
+    {
+        _core = core;
+        _registration = registration;
+        _library = moves ? null : registration.Cache;
+        core.Register(this);
+    }
+
+    public bool IsSubscribed => _library is not null;
+
+    public TopicKey? Topic => null;
+
+    public string Name => _registration.Cache.Name;
+
+    internal ISetCache? Library => _library;
+
+    private ISetCache Path => _library ?? throw new CacheUnavailableException($"Set cache '{_registration.Name}' is not ready: the router's library has not started.");
+
+    public IRouterParticipant.IAttachment Prepare(LibraryParts library) => new Attachment(this, LibraryClient(library));
+
+    public async ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.AddAsync(cacheKey, item, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.AddAsync(cacheKey, items, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.AddAsync(cacheKey, items, expiration, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.AddAsync(cacheKey, items, expiration, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<T?> PopAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.PopAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<IReadOnlyCollection<T?>> PopAsync<T>(CacheKey cacheKey, long count, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.PopAsync<T>(cacheKey, count, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<IReadOnlyCollection<T?>> MembersAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.MembersAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> ContainsItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.ContainsItemAsync(cacheKey, item, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<long> CountAsync<T>(CacheKey cacheKey, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.CountAsync<T>(cacheKey, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> RemoveItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.RemoveItemAsync(cacheKey, item, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<long> RemoveItemsAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.RemoveItemsAsync(cacheKey, items, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.RemoveAsync<T>(cacheKey, token).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default)
+    {
+        using var admission = _core.Admit();
+        return await Path.ContainsAsync<T>(cacheKey, token).ConfigureAwait(false);
+    }
+
+    public ValueTask ClearAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException(NoClear);
+
+    public Task WhenPendingSettledAsync() => Task.CompletedTask;
+
+    public IReadOnlyList<(string Cache, string Key, DateTimeOffset Until)> PendingKeys() => [];
+
+    public Task StopRetriesAsync() => Task.CompletedTask;
+
+    public void WarnRetriesInFlight()
+    {
+        // A set call has no retry that outlives it.
+    }
+
+    public void ResetLocal()
+    {
+        // A set cache keeps no local copy.
+    }
+
+    public void EvictLocal(string key)
+    {
+        // A set cache keeps no local copy.
+    }
+
+    public Task FlushAsync() => Task.CompletedTask;
+
+    public Task InvalidateAsync() => Task.CompletedTask;
+
+    public void Dispose()
+    {
+        // The application's set cache belongs to the application.
+    }
+
+    // The drain switch when the key move setup binds the cache; the application's set cache otherwise.
+    private ISetCache LibraryClient(LibraryParts library)
+    {
+        if (library.KeyMove is not { } plane || library.Binder?.BindSet(_registration.Name) is not { } keys || _registration.Cache is not RedisSetCache redis)
+        {
+            return _registration.Cache;
+        }
+
+        return new KeyMoveSetClient(new KeyMoveSetClientParts(_registration.Group, _registration.Name, keys.InPlace, keys.Standard, redis, plane, _core.Clock, SetCacheRuntime.Of(redis))
+        {
+            Options = library.Binder.Options,
+        });
+    }
+
+    private sealed class Attachment(RoutedSetCache owner, ISetCache library) : IRouterParticipant.IAttachment
+    {
+        public void Commit() => owner._library = library;
+
+        public void Dispose()
+        {
+            // Nothing is held until the commit.
+        }
+    }
+}

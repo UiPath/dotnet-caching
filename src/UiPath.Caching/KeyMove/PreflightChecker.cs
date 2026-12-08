@@ -22,7 +22,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     /// <param name="readMemoryLimit">Whether to query Redis for the limit when the step uses the memory verdict.</param>
     /// <param name="cancellationToken">Cancels the primary checks.</param>
     /// <param name="sourceLayoutScripts">The source layout validation scripts for this move group.</param>
-    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null)
+    /// <param name="drainCaches">The group holds set caches, which switch sides only through scripts.</param>
+    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false)
     {
         var failures = new List<PreflightFailure>();
         var memory = new List<PrimaryMemory>();
@@ -31,7 +32,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
             CheckReplicas(failures, master, probe);
-            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, cancellationToken).ConfigureAwait(false);
+            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, drainCaches, cancellationToken).ConfigureAwait(false);
             CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? MultiplexerTopology.EvictionPolicyFromInfo(info), replicasOnly);
             if (!replicasOnly)
             {
@@ -327,7 +328,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     }
 
     // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote.
-    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, CancellationToken cancellationToken)
+    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, bool drainCaches, CancellationToken cancellationToken)
     {
         try
         {
@@ -336,6 +337,10 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             if (scripts != ScriptSupport.Scripts && sourceLayoutScripts is { Count: > 0 })
             {
                 failures.Add(new PreflightFailure(SourceLayoutRequiresScripts, $"{master}: a registered source layout requires Redis scripting."));
+            }
+            else if (scripts != ScriptSupport.Scripts && drainCaches)
+            {
+                failures.Add(new PreflightFailure(DrainScriptsRequiredException.Reason, $"{master}: a set cache of the group switches sides only through Redis scripting."));
             }
             else if (scripts == ScriptSupport.Unsupported)
             {

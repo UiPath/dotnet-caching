@@ -18,6 +18,9 @@ public interface IRouter
     IHashCache<T> GetHash<T>(string cacheName)
         where T : class;
 
+    /// <summary>The routed set cache. While its group moves, adds go to one side after a check of the other, reads take both sides, and a member is never copied.</summary>
+    ISetCache GetSet(string cacheName);
+
     /// <summary>Clears one routed cache by name. A group whose keys are moving has its own clear.</summary>
     /// <remarks>An in-place clear blocks local writers while draining and scanning. The router source timeout bounds the local drain, the pending-mutation wait and lease acquisition. Each scan has the configured cache scan timeout and observes caller cancellation. Cleanup has a fresh budget. The local fence reopens when that budget ends, and the shared source fence remains held until the scan stops and the lease is released.</remarks>
     /// <exception cref="NotSupportedException">The cache is registered with no source, which is the only way the router clears keys.</exception>

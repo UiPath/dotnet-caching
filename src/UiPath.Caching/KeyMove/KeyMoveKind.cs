@@ -8,4 +8,7 @@ internal enum KeyMoveKind
 
     /// <summary>A hash, whose length is its field count, its <c>HLEN</c>.</summary>
     Hash,
+
+    /// <summary>A set, which is never copied: its two sides switch by the drain scripts, so no scan, sweep or inventory reads its keys.</summary>
+    Set,
 }

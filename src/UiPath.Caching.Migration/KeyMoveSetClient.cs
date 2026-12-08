@@ -1,0 +1,375 @@
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Policies;
+using UiPath.Caching.Telemetry;
+
+namespace UiPath.Caching.Migration;
+
+/// <summary>The library path of a set cache while its group is in key move: the drain switch, which never copies a member. Adds go to the target side
+/// after a check of the other side, reads take the other side first, and off or an unmanaged cache uses the plain path at the plain path's cost.</summary>
+internal sealed partial class KeyMoveSetClient : ISetCache
+{
+    private const CommandFlags Master = CommandFlags.DemandMaster;
+    private const int MaxReplans = 3;
+    private const string BadArgument = "A drain script refused an argument of the set client.";
+    private const string GaveUp = "The resilience pipeline gave up a drain call of the set client.";
+
+    private readonly KeyMoveSetClientParts _p;
+    private readonly SetCacheRuntime _r;
+    private readonly NegativeHints _hints;
+
+    public KeyMoveSetClient(KeyMoveSetClientParts parts)
+    {
+        _p = parts ?? throw new ArgumentNullException(nameof(parts));
+        _r = parts.Runtime;
+        _hints = new NegativeHints(parts.Clock, parts.Options.HintTtl, parts.Options.MaxHints);
+    }
+
+    public string Name => _p.Plain.Name;
+
+    internal NegativeHints Hints => _hints;
+
+    public void Dispose()
+    {
+        // The plain path belongs to the caller.
+    }
+
+    public ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var plan = PlanFor(write: true);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.AddAsync(cacheKey, item, policy, token) : AddOnDrainAsync(plan, cacheKey, item, policy, token);
+    }
+
+    public ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CachePolicy? policy, CancellationToken token = default)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var plan = PlanFor(write: true);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.AddAsync(cacheKey, items, policy, token) : AddOnDrainAsync(plan, cacheKey, items, policy, token);
+    }
+
+    public ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var plan = PlanFor(write: true);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.AddAsync(cacheKey, items, expiration, policy, token) : AddOnDrainAsync(plan, cacheKey, items, expiration, policy, token);
+    }
+
+    public ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var plan = PlanFor(write: true);
+        return plan.Mode == KeyMoveMode.Plain ? _p.Plain.AddAsync(cacheKey, items, expiration, policy, token) : AddOnDrainAsync(plan, cacheKey, items, expiration, policy, token);
+    }
+
+    internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+
+    private static string Text(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentNullException(nameof(cacheKey)) : cacheKey.Name;
+
+    private static long Milliseconds(TimeSpan life) => Math.Max(1, (long)Math.Ceiling(life.TotalMilliseconds));
+
+    // A refusal under the identity or side the client planned with: the state moved on, so the call is planned again.
+    private static bool Replans(long code) => code is MoveScripts.IdentityMismatch or MoveScripts.DrainSideMismatch or MoveScripts.DrainNotDurable;
+
+    private static long Checked(long code) => code == MoveScripts.DrainBadArgument ? throw new InvalidOperationException(BadArgument) : code;
+
+    private static MoveSide SideOf(string side) => side == DrainSides.New ? MoveSide.Standard : MoveSide.InPlace;
+
+    // A failure of Redis answers as the plain cache does; a refusal of the move, a cancelled call and a bad argument reach the caller.
+    private static bool Absorbed(Exception ex, CancellationToken token) =>
+        ex is not (CacheUnavailableException or InvalidOperationException or OutOfMemoryException) && !(ex is OperationCanceledException && token.IsCancellationRequested);
+
+    private static async Task<long> NativeAddCoreAsync(Sides sides, RedisValue[] values, long? px)
+    {
+        var transaction = sides.Data.Db.CreateTransaction();
+        var added = transaction.SetAddAsync(sides.Target, values, Master);
+        _ = px is { } life ? transaction.KeyExpireAsync(sides.Target, TimeSpan.FromMilliseconds(life), Master) : transaction.KeyPersistAsync(sides.Target, Master);
+        return await transaction.ExecuteAsync(Master).ConfigureAwait(false) ? await added.ConfigureAwait(false) : 0;
+    }
+
+    // One Redis call through a pipeline of the set cache; a pipeline that gives up fails the call as a Redis error would.
+    private static async Task<TResult> RunAsync<TResult>(IResiliencePipeline pipeline, Func<Task<TResult>> call, CancellationToken token)
+    {
+        var (ran, value) = await pipeline.ExecuteAsync<(bool, TResult), Func<Task<TResult>>>(
+            static async (call, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return (true, await call().ConfigureAwait(false));
+            },
+            call,
+            (false, default!),
+            token).ConfigureAwait(false);
+        return ran ? value : throw new RedisException(GaveUp);
+    }
+
+    private RedisValue[] Serialize<T>(IEnumerable<T> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        return [.. items.Select(Serialize)];
+    }
+
+    private RedisValue Serialize<T>(T item) => _r.Serializer.Serialize(item);
+
+    private CacheUnavailableException Unavailable() => new($"Set cache '{_p.CacheId}' is closed while its group moves.");
+
+    private async ValueTask<bool> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token) =>
+        await AddOnDrainAsync<T>(plan, cacheKey, [Serialize(item)], _r.PolicyLife(policy), async () => await _p.Plain.AddAsync(cacheKey, item, policy, token).ConfigureAwait(false) ? 1 : 0, token).ConfigureAwait(false) > 0;
+
+    private ValueTask<long> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, IEnumerable<T> items, CachePolicy? policy, CancellationToken token) =>
+        AddOnDrainAsync<T>(plan, cacheKey, Serialize(items), _r.PolicyLife(policy), () => _p.Plain.AddAsync(cacheKey, items, policy, token), token);
+
+    private ValueTask<long> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, IEnumerable<T> items, TimeSpan expiration, CachePolicy? policy, CancellationToken token)
+    {
+        CacheExpiration.ThrowIfNotPositive(expiration);
+        return AddOnDrainAsync<T>(plan, cacheKey, Serialize(items), expiration, () => _p.Plain.AddAsync(cacheKey, items, expiration, policy, token), token);
+    }
+
+    private ValueTask<long> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
+    {
+        var life = CacheExpiration.ToDuration(expiration, _p.Clock.GetUtcNow());
+        return AddOnDrainAsync<T>(plan, cacheKey, Serialize(items), life, () => _p.Plain.AddAsync(cacheKey, items, expiration, policy, token), token);
+    }
+
+    private async ValueTask<long> AddOnDrainAsync<T>(KeyMovePlan plan, CacheKey cacheKey, RedisValue[] values, TimeSpan life, Func<ValueTask<long>> plain, CancellationToken token)
+    {
+        var key = Text(cacheKey);
+        plan = await AdmitWriteAsync(plan, token).ConfigureAwait(false);
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return await plain().ConfigureAwait(false);
+        }
+
+        if (values.Length == 0)
+        {
+            return 0;
+        }
+
+        var add = new SetAdd(values, life == TimeSpan.MaxValue ? null : Milliseconds(life));
+        return await ObserveAsync<T, long>(nameof(AddAsync), () => PlaceAsync(plan, key, add, plain, token), 0, static added => added > 0, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<long> PlaceAsync(KeyMovePlan plan, string key, SetAdd add, Func<ValueTask<long>> plain, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < MaxReplans; attempt++)
+        {
+            using (var unit = _p.Plane.Enter(_p.Group, promotion: false))
+            {
+                if (unit is not null && unit.Id == plan.Act?.Id && SidesOf(plan, key) is { } sides && await AddOnceAsync(sides, add, token).ConfigureAwait(false))
+                {
+                    return add.Added;
+                }
+            }
+
+            plan = await WritePlanAsync(token).ConfigureAwait(false);
+            if (plan.Mode == KeyMoveMode.Plain)
+            {
+                return add.Added + await plain().ConfigureAwait(false);
+            }
+        }
+
+        throw Unavailable();
+    }
+
+    // True when every member is placed; false when a script refused under an identity or side that changed, and the members left are planned again.
+    private async Task<bool> AddOnceAsync(Sides sides, SetAdd add, CancellationToken token)
+    {
+        if (sides.Native && await OtherGoneAsync(sides, token).ConfigureAwait(false))
+        {
+            add.Added += await RunAsync(_r.Write, () => NativeAddCoreAsync(sides, [.. add.Pending.Select(i => add.Values[i])], add.Px), token).ConfigureAwait(false);
+            add.Pending = [];
+            return true;
+        }
+
+        var left = new List<int>();
+        foreach (var chunk in add.Pending.Chunk(MoveScripts.MaxDrainMembers))
+        {
+            if (left.Count > 0)
+            {
+                left.AddRange(chunk);
+                continue;
+            }
+
+            var codes = await PlaceChunkAsync(sides, add, chunk, token).ConfigureAwait(false);
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                if (Replans(codes[i]))
+                {
+                    left.Add(chunk[i]);
+                }
+                else
+                {
+                    add.Added += Checked(codes[i]);
+                }
+            }
+        }
+
+        add.Pending = [.. left];
+        return left.Count == 0;
+    }
+
+    // Two pipelined rounds: the other side's check of every member, then every target write, so a batch costs two round trips and not two per member.
+    private async Task<long[]> PlaceChunkAsync(Sides sides, SetAdd add, int[] chunk, CancellationToken token)
+    {
+        var presences = new DrainPresence?[chunk.Length];
+        if (!OtherAbsent(sides))
+        {
+            var checks = new Task<DrainPresence>[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                checks[i] = CheckOtherAsync(sides, add.Values[chunk[i]], add.Px, token);
+            }
+
+            var found = await Task.WhenAll(checks).ConfigureAwait(false);
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                presences[i] = found[i];
+            }
+        }
+
+        var writes = new Task<long>[chunk.Length];
+        for (var i = 0; i < chunk.Length; i++)
+        {
+            writes[i] = PlaceMemberAsync(sides, add.Values[chunk[i]], add.Px, presences[i], token);
+        }
+
+        return await Task.WhenAll(writes).ConfigureAwait(false);
+    }
+
+    private Task<DrainPresence> CheckOtherAsync(Sides sides, RedisValue member, long? px, CancellationToken token) =>
+        RunAsync(_r.Write, () => sides.Data.Scripts.SetPresentAsync(sides.Other, sides.OtherControl, sides.Id, sides.OtherSide, member, px ?? MoveScripts.KeepExpiry), token);
+
+    // After the other side's check: SEXPC or SADDC on the target. An add with no expiration gives a new target the other side's remaining life,
+    // and none only when that side has none, so a move never makes a set that outlives the one it drains. No check means the other side is absent.
+    private Task<long> PlaceMemberAsync(Sides sides, RedisValue member, long? px, DrainPresence? presence, CancellationToken token)
+    {
+        if (presence is not { } found)
+        {
+            return AddToTargetAsync(sides, member, px ?? MoveScripts.NoExpiry, otherMayExist: false, token);
+        }
+
+        if (found.Code < 0)
+        {
+            return Task.FromResult(found.Code);
+        }
+
+        var life = px ?? (found.RemainingMs >= 0 ? Math.Max(1, found.RemainingMs) : MoveScripts.NoExpiry);
+        switch (found.Code)
+        {
+            case 1:
+                return RefreshTargetAsync(sides, life, token);
+            case 2:
+                NoteAbsent(sides);
+                return AddToTargetAsync(sides, member, px ?? MoveScripts.NoExpiry, otherMayExist: false, token);
+            default:
+                return AddToTargetAsync(sides, member, life, otherMayExist: true, token);
+        }
+    }
+
+    private Task<long> AddToTargetAsync(Sides sides, RedisValue member, long px, bool otherMayExist, CancellationToken token) =>
+        RunAsync(_r.Write, () => sides.Data.Scripts.SetAddAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, member, px, otherMayExist), token);
+
+    private async Task<long> RefreshTargetAsync(Sides sides, long life, CancellationToken token)
+    {
+        var refreshed = await RunAsync(_r.Write, () => sides.Data.Scripts.SetExpireAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, life, otherMayExist: true), token).ConfigureAwait(false);
+        return refreshed < 0 ? refreshed : 0;
+    }
+
+    // In done after the sweep nothing adds to the old side, so once it is gone the native add of the receiving side is safe; until then the check stays.
+    private async Task<bool> OtherGoneAsync(Sides sides, CancellationToken token)
+    {
+        if (OtherAbsent(sides))
+        {
+            return true;
+        }
+
+        if (await RunAsync(_r.Read, () => sides.Data.Db.KeyExistsAsync(sides.Other, Master), token).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        NoteAbsent(sides);
+        return true;
+    }
+
+    private ValueTask<KeyMovePlan> WritePlanAsync(CancellationToken token) => AdmitWriteAsync(PlanFor(write: true), token);
+
+    private async ValueTask<KeyMovePlan> AdmitWriteAsync(KeyMovePlan plan, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var until = _p.Clock.GetTimestamp() + (long)((plan.Rules.WriteWait ?? TimeSpan.Zero).TotalSeconds * _p.Clock.TimestampFrequency);
+        while (plan.Mode == KeyMoveMode.Wait && _p.Clock.GetTimestamp() < until)
+        {
+            await Task.Delay(_p.Options.AdmissionPoll, _p.Clock, token).ConfigureAwait(false);
+            plan = PlanFor(write: true);
+        }
+
+        return plan.Mode is KeyMoveMode.Wait or KeyMoveMode.Unavailable || (plan.Mode != KeyMoveMode.Plain && plan.Act is null) ? throw Unavailable() : plan;
+    }
+
+    private KeyMovePlan ReadPlan(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var plan = PlanFor(write: false);
+        return plan.Mode == KeyMoveMode.Unavailable || (plan.Mode != KeyMoveMode.Plain && plan.Act is null) ? throw Unavailable() : plan;
+    }
+
+    // The two sides of the key under the plan's state, as the drain scripts derive them from the control record; null without a connection.
+    private Sides? SidesOf(KeyMovePlan plan, string key)
+    {
+        if (plan.Act is not { } act || _p.Plane.Data is not { } data)
+        {
+            return null;
+        }
+
+        var target = DrainSides.Target(act.NPop, act.Direction, act.State);
+        var (targetKey, otherKey) = target == DrainSides.New ? (_p.StandardKey(key), _p.InPlaceKey(key)) : (_p.InPlaceKey(key), _p.StandardKey(key));
+        var other = target == DrainSides.New ? DrainSides.Old : DrainSides.New;
+        var native = act.State == KeyMoveStates.Done && act.Swept;
+        return new Sides(data, key, plan.Identity, act.Id, targetKey, target, data.Names.ControlFor(_p.Group, targetKey), otherKey, other, data.Names.ControlFor(_p.Group, otherKey), native);
+    }
+
+    private Sides SidesOrClosed(KeyMovePlan plan, CacheKey cacheKey) => SidesOf(plan, Text(cacheKey)) ?? throw Unavailable();
+
+    // The hint carries the plan's identity, and only an add reads it: its scripts refuse a call under an identity the state left.
+    private bool OtherAbsent(Sides sides) => _hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+
+    private void NoteAbsent(Sides sides) => _hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+
+    // Times the call and reports it as the set cache does; a failure of Redis is logged and answers <paramref name="failed"/>.
+    private async ValueTask<TResult> ObserveAsync<T, TResult>(string method, Func<ValueTask<TResult>> call, TResult failed, Func<TResult, bool> hit, CancellationToken token)
+    {
+        var operation = new TelemetryScope(_r.Telemetry, _p.Clock, Name, method, typeof(T));
+        var result = failed;
+        try
+        {
+            result = await call().ConfigureAwait(false);
+            operation.Stop();
+        }
+        catch (Exception ex) when (Absorbed(ex, token))
+        {
+            operation.Stop();
+            _r.LogFailure(ex);
+        }
+        finally
+        {
+            operation.Track(hit(result));
+        }
+
+        return result;
+    }
+
+    private sealed record Sides(KeyMoveData Data, string Key, string Identity, string Id, RedisKey Target, string TargetSide, RedisKey TargetControl, RedisKey Other, string OtherSide, RedisKey OtherControl, bool Native);
+
+    private sealed class SetAdd(RedisValue[] values, long? px)
+    {
+        public RedisValue[] Values { get; } = values;
+
+        /// <summary>The life in ms, or null for an add with no expiration.</summary>
+        public long? Px { get; } = px;
+
+        /// <summary>The indexes of the members not yet placed.</summary>
+        public int[] Pending { get; set; } = [.. Enumerable.Range(0, values.Length)];
+
+        public long Added { get; set; }
+    }
+}

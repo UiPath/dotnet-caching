@@ -86,7 +86,7 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -107,7 +107,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -117,7 +117,8 @@ public sealed class KeyMoveBuilder
         var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key)).GroupBy(r => r.Value.Group, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless);
-        var keySpace = new RegisteredKeySpace(caches, prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl));
+        // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
+        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl));
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
         {
             Alert = _alert,
@@ -135,7 +136,7 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames)
     {
         var router = RequireRoutedCache(cache, groups, routed);
         RefuseOtherParts(cache, router);
@@ -148,7 +149,7 @@ public sealed class KeyMoveBuilder
         ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern);
         var inPlace = InPlaceKeysOf(cache, router);
 
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames))
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames, setNames))
         {
             InPlaceKind = router.SourceKeyKind,
             SourceLayoutValidation = router.SourceLayoutValidation,
@@ -387,21 +388,38 @@ public sealed class KeyMoveBuilder
     }
 
     // The router registration decides what a cache stores: a hash cache is the one added with AddHash. A registration that names another kind is a mistake.
-    private static KeyMoveKind KindOf(KeyMoveCacheRegistration cache, IReadOnlySet<string>? hashNames)
+    private static KeyMoveKind KindOf(KeyMoveCacheRegistration cache, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames)
     {
-        if (hashNames is null)
+        if (hashNames is null && setNames is null)
         {
             return cache.Kind;
         }
 
-        var kind = hashNames.Contains(cache.Name) ? KeyMoveKind.Hash : KeyMoveKind.String;
+        var kind = KindOf(cache.Name, hashNames, setNames);
         if (cache.Kind != KeyMoveKind.String && cache.Kind != kind)
         {
-            throw new InvalidOperationException($"The key move cache '{cache.Name}' is registered with the router as {(kind == KeyMoveKind.Hash ? "a hash cache" : "a string cache")}, which its kind disagrees with.");
+            throw new InvalidOperationException($"The key move cache '{cache.Name}' is registered with the router as {KindName(kind)}, which its kind disagrees with.");
         }
 
         return kind;
     }
+
+    private static KeyMoveKind KindOf(string name, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames)
+    {
+        if (hashNames?.Contains(name) == true)
+        {
+            return KeyMoveKind.Hash;
+        }
+
+        return setNames?.Contains(name) == true ? KeyMoveKind.Set : KeyMoveKind.String;
+    }
+
+    private static string KindName(KeyMoveKind kind) => kind switch
+    {
+        KeyMoveKind.Hash => "a hash cache",
+        KeyMoveKind.Set => "a set cache",
+        _ => "a string cache",
+    };
 
     private static void ValidateKeyspace(KeyMoveCacheRegistration cache, string prefix, string pattern)
     {

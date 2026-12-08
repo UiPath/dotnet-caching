@@ -23,6 +23,7 @@ internal sealed partial class MoveScripts
     internal const string DrainMarkPrefix = "sd:";
 
     // SPRESENT, on the other side. KEYS 1 set, 2 ctl. ARGV 1 id, 2 side, 3 member, 4 px (-1 persist, 0 keep, else ms).
+    // Returns the code and the set's remaining life in ms after the refresh (PTTL: -1 none, -2 no set).
     internal const string SetPresentScript = DrainPrefix + ExtendOnly + """
         if ARGV[2] == target(c) then return -2 end
         local px = whole(ARGV[4])
@@ -32,9 +33,10 @@ internal sealed partial class MoveScripts
         if exists == 1 then
           if px == -1 then redis.call('PERSIST', KEYS[1]) elseif px > 0 then extend(KEYS[1], px) end
         end
-        if present == 1 then return 1 end
-        if exists == 1 then return 0 end
-        return 2
+        local life = redis.call('PTTL', KEYS[1])
+        if present == 1 then return {1, life} end
+        if exists == 1 then return {0, life} end
+        return {2, life}
         """;
 
     // SADDC, on the target. KEYS 1 set, 2 ctl. ARGV 1 id, 2 side, 3 member, 4 px, 5 mode ('max' while the other side may exist, else 'set').
@@ -149,6 +151,7 @@ internal sealed partial class MoveScripts
         """;
 
     private const string NoApproval = "-";
+    private const long NoLife = -2;
     private const string ExtendMode = "max";
     private const string ReplaceMode = "set";
     private const string CommandMapDisabled = "This operation has been disabled in the command-map";
@@ -190,9 +193,13 @@ internal sealed partial class MoveScripts
     private static readonly int MaxDrainMarkField = int.Parse(MaxDrainMarkBytes, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>SPRESENT: tests the member on the other side and refreshes that side's life in the same step.</summary>
-    /// <returns>1 present, 0 absent from an existing set, 2 no set; -1 identity, -3 not durable, -2 the side is the target.</returns>
-    public Task<long> SetPresentAsync(RedisKey set, RedisKey control, string id, string side, RedisValue member, long px) =>
-        DrainLongAsync(SetPresentScript, set, control, [id, side, member, px]);
+    /// <returns>The code, 1 present, 0 absent from an existing set, 2 no set, or -1 identity, -3 not durable, -2 the side is the target, -8 a bad px;
+    /// and the set's remaining life after the refresh, as PTTL gives it.</returns>
+    public async Task<DrainPresence> SetPresentAsync(RedisKey set, RedisKey control, string id, string side, RedisValue member, long px)
+    {
+        var reply = await DrainEvaluateAsync(SetPresentScript, [set, control], [id, side, member, px]).ConfigureAwait(false);
+        return reply.Resp2Type == ResultType.Integer ? new DrainPresence((long)reply, NoLife) : new DrainPresence((long)reply[0], (long)reply[1]);
+    }
 
     /// <summary>SADDC: adds the member on the target side.</summary>
     /// <param name="otherMayExist">Whether the other side may still exist; while it may, the target's life is only extended.</param>
