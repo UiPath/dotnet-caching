@@ -26,7 +26,7 @@ public sealed partial class InstancePromotionTests
         using var scope = new AssertionScope();
         result.Should().NotBeNull();
         result!.Value.Reason.Should().Be(ExecAbortReply);
-        breaker.State.Should().Be((blamesSource ?? BelowQueuedDelete(kit.SrcCapabilities.Version)) ? SourceBreakerState.Open : SourceBreakerState.Closed);
+        breaker.State.Should().Be((blamesSource ?? BelowQueuedDelete(kit.RawSrc, kit.SrcCapabilities.Version)) ? SourceBreakerState.Open : SourceBreakerState.Closed);
         (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, logical).Effect.Data)).Should().BeFalse("the probe writes nothing");
     }
 
@@ -72,7 +72,7 @@ public sealed partial class InstancePromotionTests
 
         using var scope = new AssertionScope();
         result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.NotSent, ExecAbortReply));
-        breaker.State.Should().Be((blamesSource ?? BelowQueuedDelete(kit.SrcCapabilities.Version)) ? SourceBreakerState.Open : SourceBreakerState.Closed);
+        breaker.State.Should().Be((blamesSource ?? BelowQueuedDelete(kit.RawSrc, kit.SrcCapabilities.Version)) ? SourceBreakerState.Open : SourceBreakerState.Closed);
     }
 
     [Theory]
@@ -112,6 +112,50 @@ public sealed partial class InstancePromotionTests
         second!.Value.Reason.Should().Be(ExecAbortReply);
         afterFirst.Should().Be(SourceBreakerState.Closed, "one failure of two: the discard and its probe count once");
         breaker.State.Should().Be(SourceBreakerState.Open, "the second discarded write is the second count");
+    }
+
+    [Theory]
+    [InlineData(ProductVariant.Redis, "7.2.4", "7.2.4", false)]
+    [InlineData(ProductVariant.Redis, "7.4.0", "7.4.0", true)]
+    [InlineData(ProductVariant.Redis, "8.0.0", "6.2.0", false)]
+    [InlineData(ProductVariant.Redis, "8.0.0", null, false)]
+    [InlineData(ProductVariant.Valkey, "7.2.4", "7.2.4", false)]
+    [InlineData(ProductVariant.Valkey, "8.0.3", "7.2.4", false)]
+    [InlineData(ProductVariant.Valkey, "8.1.12", "7.2.4", true)]
+    [InlineData(ProductVariant.Valkey, "9.2.0", "7.2.4", true)]
+    [InlineData(ProductVariant.Valkey, "8.1.0-rc1", "7.2.4", false)]
+    [InlineData(ProductVariant.Valkey, null, "7.2.4", false)]
+    [InlineData(ProductVariant.Garnet, "1.0.0", "8.0.0", false)]
+    [InlineData(ProductVariant.Dragonfly, "1.0.0", "8.0.0", false)]
+    public void A_delete_only_transaction_is_queued_under_a_full_memory_by_the_product_and_its_own_version(ProductVariant product, string? productVersion, string? reportedVersion, bool queued)
+    {
+        var reported = reportedVersion is null ? null : Version.Parse(reportedVersion);
+
+        MoveScripts.QueuesDeletes(product, productVersion, reported).Should().Be(queued);
+    }
+
+    [Fact]
+    public async Task The_probe_of_a_discarded_source_step_is_sent_to_the_control_key_and_never_to_the_data_key()
+    {
+        await using var kit = await OpenAsync(scripts: false);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "probe-key";
+        var effect = Records(kit, RecordSide.Src, logical).Effect;
+        var probed = new List<RedisKey>();
+        var src = InterceptingProxy.Wrap(DiscardAtCall(kit.RawSrc, 1, null), (method, args) =>
+        {
+            if (method.Name is nameof(IDatabase.StringSetRangeAsync) or nameof(IDatabase.HashDeleteAsync) && args is [RedisKey key, ..])
+            {
+                probed.Add(key);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+        var writer = Writer(kit, src: src, breaker: Breaker(kit, failures: 1));
+
+        _ = await writer.ClearSourceAsync(kit.Group, logical, state, Ct);
+
+        probed.Should().ContainSingle().Which.Should().Be(effect.Control).And.NotBe(effect.Data);
     }
 
     [Fact]
@@ -290,8 +334,12 @@ public sealed partial class InstancePromotionTests
             return InterceptingProxy.Proceed;
         });
 
-    // Below Redis 7.4 a full memory discards a transaction of deletes too, so the probe is the one a store gets.
-    private static bool BelowQueuedDelete(Version version) => version < MoveScripts.QueuedDeleteMinimum;
+    // On a server that refuses every queued command under a full memory, a transaction of deletes is discarded too, so the probe is the one a store gets.
+    private static bool BelowQueuedDelete(IDatabase database, Version version)
+    {
+        var product = database.Multiplexer.GetServers()[0].GetProductVariant(out var productVersion);
+        return !MoveScripts.QueuesDeletes(product, productVersion, version);
+    }
 
     // The error a write of nothing gets when the primary refuses it; null for a discard whose cause is no refusal.
     private static RedisServerException? Refusal(string reply) => reply == OtherReply ? null : new RedisServerException(RedisErrorKind.None, CommandFlags.None, reply);

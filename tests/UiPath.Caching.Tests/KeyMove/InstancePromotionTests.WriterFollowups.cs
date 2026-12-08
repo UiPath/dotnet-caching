@@ -170,7 +170,7 @@ public sealed partial class InstancePromotionTests
         var second = await writer.WriteAsync(kit.Group, logical, NoOriginCache, state, "v2", MoveScripts.NoExpiry, Ct);
 
         using var scope = new AssertionScope();
-        first.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, reason ?? (BelowQueuedDelete(kit.DstCapabilities.Version) ? OutOfMemoryReply : ExecAbortReply)));
+        first.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, reason ?? (BelowQueuedDelete(kit.RawDst, kit.DstCapabilities.Version) ? OutOfMemoryReply : ExecAbortReply)));
         breaker.State.Should().Be(SourceBreakerState.Closed);
         second.Outcome.Should().NotBe(InstanceWriteOutcome.Closed);
         second.Reason.Should().NotBe(InstanceWriteResult.ContractBroken);

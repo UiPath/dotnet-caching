@@ -28,6 +28,9 @@ internal sealed partial class MoveScripts
     // From this version a full memory refuses only the commands that store data when they are queued in a transaction; before it, every queued command.
     internal static readonly Version QueuedDeleteMinimum = new(7, 4);
 
+    /// <summary>The first Valkey release known to queue deletes under a full memory (8.1.12 and 9.2.0 were tried); Valkey reports the Redis version 7.2.4 whatever its own.</summary>
+    internal static readonly Version ValkeyQueuedDeleteMinimum = new(8, 1);
+
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
     private readonly IDatabase _db;
