@@ -20,13 +20,15 @@ public abstract partial class MultilayerCacheBase
 
     // UTC ticks until which a key that found no room for a note is refused every stale copy: the cap is full, so no copy of an unnoted key can be told from one that is owed.
     private long _staleDropOverflowUntil;
-    private long _staleDropPrunedAt = long.MinValue;
+    private long _staleDropEarliestEnd = long.MaxValue;
 
     /// <summary>How many keys hold a note of a copy they could not remove.</summary>
     internal int StaleDropNoteCount => Volatile.Read(ref _staleDropNotes);
 
     /// <summary>How many keys the table of notes holds, which is <see cref="StaleDropNoteCount"/> when the count is exact.</summary>
     internal int StaleDropEntries => Volatile.Read(ref _staleDropOwed)?.Count ?? 0;
+
+    internal long StaleDropEarliestEnd => Volatile.Read(ref _staleDropEarliestEnd);
 
     /// <summary>Called with the key each time a note is made or renewed, for a test that waits for a run that outlives its caller.</summary>
     internal Action<string>? StaleDropNoted { get; set; }
@@ -64,7 +66,6 @@ public abstract partial class MultilayerCacheBase
 
         var life = Math.Max(StaleCopy.MaxAge(policy).Ticks, 0);
         var note = (Barrier: now, Until: life > long.MaxValue - now ? long.MaxValue : now + life);
-
         // Every change of the table is a compare of the pair it saw, so the counter holds exactly the entries that exist.
         while (true)
         {
@@ -93,15 +94,20 @@ public abstract partial class MultilayerCacheBase
             Interlocked.Decrement(ref _staleDropNotes);
         }
 
+        // After the note is in the table, so a prune that resets the gate from the table cannot leave it above this note's end.
+        LowerEarliestEnd(note.Until);
         StaleDropNoted?.Invoke(name);
     }
 
-    /// <summary>Ends the note of a key whose expired copy is known gone: its removal was confirmed, or a value was written or read in its place.</summary>
-    internal void ClearStaleDrop(string name)
+    /// <summary>The instant a note of this cache is stamped with, for <see cref="ClearStaleDrop"/> to leave a note made after it.</summary>
+    internal long StaleDropNow() => _clock.GetUtcNow().UtcTicks;
+
+    /// <summary>Ends the note of a key whose expired copy is gone, unless the note was made after <paramref name="before"/>, the instant the removal or read began.</summary>
+    internal void ClearStaleDrop(string name, long before)
     {
-        if (Volatile.Read(ref _staleDropOwed) is { } owed && owed.TryRemove(name, out _))
+        if (Volatile.Read(ref _staleDropOwed) is { } owed && owed.TryGetValue(name, out var note) && note.Barrier <= before)
         {
-            Interlocked.Decrement(ref _staleDropNotes);
+            RemoveOwedStaleDrop(owed, new KeyValuePair<string, (long Barrier, long Until)>(name, note));
         }
     }
 
@@ -233,7 +239,7 @@ public abstract partial class MultilayerCacheBase
         }
     }
 
-    /// <summary>Takes a slot for a new note, a hard cap the count never passes; at the cap, notes that ended are removed first, at most once a second of the injected clock.</summary>
+    /// <summary>Takes a slot for a new note, a hard cap the count never passes; at the cap, notes that ended are removed first, whenever one has ended.</summary>
     private bool TryReserveOwedStaleDropNote(ConcurrentDictionary<string, (long Barrier, long Until)> owed, long now)
     {
         if (TryTakeStaleDropSlot())
@@ -241,14 +247,28 @@ public abstract partial class MultilayerCacheBase
             return true;
         }
 
-        var last = Volatile.Read(ref _staleDropPrunedAt);
-        var stamp = _clock.GetTimestamp();
-        if ((last == long.MinValue || _clock.GetElapsedTime(last, stamp) >= TimeSpan.FromSeconds(1)) && Interlocked.CompareExchange(ref _staleDropPrunedAt, stamp, last) == last)
+        // The earliest end of any note says whether a scan can free a slot, so a burst of new keys scans once for the ended notes and not once per key.
+        if (Volatile.Read(ref _staleDropEarliestEnd) <= now)
         {
             PruneOwedStaleDrops(owed, now);
         }
 
         return TryTakeStaleDropSlot();
+    }
+
+    private void LowerEarliestEnd(long until)
+    {
+        var seen = Volatile.Read(ref _staleDropEarliestEnd);
+        while (until < seen)
+        {
+            var prior = Interlocked.CompareExchange(ref _staleDropEarliestEnd, until, seen);
+            if (prior == seen)
+            {
+                return;
+            }
+
+            seen = prior;
+        }
     }
 
     private bool TryTakeStaleDropSlot()
@@ -270,13 +290,22 @@ public abstract partial class MultilayerCacheBase
 
     private void PruneOwedStaleDrops(ConcurrentDictionary<string, (long Barrier, long Until)> owed, long now)
     {
+        // Reset before the scan, so a note made during it lowers the gate and the result of the scan, which only lowers it, cannot hide that note.
+        Interlocked.Exchange(ref _staleDropEarliestEnd, long.MaxValue);
+        var earliest = long.MaxValue;
         foreach (var entry in owed)
         {
             if (now >= entry.Value.Until)
             {
                 RemoveOwedStaleDrop(owed, entry);
             }
+            else if (entry.Value.Until < earliest)
+            {
+                earliest = entry.Value.Until;
+            }
         }
+
+        LowerEarliestEnd(earliest);
     }
 
     private void RemoveOwedStaleDrop(ConcurrentDictionary<string, (long Barrier, long Until)> owed, KeyValuePair<string, (long Barrier, long Until)> note)

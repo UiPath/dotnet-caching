@@ -224,6 +224,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<ICacheEntry<T?>> StoreGeneratedEntryAnchoredAsync<T>(CacheEntryOptions cacheEntryOptions, WriteAnchor anchor, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly = false, CachePolicy? skipped = null)
     {
+        var began = BeganSkippedStore(skipped);
         // One entry for the local tier and the caller: both see the same value and deadline.
         var entry = EntryValidators.CreateEntry<T?>(_cacheEntryFactory, ret, cacheEntryOptions.Expiration, cacheEntryOptions.Metadata as EntryValidators);
 
@@ -233,29 +234,24 @@ internal sealed partial class MultilayerCache
             {
                 var written = await StoreGeneratedForegroundAsync(store, ret, true, policy, entry).ConfigureAwait(false);
                 RecordLateWrite(written);
-                SettleSkippedStore(store.CacheKey.Name, skipped, false);
+                SettleSkippedStore(store.CacheKey.Name, skipped, false, began);
             }
             else
             {
                 var filled = await FillInnerAnchoredAsync(store, anchor, ret, policy, entry, scope.Fill).ConfigureAwait(false);
-                if (filled.Adopted is not null)
-                {
-                    entry = filled.Adopted;
-                }
-
-                SettleSkippedStore(store.CacheKey.Name, skipped, filled.Won || filled.Removed);
+                entry = SettleFill(store.CacheKey.Name, filled, entry, policy, skipped, began, out var announce);
 
                 // Peers in a cooldown serve the value this one replaces, and need the event.
-                if (filled.Won && AnnouncesFill(policy, store.CacheKey.Name))
+                if (announce)
                 {
                     await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
                     RecordLateWrite(true);
                 }
             }
         }
-        else if (skipped is not null && ret is null && !_multiLayerCacheOptions.CacheNullValues && !scope.IsAbandoned)
+        else
         {
-            SettleSkippedStore(cacheEntryOptions.CacheKey.Name, skipped, false);
+            SettleUncachedNull(cacheEntryOptions.CacheKey.Name, ret, skipped, scope, began);
         }
 
         return entry;

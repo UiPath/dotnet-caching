@@ -529,6 +529,15 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, the reply to a compare-and-set for strings.</summary>
         public Task<ChangeResult<string>>? ChangeGate { get; set; }
 
+        /// <summary>Runs with the key as a read of the store has read it.</summary>
+        public Action<string>? DuringRead { get; set; }
+
+        /// <summary>Runs with the key as a fill reaches the store.</summary>
+        public Action<string>? DuringFill { get; set; }
+
+        /// <summary>Runs with the key as the removal of an expired copy reaches the store.</summary>
+        public Action<string>? DuringDrop { get; set; }
+
         /// <summary>For each removal of an expired copy, whether the token it was given was already cancelled.</summary>
         public ConcurrentQueue<bool> DropTokensCancelled { get; } = new();
 
@@ -572,6 +581,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 throw failure;
             }
 
+            DuringDrop?.Invoke(cacheKey.Name);
             Store.Stale.TryRemove(cacheKey.Name, out _);
             return default;
         }
@@ -787,6 +797,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private ValueTask<FillResult<string>> FillString(CacheKey key, string? value)
         {
             Interlocked.Increment(ref _fills);
+            DuringFill?.Invoke(key.Name);
             if (!Store.Values.TryAdd(key.Name, value))
             {
                 if (ReferenceEquals(Store.Values[key.Name], SharedStore.Unreadable))
@@ -812,6 +823,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private ValueTask<FillResult<T>> FillOneAsync<T>(CacheKey key, T? value)
         {
             Interlocked.Increment(ref _fills);
+            DuringFill?.Invoke(key.Name);
             // A write when the key is absent, as the store's NX is; one that finds it answers with the stored value.
             if (!Store.Values.TryAdd(key.Name, value))
             {
@@ -870,6 +882,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             }
 
             Store.Values.TryGetValue(key.Name, out var held);
+            DuringRead?.Invoke(key.Name);
             Changed.Pulse();
             if (Interlocked.Exchange(ref _afterNextRead, null) is { } afterRead)
             {

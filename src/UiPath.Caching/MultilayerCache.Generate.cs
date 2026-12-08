@@ -250,6 +250,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<ICacheEntry<T?>> StoreGeneratedViaInnerAsync<T>(CacheEntryOptions cacheEntryOptions, T? ret, CachePolicy policy, GenerationScope scope, bool localOnly, ICacheEntry<T?> entry, CachePolicy? skipped)
     {
+        var began = BeganSkippedStore(skipped);
         if (TryPrepareGeneratedStore(cacheEntryOptions, ret, policy, scope, localOnly, entry, out var store, out var innerCacheDisconnected))
         {
             if (innerCacheDisconnected)
@@ -258,31 +259,24 @@ internal sealed partial class MultilayerCache
                 RecordLateWrite(written);
 
                 // The shared tier is not written while it reads as down.
-                SettleSkippedStore(store.CacheKey.Name, skipped, false);
+                SettleSkippedStore(store.CacheKey.Name, skipped, false, began);
             }
             else
             {
                 var filled = await FillInnerAsync(store, ret, policy, entry, scope.Fill).ConfigureAwait(false);
-                if (filled.Adopted is not null)
-                {
-                    entry = filled.Adopted;
-                }
-
-                // A fill that neither wrote nor found the key changed or removed did not happen.
-                SettleSkippedStore(store.CacheKey.Name, skipped, filled.Won || filled.Removed);
+                entry = SettleFill(store.CacheKey.Name, filled, entry, policy, skipped, began, out var announce);
 
                 // Peers in a cooldown serve the value this one replaces, and need the event.
-                if (filled.Won && AnnouncesFill(policy, store.CacheKey.Name))
+                if (announce)
                 {
                     await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
                     RecordLateWrite(true);
                 }
             }
         }
-        else if (skipped is not null && ret is null && !_multiLayerCacheOptions.CacheNullValues && !scope.IsAbandoned)
+        else
         {
-            // A null that is not cached writes nothing, so the expired copy stays.
-            SettleSkippedStore(cacheEntryOptions.CacheKey.Name, skipped, false);
+            SettleUncachedNull(cacheEntryOptions.CacheKey.Name, ret, skipped, scope, began);
         }
 
         return entry;
@@ -379,18 +373,32 @@ internal sealed partial class MultilayerCache
             ? GetOrAddGeneratedAnchoredAsync(cacheKey, state, generator, policy, seen, localMissed, token)
             : GetOrAddGeneratedCoreAsync(cacheKey, state, generator, policy, seen, localMissed, token);
 
-    private async ValueTask<T?> GetOrAddGeneratedCoreAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
+    /// <summary>A value the local tier holds, or one a failed refresh left cooling, is served as it is and nothing is generated.</summary>
+    private bool TryServeWithoutGenerating<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token, ref bool localMissed, out CacheEntryOptions options, out T? value)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !_sharedInner && !token.IsCancellationRequested && ProbeMemoryOnly<T>(cacheKey, token, out var hit, out localMissed))
+        options = default;
+        if (!localMissed && !_sharedInner && !token.IsCancellationRequested && ProbeMemoryOnly<T>(cacheKey, token, out value, out localMissed))
         {
-            return hit;
+            return true;
         }
 
-        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, GetExpiration(policy), token);
-        if (TryGetCooling<T>(cacheEntryOptions.CacheKey.Name, policy, out var cooling))
+        options = _entryBuilder.BuildEntryOptions<T>(cacheKey, GetExpiration(policy), token);
+        if (TryGetCooling<T>(options.CacheKey.Name, policy, out var cooling))
         {
-            return cooling.Value;
+            value = cooling.Value;
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
+    private async ValueTask<T?> GetOrAddGeneratedCoreAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
+    {
+        if (TryServeWithoutGenerating<T>(cacheKey, policy, token, ref localMissed, out var cacheEntryOptions, out var served))
+        {
+            return served;
         }
 
         if (localMissed && !_sharedInner)
@@ -412,16 +420,9 @@ internal sealed partial class MultilayerCache
     private async ValueTask<T?> GetOrAddGeneratedCoreAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         // As the closure form above; the state is bound to a delegate only for the miss, so a hit builds no closure.
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!localMissed && !_sharedInner && !token.IsCancellationRequested && ProbeMemoryOnly<T>(cacheKey, token, out var hit, out localMissed))
+        if (TryServeWithoutGenerating<T>(cacheKey, policy, token, ref localMissed, out var cacheEntryOptions, out var served))
         {
-            return hit;
-        }
-
-        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, GetExpiration(policy), token);
-        if (TryGetCooling<T>(cacheEntryOptions.CacheKey.Name, policy, out var cooling))
-        {
-            return cooling.Value;
+            return served;
         }
 
         if (localMissed && !_sharedInner)

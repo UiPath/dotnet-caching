@@ -420,7 +420,7 @@ public abstract partial class MultilayerCacheBase
 
                         item.Phase = Phase.Reading;
                         item.Dirty = false;
-                        batch.Add(new Taken(item, item.State, cache._background.Mark(item.Name)));
+                        batch.Add(new Taken(item, item.State, cache._background.Mark(item.Name), cache.StaleDropNow()));
                     }
                     catch (Exception ex)
                     {
@@ -551,6 +551,8 @@ public abstract partial class MultilayerCacheBase
                     }
                     else
                     {
+                        // A value Redis holds now has replaced the expired copy a failed removal left, so its note has no copy to refuse.
+                        cache.ClearStaleDrop(item.Name, taken.StartedAt);
                         Keep(item, found, taken.Mark);
                     }
                 }
@@ -754,7 +756,7 @@ public abstract partial class MultilayerCacheBase
         private partial void LogDropped(Exception? failure, LoggedKey cacheKey, string reason);
 
         /// <summary>A key taken into a read: the entry it read for, and the mark taken before.</summary>
-        private readonly record struct Taken(Item Item, RefreshMetadataState Held, long Mark);
+        private readonly record struct Taken(Item Item, RefreshMetadataState Held, long Mark, long StartedAt);
 
         /// <summary>One key's refresh, from its first queued write until it keeps, discards or drops; transitions lock it.</summary>
         private sealed class Item(string name, RefreshMetadataState state, long enqueuedAt)
