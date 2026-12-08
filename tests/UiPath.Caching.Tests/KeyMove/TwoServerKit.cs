@@ -158,6 +158,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Pauses a Dst read before it takes its snapshot.</summary>
     public Func<Task>? BeforeDstHashGetAllAsync { get; set; }
 
+    /// <summary>Runs before every HGETALL with the side and the key it reads.</summary>
+    public Action<RecordSide, RedisKey>? BeforeHashGetAllOf { get; set; }
+
     /// <summary>How many three-field record reads (the verification of barrier 1 and 2) went through the dedicated connections.</summary>
     public int VerifyReads => Volatile.Read(ref _verifyReads);
 
@@ -429,6 +432,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         if (method != nameof(IDatabase.HashGetAllAsync))
         {
             return;
+        }
+
+        if (args is [RedisKey key, ..])
+        {
+            BeforeHashGetAllOf?.Invoke(side, key);
         }
 
         var onRead = side == RecordSide.Src ? BeforeSrcHashGetAll : BeforeDstHashGetAll;

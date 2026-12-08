@@ -396,7 +396,7 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
 
     private async Task<ClaimOutcome> RestoreMirrorAsync(string group, string token, GenerationPair generation, CancellationToken cancellationToken)
     {
-        if (await _evidence.ReadAsync(generation, cancellationToken).ConfigureAwait(false) is not { } pair || LeaseLost(group))
+        if (await _evidence.ReadAsync(generation, cancellationToken, dstFirst: true).ConfigureAwait(false) is not { } pair || LeaseLost(group))
         {
             return ClaimOutcome.Failed;
         }

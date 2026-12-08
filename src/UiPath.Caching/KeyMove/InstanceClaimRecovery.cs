@@ -22,7 +22,16 @@ internal sealed class InstanceClaimRecovery(
 {
     private const string ClaimOrphan = "claim_orphan";
     private const string ClaimUnreadable = "claim_unreadable";
+    private const string ReleaseUnproven = "claim_release_unproven";
     private readonly ConcurrentDictionary<(string Group, string Token), long> _pendSeen = new();
+
+    private enum ReleaseProof
+    {
+        Proven,
+        Pending,
+        Unbound,
+        Unreadable,
+    }
 
     public async Task RefreshAsync(string group, StateRecord? state, CancellationToken cancellationToken, Func<StateRecord, CancellationToken, Task<bool>>? repairOffControls = null)
     {
@@ -71,7 +80,7 @@ internal sealed class InstanceClaimRecovery(
 
         try
         {
-            await RepairMirrorAsync(group, await reader.ReadAsync(group, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            await RepairMirrorAsync(group, await reader.ReadAsync(group, cancellationToken, mirrorFirst: true).ConfigureAwait(false), state, repairOffControls, cancellationToken).ConfigureAwait(false);
             await ReconcileOrphanBaselinesAsync(group, state, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
@@ -142,7 +151,7 @@ internal sealed class InstanceClaimRecovery(
 
         return true;
 
-        Task<bool> StillOffAsync(CancellationToken ct) => ProveOffAsync(group, off, rolledBackSource ? repairOffControls : null, ct);
+        Task<bool> StillOffAsync(CancellationToken ct) => ProveOffAsync(group, off, publishedCertificate ? repairOffControls : null, ct);
     }
 
     private async Task<bool> ProveOffAsync(string group, StateRecord off, Func<StateRecord, CancellationToken, Task<bool>>? repair, CancellationToken cancellationToken)
@@ -402,7 +411,7 @@ internal sealed class InstanceClaimRecovery(
     }
 
     // Src to mirror only: the mirror is brought to the status and certificate of the Src field, and a mirror that is ahead is left alone.
-    private async Task RepairMirrorAsync(string group, InstanceClaims claims, CancellationToken cancellationToken)
+    private async Task RepairMirrorAsync(string group, InstanceClaims claims, StateRecord? state, Func<StateRecord, CancellationToken, Task<bool>>? repairOffControls, CancellationToken cancellationToken)
     {
         if (claims.Src is not { } src || claims.SrcMalformed || !claims.MirrorKnown || src.Status == ClaimGrammar.Pending)
         {
@@ -428,7 +437,7 @@ internal sealed class InstanceClaimRecovery(
                 await RepairOpenAsync(group, src, held, cancellationToken).ConfigureAwait(false);
                 break;
             case ClaimGrammar.Idle or ClaimGrammar.Closed:
-                await RepairSettledAsync(group, src, held, claims.MirrorRecord!, cancellationToken).ConfigureAwait(false);
+                await RepairSettledAsync(group, src, held, claims.MirrorRecord!, (state, repairOffControls), cancellationToken).ConfigureAwait(false);
                 break;
         }
     }
@@ -517,7 +526,7 @@ internal sealed class InstanceClaimRecovery(
     }
 
     // A settled Src field: the mirror follows its certificate to idle or closed; a mirror that was never written needs nothing, but a lost closed one is recreated.
-    private async Task RepairSettledAsync(string group, ClaimValue src, ClaimValue? held, ClaimRecord observed, CancellationToken cancellationToken)
+    private async Task RepairSettledAsync(string group, ClaimValue src, ClaimValue? held, ClaimRecord observed, (StateRecord? State, Func<StateRecord, CancellationToken, Task<bool>>? RepairOffControls) evidence, CancellationToken cancellationToken)
     {
         var closed = src.Status == ClaimGrammar.Closed;
         if (!closed && held is null)
@@ -525,11 +534,65 @@ internal sealed class InstanceClaimRecovery(
             return; // A one-sided release clears its baseline only through published Off evidence.
         }
 
+        // A source that failed over can show an older move than the state names, and its CLOSED must not replace that move's mirror.
+        if (held is null && evidence.State?.Claim != src.Token)
+        {
+            alert?.Invoke(group, "claim_conflict", "the state does not name the move of the Src field");
+            return;
+        }
+
+        // The mirror may be the last live claim: the Src certificate alone does not retire it.
+        if (held is { IsLive: true } && src.Cert.Length > 0 &&
+            await ReleaseProvenAsync(group, src, closed, evidence.State, evidence.RepairOffControls, cancellationToken).ConfigureAwait(false) is var proof && proof != ReleaseProof.Proven)
+        {
+            alert?.Invoke(group, proof == ReleaseProof.Unreadable ? ClaimUnreadable : ReleaseUnproven, proof switch
+            {
+                ReleaseProof.Unreadable => "the release evidence could not be read",
+                ReleaseProof.Pending => "the mirror is live and the release of the Src certificate is not proven yet; upkeep retries",
+                _ => "the mirror is live and no durable state names the Src certificate; after a lost state record an operator confirms the move is off and drops the mirror",
+            });
+            return;
+        }
+
         if ((held == src || await SettleMirrorAsync(group, src, held, closed, observed, cancellationToken).ConfigureAwait(false)) &&
             await claim.ReadSettledAsync(group, src, cancellationToken).ConfigureAwait(false))
         {
             await ClearBaselinesAsync(group, src.Token, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // Unbound needs an operator; Pending is left for a later upkeep pass.
+    private async Task<ReleaseProof> ReleaseProvenAsync(string group, ClaimValue src, bool closed, StateRecord? state, Func<StateRecord, CancellationToken, Task<bool>>? repair, CancellationToken cancellationToken)
+    {
+        var (ep, _) = ParseCert(src.Cert);
+        if (state is null || state.Claim != src.Token || state.Ep != ep)
+        {
+            return ReleaseProof.Unbound;
+        }
+
+        if (closed || !ReleasedOff(state, src.Token, ep, src.Cert))
+        {
+            return closed && Swept(state) ? ReleaseProof.Proven : ReleaseProof.Pending;
+        }
+
+        var owned = await AcquisitionOwnsAsync(group, state.Claim, cancellationToken).ConfigureAwait(false);
+        if (owned != false)
+        {
+            return owned is null ? ReleaseProof.Unreadable : ReleaseProof.Pending;
+        }
+
+        var published = await releaseEvidence.PublishedOffAsync(group, state, cancellationToken).ConfigureAwait(false);
+        if (published == false && repair is not null && await repair(state, cancellationToken).ConfigureAwait(false))
+        {
+            published = await releaseEvidence.PublishedOffAsync(group, state, cancellationToken).ConfigureAwait(false);
+        }
+
+        return published switch
+        {
+            true => ReleaseProof.Proven,
+            false => ReleaseProof.Pending,
+            null => ReleaseProof.Unreadable,
+        };
     }
 
     private async Task<bool> SettleMirrorAsync(string group, ClaimValue src, ClaimValue? held, bool closed, ClaimRecord observed, CancellationToken cancellationToken)

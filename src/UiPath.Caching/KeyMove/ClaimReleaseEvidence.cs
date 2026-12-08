@@ -5,7 +5,11 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed class ClaimReleaseEvidence(IRecordReader records, Func<string, CancellationToken, Task<StateRecord?>> readState)
 {
-    public async Task<bool> IsPublishedOffAsync(string group, StateRecord expected, CancellationToken cancellationToken)
+    public async Task<bool> IsPublishedOffAsync(string group, StateRecord expected, CancellationToken cancellationToken) =>
+        await PublishedOffAsync(group, expected, cancellationToken).ConfigureAwait(false) == true;
+
+    /// <summary>Whether both controls and the state show <paramref name="expected"/> published; null when a server could not be read.</summary>
+    public async Task<bool?> PublishedOffAsync(string group, StateRecord expected, CancellationToken cancellationToken)
     {
         try
         {
@@ -16,7 +20,11 @@ internal sealed class ClaimReleaseEvidence(IRecordReader records, Func<string, C
                 await readState(group, cancellationToken).ConfigureAwait(false) is { Durable: true, State: KeyMoveStates.Off } current &&
                 current.Identity == expected.Identity && current.Claim == expected.Claim && current.Release == expected.Release;
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException or FormatException)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return null;
+        }
+        catch (FormatException)
         {
             return false;
         }

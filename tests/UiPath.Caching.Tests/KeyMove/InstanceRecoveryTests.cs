@@ -71,6 +71,191 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_half_released_S0_repairs_a_rolled_back_source_control_and_settles_the_mirror(bool mirrorCertified)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var oldControl = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
+        var (published, certificate) = await ReleaseToOffAsync(rk, moved);
+        var idle = $"idle|{InstanceRecoveryKit.Token}|inst|{certificate}";
+
+        // The Src released its claim, the mirror is still open, and only the Src control shard rolled back.
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, idle);
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, $"open|{InstanceRecoveryKit.Token}|inst|{(mirrorCertified ? certificate : string.Empty)}");
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, oldControl);
+
+        await rk.Upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Id)).ToString().Should().Be(published.Id);
+        (await rk.SrcFieldAsync()).Should().Be(idle);
+        (await rk.MirrorFieldAsync()).Should().Be(idle);
+    }
+
+    [Theory]
+    [InlineData("absent", false)]
+    [InlineData("absent", true)]
+    [InlineData("unpublished", false)]
+    [InlineData("other-token", false)]
+    [InlineData("other-epoch", false)]
+    [InlineData("certificate-token", false)]
+    [InlineData("certificate-epoch", false)]
+    [InlineData("acquisition-holds", false)]
+    [InlineData("published", false)]
+    public async Task A_certified_idle_source_settles_an_open_mirror_only_when_the_durable_state_proves_the_release(string state, bool mirrorCertified)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var (published, certificate) = await ReleaseToOffAsync(rk, moved);
+
+        // The certificate cases leave the published state as it is and give the Src field another token or epoch than it names.
+        var token = state == "certificate-token" ? MoveScripts.NewNonce() : InstanceRecoveryKit.Token;
+        certificate = state == "certificate-epoch" ? $"{published.Ep + 5}:S0" : certificate;
+        var idle = $"idle|{token}|inst|{certificate}";
+        var open = $"open|{token}|inst|{(mirrorCertified ? certificate : string.Empty)}";
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, idle);
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, open);
+        if (state == "unpublished")
+        {
+            await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        }
+
+        if (state == "acquisition-holds")
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.PendToken, InstanceRecoveryKit.Token);
+        }
+
+        // With no state the Dst lost its record but kept the mirror, so upkeep refreshes the claim with none.
+        var given = state switch
+        {
+            "absent" => null,
+            "other-token" => published with { Claim = MoveScripts.NewNonce() },
+            "other-epoch" => published with { Ep = published.Ep + 1 },
+            _ => published,
+        };
+        await rk.Recovery.RefreshAsync(kit.Group, given, TestContext.Current.CancellationToken);
+
+        (await rk.MirrorFieldAsync()).Should().Be(state == "published" ? idle : open, "only a published Off state may retire the last live claim");
+        rk.Alerts.Any(a => a.Code == "claim_release_unproven").Should().Be(state != "published");
+        if (state != "published")
+        {
+            // Only a state that does not name the certificate needs the operator; the rest is retried by upkeep.
+            var retried = state is "unpublished" or "acquisition-holds";
+            rk.Alerts.Should().Contain(a => a.Code == "claim_release_unproven" && a.Detail.Contains("operator", StringComparison.Ordinal) == !retried);
+        }
+    }
+
+    [Fact]
+    public async Task A_closed_source_of_an_older_move_does_not_replace_the_mirror_of_the_move_the_state_names()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var later = MoveScripts.NewNonce();
+        var mirror = $"idle|{later}|inst|{moved.Ep + 2}:S0";
+
+        // The Src failed over to a replica that still shows the older move; the Dst mirror and the state name the later one.
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, $"closed|{InstanceRecoveryKit.Token}|inst|{moved.Ep}:S5");
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, mirror);
+        var state = moved with { State = KeyMoveStates.Off, Direction = "none", Claim = later, Ep = moved.Ep + 2 };
+
+        await rk.Recovery.RefreshAsync(kit.Group, state, TestContext.Current.CancellationToken);
+
+        (await rk.MirrorFieldAsync()).Should().Be(mirror);
+        rk.Alerts.Should().Contain(a => a.Code == "claim_conflict");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_closed_source_closes_a_live_mirror_only_once_the_done_state_is_swept(bool swept)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var done = moved with { State = KeyMoveStates.Done, Swept = swept ? moved.Id : string.Empty };
+        var closed = $"closed|{InstanceRecoveryKit.Token}|inst|{done.Ep}:S5";
+        var open = $"open|{InstanceRecoveryKit.Token}|inst|";
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, closed);
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, open);
+
+        await rk.Recovery.RefreshAsync(kit.Group, done, TestContext.Current.CancellationToken);
+
+        (await rk.MirrorFieldAsync()).Should().Be(swept ? closed : open);
+        rk.Alerts.Any(a => a.Code == "claim_release_unproven").Should().Be(!swept);
+    }
+
+    [Fact]
+    public async Task A_release_proof_that_cannot_be_read_reports_the_claim_unreadable_and_leaves_the_mirror()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var (published, certificate) = await ReleaseToOffAsync(rk, moved);
+        var open = $"open|{InstanceRecoveryKit.Token}|inst|";
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, $"idle|{InstanceRecoveryKit.Token}|inst|{certificate}");
+        await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + kit.Group, open);
+        var alerts = new List<string>();
+        var unreadable = new ClaimReleaseEvidence(rk.Records, (_, _) => Task.FromException<StateRecord?>(
+            new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the state read failed", null, CommandStatus.Sent)));
+        var recovery = new InstanceClaimRecovery(
+            rk.Steps, rk.Mirror, rk.Reader, unreadable, kit.Options, rk.Time, (_, code, _) => alerts.Add(code), rk.Baselines, TwoServerKit.App, rk.Tokens, kit.Generations, rk.Tokens);
+
+        await recovery.RefreshAsync(kit.Group, published, TestContext.Current.CancellationToken);
+
+        (await rk.MirrorFieldAsync()).Should().Be(open);
+        alerts.Should().Contain("claim_unreadable").And.NotContain("claim_release_unproven");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public async Task A_mirror_repair_never_puts_an_older_close_over_a_later_move_that_settles_during_its_reads(int at)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var done = moved with { State = KeyMoveStates.Done, Swept = moved.Id };
+        var later = $"idle|{MoveScripts.NewNonce()}|inst|";
+        var closed = $"closed|{InstanceRecoveryKit.Token}|inst|{done.Ep}:S5";
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, closed);
+        await kit.RawDst.HashDeleteAsync(rk.DstClaimKey, "imd:" + kit.Group);
+        var claimReads = 0;
+
+        // The later move settles on both instances before one of the claim reads, at every position the upkeep pass has.
+        kit.BeforeHashGetAllOf = (_, key) =>
+        {
+            if ((key == rk.SrcClaimKey || key == rk.DstClaimKey) && ++claimReads == at)
+            {
+                kit.RawSrc.HashSet(rk.SrcClaimKey, "im:" + kit.Group, later);
+                kit.RawDst.HashSet(rk.DstClaimKey, "imd:" + kit.Group, later);
+            }
+        };
+
+        await rk.Recovery.RefreshAsync(kit.Group, done, TestContext.Current.CancellationToken);
+        kit.BeforeHashGetAllOf = null;
+
+        var mirror = await rk.MirrorFieldAsync();
+        if (claimReads >= at)
+        {
+            mirror.Should().NotBe(closed, "the mirror of the later move is its only evidence once the source shows it");
+        }
+        else
+        {
+            mirror.Should().Be(closed, "with no later move the lost mirror is repaired");
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_swept_done_claim_recovers_source_closed_from_the_exact_mirror(bool swept)
@@ -1093,6 +1278,20 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         var tombstone = (await missing.ReadFieldAsync(field, ct))!;
         (await missing.DropAsync(field, tombstone, "remove the recovery tombstone")).Should().Be(ClaimCodes.Done);
         (await missing.PendAsync(field, InstanceRecoveryKit.Token, "inst", string.Empty, revision)).Should().BeNegative("the recovery fence survives operator removal of the tombstone");
+    }
+
+    private static async Task<(StateRecord Published, string Certificate)> ReleaseToOffAsync(InstanceRecoveryKit rk, StateRecord moved)
+    {
+        var kit = rk.Kit;
+        var epoch = moved.Ep + 1;
+        var token = InstanceRecoveryKit.Token;
+        var options = new SequenceOptions(Release: $"{token}:{epoch}:S0", BeforeDurable: async cancel =>
+        {
+            (await rk.Steps.CertifyAsync(kit.Group, token, epoch, KeyMoveStates.Off, null, cancel)).Should().Be(ClaimOutcome.Done);
+            return null;
+        });
+        (await kit.RunAsync(moved, TwoServerKit.Target(moved, KeyMoveStates.Off, "none"), options)).Outcome.Should().Be(TransitionOutcome.Completed);
+        return ((await kit.ReadStateAsync())!, $"{epoch}:S0");
     }
 
     private static async Task SeedOrphanAsync(InstanceRecoveryKit rk)

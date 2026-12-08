@@ -64,12 +64,14 @@ internal sealed class InstanceClaimEvidence(ClaimStore src, ClaimStore dst, IGen
     }
 
     // Sample after PEND or OPEN. A promotion on either instance invalidates the observation.
-    public async Task<(ClaimRecord Src, ClaimRecord Dst)?> ReadAsync(GenerationPair before, CancellationToken cancellationToken)
+    // A mirror restore reads the Dst first: a Src that still shows the claim afterwards proves no later move had settled on the Dst when it was read.
+    public async Task<(ClaimRecord Src, ClaimRecord Dst)?> ReadAsync(GenerationPair before, CancellationToken cancellationToken, bool dstFirst = false)
     {
         try
         {
-            var source = await src.ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            var destination = await dst.ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var first = await (dstFirst ? dst : src).ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var second = await (dstFirst ? src : dst).ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var (source, destination) = dstFirst ? (second, first) : (first, second);
             var afterDst = await generations.ReadAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false);
             var afterSrc = await generations.ReadAsync(RecordSide.Src, cancellationToken).ConfigureAwait(false);
             return afterDst == before.Dst && afterSrc == before.Src ? (source, destination) : null;
