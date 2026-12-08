@@ -14,6 +14,9 @@ internal sealed partial class RouterCore
     private const int LibraryIndex = 0;
     private const int BypassIndex = 1;
 
+    private const string PendingFlagReason = "the bypass flag keeps the library off";
+    private const string PendingAttemptReason = "the start attempt has not returned";
+    private const string PendingDelayReason = "no attempt is running while the next one waits for its retry delay";
     private static readonly TimeSpan SubscriptionPoll = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan FirstStartRetry = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxStartRetry = TimeSpan.FromMinutes(1);
@@ -30,6 +33,8 @@ internal sealed partial class RouterCore
     private readonly TaskCompletionSource _libraryStartedOnce = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Func<CancellationToken, Task<LibraryParts>>? _libraryFactory;
     private Exception? _lastStartFailure;
+    private string? _pendingReason;
+    private int _attemptRunning;
     private LibraryParts? _started;
     private int _mode;
     private int _tierClosed;
@@ -260,8 +265,26 @@ internal sealed partial class RouterCore
     }
 
     /// <summary>Says that a host has waited the start wait bound for a library whose starts have not failed, so a start that hangs, or one the bypass flag keeps off, is not silent.</summary>
-    internal void NoteStartPending() =>
-        LogLibraryStartPending(Volatile.Read(ref _flagSeen) == 1 ? "the bypass flag keeps the library off" : "the start attempt has not returned");
+    internal void NoteStartPending()
+    {
+        var reason = PendingReason();
+
+        // One line per reason, however many hosts wait and however many bounds pass.
+        if (!ReferenceEquals(Interlocked.Exchange(ref _pendingReason, reason), reason))
+        {
+            LogLibraryStartPending(reason);
+        }
+    }
+
+    private string PendingReason()
+    {
+        if (Volatile.Read(ref _flagSeen) == 1)
+        {
+            return PendingFlagReason;
+        }
+
+        return Volatile.Read(ref _attemptRunning) == 1 ? PendingAttemptReason : PendingDelayReason;
+    }
 
     private FlagState StartFlag()
     {
@@ -358,12 +381,25 @@ internal sealed partial class RouterCore
             return;
         }
 
-        var value = polled.Value ? 1 : 0;
-        var changed = Interlocked.Exchange(ref _flagSeen, value) != value;
+        // The Start path and a Changed callback may overlap: read again after the exchange, so the last value read is the one kept.
+        int value;
+        var changed = false;
+        do
+        {
+            value = polled.Value ? 1 : 0;
+            changed |= Interlocked.Exchange(ref _flagSeen, value) != value;
+        }
+        while ((polled.Value ? 1 : 0) != value);
+
         if (value == 1)
         {
             // No start is tried while the flag is on, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
             Volatile.Write(ref _lastStartFailure, null);
+        }
+
+        if (changed)
+        {
+            Volatile.Write(ref _pendingReason, null);
         }
 
         if (changed && notify)
@@ -650,7 +686,21 @@ internal sealed partial class RouterCore
         }
     }
 
+    // An attempt runs from the factory call until its parts are attached or given back.
     private async Task<bool> TryStartLibraryAsync(CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref _attemptRunning, 1);
+        try
+        {
+            return await RunStartAttemptAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _attemptRunning, 0);
+        }
+    }
+
+    private async Task<bool> RunStartAttemptAsync(CancellationToken cancellationToken)
     {
         // On its own thread-pool task, so a factory that blocks or never returns holds nothing but itself.
         var attempt = Task.Run(() => _libraryFactory!(cancellationToken), CancellationToken.None);
@@ -689,6 +739,7 @@ internal sealed partial class RouterCore
         Volatile.Write(ref _started, parts);
         Volatile.Write(ref _libraryDown, 0);
         Volatile.Write(ref _lastStartFailure, null);
+        Volatile.Write(ref _pendingReason, null);
         _libraryStartedOnce.TrySetResult();
         LogLibraryStarted();
         Run(ReconcileInBackground);
@@ -699,7 +750,18 @@ internal sealed partial class RouterCore
     {
         RouterTelemetry.CountLibraryStartFailed();
         LogLibraryStartFailed(exception);
-        Volatile.Write(ref _lastStartFailure, exception);
+
+        // A full fence: the flag read below must not move before this write, or the failure could outlive the flag.
+        Interlocked.Exchange(ref _lastStartFailure, exception);
+
+        // The flag may have turned on while the attempt ran, after it cleared the failure: re-read it, so the failure written last does not come back when the flag clears.
+        if (Volatile.Read(ref _flagSeen) == 1)
+        {
+            Volatile.Write(ref _lastStartFailure, null);
+        }
+
+        // A pending reason that comes back later is a new event.
+        Volatile.Write(ref _pendingReason, null);
         StartFailed?.Invoke(exception);
     }
 
