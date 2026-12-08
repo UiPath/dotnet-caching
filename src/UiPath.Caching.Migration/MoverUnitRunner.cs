@@ -75,7 +75,9 @@ internal sealed class MoverUnitRunner
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
                 {
-                    _alerts.Raise(new KeyMoveAlert(_group, "mover_unit_failed", $"{_unit.Id}: {ex.GetType().Name}"));
+                    // Throttled per unit and exception type; the detail adds the message, which can differ on every failure.
+                    var failure = $"{_unit.Id}: {ex.GetType().Name}";
+                    _alerts.Raise(new KeyMoveAlert(_group, "mover_unit_failed", failure, () => $"{failure}: {ex.Message}"));
                     await Task.Delay(_options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
                 }
             }

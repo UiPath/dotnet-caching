@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using StackExchange.Redis;
 
@@ -7,10 +8,19 @@ namespace UiPath.Caching.Migration.Tests.Support;
 internal sealed class ClusterKit : IAsyncDisposable
 {
     private const string PasswordSetting = "requirepass";
+    private const int KeyCandidates = 64;
 
     private static readonly TimeSpan Settle = TimeSpan.FromSeconds(30);
 
+    // Twice the election timeout of the kit: 2 x 2 x cluster-node-timeout.
+    private static readonly TimeSpan ElectionCooldown = TimeSpan.FromSeconds(8);
+
+    // When each node was last seen promoted, across the kits of one test run, and the masters seen at the last settle (null before the first).
+    private static readonly ConcurrentDictionary<string, long> Promoted = new();
+    private static readonly Lock MastersLock = new();
+
     private static readonly string LostWritePassword = "lost-" + Guid.NewGuid().ToString("N");
+    private static HashSet<string>? _masters;
     private SlotMigration? _migration;
 
     private ClusterKit(ConnectionMultiplexer mux) => Mux = mux;
@@ -46,6 +56,9 @@ internal sealed class ClusterKit : IAsyncDisposable
     }
 
     /// <summary>The replica of the master of <paramref name="key"/> takes over its slots; with <paramref name="takeover"/> it does not wait for the master to agree.</summary>
+    /// <remarks>Without <paramref name="takeover"/> the replica holds an election. Redis holds no new election for a node within twice its election timeout
+    /// (2 x 2 x cluster-node-timeout, 8 s on the kit) of its last one: a node promoted again in that time reuses its old votes, loses to the newer epoch and stays a replica,
+    /// and the failover times out. Tests that elect pick their key with <see cref="RestedKey"/> or <see cref="OnRestedShard"/>.</remarks>
     /// <returns>The new master.</returns>
     public async Task<IServer> FailoverAsync(RedisKey key, bool takeover = false)
     {
@@ -54,6 +67,36 @@ internal sealed class ClusterKit : IAsyncDisposable
         await UntilAsync(async () => await RoleAsync(replica) == "master" && Equals(await ServingAsync(key), replica.EndPoint));
         await WaitSettledAsync();
         return replica;
+    }
+
+    /// <summary>A new key with <paramref name="prefix"/> on a shard that <see cref="OnRestedShard"/> picks.</summary>
+    public RedisKey RestedKey(string prefix) =>
+        OnRestedShard(Enumerable.Range(0, KeyCandidates).Select(_ => (RedisKey)(prefix + Guid.NewGuid().ToString("N"))));
+
+    /// <summary>The first of <paramref name="keys"/> on a shard with no node promoted in the last 8 s, so its next election is not refused;
+    /// when every shard of the keys has one, the key of the shard promoted longest ago.</summary>
+    public RedisKey OnRestedShard(IEnumerable<RedisKey> keys)
+    {
+        var nodes = Nodes();
+        var best = (Key: default(RedisKey), Age: TimeSpan.MinValue);
+        foreach (var key in keys)
+        {
+            var master = MasterOf(key).EndPoint;
+            var id = nodes.Single(n => Equals(n.EndPoint, master)).NodeId;
+            var shard = nodes.Where(n => n.NodeId == id || n.ParentNodeId == id);
+            var age = shard.Select(n => Promoted.TryGetValue(n.NodeId, out var at) ? TimeProvider.System.GetElapsedTime(at) : TimeSpan.MaxValue).Min();
+            if (age >= ElectionCooldown)
+            {
+                return key;
+            }
+
+            if (age > best.Age)
+            {
+                best = (key, age);
+            }
+        }
+
+        return best.Key;
     }
 
     /// <summary>Stops <paramref name="server"/> with SHUTDOWN NOSAVE and waits for a new Redis process and a settled cluster.</summary>
@@ -121,11 +164,16 @@ internal sealed class ClusterKit : IAsyncDisposable
         await WaitSettledAsync();
     }
 
-    /// <summary>Waits until every master reports the cluster ok and every master has a linked replica.</summary>
+    /// <summary>Waits until every master reports the cluster ok, every master has a linked replica, and every node sees the same masters and replicas.</summary>
     public Task WaitSettledAsync() => UntilAsync(async () =>
     {
         await Mux.ConfigureAsync();
         var nodes = Nodes();
+        if (nodes.Any(n => n.EndPoint is null))
+        {
+            return false;
+        }
+
         var masters = nodes.Where(n => !n.IsReplica && n.Slots.Count > 0).ToList();
         var replicas = nodes.Where(n => n.IsReplica).ToList();
         if (masters.Count == 0 || masters.Any(m => !replicas.Any(r => r.ParentNodeId == m.NodeId)))
@@ -150,6 +198,19 @@ internal sealed class ClusterKit : IAsyncDisposable
             }
         }
 
+        // A node that has not yet learned of a failover drops the next manual failover of its shard, so every node must agree with the client's view.
+        var view = new ShardView([.. masters.Select(m => m.NodeId)], replicas.ToDictionary(r => r.NodeId, r => r.ParentNodeId!));
+        foreach (var node in nodes)
+        {
+            // Over RESP3 the reply is a verbatim string, and ToString(out _) drops its "txt:" prefix.
+            var reply = await Mux.GetServer(node.EndPoint).ExecuteAsync("CLUSTER", "NODES");
+            if (!view.Matches(ShardView.Parse(reply.ToString(out _))))
+            {
+                return false;
+            }
+        }
+
+        NotePromotions(masters);
         return true;
     });
 
@@ -258,6 +319,20 @@ internal sealed class ClusterKit : IAsyncDisposable
         await connection.GetServer(endpoint).ConfigSetAsync(PasswordSetting, string.Empty);
     }
 
+    private static void NotePromotions(List<ClusterNode> masters)
+    {
+        var now = TimeProvider.System.GetTimestamp();
+        lock (MastersLock)
+        {
+            foreach (var master in masters.Where(m => _masters?.Contains(m.NodeId) == false))
+            {
+                Promoted[master.NodeId] = now;
+            }
+
+            _masters = [.. masters.Select(m => m.NodeId)];
+        }
+    }
+
     private static async Task<bool> ReplicaIsReadyAsync(IServer server)
     {
         var info = (await server.InfoAsync("replication")).SelectMany(section => section).ToDictionary();
@@ -291,6 +366,38 @@ internal sealed class ClusterKit : IAsyncDisposable
 
     private ICollection<ClusterNode> Nodes() =>
         Mux.GetServers().First(s => s.IsConnected).ClusterConfiguration?.Nodes ?? throw new InvalidOperationException("The servers are not a cluster.");
+}
+
+// The masters that serve slots and the master of each replica, by node id, as one node sees them.
+internal sealed record ShardView(HashSet<string> Masters, Dictionary<string, string> Replicas)
+{
+    private const int FlagsField = 2;
+    private const int MasterField = 3;
+    private const int FirstSlotField = 8;
+    private const string MasterFlag = "master";
+    private const string ReplicaFlag = "slave";
+
+    public static ShardView Parse(string? nodes)
+    {
+        var view = new ShardView([], []);
+        foreach (var fields in (nodes ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(line => line.Split(' ')))
+        {
+            var flags = fields[FlagsField].Split(',');
+            if (flags.Contains(ReplicaFlag))
+            {
+                view.Replicas[fields[0]] = fields[MasterField];
+            }
+            else if (flags.Contains(MasterFlag) && fields.Length > FirstSlotField)
+            {
+                view.Masters.Add(fields[0]);
+            }
+        }
+
+        return view;
+    }
+
+    public bool Matches(ShardView other) =>
+        Masters.SetEquals(other.Masters) && Replicas.Count == other.Replicas.Count && Replicas.All(r => other.Replicas.GetValueOrDefault(r.Key) == r.Value);
 }
 
 // A slot on its way from one master to another.

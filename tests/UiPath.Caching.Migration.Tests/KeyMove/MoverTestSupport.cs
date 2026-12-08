@@ -44,9 +44,11 @@ internal sealed class CountingTarget(IMoveTarget inner) : IMoveTarget
     }
 }
 
-// Observes an acknowledged pass record as the mover writes it.
+// Observes an acknowledged pass record as the mover writes it, and fails at the first unit failure instead of waiting for a retry the test clock never reaches.
 internal sealed class MoverPassCompletion
 {
+    private const string MoverUnitFailed = "mover_unit_failed";
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<RedisKey, TaskCompletionSource> _passes = new();
 
     public IDatabase Observe(IDatabase database) => InterceptingProxy.Wrap(database, (method, args) =>
@@ -59,14 +61,28 @@ internal sealed class MoverPassCompletion
     public async Task RunAsync(MoverKit kit, MoverHost host, CancellationToken cancellationToken)
     {
         var units = await kit.Units.ListAsync(cancellationToken);
-        var passes = units.Select(unit => Watch(kit.Kit.Names.UnitPass(kit.Kit.Group, unit.Id, MoverPasses.Forward, MoverKit.MoveId))).ToArray();
+        var passes = Task.WhenAll(units.Select(unit => Watch(kit.Kit.Names.UnitPass(kit.Kit.Group, unit.Id, MoverPasses.Forward, MoverKit.MoveId))));
+        var failed = new TaskCompletionSource<KeyMoveAlert>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Kit.Plane.Raised = alert =>
+        {
+            if (alert.Code == MoverUnitFailed)
+            {
+                failed.TrySetResult(alert);
+            }
+        };
         host.Start();
         try
         {
-            await Task.WhenAll(passes).WaitAsync(cancellationToken);
+            if (await Task.WhenAny(passes, failed.Task).WaitAsync(cancellationToken) == failed.Task)
+            {
+                Assert.Fail($"A mover unit failed before every pass was written: {failed.Task.Result.Detail}");
+            }
+
+            await passes;
         }
         finally
         {
+            kit.Kit.Plane.Raised = null;
             await host.StopAsync();
         }
     }
