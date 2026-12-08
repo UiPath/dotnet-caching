@@ -140,7 +140,8 @@ jobs:
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests \
-            -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests
+            -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests
 
       - name: Stop Redis cluster and replica kit
         if: always()

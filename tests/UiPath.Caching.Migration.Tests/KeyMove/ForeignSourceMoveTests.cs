@@ -743,6 +743,83 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await source.GetAsync("a", Ct)).Value.Should().Be(a);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_batch_read_of_the_standard_layout_reads_with_a_transaction_once_the_server_refuses_scripts_and_asks_again_later(bool cluster)
+    {
+        var probe = new SnapshotScriptProbe { Failure = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM User reader has no permissions to run the 'eval' command") };
+        await using var kit = await OpenAsync(cluster: cluster, interceptDb: db => probe.Over(db));
+        string[] keys = ["hit", "plain", "miss", "typed"];
+        await kit.PrepareAsync(keys);
+        await kit.SetStateAsync(KeyMoveStates.Done);
+        var now = kit.Clock.GetUtcNow();
+        await kit.Db.StringSetAsync(kit.N("hit"), "current", TimeSpan.FromMinutes(5));
+        await kit.Db.StringSetAsync(kit.N("plain"), "forever");
+        await kit.Db.SetAddAsync(kit.N("typed"), "member");
+
+        var first = await ReadBatchAsync(kit, keys);
+        var asked = probe.Scripts;
+        var second = await ReadBatchAsync(kit, keys);
+
+        foreach (var read in new[] { first!, second! })
+        {
+            read.Select(r => r.Kind).Should().Equal(ReadOutcome.Found, ReadOutcome.Found, ReadOutcome.Absent, ReadOutcome.Unreadable);
+            read[0].Value.Should().Be(new Item("current"));
+            read[0].Expiration.Should().BeAfter(now.AddMinutes(4)).And.BeOnOrBefore(now.AddMinutes(5), "the life comes from the PTTL of the same transaction");
+            read[1].Value.Should().Be(new Item("forever"));
+            read[1].Expiration.Should().BeNull();
+        }
+
+        asked.Should().BeGreaterThan(0);
+        probe.Scripts.Should().Be(asked, "the refused script is sent once per slot of the first batch and never again");
+        ((ManualTimeProvider)kit.Clock).Advance(TimeSpan.FromMinutes(5));
+        (await ReadBatchAsync(kit, keys))![0].Value.Should().Be(new Item("current"));
+        probe.Scripts.Should().BeGreaterThan(asked, "the script is asked for again after the wait");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_batch_read_stays_unavailable_and_sends_no_transaction_when_the_script_fails_for_another_reason(bool timeout)
+    {
+        var probe = new SnapshotScriptProbe
+        {
+            Failure = timeout
+                ? new TimeoutException("The script timed out.")
+                : new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR Error running script (call to f_snapshot): @user_script:3: boom"),
+        };
+        await using var kit = await OpenAsync(interceptDb: db => probe.Over(db));
+        await kit.PrepareAsync("hit");
+        await kit.SetStateAsync(KeyMoveStates.Done);
+        await kit.Db.StringSetAsync(kit.N("hit"), "current");
+
+        var read = await ReadBatchAsync(kit, ["hit"]);
+
+        read![0].Kind.Should().Be(ReadOutcome.Unavailable);
+        probe.Transactions.Should().Be(0);
+        probe.Scripts.Should().Be(1);
+        _ = await ReadBatchAsync(kit, ["hit"]);
+        probe.Scripts.Should().Be(2, "a failure that is not a refusal is not remembered, so the next read asks again at once");
+        probe.Transactions.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_batch_read_sends_no_snapshot_script_when_the_database_does_not_use_scripts()
+    {
+        var probe = new SnapshotScriptProbe();
+        await using var kit = await OpenAsync(useScripts: false, interceptDb: db => probe.Over(db));
+        await kit.PrepareAsync("hit");
+        await kit.SetStateAsync(KeyMoveStates.Done);
+        await kit.Db.StringSetAsync(kit.N("hit"), "current");
+
+        var read = await ReadBatchAsync(kit, ["hit"]);
+
+        read![0].Value.Should().Be(new Item("current"));
+        probe.Scripts.Should().Be(0);
+        probe.Transactions.Should().BeGreaterThan(0);
+    }
+
     [Fact]
     public async Task A_clear_lease_outlasts_its_advert_and_still_blocks_acknowledged_preparing_writes()
     {
@@ -2047,6 +2124,9 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         kit.Plane.Rules = kit.Plane.Rules with { Acting = ActedState.From(record) };
     }
 
+    private static ValueTask<PathRead<Item>[]?> ReadBatchAsync(KeyMoveKit kit, string[] keys) =>
+        kit.Client.ReadLibrarySourceBatchAsync(new ForeignHash(kit), _ => PathRead<Item>.Of(ReadOutcome.Absent), keys, confirm: true, Ct);
+
     private async Task<TestNode> BoundNodeAsync(KeyMoveKit kit, ForeignHash source, bool allowStale = false, TimeSpan? sourceTimeout = null, TimeSpan? pendingWindow = null)
     {
         var prefix = kit.L(string.Empty);
@@ -2096,6 +2176,36 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             standard: standard is null ? FramedItemCache.Codec() : new LibraryKeyMoveCodec<Item>(standard, 1024 * 1024),
             sourceLayout: layout ?? (kit => new ForeignHash(kit)),
             colocate: colocate);
+    }
+
+    // Fails every snapshot script with the given error and counts the scripts and transactions that reach the server.
+    private sealed class SnapshotScriptProbe
+    {
+        private int _scripts;
+        private int _transactions;
+
+        public Exception? Failure { get; init; }
+
+        public int Scripts => Volatile.Read(ref _scripts);
+
+        public int Transactions => Volatile.Read(ref _transactions);
+
+        public IDatabase Over(IDatabase db) => InterceptingProxy.Wrap(db, (method, args) =>
+        {
+            if (method.Name == nameof(IDatabase.CreateTransaction))
+            {
+                Interlocked.Increment(ref _transactions);
+                return InterceptingProxy.Proceed;
+            }
+
+            if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is not [string script, ..] || !script.Contains("redis.pcall('GET', key)", StringComparison.Ordinal))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            Interlocked.Increment(ref _scripts);
+            return Task.FromException<RedisResult>(Failure!);
+        });
     }
 
     private sealed class HeldAdapterCall

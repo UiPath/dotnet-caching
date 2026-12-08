@@ -1,11 +1,15 @@
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveClient<T>
 {
     internal const int SourceBatchWidth = 16;
+
+    private int _slotScriptRefused;
+    private long _slotScriptRefusedAt;
 
     /// <summary>Probes N with <c>MGET</c> per slot. Reverse read-through probes the master directly. Other reads check replica misses on the master. Each promotion captures its own fence before reading the source value.</summary>
     public async ValueTask<IReadOnlyDictionary<string, PathRead<T>>> ReadManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
@@ -220,14 +224,41 @@ internal sealed partial class KeyMoveClient<T>
         token.ThrowIfCancellationRequested();
         try
         {
-            var snapshots = await KeyMoveFrameRead.AtomicSlotAsync(data.Db, Array.ConvertAll(keys, key => Key(Standard(key))), _p.Clock).ConfigureAwait(false);
-            return (keys, snapshots);
+            return (keys, await ReadSlotSnapshotsAsync(data, Array.ConvertAll(keys, key => Key(Standard(key)))).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !token.IsCancellationRequested)
         {
             return (keys, null);
         }
     }
+
+    // A server that refused the script is asked with a transaction instead, and the script is tried again after a while.
+    private async Task<KeyMoveSnap[]> ReadSlotSnapshotsAsync(KeyMoveData data, RedisKey[] slotKeys)
+    {
+        if (!SlotScriptRefused(data))
+        {
+            try
+            {
+                var snapshots = await KeyMoveFrameRead.AtomicSlotAsync(data.Db, slotKeys, _p.Clock).ConfigureAwait(false);
+                if (Volatile.Read(ref _slotScriptRefused) != 0)
+                {
+                    Volatile.Write(ref _slotScriptRefused, 0);
+                }
+
+                return snapshots;
+            }
+            catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex))
+            {
+                Volatile.Write(ref _slotScriptRefusedAt, _p.Clock.GetTimestamp());
+                Volatile.Write(ref _slotScriptRefused, 1);
+            }
+        }
+
+        return await KeyMoveFrameRead.AtomicSlotTransactionAsync(data.Db, slotKeys, _p.Clock).ConfigureAwait(false);
+    }
+
+    private bool SlotScriptRefused(KeyMoveData data) =>
+        !data.Scripts.UsesScripts || (Volatile.Read(ref _slotScriptRefused) != 0 && _p.Clock.GetElapsedTime(Volatile.Read(ref _slotScriptRefusedAt)) < TimeSpan.FromMinutes(KeyMoveFrameRead.SlotScriptRetryMinutes));
 
     private async Task<List<string>> ProbeBatchAsync(KeyMoveData data, List<string> missing, Dictionary<string, PathRead<T>> result, bool masterOnly, CancellationToken cancellationToken)
     {
