@@ -40,6 +40,9 @@ internal sealed record LibraryParts(
 {
     public Func<string, IInstanceMoveRuntime?>? InstanceMoves { get; init; }
 
+    /// <summary>Gives the destination transport of an instance move group, or null for none; without it the group's caches publish and listen on the source alone.</summary>
+    public Func<string, InstanceTransport?>? InstanceTransports { get; init; }
+
     public IReadOnlyList<IHostedService> Started { get; } = Started ?? [];
 
     public Func<TopicKey, CancellationToken, Task> ReleaseTopicAsync { get; } = ReleaseTopic ?? ((_, _) => Task.CompletedTask);

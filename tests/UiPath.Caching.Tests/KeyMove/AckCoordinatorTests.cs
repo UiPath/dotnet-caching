@@ -32,6 +32,37 @@ public class AckCoordinatorTests
     }
 
     [Fact]
+    public async Task The_hook_sees_the_identity_acknowledged_not_a_later_read_that_is_not_durable()
+    {
+        var seen = new List<ActedState>();
+        var acks = new AckCoordinator(_monitor, _gate, new StageDriverOptions(), _time, (_, acting) =>
+        {
+            seen.Add(acting);
+            return true;
+        });
+        _reader.State = FakeStateReader.Record("S3", 6, "b", nPop: 1);
+        await _monitor.StepAsync(Group, CancellationToken.None);
+        acks.Tick(Group);
+
+        _reader.State = FakeStateReader.Record("S4", 7, "c", nPop: 1, durable: false);
+        await _monitor.StepAsync(Group, CancellationToken.None);
+        acks.Tick(Group);
+
+        seen.Select(a => (a.State, a.Id)).Should().Equal(("S3", "b"), ("S3", "b"));
+    }
+
+    [Fact]
+    public async Task A_hook_that_returns_false_withholds_the_acknowledgement()
+    {
+        var acks = new AckCoordinator(_monitor, _gate, new StageDriverOptions(), _time, (_, _) => false);
+        _reader.State = FakeStateReader.Record("S1", 5);
+        await _monitor.StepAsync(Group, CancellationToken.None);
+
+        acks.Tick(Group).Should().BeFalse();
+        _monitor.AckedFor(Group).Should().BeNull();
+    }
+
+    [Fact]
     public async Task An_identity_at_dur_0_is_never_acknowledged()
     {
         _reader.State = FakeStateReader.Record("S1", 5, durable: false);

@@ -69,6 +69,39 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         (await rig.Raw(other).KeyExistsAsync(rig.Data(other, "k"))).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Copying, 2, 2)]
+    [InlineData(InstanceMoveRig.DoneSwept, 0, 2)]
+    [InlineData(KeyMoveStates.Off, 2, 0)]
+    public async Task A_set_and_a_remove_are_announced_on_the_instances_the_state_publishes_on(string stage, int onSource, int onDestination)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var destination = new FakeBus();
+        var routed = Routed(rig, destination: destination);
+
+        (await routed.SetAsync("k", new Item(First), cancellationToken: Ct)).Should().Be(WriteOutcome.Committed);
+        (await routed.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.Committed);
+
+        Bus.Events.Count(e => e.Data?.Key == "k").Should().Be(onSource);
+        destination.Events.Count(e => e.Data?.Key == "k" && e.Type == UiPath.Caching.Broadcast.KnownEventTypes.CacheRemoved).Should().Be(onDestination);
+    }
+
+    [Fact]
+    public async Task After_a_forward_move_the_direct_topic_still_takes_each_change_on_the_source()
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(InstanceMoveRig.DoneSwept);
+        var destination = new FakeBus();
+        var routed = Routed(rig, destination: destination, direct: true);
+
+        (await routed.SetAsync("k", new Item(First), cancellationToken: Ct)).Should().Be(WriteOutcome.Committed);
+        (await routed.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.Committed);
+
+        Bus.Events.Select((e, i) => (e.Data?.Key, Topic: Bus.Topics[i])).Where(e => e.Key == "k").Select(e => e.Topic).Should().Equal(ItemTopic.Key.Name, ItemTopic.Key.Name);
+        destination.Events.Count(e => e.Data?.Key == "k").Should().Be(2);
+    }
+
     [Fact]
     public async Task A_conditional_create_and_a_refresh_are_refused_while_the_move_runs()
     {
@@ -175,7 +208,7 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
     private static KeyMoveBinding<Item> Binding(InstanceMoveRig rig, bool noOrigin) =>
         new(ItemCodec.Instance, ItemCodec.Instance, key => key, key => rig.Kit.LibraryPrefix + key, noOrigin);
 
-    private RoutedCache<Item> Routed(InstanceMoveRig rig, KeyMoveBinding<Item>? binding = null)
+    private RoutedCache<Item> Routed(InstanceMoveRig rig, KeyMoveBinding<Item>? binding = null, FakeBus? destination = null, bool direct = false)
     {
         var registration = new RouterCacheRegistration<Item>
         {
@@ -188,10 +221,22 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         var core = new RouterCore(Clock, TestSettings.Of(_ => true, groups: rig.Kit.Group), NullLogger.Instance);
         var routed = new RoutedCache<Item>(core, registration);
         var router = Own(new Router(core, [(InstanceMoveRig.Name, typeof(Item), routed)]));
-        var parts = Parts(new FakeMigrationCache()) with { InstanceMoves = _ => rig.Runtime };
+        var parts = Parts(new FakeMigrationCache()) with
+        {
+            InstanceMoves = _ => rig.Runtime,
+            InstanceTransports = destination is null ? null : _ => new InstanceTransport(destination.For(new Uri("urn:self")), new InstanceListening()),
+            DirectTopics = direct ? new ItemTopic() : null,
+        };
         core.UseLibrary(_ => Task.FromResult(parts));
         router.Start();
         router.Mode.Should().Be(RouterMode.Library);
         return routed;
+    }
+
+    private sealed class ItemTopic : UiPath.Caching.Broadcast.ITopicKeyStrategy
+    {
+        public static readonly UiPath.Caching.Broadcast.TopicKey Key = new("Item");
+
+        public UiPath.Caching.Broadcast.TopicKey GetTopicKey(Type topicType) => Key;
     }
 }

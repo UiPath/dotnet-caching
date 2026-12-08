@@ -6,9 +6,15 @@ namespace UiPath.Caching.Migration;
 internal static class InstanceMoveGateConfiguration
 {
     private const string SectionName = "InstanceMove";
+    private const string DestinationPubSub = "DestinationPubSub";
 
+    /// <remarks><c>DestinationPubSub</c> is the application's opt-in to Pub/Sub invalidation on the destination when the source runs Streams.</remarks>
     public static InstanceMoveGateInput Bind(InstanceMoveGateInput input, IConfigurationSection router) =>
-        input with { Settings = Read(router) };
+        input with
+        {
+            Settings = Read(router),
+            Broadcast = input.Broadcast with { DestinationPubSubOptIn = input.Broadcast.DestinationPubSubOptIn || router.GetSection(SectionName).GetValue<bool>(DestinationPubSub) },
+        };
 
     private static InstanceMoveGateSettings Read(IConfigurationSection router)
     {

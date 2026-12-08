@@ -1,3 +1,5 @@
+using UiPath.Caching.KeyMove;
+
 namespace UiPath.Caching.Migration;
 
 internal sealed partial class RoutedCache<T>
@@ -196,6 +198,57 @@ internal sealed partial class RoutedCache<T>
             {
                 await ClearLocalAndPublishAsync().ConfigureAwait(false);
             }
+        }
+    }
+
+    private ValueTask ClearOwnAsync(CancellationToken cancellationToken) =>
+        _inPlaceSource is { } source ? ClearInPlaceAsync(source, cancellationToken) : ClearLegacyAsync(cancellationToken);
+
+    // The unit held for the whole Clear keeps this node from acknowledging a newer state, so a move cannot start or step past a Clear under way.
+    private async ValueTask ClearInstanceCacheAsync(InstanceMoveClient<T> instance, CancellationToken cancellationToken)
+    {
+        using var held = instance.AdmitClear();
+        if (held?.State.State == KeyMoveStates.Off)
+        {
+            await ClearOwnAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await ClearInstanceAsync(instance, held, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Every key of the cache on either instance goes through the move's delete program between the two events; the fence holds this node's writes of the cache back meanwhile.
+    // The scan budget bounds how long this node's writes of the cache are held back.
+    private async ValueTask ClearInstanceAsync(InstanceMoveClient<T> instance, InstanceAdmission? held, CancellationToken cancellationToken)
+    {
+        using var admission = _core.Admit();
+        cancellationToken.ThrowIfCancellationRequested();
+        var started = instance.StartClear(held);
+        using var budget = new CancellationTokenSource(_registration.ClearScanTimeout ?? TimeSpan.FromMinutes(5), _core.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        var token = linked.Token;
+        await ClearLocalAndPublishAsync().ConfigureAwait(false);
+        try
+        {
+            await _fence.EnterClearAsync(token).ConfigureAwait(false);
+            try
+            {
+                // A write of this node that ended unknown settles first, so it cannot land after its key is deleted.
+                await WhenPendingSettledAsync().WaitAsync(token).ConfigureAwait(false);
+                await instance.ClearAsync(started, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _fence.ExitClear();
+            }
+        }
+        catch (OperationCanceledException ex) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The Clear of cache '{_registration.Name}' did not finish in time, so it stopped holding back the cache's writes.", ex);
+        }
+        finally
+        {
+            await ClearLocalAndPublishAsync().ConfigureAwait(false);
         }
     }
 

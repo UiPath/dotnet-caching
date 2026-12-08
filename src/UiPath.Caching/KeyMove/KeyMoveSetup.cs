@@ -33,6 +33,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>Closes the data connections and opens new ones, which a node does before it acknowledges the off of X11; null recycles the connector's.</summary>
     public Action? RecycleConnections { get; init; }
 
+    /// <summary>Runs before the node acknowledges the identity it acts under in a group, with that identity; false withholds the acknowledgement for this tick.</summary>
+    public Func<string, ActedState, bool>? BeforeAck { get; init; }
+
     /// <summary>CLAIMDROP, for <c>RemoveGroup</c>; null when no group takes a claim.</summary>
     public Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? DropClaim { get; init; }
 

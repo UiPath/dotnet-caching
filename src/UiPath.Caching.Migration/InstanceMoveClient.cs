@@ -93,6 +93,9 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
         WriteAsync(key, RedisValue.Null, null, fill: false, cancellationToken);
 
+    /// <summary>The state the node adopted for the group, from memory; null when none is known.</summary>
+    internal StateRecord? AdoptedState() => _runtime.State(_group);
+
     private static void RequireOwnConnections(IInstanceMoveRuntime runtime)
     {
         var shared = Sides.Where(side => ReferenceEquals(runtime.Witness.ConnectionOf(side), runtime.Writer.ScriptsOf(side).Multiplexer)).Cast<RecordSide?>().FirstOrDefault();
