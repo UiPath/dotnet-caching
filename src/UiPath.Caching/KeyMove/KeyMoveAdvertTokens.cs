@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace UiPath.Caching.KeyMove;
 
 /// <param name="recycled">The <c>ep</c> of the off identity after which the node recycled its data connections, or null.</param>
@@ -12,6 +14,8 @@ internal sealed class KeyMoveAdvertTokens(
     Func<string, long?>? recycled = null,
     IReadOnlyList<(string CacheId, string Version)>? versions = null)
 {
+    private readonly ConcurrentDictionary<string, bool> _retired = new(StringComparer.Ordinal);
+
     public void AddTo(List<string> tokens, Func<string, bool>? formatSettled = null)
     {
         tokens.Add(NodeAdvert.Km);
@@ -24,45 +28,73 @@ internal sealed class KeyMoveAdvertTokens(
 
         foreach (var group in groups)
         {
-            var rules = monitor.RulesFor(group.Name);
-            if (group.Listed)
-            {
-                tokens.Add($"kmg={group.Name}");
-            }
-
-            if (!group.Listed && !group.Flagged && !rules.Relevant)
-            {
-                continue;
-            }
-
-            var registered = caches(group.Name);
-            if (registered.Count > 0)
-            {
-                tokens.Add(NodeAdvert.InPlaceReaders(group.Name));
-            }
-
-            if (formatSettled?.Invoke(group.Name) == true)
-            {
-                tokens.Add(NodeAdvert.FormatSettled(group.Name));
-            }
-
-            tokens.Add($"ca={group.Name}:{string.Join(',', registered.Order(StringComparer.Ordinal))}");
-            if (flags.ViewOf(group.Name) is { } view)
-            {
-                tokens.Add(NodeAdvert.Flag(group.Name, view));
-            }
-
-            tokens.Add(NodeAdvert.Identity(group.Name, acks.AckedFor(group.Name)));
-            tokens.Add($"pi={group.Name}:{gate.PromotionUnits(group.Name)}");
-            if (recycled?.Invoke(group.Name) is { } ep)
-            {
-                tokens.Add($"rc={group.Name}:{ep}");
-            }
+            AddGroup(tokens, group, formatSettled);
         }
 
         if (monitor.SnapshotAge() is { } age)
         {
             tokens.Add(NodeAdvert.Snapshot(age));
         }
+    }
+
+    private void AddGroup(List<string> tokens, GroupRegistration group, Func<string, bool>? formatSettled)
+    {
+        var rules = monitor.RulesFor(group.Name);
+        if (group.Listed)
+        {
+            tokens.Add($"kmg={group.Name}");
+        }
+
+        if (!group.Listed && !group.Flagged && !rules.Relevant)
+        {
+            return;
+        }
+
+        var registered = caches(group.Name);
+        if (registered.Count > 0)
+        {
+            tokens.Add(NodeAdvert.InPlaceReaders(group.Name));
+        }
+
+        if (formatSettled?.Invoke(group.Name) == true)
+        {
+            tokens.Add(NodeAdvert.FormatSettled(group.Name));
+        }
+
+        tokens.Add($"ca={group.Name}:{string.Join(',', registered.Order(StringComparer.Ordinal))}");
+        if (flags.ViewOf(group.Name) is { } view)
+        {
+            tokens.Add(NodeAdvert.Flag(group.Name, view));
+        }
+
+        tokens.Add(NodeAdvert.Identity(group.Name, acks.AckedFor(group.Name)));
+        tokens.Add($"pi={group.Name}:{gate.PromotionUnits(group.Name)}");
+        if (Retired(group.Name))
+        {
+            tokens.Add(NodeAdvert.SourceRetired(group.Name));
+        }
+
+        if (recycled?.Invoke(group.Name) is { } ep)
+        {
+            tokens.Add($"rc={group.Name}:{ep}");
+        }
+    }
+
+    // Once shown, sx stays. A promotion unit, or any unit admitted under an older identity, may still use the source, so it holds the token back.
+    private bool Retired(string group)
+    {
+        if (_retired.ContainsKey(group))
+        {
+            return true;
+        }
+
+        if (!monitor.SrcRetired(group) || monitor.CurrentState(group) is not { } done ||
+            gate.PromotionUnits(group) > 0 || gate.UnitsOutside(group, done.Ep, done.Id) > 0)
+        {
+            return false;
+        }
+
+        _retired[group] = true;
+        return true;
     }
 }

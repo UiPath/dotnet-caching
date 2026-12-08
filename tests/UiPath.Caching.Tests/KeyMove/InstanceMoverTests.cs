@@ -247,6 +247,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         var run = new MoverRun();
         var rolls = run.Rolls;
         var witness = new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, rolls.Report);
+        run.Witnesses = witness;
         var src = new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
         var dstSide = new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
         var sides = new InstanceMoverSides(src, dstSide, Primaries, kit.Generations, kit.Views.Changes, rolls);
@@ -323,6 +324,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
     private sealed class MoverRun
     {
         public InstanceMover Mover { get; set; } = null!;
+
+        public InstanceWitness Witnesses { get; set; } = null!;
 
         public InstanceRollWatch Rolls { get; } = new();
 

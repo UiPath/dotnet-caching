@@ -62,6 +62,20 @@ internal sealed class EpochGate
         }
     }
 
+    /// <summary>Units in flight under any identity but this one, idle source operations included.</summary>
+    public int UnitsOutside(string group, long ep, string id)
+    {
+        if (!_groups.TryGetValue(group, out var units))
+        {
+            return 0;
+        }
+
+        lock (units)
+        {
+            return units.Counts.Where(c => c.Key != (ep, id)).Sum(c => c.Value.Total);
+        }
+    }
+
     /// <summary>Promotion units in flight, for the <c>pi</c> token.</summary>
     public int PromotionUnits(string group)
     {
