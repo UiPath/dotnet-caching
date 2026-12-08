@@ -9,6 +9,7 @@ internal sealed partial class MoveScripts
 {
     public const long NoExpiry = -1;
     public const long IdentityMismatch = -1;
+    public const long Found = 2;
     public const long GateRefused = -2;
     public const long PastDeadline = -3;
     public const long LiveSupersession = -4;
@@ -49,6 +50,9 @@ internal sealed partial class MoveScripts
     }
 
     public bool UsesScripts => Volatile.Read(ref _useScripts) == 1;
+
+    /// <summary>The connection these scripts send on.</summary>
+    internal IConnectionMultiplexer Multiplexer => _db.Multiplexer;
 
     /// <summary>A fresh 128-bit nonce in hex, for fences, gates and staging keys.</summary>
     public static string NewNonce() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();

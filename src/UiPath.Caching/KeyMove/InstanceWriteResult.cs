@@ -10,6 +10,7 @@ internal readonly record struct InstanceWriteResult(InstanceWriteOutcome Outcome
     internal const string SourceDown = "source_down";
     internal const string ReplicaWaitRequired = "replica_wait_required";
     internal const string IdentityChanged = "identity_changed";
+    internal const string Existed = "existed";
 
     internal static InstanceWriteResult Applied { get; } = new(InstanceWriteOutcome.Applied);
 }

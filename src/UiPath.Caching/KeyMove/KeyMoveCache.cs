@@ -39,6 +39,12 @@ internal sealed record KeyMoveCache(
 
     public bool HasStandardParts { get; init; }
 
+    /// <summary>The cache's writes are followed by a replica wait during an instance move.</summary>
+    public bool Durable { get; init; }
+
+    /// <summary>The cache's entries must not outlive their expiry, which an instance move cannot promise.</summary>
+    public bool HardExpiry { get; init; }
+
     /// <summary>The version this node writes, for a cache whose keys carry one; null otherwise.</summary>
     public string? Version { get; init; }
 

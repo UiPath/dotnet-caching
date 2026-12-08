@@ -11,6 +11,8 @@ namespace UiPath.Caching.KeyMove;
 /// forward effect leaves a live value on the source. A promotion relies on it: a publish that captured the old fence is refused, and a read ranks the
 /// destination first. A step refused before anything landed is <see cref="InstanceWriteOutcome.NotSent"/>; one refused or not proven after an
 /// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success.
+/// Called directly, an at-most-once cache that has an origin runs the origin-backed program and may read a miss between its two steps; a miss is legal for a cache.
+/// The instance move client binds every at-most-once cache as no-origin, so through it that case does not arise.
 /// </remarks>
 internal sealed class InstanceWriter
 {
@@ -37,29 +39,19 @@ internal sealed class InstanceWriter
         _replicaWait = replicaWait;
     }
 
+    /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
+    internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
+
     /// <summary>Writes <paramref name="value"/>, or deletes the key when it is null, under the state the node has adopted.</summary>
     /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>.</param>
-    internal async Task<InstanceWriteResult> WriteAsync(
-        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(logical);
-        ArgumentNullException.ThrowIfNull(cache);
-        ArgumentNullException.ThrowIfNull(adopted);
-        if (lifetime != MoveScripts.NoExpiry)
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, 1);
-        }
+    internal Task<InstanceWriteResult> WriteAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
+        WriteAsync(group, logical, cache, adopted, value, lifetime, onlyIfAbsent: false, cancellationToken);
 
-        cancellationToken.ThrowIfCancellationRequested();
-        var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, value.IsNull);
-        if (Admission(program, cache, adopted) is { } refused)
-        {
-            return refused;
-        }
-
-        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null);
-        return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
-    }
+    /// <summary>Writes <paramref name="value"/> on the source only while the key holds nothing; any state but forward preparing and switching is not sent, and so is a key that holds a value.</summary>
+    internal Task<InstanceWriteResult> FillAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
+        WriteAsync(group, logical, cache, adopted, value, lifetime, onlyIfAbsent: true, cancellationToken);
 
     /// <summary>The steps of an admitted program. A program with no steps here, <see cref="InstanceWriteProgram.Closed"/> included, throws before any command.</summary>
     internal async Task<InstanceWriteResult> RunAsync(InstanceWriteProgram program, WriteCall call, CancellationToken cancellationToken)
@@ -82,6 +74,33 @@ internal sealed class InstanceWriter
     private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || ((cache.NoOrigin || cache.AtMostOnce) && !cache.Durable);
 
     private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
+
+    private async Task<InstanceWriteResult> WriteAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, bool onlyIfAbsent, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(logical);
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(adopted);
+        if (lifetime != MoveScripts.NoExpiry)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(lifetime, 1);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, value.IsNull);
+        if (onlyIfAbsent && program != InstanceWriteProgram.CheckedSource)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.StateCloses);
+        }
+
+        if (Admission(program, cache, adopted) is { } refused)
+        {
+            return refused;
+        }
+
+        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null, onlyIfAbsent);
+        return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
+    }
 
     // The move's cache rules and the source breaker, before any command: a closed state, a pending state, a cache the move refuses, a no-origin cache on hold, an unhealthy source.
     private InstanceWriteResult? Admission(InstanceWriteProgram program, InstanceMoveCacheRequirements cache, StateRecord adopted)
@@ -202,10 +221,13 @@ internal sealed class InstanceWriter
             cancellationToken.ThrowIfCancellationRequested();
             var step = value.IsNull
                 ? scripts.SourceDeleteAsync(effect.Data, effect.Control, call.Id)
-                : scripts.SourceSetAsync(effect.Data, effect.Control, call.Id, value, call.Lifetime, onlyIfAbsent: false);
-            return await step.ConfigureAwait(false) == MoveScripts.IdentityMismatch
-                ? new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged)
-                : null;
+                : scripts.SourceSetAsync(effect.Data, effect.Control, call.Id, value, call.Lifetime, call.OnlyIfAbsent);
+            return await step.ConfigureAwait(false) switch
+            {
+                MoveScripts.IdentityMismatch => new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged),
+                MoveScripts.Found => new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.Existed),
+                _ => null,
+            };
         }
         catch (Exception ex) when (Failure(ex))
         {
@@ -415,7 +437,7 @@ internal sealed class InstanceWriter
     }
 
     internal readonly record struct WriteCall(
-        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, Func<RecordSide, RedisKey, CancellationToken, Task>? Wait);
+        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, Func<RecordSide, RedisKey, CancellationToken, Task>? Wait, bool OnlyIfAbsent = false);
 
     private readonly record struct Room(InstanceWriteResult? Full, RedisValue[] Src, RedisValue[] Dst);
 }

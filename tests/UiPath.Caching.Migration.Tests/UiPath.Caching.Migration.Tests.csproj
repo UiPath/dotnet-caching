@@ -18,6 +18,16 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 
+  <!-- The two-server kit of the instance move tests, shared with the library tests. -->
+  <ItemGroup>
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerKit.cs" Link="Support\TwoServers\TwoServerKit.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerFixture.cs" Link="Support\TwoServers\TwoServerFixture.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServersCollection.cs" Link="Support\TwoServers\TwoServersCollection.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ScriptedGenerations.cs" Link="Support\TwoServers\ScriptedGenerations.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\InterceptingProxy.cs" Link="Support\TwoServers\InterceptingProxy.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeRoles.cs" Link="Support\TwoServers\FakeRoles.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\UiPath.Caching.Migration\UiPath.Caching.Migration.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.MessagePack\UiPath.Caching.MessagePack.csproj" />
