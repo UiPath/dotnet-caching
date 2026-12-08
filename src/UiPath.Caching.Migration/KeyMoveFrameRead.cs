@@ -6,7 +6,10 @@ namespace UiPath.Caching.Migration;
 /// <summary>The second read of a snap that holds a windowed frame: the value and its TTL from one transaction on the master.</summary>
 internal static class KeyMoveFrameRead
 {
+    internal const int SlotScriptRetryMinutes = 5;
     private const CommandFlags Master = CommandFlags.DemandMaster;
+    private const string WrongType = "WRONGTYPE";
+    private const string SlotTransactionNotCommitted = "The slot snapshot transaction did not commit.";
 
     private const string BatchSnapshotScript = """
         local result = {}
@@ -53,6 +56,56 @@ internal static class KeyMoveFrameRead
         var elapsed = clock.GetElapsedTime(sent);
         var at = clock.GetUtcNow();
         return Array.ConvertAll(results, result => DecodeSlotEntry(result, elapsed, at));
+    }
+
+    /// <summary>The same read as <see cref="AtomicSlotAsync"/> without a script, for a server that refuses scripts: one MULTI of GET and PTTL for the slot's keys.</summary>
+    public static async Task<KeyMoveSnap[]> AtomicSlotTransactionAsync(IDatabase db, RedisKey[] keys, TimeProvider clock)
+    {
+        var transaction = db.CreateTransaction();
+        var values = new Task<RedisValue>[keys.Length];
+        var lives = new Task<TimeSpan?>[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            values[i] = transaction.StringGetAsync(keys[i], Master);
+            lives[i] = transaction.KeyTimeToLiveAsync(keys[i], Master);
+        }
+
+        try
+        {
+            var sent = clock.GetTimestamp();
+            if (!await transaction.ExecuteAsync(Master).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(SlotTransactionNotCommitted);
+            }
+
+            var elapsed = clock.GetElapsedTime(sent);
+            var at = clock.GetUtcNow();
+            var snapshots = new KeyMoveSnap[keys.Length];
+            for (var i = 0; i < keys.Length; i++)
+            {
+                snapshots[i] = await DecodeTransactionEntryAsync(values[i], lives[i], elapsed, at).ConfigureAwait(false);
+            }
+
+            return snapshots;
+        }
+        catch
+        {
+            Array.ForEach(values, TaskObservation.Forget);
+            Array.ForEach(lives, TaskObservation.Forget);
+            throw;
+        }
+    }
+
+    private static async Task<KeyMoveSnap> DecodeTransactionEntryAsync(Task<RedisValue> value, Task<TimeSpan?> life, TimeSpan elapsed, DateTimeOffset at)
+    {
+        try
+        {
+            return Snapshot((byte[]?)await value.ConfigureAwait(false), await life.ConfigureAwait(false), elapsed, at);
+        }
+        catch (RedisServerException ex) when (ex.Message.StartsWith(WrongType, StringComparison.Ordinal))
+        {
+            return Atomic(KeyMoveSnap.Of(ReadOutcome.Unreadable));
+        }
     }
 
     private static KeyMoveSnap DecodeSlotEntry(RedisResult result, TimeSpan elapsed, DateTimeOffset at)
