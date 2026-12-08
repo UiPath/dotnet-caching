@@ -17,6 +17,29 @@ internal sealed partial class InstanceWitness(
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 
+    // A transaction the server discarded hides its cause, so a write sent alone to the same primary tells a refusal to serve from a client error.
+    internal static async Task<bool> LeavesSideUnansweredAsync(Exception exception, MoveScripts at, RedisKey near, CancellationToken cancellationToken, bool memoryBound = true)
+    {
+        if (InstanceSourceBreaker.LeavesSideUnanswered(exception))
+        {
+            return true;
+        }
+
+        if (!MoveScripts.QueueAborted(exception))
+        {
+            return false;
+        }
+
+        try
+        {
+            return await at.WriteLeavesSideUnansweredAsync(near, memoryBound).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     internal InstanceWitnessKeys Keys(string group, string logical, RecordSide side)
     {
         var names = placement.Names(side);
@@ -136,29 +159,6 @@ internal sealed partial class InstanceWitness(
     private static RedisValue[] Missing(RedisValue[] witnessed, RedisValue[] tokens) => [.. witnessed.Except(tokens)];
 
     private static bool Unreachable(Exception exception) => exception is RedisException or TimeoutException;
-
-    // A transaction the server discarded hides its cause, so a write sent alone to the same primary tells a refusal to serve from a client error.
-    private static async Task<bool> LeavesSideUnansweredAsync(Exception exception, MoveScripts at, RedisKey near, CancellationToken cancellationToken)
-    {
-        if (InstanceSourceBreaker.LeavesSideUnanswered(exception))
-        {
-            return true;
-        }
-
-        if (!MoveScripts.QueueAborted(exception))
-        {
-            return false;
-        }
-
-        try
-        {
-            return await at.WriteLeavesSideUnansweredAsync(near).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-    }
 
     // The effect, an optional replica wait, then the witness on the peer and the check of the token on this side.
     private async Task<CheckedMoveResult> CheckedStepAsync(

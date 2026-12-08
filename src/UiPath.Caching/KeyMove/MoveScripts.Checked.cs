@@ -233,15 +233,24 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Whether the primary leaves a write unanswered: the client hides what the server refused at queue time behind EXECABORT, so a write sent alone to the same primary shows it.</summary>
-    internal async Task<bool> WriteLeavesSideUnansweredAsync(RedisKey key) => await WriteRefusalAsync(key).ConfigureAwait(false) is not null;
+    internal async Task<bool> WriteLeavesSideUnansweredAsync(RedisKey key, bool memoryBound = true) => await WriteRefusalAsync(key, memoryBound).ConfigureAwait(false) is not null;
 
     /// <summary>The error a write of nothing to <paramref name="key"/> gets when the primary cannot serve it, else null; the write leaves any value, life or absence as it is.</summary>
-    /// <remarks>A user without the <c>SETRANGE</c> grant gets <c>NOPERM</c>, which is no refusal to serve, so a queue-time refusal stays unblamed for that user.</remarks>
-    internal async Task<Exception?> WriteRefusalAsync(RedisKey key)
+    /// <param name="memoryBound">True when the discarded transaction stores data, so the server also refuses it for memory: the probe is then <c>SETRANGE</c>, and so it is below Redis 7.4, where a full memory discards every transaction. Otherwise it is <c>HDEL</c> of a field that is never there, which Redis does not refuse for memory, so a full memory is not blamed for a discard of deletes alone.</param>
+    /// <remarks>A user without the grant for the probe command gets <c>NOPERM</c>, which is no refusal to serve, so a queue-time refusal stays unblamed for that user.</remarks>
+    internal async Task<Exception?> WriteRefusalAsync(RedisKey key, bool memoryBound = true)
     {
         try
         {
-            _ = await _db.StringSetRangeAsync(key, 0, RedisValue.EmptyString, Master).ConfigureAwait(false);
+            if (memoryBound || _serverVersion is not { } version || version < QueuedDeleteMinimum)
+            {
+                _ = await _db.StringSetRangeAsync(key, 0, RedisValue.EmptyString, Master).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = await _db.HashDeleteAsync(key, RedisValue.EmptyString, Master).ConfigureAwait(false);
+            }
+
             return null;
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)

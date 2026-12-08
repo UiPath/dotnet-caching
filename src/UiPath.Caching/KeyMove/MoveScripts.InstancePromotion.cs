@@ -489,7 +489,7 @@ internal sealed partial class MoveScripts
         }
         catch (Exception ex) when (QueueAborted(ex))
         {
-            if (await WriteRefusalAsync(marker).ConfigureAwait(false) is { } refusal)
+            if (await WriteRefusalAsync(marker, memoryBound: false).ConfigureAwait(false) is { } refusal)
             {
                 throw refusal;
             }
