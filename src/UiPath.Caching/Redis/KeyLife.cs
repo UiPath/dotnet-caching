@@ -50,6 +50,9 @@ internal readonly struct KeyLife
 
     public bool IsCarried => _kind == CarriedKind;
 
+    /// <summary>Whether a one-GET entry read was answered: by the frame's own deadline, or by the PTTL that followed. False for the default a refused read leaves.</summary>
+    public bool IsCarriedOrLate => _kind is CarriedKind or LateKind;
+
     /// <summary>The deadline of a late read; null for a key without a TTL.</summary>
     public DateTimeOffset? Deadline => IsLate && _bounded ? new DateTimeOffset(_ticks, TimeSpan.Zero) : null;
 
