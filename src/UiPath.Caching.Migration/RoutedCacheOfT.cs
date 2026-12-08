@@ -42,6 +42,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private IDisposable? _subscription;
     private ITopic<ICacheEvent>? _topicHandle;
     private DirectPeerTopic? _direct;
+    private volatile InstanceChannel? _instanceChannel;
     private VersionClients<IPathClient<T>>? _versionClients;
     private ITopicProvider? _topics;
     private ICacheEventFactory? _events;
@@ -93,7 +94,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     public TopicKey? DirectTopic => _direct?.Key;
 
-    public bool IsSubscribed => Subscribed(Volatile.Read(ref _topicHandle)) && (_direct is not { } direct || Subscribed(direct.Handle));
+    public bool IsSubscribed =>
+        Subscribed(Volatile.Read(ref _topicHandle)) && (_direct is not { } direct || Subscribed(direct.Handle)) && (_instanceChannel is not { } channel || Subscribed(channel.Handle));
 
     internal CacheEpoch Epoch => _epoch;
 
@@ -186,13 +188,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         return await RemoveCoreAsync(key, route, null, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask ClearAsync(CancellationToken cancellationToken = default) =>
-        _inPlaceSource is { } source ? ClearInPlaceAsync(source, cancellationToken) : ClearLegacyAsync(cancellationToken);
+    public ValueTask ClearAsync(CancellationToken cancellationToken = default)
+    {
+        if (_library is InstanceMoveClient<T> instance)
+        {
+            return ClearInstanceCacheAsync(instance, cancellationToken);
+        }
+
+        return ClearOwnAsync(cancellationToken);
+    }
 
     public void Dispose()
     {
         _subscription?.Dispose();
         _direct?.Subscription.Dispose();
+        _instanceChannel?.Dispose();
         (_library as IDisposable)?.Dispose();
         _versionClients?.Dispose();
     }
@@ -210,7 +220,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         var (client, versions) = LibraryClient(library);
         // A strategy that names no topic for the value type leaves the cache on its own topic.
         var direct = library.DirectTopics?.GetTopicKey<T>() is { IsNull: false } key ? key : (TopicKey?)null;
-        return Prepare(client, library.Topics, library.Events, library.Source, versions, library.Sweep, direct);
+        var transport = client is InstanceMoveClient<T> ? library.InstanceTransports?.Invoke(_registration.Group) : null;
+        return Prepare(client, library.Topics, library.Events, library.Source, versions, library.Sweep, direct, transport);
     }
 
     public Task WhenPendingSettledAsync() => _pending.WhenEmptyAsync();
@@ -465,37 +476,54 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
     }
 
-    private LibraryAttachment Prepare(IPathClient<T> library, ITopicProvider topics, ICacheEventFactory events, Uri ownSource, VersionClients<IPathClient<T>>? versions, IVersionSweep? sweep, TopicKey? directTopic)
+    private LibraryAttachment Prepare(
+        IPathClient<T> library, ITopicProvider topics, ICacheEventFactory events, Uri ownSource, VersionClients<IPathClient<T>>? versions, IVersionSweep? sweep, TopicKey? directTopic, InstanceTransport? transport = null)
     {
         var publisher = new CacheEventPublisher(_eventName, topics, events, NullLogger.Instance);
         var topic = topics.Create(_topic);
-        var subscription = topic.Subscribe(new PeerObserver(ownSource, EvictLocal, ClearLocal));
+        var peers = new PeerObserver(ownSource, EvictLocal, ClearLocal);
+        var subscription = topic.Subscribe(transport is null ? peers : new ListeningObserver(RecordSide.Src, transport.Listening, peers));
         DirectPeerTopic? direct = null;
-        if (directTopic is { } key)
+        InstanceChannel? channel = null;
+        try
         {
-            try
+            if (directTopic is { } key)
             {
                 var handle = topics.Create(key);
                 direct = new DirectPeerTopic(key, handle, handle.Subscribe(new PeerObserver(ownSource, EvictLocal, ClearLocal, skipRouters: true)));
             }
-            catch
+
+            if (transport is not null)
             {
-                subscription.Dispose();
-                throw;
+                channel = InstanceChannel.Open(transport, ((InstanceMoveClient<T>)library).AdoptedState, _eventName, _topic, events, new PeerObserver(ownSource, EvictLocal, ClearLocal), ClearLocal);
             }
         }
+        catch
+        {
+            subscription.Dispose();
+            direct?.Subscription.Dispose();
+            throw;
+        }
 
-        return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep));
+        return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel };
     }
 
     /// <summary>
     /// Publishes on the cache's own topic and, with direct peer topics, on the topic a direct cache of the value type uses; published only once both took it,
     /// so the retrier sends both again. Without direct peer topics this is the own publish alone.
     /// </summary>
-    private ValueTask<bool> PublishOnTopicsAsync<TState>(TState state, Func<(TState State, TopicKey Topic), ValueTask<bool>> publish) =>
-        _direct is { } direct
+    /// <param name="ownTopic">False publishes on the direct peer topic alone, which is then published for nothing without direct peer topics.</param>
+    private ValueTask<bool> PublishOnTopicsAsync<TState>(TState state, Func<(TState State, TopicKey Topic), ValueTask<bool>> publish, bool ownTopic = true)
+    {
+        if (_direct is not { } direct)
+        {
+            return ownTopic ? TryPublishAsync((state, _topic), publish) : ValueTask.FromResult(true);
+        }
+
+        return ownTopic
             ? BothAsync(TryPublishAsync((state, _topic), publish), TryPublishAsync((state, direct.Key), publish))
-            : TryPublishAsync((state, _topic), publish);
+            : TryPublishAsync((state, direct.Key), publish);
+    }
 
     /// <summary>A caller that starts now must not join a load that began before, and a load that began before must not write.</summary>
     private void DetachKey(string key)
@@ -1127,16 +1155,32 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask PublishKeyAsync(string key, DateTimeOffset? setDeadline, Route route)
     {
-        var publisher = _publisher;
-        var published = publisher is not null && await PublishOnTopicsAsync((Publisher: publisher, Key: key, Expiration: setDeadline ?? _core.Clock.GetUtcNow(), Remove: setDeadline is null), static s => s.State.Remove
-            ? s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null)
-            : s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null)).ConfigureAwait(false);
+        bool published;
+        if (_instanceChannel is { } channel)
+        {
+            published = await PublishOnInstancesAsync(channel, key, setDeadline, announce: true).ConfigureAwait(false);
+        }
+        else
+        {
+            published = await PublishSourceKeyAsync(key, setDeadline).ConfigureAwait(false);
+        }
+
         if (!published)
         {
             CountPublishFailure(route);
             _retrier.ReportKey(key, route);
         }
     }
+
+    private ValueTask<bool> PublishSourceKeyAsync(string key, DateTimeOffset? setDeadline, bool ownTopic = true) =>
+        _publisher is { } publisher
+            ? PublishOnTopicsAsync(
+                (Publisher: publisher, Key: key, Expiration: setDeadline ?? _core.Clock.GetUtcNow(), Remove: setDeadline is null),
+                static s => s.State.Remove
+                    ? s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null)
+                    : s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null),
+                ownTopic)
+            : ValueTask.FromResult(false);
 
     /// <summary>Hands the announcement to the retrier worker, so the caller never waits on the library.</summary>
     private void AnnounceFromBypass(string key, Route route)
@@ -1202,12 +1246,49 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     // Without a started library nothing can be published; the failure is counted and retried like any other.
     private ValueTask<bool> PublishRemovalOnceAsync(string key) =>
-        _publisher is { } publisher
-            ? PublishOnTopicsAsync((Publisher: publisher, Key: key, _core.Clock), static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Clock.GetUtcNow()), entryType: null))
-            : ValueTask.FromResult(false);
+        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, key) : PublishSourceRemovalAsync(key);
 
     private ValueTask<bool> PublishClearOnceAsync() =>
-        _publisher is { } publisher ? PublishOnTopicsAsync(publisher, static s => s.State.TopicInvalidatedAsync(s.Topic)) : ValueTask.FromResult(false);
+        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, null) : PublishSourceClearAsync();
+
+    // A key, or the clear for null, goes on each instance the adopted state publishes on, and on both while none is known; it is published only
+    // once each of them took it, so the retrier sends it again on both. On the destination a key is always a removal, which evicts as a set does.
+    private async ValueTask<bool> PublishOnInstancesAsync(InstanceChannel channel, string? key, DateTimeOffset? setDeadline = null, bool announce = false)
+    {
+        var state = channel.State;
+        var published = true;
+        var onSource = state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Src);
+        if (onSource || _direct is not null)
+        {
+            // Direct caches of the value type stay on the source, so its direct peer topic is published in every state.
+            published = await PublishOnSourceAsync(key, setDeadline, announce, ownTopic: onSource).ConfigureAwait(false);
+        }
+
+        if (state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Dst))
+        {
+            published &= await TryPublishAsync((Channel: channel, Key: key, _core.Clock), static s => s.Channel.PublishAsync(s.Key, s.Clock)).ConfigureAwait(false);
+        }
+
+        return published;
+    }
+
+    private ValueTask<bool> PublishOnSourceAsync(string? key, DateTimeOffset? setDeadline, bool announce, bool ownTopic)
+    {
+        if (key is null)
+        {
+            return PublishSourceClearAsync(ownTopic);
+        }
+
+        return announce ? PublishSourceKeyAsync(key, setDeadline, ownTopic) : PublishSourceRemovalAsync(key, ownTopic);
+    }
+
+    private ValueTask<bool> PublishSourceRemovalAsync(string key, bool ownTopic = true) =>
+        _publisher is { } publisher
+            ? PublishOnTopicsAsync((Publisher: publisher, Key: key, _core.Clock), static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Clock.GetUtcNow()), entryType: null), ownTopic)
+            : ValueTask.FromResult(false);
+
+    private ValueTask<bool> PublishSourceClearAsync(bool ownTopic = true) =>
+        _publisher is { } publisher ? PublishOnTopicsAsync(publisher, static s => s.State.TopicInvalidatedAsync(s.Topic), ownTopic) : ValueTask.FromResult(false);
 
     private ValueTask<bool> TryPublishRemovalAsync(CacheEventPublisher publisher, string key, TopicKey topic) =>
         TryPublishAsync((Publisher: publisher, Key: key, Topic: topic, _core.Clock), static state =>
@@ -1274,12 +1355,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     {
         private bool _committed;
 
+        public InstanceChannel? Channel { get; init; }
+
         public void Commit()
         {
             if (Interlocked.CompareExchange(ref owner._attached, 1, 0) != 0)
             {
                 subscription.Dispose();
                 direct?.Subscription.Dispose();
+                Channel?.Dispose();
                 versions?.Dispose();
                 return;
             }
@@ -1293,6 +1377,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
             // Before the own topic: IsSubscribed reads the own topic first and must not see it without the direct one.
             owner._direct = direct;
+            owner._instanceChannel = Channel;
             Volatile.Write(ref owner._topicHandle, topic);
             owner._publisher = publisher;
             owner._library = library;
@@ -1304,6 +1389,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             {
                 subscription.Dispose();
                 direct?.Subscription.Dispose();
+                Channel?.Dispose();
                 versions?.Dispose();
             }
         }

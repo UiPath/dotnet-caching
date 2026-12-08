@@ -577,9 +577,16 @@ internal sealed class KeyMoveNode
     }
 
     // Before acknowledging off from X11, a node recycles its data connections once for that identity and advertises rc.
-    private bool BeforeAck(string group)
+    private bool BeforeAck(string group, ActedState acting)
     {
-        if (_monitor.CurrentState(group) is not { State: KeyMoveStates.Off, Durable: true } state || state.Field(StateFields.ColdStart).Length == 0)
+        if (_setup.BeforeAck is { } hook && !hook(group, acting))
+        {
+            return false;
+        }
+
+        var current = _monitor.CurrentState(group);
+
+        if (current is not { State: KeyMoveStates.Off, Durable: true } state || state.Field(StateFields.ColdStart).Length == 0)
         {
             return true;
         }

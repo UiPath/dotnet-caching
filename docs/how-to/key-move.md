@@ -100,6 +100,8 @@ On a slot-enforced destination, the busiest slot's estimated bytes must fit with
 
 For instance moves, the start, switching, copy and close checks authorize one group and transition identity for the lifetime of the evidence. An instance move copies string keys only. Until hash keys can be copied, the start and copy checks refuse a group whose source holds any of its hash keys, with the gate `start.hash_keys` and the count of those keys. A group with a NoOrigin cache enters Switching before Copying. A group backed entirely by origins enters Copying directly from Preparing.
 
+During an instance move, `ClearAsync` deletes the cache's keys on both instances through the move's delete program, and the node acknowledges no newer state until it ends. It throws `CacheUnavailableException` when a delete is refused or not proven, when a failover, restart or reconnect of either instance voids the key scan, or when the move turns back or restarts meanwhile. A NoOrigin cache cannot be cleared in Switching or in a reverse Preparing, where its deletes are closed: the Clear throws before it announces anything. Retry once the group has left that state.
+
 Gated state writes refuse an active operator or automatic hold. Redis enforces the approval deadline when the write executes, with a reserve for clock skew. The WATCH fallback uses a same-slot key with an absolute expiration. A replacement leader reads the current evidence again for a pending transition, including after the commit marker. If either Redis generation changes, publication waits for reconciliation. The commit marker still prevents abandonment.
 
 ### Claim and timing options

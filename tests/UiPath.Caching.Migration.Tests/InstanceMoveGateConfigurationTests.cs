@@ -18,6 +18,28 @@ public sealed class InstanceMoveGateConfigurationTests
         input.Settings.CapacityReserveBytes.Should().Be(67_108_864);
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    public void The_router_section_binds_the_destination_pubsub_opt_in(string? value, bool optIn)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Router:InstanceMove:DestinationPubSub"] = value }).Build();
+
+        var input = InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router"));
+
+        input.Broadcast.DestinationPubSubOptIn.Should().Be(optIn);
+    }
+
+    [Fact]
+    public void An_opt_in_the_input_already_carries_is_kept()
+    {
+        var initial = Input();
+        var input = InstanceMoveGateConfiguration.Bind(initial with { Broadcast = initial.Broadcast with { DestinationPubSubOptIn = true } }, Configuration().GetSection("Router"));
+
+        input.Broadcast.DestinationPubSubOptIn.Should().BeTrue();
+    }
+
     [Fact]
     public void The_router_section_binds_the_exact_foreign_source_key_count_and_sha256()
     {

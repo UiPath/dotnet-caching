@@ -200,6 +200,44 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         (await ReadEntryAsync(router, provider)).Tokens.Should().Contain(t => t.StartsWith($"{Group}@{state.Ep}:{state.Id}:S0", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task A_node_runs_the_setup_hook_before_it_acknowledges_and_a_false_withholds_the_acknowledgement()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var seen = new List<(string Group, ActedState Acting)>();
+        var allow = false;
+        await using var provider = Provider(keyMove: true, beforeAck: (group, acting) =>
+        {
+            lock (seen)
+            {
+                seen.Add((group, acting));
+            }
+
+            return Volatile.Read(ref allow);
+        });
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        await router.KeyMove!.Runtime!.Commands.InitAsync(Group, ["advc"], Ct);
+        var state = (await router.KeyMove.Runtime.Store.ReadAsync(Group, Ct))!;
+        var clock = (SignalingTimeProvider)router.Clock;
+        var acked = $"{Group}@{state.Ep}:{state.Id}:S0";
+
+        await AdvancePollsAsync(clock);
+        await AdvanceLoopAsync(clock, AckInterval);
+        await AdvanceLoopAsync(clock, AdvertiseInterval);
+        (await ReadEntryAsync(router, provider)).Tokens.Should().NotContain(t => t.StartsWith(acked, StringComparison.Ordinal));
+        lock (seen)
+        {
+            seen.Should().Contain(s => s.Group == Group && s.Acting.Id == state.Id && s.Acting.State == KeyMoveStates.Off);
+        }
+
+        Volatile.Write(ref allow, true);
+        await AdvanceLoopAsync(clock, AckInterval);
+        clock.Advance(AdvertiseInterval);
+        await clock.WaitForTimerAsync(AdvertiseInterval, Ct);
+        (await ReadEntryAsync(router, provider)).Tokens.Should().Contain(t => t.StartsWith(acked, StringComparison.Ordinal));
+    }
+
     // A node of a build without key move has no km token in its advert: once it joins a group that has started, the leader holds the group, and the hold ends when it leaves.
     [Fact]
     public async Task A_node_without_key_move_that_joins_after_Start_holds_the_group_and_its_leaving_ends_the_hold()
@@ -408,7 +446,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     // A startable node passes every start gate: the flag asks for 3, the facts hold, and the view needs no time to settle.
-    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false, bool sourceless = false, Func<CancellationToken, ValueTask<bool>>? bypass = null)
+    private ServiceProvider Provider(bool keyMove, IReadOnlyList<GroupRegistration>? groups = null, string node = "", bool startable = false, DriverTestClock? clock = null, char separator = SharedRouterSeparator, bool routerClaim = false, bool sourceless = false, Func<CancellationToken, ValueTask<bool>>? bypass = null, Func<string, ActedState, bool>? beforeAck = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -468,6 +506,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                             RetryInterval = clock is null ? PollInterval : new KeyMoveStateOptions().RetryInterval,
                         },
                         Alert = _alerts.Enqueue,
+                        BeforeAck = beforeAck,
                         SnapshotPollScheduled = _snapshots.Scheduled,
                         StagePollScheduled = _flags.Scheduled,
                         DriverStepped = step => _steps.Writer.TryWrite(step),
