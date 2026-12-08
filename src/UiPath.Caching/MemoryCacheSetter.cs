@@ -26,6 +26,9 @@ internal abstract class MemoryCacheSetter(
     // A custom factory cannot be told the cache keeps entries over a subscription gap, so it is handed a topic that hides one.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ITopic<ICacheEvent>, ITopic<ICacheEvent>> _gapFiltered = [];
 
+    // What the built-in factory's tokens for this cache share, asked of it once.
+    private object? _tokenContext;
+
     private long _writes;
 
     // Bound once: a method group allocates a delegate at every conversion.
@@ -82,7 +85,7 @@ internal abstract class MemoryCacheSetter(
         {
             var topic = topicProvider.Create(options.TopicKey);
             token = changeTokenFactory is IMaskedChangeTokenFactory masked
-                ? masked.Create(options.CacheKey, topic, cacheName, entryType, _masker, options.CallerKey, ignoreSubscriptionGaps)
+                ? masked.Create(options.CacheKey, topic, entryType, options.CallerKey, _tokenContext ??= masked.CreateContext(cacheName, _masker, ignoreSubscriptionGaps))
                 : changeTokenFactory.Create(options.CacheKey, TopicForCustomFactory(topic), cacheName, entryType);
             // The null token never changes and owns nothing to dispose, so it is not wired to the entry: the wiring costs a token list, a callback list and a thread-pool task per eviction.
             var wired = !ReferenceEquals(token, NullCacheChangeToken.Instance);
@@ -98,8 +101,7 @@ internal abstract class MemoryCacheSetter(
                 entry.AbsoluteExpiration = deadline = GetCacheExpiration(options.Expiration, maxExpiration);
                 if (wired)
                 {
-                    entry.ExpirationTokens.Add(token);
-                    entry.RegisterPostEvictionCallback(PostEviction, token);
+                    AttachToken(entry, token, item, kept);
                 }
 
                 if (memoryCacheOptions.SizeLimit.HasValue)
@@ -114,18 +116,7 @@ internal abstract class MemoryCacheSetter(
 
                 if (item is ILocalEntry recorded)
                 {
-                    if (RecordsLocalDeadline)
-                    {
-                        // Stamp the stored entry in place because it is compared by reference.
-                        // A promoted entry is rewritten in its key's turn, so the later write wins.
-                        recorded.LocalDeadline = deadline;
-                    }
-
-                    if (recorded.Observed is { IsSet: true } observed)
-                    {
-                        // Every store of the item carries it again, so the copy leaves at its bound however often it is rewritten.
-                        entry.ExpirationTokens.Add(new FreshUntilToken(Clock, observed.FreshUntil));
-                    }
+                    RecordLocalEntry(entry, recorded, deadline);
                 }
 
                 entry.Value = item;
@@ -184,12 +175,48 @@ internal abstract class MemoryCacheSetter(
     private static void PostEviction(object key, object? value, EvictionReason reason, object? state) =>
         Release(state);
 
+    /// <summary>Gives the memory cache's entry the token of a wired write, and the callback that releases the token when the entry leaves.</summary>
+    private static void AttachToken(Microsoft.Extensions.Caching.Memory.ICacheEntry entry, ICacheChangeToken token, ICacheEntry item, StaleValues? kept)
+    {
+        // The cache's lists make room for four items on their first one. Sized to what this write adds.
+        Reserve(entry.ExpirationTokens, item is ILocalEntry { Observed.IsSet: true } ? 2 : 1);
+        entry.ExpirationTokens.Add(token);
+        Reserve(entry.PostEvictionCallbacks, kept is null ? 1 : 2);
+        entry.RegisterPostEvictionCallback(PostEviction, token);
+    }
+
+    /// <summary>Only for the empty list the memory cache hands out. Any other list of a custom cache is left as it is.</summary>
+    private static void Reserve<T>(IList<T> items, int count)
+    {
+        if (items is List<T> { Count: 0 } list && list.Capacity < count)
+        {
+            list.Capacity = count;
+        }
+    }
+
     /// <summary>Unsubscribes the token. Disposing it again, as its eviction callback will, is a no-op.</summary>
     private static void Release(object? token)
     {
         if (token is IDisposable disposable)
         {
             disposable.Dispose();
+        }
+    }
+
+    /// <summary>Stamps the local deadline on an entry that records it, and bounds the memory cache's entry by what the item observed.</summary>
+    private void RecordLocalEntry(Microsoft.Extensions.Caching.Memory.ICacheEntry entry, ILocalEntry recorded, DateTimeOffset deadline)
+    {
+        if (RecordsLocalDeadline)
+        {
+            // Stamp the stored entry in place because it is compared by reference.
+            // A promoted entry is rewritten in its key's turn, so the later write wins.
+            recorded.LocalDeadline = deadline;
+        }
+
+        if (recorded.Observed is { IsSet: true } observed)
+        {
+            // Every store of the item carries it again, so the copy leaves at its bound however often it is rewritten.
+            entry.ExpirationTokens.Add(new FreshUntilToken(Clock, observed.FreshUntil));
         }
     }
 
@@ -212,10 +239,13 @@ internal abstract class MemoryCacheSetter(
         token.RegisterChangeCallback(_refreshMetadata ??= RefreshMetadata, state);
         if (AppliesPeerUpdates && token is IPeerAwareToken peer)
         {
-            var held = (RefreshMetadataState)state;
-            peer.PeerUpdateHandler = update => TryApplyPeerUpdate(held, update);
+            HandlePeerUpdates(peer, (RefreshMetadataState)state);
         }
     }
+
+    // Its own method, so only a cache that applies peer updates pays for the closure. In Wire the compiler would create it on every write.
+    private void HandlePeerUpdates(IPeerAwareToken token, RefreshMetadataState held) =>
+        token.PeerUpdateHandler = update => TryApplyPeerUpdate(held, update);
 
     private void Invalidating(object? state, bool eventsLost)
     {

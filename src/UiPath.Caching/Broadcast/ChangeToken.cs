@@ -5,29 +5,33 @@ namespace UiPath.Caching.Broadcast;
 public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<ICacheEvent>, IMissedEventsObserver, IPeerAwareToken, IDisposable
 {
     private readonly string _key;
-    private readonly KeyMasker _masker;
     private readonly Type? _entryType;
     private readonly CacheKey _callerKey;
-    private readonly TopicKey _topic;
     private readonly ITopic<ICacheEvent> _sourceTopic;
-    private readonly Uri? _source;
-    private readonly ISerializerProxy<T> _serializer;
-    private readonly ILogger<ChangeToken<T>> _logger;
-    private readonly ISet<string>? _acceptedEvents;
-    private readonly IDisposable _unsubscriber;
-    private readonly ICachingTelemetryProvider _telemetryProvider;
 
-    // Set for a cache that turned ClearLocalOnReconnect off: it keeps entries over a subscription gap, but not over a known loss.
-    private readonly bool _ignoreSubscriptionGaps;
+    // What the token has in common with the others of its cache, held as one reference. A cache makes a token for every local entry.
+    private readonly Context _shared;
 
-    // Also the lock over itself and the token's state, so that a local entry does not pay for one more object. No change callback runs under it: a memory cache
+    // The lock over the callbacks and the token's state. No change callback runs under it: a memory cache
     // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
-    private readonly List<(Action<object?> callback, object? state)> _callbacks = [];
+    // Its own object and not the token, which is public: outside code could lock on a token.
+    // A Lock costs 16 bytes more per local entry than a plain object, so the plain object is kept.
+    private readonly object _gate = new();
 
-    // A memory cache registers one callback per entry: held here, so the list grows an array only for a second one.
+    // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Null once released.
+    private object? _unsubscriber;
+
+    // A local entry registers two callbacks, its setter's and then its memory cache's: both are held here, so the token makes no list for them.
     private Action<object?>? _firstCallback;
 
     private object? _firstState;
+
+    private Action<object?>? _secondCallback;
+
+    private object? _secondState;
+
+    // Made for a third callback.
+    private List<(Action<object?> callback, object? state)>? _callbacks;
 
     // An event and a loss report can arrive on different threads; each notification takes its turn, callbacks included. No registration takes it.
     // Made by the first notification, since most entries never get one.
@@ -75,21 +79,20 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         Type? entryType,
         CacheKey callerKey,
         bool ignoreSubscriptionGaps = false)
+        : this(key, topic, new Context(masker, source, serializer, logger, telemetryProvider, acceptedEvents, ignoreSubscriptionGaps), entryType, callerKey)
     {
-        _ignoreSubscriptionGaps = ignoreSubscriptionGaps;
-        _masker = masker;
+    }
+
+    /// <summary>For the tokens a cache makes for its entries, which share one <paramref name="shared"/>.</summary>
+    internal ChangeToken(string key, ITopic<ICacheEvent> topic, Context shared, Type? entryType, CacheKey callerKey)
+    {
+        _shared = shared;
         _entryType = entryType;
         _callerKey = callerKey;
         _key = key;
-        _topic = topic.TopicKey;
         _sourceTopic = topic;
-        _source = source;
-        _serializer = serializer;
-        _logger = logger;
-        _acceptedEvents = acceptedEvents;
-        LogWaitingForMessage(Logged(), _topic);
-        _telemetryProvider = telemetryProvider;
-        _unsubscriber = topic.Subscribe(this);
+        LogWaitingForMessage(shared.Logger, Logged(), Topic);
+        _unsubscriber = topic is IDetachableTopic<ICacheEvent> detachable && detachable.TryAttach(this) ? detachable : topic.Subscribe(this);
     }
 
     public bool HasChanged { get; private set; }
@@ -113,12 +116,15 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     string? ITopicObserver<ICacheEvent>.Key => _key;
 
+    // Read from the topic, which the token holds anyway, and not kept in a field of its own.
+    private TopicKey Topic => _sourceTopic.TopicKey;
+
     public void OnCompleted() =>
-        LogOnCompleted(Logged(), _topic);
+        LogOnCompleted(_shared.Logger, Logged(), Topic);
 
     public void OnError(Exception error)
     {
-        LogClearLocalCacheOnError(error, Logged(), _topic);
+        LogClearLocalCacheOnError(_shared.Logger, error, Logged(), Topic);
         Volatile.Write(ref _eventsLost, true);
         Notify();
     }
@@ -129,34 +135,34 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         if (IsAcceptedEvent(cacheEvent))
         {
             TransportId = cacheEvent.TransportId;
-            LogClearLocalCacheKey(Logged(), _topic, cacheEvent.Id, cacheEvent.Source);
+            LogClearLocalCacheKey(_shared.Logger, Logged(), Topic, cacheEvent.Id, cacheEvent.Source);
             Notify(data, cacheEvent.Type);
-            _telemetryProvider.TrackTopicReadMetric(_topic, TransportId, _sourceTopic.Transport);
+            _shared.TelemetryProvider.TrackTopicReadMetric(Topic, TransportId, _sourceTopic.Transport);
         }
         else
         {
             // No key to name when the event carried no data; saying so beats logging an empty one.
             if (data?.Key is { } ignoredKey)
             {
-                LogEventIgnoredWithKey(LoggedForeign(ignoredKey), _topic, cacheEvent.Id, cacheEvent.Source);
+                LogEventIgnoredWithKey(_shared.Logger, LoggedForeign(ignoredKey), Topic, cacheEvent.Id, cacheEvent.Source);
             }
             else
             {
-                LogEventIgnored(_topic, cacheEvent.Id, cacheEvent.Source);
+                LogEventIgnored(_shared.Logger, Topic, cacheEvent.Id, cacheEvent.Source);
             }
 
-            _telemetryProvider.TrackTopicReadMetric(_topic, cacheEvent.TransportId, _sourceTopic.Transport);
+            _shared.TelemetryProvider.TrackTopicReadMetric(Topic, cacheEvent.TransportId, _sourceTopic.Transport);
         }
     }
 
     void IMissedEventsObserver.OnEventsMissed(MissedEventsReason reason)
     {
-        if (reason == MissedEventsReason.SubscriptionGap && _ignoreSubscriptionGaps)
+        if (reason == MissedEventsReason.SubscriptionGap && _shared.IgnoreSubscriptionGaps)
         {
             return;
         }
 
-        LogClearLocalCacheOnLoss(Logged(), _topic);
+        LogClearLocalCacheOnLoss(_shared.Logger, Logged(), Topic);
         Volatile.Write(ref _eventsLost, true);
         Notify();
     }
@@ -165,7 +171,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     void IPeerAwareToken.RegisterInvalidatingCallback(Action<object?, bool> callback, object? state)
     {
-        lock (_callbacks)
+        lock (_gate)
         {
             // The state first: Notify reads the callback without the lock, and must see its state with it.
             _invalidatingState = state;
@@ -181,7 +187,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     void IPeerAwareToken.RegisterPeerRefresh(Func<object?, bool> refresh, object? state)
     {
-        lock (_callbacks)
+        lock (_gate)
         {
             // The state first: Notify reads the hook without the lock, and must see its state with it.
             _peerRefreshState = state;
@@ -191,7 +197,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     public IDisposable RegisterChangeCallback(Action<object?> callback, object? state)
     {
-        lock (_callbacks)
+        lock (_gate)
         {
             if (!HasChanged)
             {
@@ -200,9 +206,14 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
                     _firstState = state;
                     _firstCallback = callback;
                 }
+                else if (_secondCallback is null)
+                {
+                    _secondState = state;
+                    _secondCallback = callback;
+                }
                 else
                 {
-                    _callbacks.Add(new(callback, state));
+                    (_callbacks ??= []).Add(new(callback, state));
                 }
 
                 return this;
@@ -214,17 +225,55 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         return this;
     }
 
-    public void Dispose() =>
-        _unsubscriber?.Dispose();
+    public void Dispose()
+    {
+        // Taken once, as a subscription removes its observer once. The topic is tested first, since a topic is disposable too.
+        switch (Interlocked.Exchange(ref _unsubscriber, null))
+        {
+            case IDetachableTopic<ICacheEvent> detachable:
+                detachable.Detach(this);
+                break;
+            case IDisposable subscription:
+                subscription.Dispose();
+                break;
+        }
+    }
 
     private static bool CarriesWriteFields(IDictionary<string, object?> properties) =>
         properties.ContainsKey(KnownFieldNames.VersionKey) || properties.ContainsKey(KnownFieldNames.PeerFieldsKey);
 
+    [LoggerMessage(Level = LogLevel.Trace, Message = "Waiting for message {Key} on topic {Topic}")]
+    private static partial void LogWaitingForMessage(ILogger logger, LoggedKey key, TopicKey topic);
+
+    [LoggerMessage(Level = LogLevel.Trace, Message = "OnCompleted {Key},{Topic}")]
+    private static partial void LogOnCompleted(ILogger logger, LoggedKey key, TopicKey topic);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache {Key},{Topic}")]
+    private static partial void LogClearLocalCacheOnError(ILogger logger, Exception error, LoggedKey key, TopicKey topic);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Clear local cache {Key}: topic {Topic} could not refresh it after a peer's write")]
+    private static partial void LogPeerRefreshFailed(ILogger logger, Exception error, LoggedKey key, TopicKey topic);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache {Key}: topic {Topic} lost invalidations")]
+    private static partial void LogClearLocalCacheOnLoss(ILogger logger, LoggedKey key, TopicKey topic);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache key {Key}. Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
+    private static partial void LogClearLocalCacheKey(ILogger logger, LoggedKey key, TopicKey topic, string? eventId, Uri? eventSource);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Key {Key}, Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
+    private static partial void LogEventIgnoredWithKey(ILogger logger, LoggedKey key, TopicKey topic, string? eventId, Uri? eventSource);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
+    private static partial void LogEventIgnored(ILogger logger, TopicKey topic, string? eventId, Uri? eventSource);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Type:{EventType} Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
+    private static partial void LogEventIgnoredWithType(ILogger logger, string? eventType, TopicKey topic, string? eventId, Uri? eventSource);
+
     /// <summary>This token's own key: the caller's, rendered inside the composed key it subscribes with.</summary>
-    private LoggedKey Logged() => LoggedKey.For(_masker, _callerKey, _key, _entryType);
+    private LoggedKey Logged() => LoggedKey.For(_shared.Masker, _callerKey, _key, _entryType);
 
     /// <summary>A key off the wire has no caller key to judge, so it is masked whole when masking is on.</summary>
-    private LoggedKey LoggedForeign(string key) => LoggedKey.Composed(_masker, key, _entryType);
+    private LoggedKey LoggedForeign(string key) => LoggedKey.Composed(_shared.Masker, key, _entryType);
 
     private void Notify(CacheEventData? data = default, string? type = null)
     {
@@ -244,7 +293,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
         lock (NotifyLock())
         {
-            lock (_callbacks)
+            lock (_gate)
             {
                 // Registered while this ran: told here, still before the token changes.
                 if (invalidating is null && _invalidating is { } late)
@@ -270,11 +319,15 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
                 }
             }
 
-            // A changed token adds no more callbacks, so the list is read without its lock.
+            // A changed token adds no more callbacks, so they are read without their lock.
             _firstCallback?.Invoke(_firstState);
-            foreach (var (callback, state) in _callbacks)
+            _secondCallback?.Invoke(_secondState);
+            if (_callbacks is { } more)
             {
-                callback(state);
+                foreach (var (callback, state) in more)
+                {
+                    callback(state);
+                }
             }
         }
     }
@@ -324,7 +377,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         }
         catch (Exception ex)
         {
-            LogPeerRefreshFailed(ex, Logged(), _topic);
+            LogPeerRefreshFailed(_shared.Logger, ex, Logged(), Topic);
             return false;
         }
     }
@@ -338,25 +391,25 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             // No key to name when the event carried no data; saying so beats logging an empty one.
             if (data?.Key is { } ignoredKey)
             {
-                LogEventIgnoredWithKey(LoggedForeign(ignoredKey), _topic, cacheEvent.Id, cacheEvent.Source);
+                LogEventIgnoredWithKey(_shared.Logger, LoggedForeign(ignoredKey), Topic, cacheEvent.Id, cacheEvent.Source);
             }
             else
             {
-                LogEventIgnored(_topic, cacheEvent.Id, cacheEvent.Source);
+                LogEventIgnored(_shared.Logger, Topic, cacheEvent.Id, cacheEvent.Source);
             }
 
             return false;
         }
 
-        if (Uri.Compare(_source, cacheEvent.Source, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped, StringComparison.InvariantCultureIgnoreCase) == 0)
+        if (Uri.Compare(_shared.Source, cacheEvent.Source, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped, StringComparison.InvariantCultureIgnoreCase) == 0)
         {
-            LogEventIgnored(_topic, cacheEvent.Id, cacheEvent.Source);
+            LogEventIgnored(_shared.Logger, Topic, cacheEvent.Id, cacheEvent.Source);
             return false;
         }
 
-        if (_acceptedEvents != null && !_acceptedEvents.Contains(cacheEvent.Type!))
+        if (_shared.AcceptedEvents is { } accepted && !accepted.Contains(cacheEvent.Type!))
         {
-            LogEventIgnoredWithType(cacheEvent.Type, _topic, cacheEvent.Id, cacheEvent.Source);
+            LogEventIgnoredWithType(_shared.Logger, cacheEvent.Type, Topic, cacheEvent.Id, cacheEvent.Source);
             return false;
         }
 
@@ -370,7 +423,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return;
         }
 
-        if (m is IDictionary<string, string?> mt || _serializer.TryDeserialize(m, out mt!))
+        if (m is IDictionary<string, string?> mt || _shared.Serializer.TryDeserialize(m, out mt!))
         {
             Metadata = mt is null ? null : new Dictionary<string, string?>(mt);
             MetadataHasChanged = true;
@@ -385,7 +438,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return null;
         }
 
-        if ((v is long version || _serializer.TryDeserialize(v, out version))
+        if ((v is long version || _shared.Serializer.TryDeserialize(v, out version))
             && version > 0
             && TryReadPeerFields(f, out var fields)
             && fields is { Count: > 0 })
@@ -405,7 +458,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return true;
         }
 
-        if (value is IDictionary<string, string?> encoded || _serializer.TryDeserialize(value, out encoded!))
+        if (value is IDictionary<string, string?> encoded || _shared.Serializer.TryDeserialize(value, out encoded!))
         {
             fields = encoded is null ? null : new LazyPeerFields(encoded);
             return fields is not null;
@@ -418,7 +471,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     private DateTimeOffset? PeerExpiration(IDictionary<string, object?> properties)
     {
         if (properties.TryGetValue(KnownFieldNames.PeerExpirationKey, out object? dt) && dt is not null
-            && (dt is DateTimeOffset datetime || _serializer.TryDeserialize(dt, out datetime)))
+            && (dt is DateTimeOffset datetime || _shared.Serializer.TryDeserialize(dt, out datetime)))
         {
             return datetime;
         }
@@ -429,7 +482,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     private Dictionary<string, string?>? PeerMetadata(IDictionary<string, object?> properties)
     {
         if (properties.TryGetValue(KnownFieldNames.PeerMetadataKey, out object? m) && m is not null
-            && (m is IDictionary<string, string?> metadata || _serializer.TryDeserialize(m, out metadata!)))
+            && (m is IDictionary<string, string?> metadata || _shared.Serializer.TryDeserialize(m, out metadata!)))
         {
             return metadata is null ? null : new Dictionary<string, string?>(metadata);
         }
@@ -444,37 +497,37 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return;
         }
 
-        if (dt is DateTimeOffset datetime || _serializer.TryDeserialize(dt, out datetime))
+        if (dt is DateTimeOffset datetime || _shared.Serializer.TryDeserialize(dt, out datetime))
         {
             Expiration = datetime;
             MetadataHasChanged = true;
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Trace, Message = "Waiting for message {Key} on topic {Topic}")]
-    private partial void LogWaitingForMessage(LoggedKey key, TopicKey topic);
+    /// <summary>What the tokens of one cache have in common. Its setter asks the factory for one, and a token made on its own makes its own.</summary>
+    internal sealed class Context(
+        KeyMasker masker,
+        Uri? source,
+        ISerializerProxy<T> serializer,
+        ILogger logger,
+        ICachingTelemetryProvider telemetryProvider,
+        ISet<string>? acceptedEvents,
+        bool ignoreSubscriptionGaps)
+    {
+        public KeyMasker Masker { get; } = masker;
 
-    [LoggerMessage(Level = LogLevel.Trace, Message = "OnCompleted {Key},{Topic}")]
-    private partial void LogOnCompleted(LoggedKey key, TopicKey topic);
+        public Uri? Source { get; } = source;
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache {Key},{Topic}")]
-    private partial void LogClearLocalCacheOnError(Exception error, LoggedKey key, TopicKey topic);
+        public ISerializerProxy<T> Serializer { get; } = serializer;
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Clear local cache {Key}: topic {Topic} could not refresh it after a peer's write")]
-    private partial void LogPeerRefreshFailed(Exception error, LoggedKey key, TopicKey topic);
+        /// <summary>The logger of the <see cref="ChangeToken{T}"/> category.</summary>
+        public ILogger Logger { get; } = logger;
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache {Key}: topic {Topic} lost invalidations")]
-    private partial void LogClearLocalCacheOnLoss(LoggedKey key, TopicKey topic);
+        public ICachingTelemetryProvider TelemetryProvider { get; } = telemetryProvider;
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Clear local cache key {Key}. Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
-    private partial void LogClearLocalCacheKey(LoggedKey key, TopicKey topic, string? eventId, Uri? eventSource);
+        public ISet<string>? AcceptedEvents { get; } = acceptedEvents;
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Key {Key}, Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
-    private partial void LogEventIgnoredWithKey(LoggedKey key, TopicKey topic, string? eventId, Uri? eventSource);
-
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
-    private partial void LogEventIgnored(TopicKey topic, string? eventId, Uri? eventSource);
-
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Event ignored. Type:{EventType} Topic:{Topic}, Id {EventId}, Source:{EventSource}")]
-    private partial void LogEventIgnoredWithType(string? eventType, TopicKey topic, string? eventId, Uri? eventSource);
+        /// <summary>Set for a cache that turned ClearLocalOnReconnect off: it keeps entries over a subscription gap, but not over a known loss.</summary>
+        public bool IgnoreSubscriptionGaps { get; } = ignoreSubscriptionGaps;
+    }
 }

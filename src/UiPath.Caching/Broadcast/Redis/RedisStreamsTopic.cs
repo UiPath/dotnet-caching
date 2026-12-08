@@ -3,7 +3,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscriptionState
+public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscriptionState, IDetachableTopic<T>
      where T : IEvent
 {
     private const int DoorbellIdle = 0;
@@ -210,19 +210,27 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
 
     public IDisposable Subscribe(IObserver<T> observer)
     {
-        this.ThrowIfDisposed(_disposed);
-
-        // Marked first, so a loss reported next expires this observer too; one reported while it joined may have expired
-        // the others before it, so it is told itself.
-        var mark = _subscriber.MarkSubscribed();
+        var mark = MarkJoining();
         var subscription = _subject.Subscribe(observer);
-        if (_subscriber.LostSince(mark) && observer is IMissedEventsObserver missed)
-        {
-            TellMissed(missed, MissedEventsReason.Lost);
-        }
-
+        TellLostSince(mark, observer);
         return subscription;
     }
+
+    bool IDetachableTopic<T>.TryAttach(ITopicObserver<T> observer)
+    {
+        // A subject from outside the library hands out its own subscription.
+        if (_subject is not KeyedSubject<T> keyed)
+        {
+            return false;
+        }
+
+        var mark = MarkJoining();
+        keyed.Attach(observer);
+        TellLostSince(mark, observer);
+        return true;
+    }
+
+    void IDetachableTopic<T>.Detach(ITopicObserver<T> observer) => (_subject as KeyedSubject<T>)?.Detach(observer);
 
     public async ValueTask<bool> PublishAsync(T @event, CancellationToken token = default)
     {
@@ -716,6 +724,24 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
         else
         {
             LogNotifyPublishErrorAgain(ex, TopicKey, failures);
+        }
+    }
+
+    /// <summary>The mark an observer takes before it joins. A disposed topic takes no observer.</summary>
+    private int MarkJoining()
+    {
+        this.ThrowIfDisposed(_disposed);
+
+        // Marked first, so a loss reported next expires this observer too.
+        return _subscriber.MarkSubscribed();
+    }
+
+    /// <summary>Tells an observer of a loss reported while it joined, which may have expired the others before it.</summary>
+    private void TellLostSince(int mark, IObserver<T> observer)
+    {
+        if (_subscriber.LostSince(mark) && observer is IMissedEventsObserver missed)
+        {
+            TellMissed(missed, MissedEventsReason.Lost);
         }
     }
 

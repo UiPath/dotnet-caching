@@ -474,7 +474,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
 
         token.ThrowIfCancellationRequested();
-        if (entry.Found)
+        if (entry is { Found: true })
         {
             return new CacheResult<T>(entry.Value, entry.Expiration == DateTimeOffset.MaxValue ? null : entry.Expiration, false);
         }
@@ -493,17 +493,19 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         return new CacheResult<T>(kept.Value, null, false);
     }
 
-    /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read. A read-only confirm read writes nothing and gives up when the caller cancels.</summary>
+    /// <summary>The entry read under a policy that wants stale copies: the ordinary read, then the confirm read when it met an expired frame, reported as one read. A read-only confirm read writes nothing and gives up when the caller cancels. The report is a hit only for an entry a read found, so the miss entry of a custom factory is a miss whatever it says.</summary>
     private async ValueTask<ICacheEntry<T?>> GetCacheEntryOrStaleAsync<T, TFormat>(CacheKey cacheKey, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        var (entry, expired, key, operation) = await GetCacheEntryBeforeConfirmationAsync<T, TFormat>(cacheKey, format, token).ConfigureAwait(false);
+        var (entry, fromRead, expired, key, operation) = await GetCacheEntryBeforeConfirmationAsync<T, TFormat>(cacheKey, format, token).ConfigureAwait(false);
         try
         {
             if (expired)
             {
                 token.ThrowIfCancellationRequested();
-                entry = await ReadStaleCandidateAsync<T, TFormat>(key, format, readOnly, token).ConfigureAwait(false);
+                var confirmed = await ReadStaleCandidateAsync<T, TFormat>(key, format, readOnly, token).ConfigureAwait(false);
+                fromRead = confirmed is not null;
+                entry = confirmed ?? DefaultEntry<T>();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -514,14 +516,14 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         finally
         {
             operation.Stop();
-            TrackRead(operation, entry.Found, key);
+            TrackRead(operation, fromRead && entry.Found, key);
         }
 
         return entry;
     }
 
-    /// <summary>Confirms the value and TTL in one anchored transaction on the master.</summary>
-    private async ValueTask<ICacheEntry<T?>> ReadStaleCandidateAsync<T, TFormat>(RedisKey redisKey, TFormat format, bool readOnly, CancellationToken token)
+    /// <summary>Confirms the value and TTL in one anchored transaction on the master. Null when it found no entry, so the caller makes the miss entry and reports the read from what it found.</summary>
+    private async ValueTask<ICacheEntry<T?>?> ReadStaleCandidateAsync<T, TFormat>(RedisKey redisKey, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         try
@@ -537,7 +539,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
 
             if (!life.IsAnchored || value.IsNull)
             {
-                return DefaultEntry<T>();
+                return null;
             }
 
             if (TryReadFrame(value, out var entry) && entry.HasWindow)
@@ -551,23 +553,23 @@ internal sealed partial class RedisCache : IValidatorWriteTier
                 await RemoveUnreadableAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
             }
 
-            return found ? EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame) : DefaultEntry<T>();
+            return found ? EntryOf(deserialized, frame.LogicalExpiration ?? DateTimeOffset.MaxValue, frame) : null;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested) && format.Handles(ex))
         {
             LogRedisCacheException(ex);
-            return DefaultEntry<T>();
+            return null;
         }
     }
 
-    private async ValueTask<ICacheEntry<T?>> ReadConfirmedWindowAsync<T, TFormat>(RedisKey redisKey, RedisValue value, EntryFrame entry, KeyLife life, TFormat format, bool readOnly, CancellationToken token)
+    private async ValueTask<ICacheEntry<T?>?> ReadConfirmedWindowAsync<T, TFormat>(RedisKey redisKey, RedisValue value, EntryFrame entry, KeyLife life, TFormat format, bool readOnly, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         MarkWindowedFrame();
         var (logical, until, fresh, observed) = JudgeAnchoredWindow(entry, life);
         if (!observed.IsSet)
         {
-            return DefaultEntry<T>();
+            return null;
         }
 
         var (found, decoded, unreadable) = DecodeStored<T, TFormat>(redisKey, entry.Inner, format, out _, offerRewrite: false, quiet: !fresh);
@@ -578,7 +580,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
 
         if (!found)
         {
-            return DefaultEntry<T>();
+            return null;
         }
 
         var confirmed = CacheEntryFactory.CreateObserved<T?>(decoded, logical, observed, EntryValidators.From(entry.ETag, entry.LastModified));

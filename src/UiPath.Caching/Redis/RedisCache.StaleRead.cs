@@ -12,7 +12,8 @@ internal sealed partial class RedisCache
 
     private interface IReadShape<in T, out TResult> : IReadTelemetry
     {
-        static abstract TResult Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation);
+        /// <param name="fromRead">False for the miss entry made after the read, which says nothing of what the read found.</param>
+        static abstract TResult Of(ICacheEntry<T?> entry, bool fromRead, bool expired, RedisKey key, in TelemetryScope operation);
     }
 
     /// <summary>The entry read that runs for one format.</summary>
@@ -64,16 +65,17 @@ internal sealed partial class RedisCache
     {
         public static bool DeferTelemetry => false;
 
-        public static ICacheEntry<T?> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) => entry;
+        public static ICacheEntry<T?> Of(ICacheEntry<T?> entry, bool fromRead, bool expired, RedisKey key, in TelemetryScope operation) => entry;
     }
 
     private readonly struct EntryBeforeConfirmationShape<T> : IReadShape<T, EntryBeforeConfirmation<T>>
     {
         public static bool DeferTelemetry => true;
 
-        public static EntryBeforeConfirmation<T> Of(ICacheEntry<T?> entry, bool expired, RedisKey key, in TelemetryScope operation) =>
-            new(entry, expired, key, operation);
+        public static EntryBeforeConfirmation<T> Of(ICacheEntry<T?> entry, bool fromRead, bool expired, RedisKey key, in TelemetryScope operation) =>
+            new(entry, fromRead, expired, key, operation);
     }
 
-    private readonly record struct EntryBeforeConfirmation<T>(ICacheEntry<T?> Entry, bool Expired, RedisKey Key, TelemetryScope Operation);
+    /// <summary>The entry read whose report is left to its caller. <paramref name="FromRead"/> is false for the miss entry made after the read, so the caller reports a miss whatever that entry says.</summary>
+    private readonly record struct EntryBeforeConfirmation<T>(ICacheEntry<T?> Entry, bool FromRead, bool Expired, RedisKey Key, TelemetryScope Operation);
 }

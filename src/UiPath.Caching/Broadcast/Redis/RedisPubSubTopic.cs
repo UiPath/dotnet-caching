@@ -2,7 +2,7 @@ using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionState
+public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionState, IDetachableTopic<T>
      where T : IEvent
 {
     private readonly RedisChannel _redisChannel;
@@ -109,18 +109,27 @@ public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionS
 
     public IDisposable Subscribe(IObserver<T> observer)
     {
-        // Publications are missed while the Redis subscription is not in place, so the mark makes the next one that goes in
-        // place expire this observer too. One that went in place while the observer was being added expired the others
-        // before reaching it, so this observer is told here.
         var mark = _subscriber.MarkSubscribed();
         var subscription = _subject.Subscribe(observer);
-        if (_subscriber.ActivatedSince(mark) && observer is IMissedEventsObserver missed)
-        {
-            TellMissed(missed, MissedEventsReason.SubscriptionGap);
-        }
-
+        TellActivatedSince(mark, observer);
         return subscription;
     }
+
+    bool IDetachableTopic<T>.TryAttach(ITopicObserver<T> observer)
+    {
+        // A subject from outside the library hands out its own subscription.
+        if (_subject is not KeyedSubject<T> keyed)
+        {
+            return false;
+        }
+
+        var mark = _subscriber.MarkSubscribed();
+        keyed.Attach(observer);
+        TellActivatedSince(mark, observer);
+        return true;
+    }
+
+    void IDetachableTopic<T>.Detach(ITopicObserver<T> observer) => (_subject as KeyedSubject<T>)?.Detach(observer);
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> PublishAsync(T @event, CancellationToken token = default)
@@ -186,6 +195,18 @@ public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionS
         catch (Exception handlerEx)
         {
             LogPublishError(handlerEx, TopicKey);
+        }
+    }
+
+    /// <summary>Tells an observer that joined after <paramref name="mark"/> was taken of a subscription that went in place meanwhile.</summary>
+    private void TellActivatedSince(int mark, IObserver<T> observer)
+    {
+        // Publications are missed while the Redis subscription is not in place, so the mark, taken before the observer joins,
+        // makes the next one that goes in place expire this observer too. One that went in place while the observer was
+        // being added expired the others before reaching it, so this observer is told here.
+        if (_subscriber.ActivatedSince(mark) && observer is IMissedEventsObserver missed)
+        {
+            TellMissed(missed, MissedEventsReason.SubscriptionGap);
         }
     }
 

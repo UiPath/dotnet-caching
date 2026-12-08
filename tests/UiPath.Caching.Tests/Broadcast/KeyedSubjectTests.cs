@@ -231,6 +231,73 @@ public class KeyedSubjectTests
     }
 
     [Fact]
+    public void An_attached_observer_hears_its_key_until_it_detaches()
+    {
+        var observer = new TestKeyedObserver("key1");
+        _sut.Attach(observer);
+        _sut.OnNext(CreateEvent("key1"));
+
+        _sut.Detach(observer);
+        _sut.OnNext(CreateEvent("key1"));
+
+        observer.Events.Should().ContainSingle();
+        observer.Completed.Should().BeFalse("leaving is not the subject's completion");
+    }
+
+    [Fact]
+    public void Detaching_an_observer_again_leaves_the_key_s_other_observers_in_place()
+    {
+        var leaving = new TestKeyedObserver("key1");
+        var staying = new TestKeyedObserver("key1");
+        _sut.Attach(leaving);
+        _sut.Attach(staying);
+
+        _sut.Detach(leaving);
+        _sut.Detach(leaving);
+        _sut.OnNext(CreateEvent("key1"));
+
+        leaving.Events.Should().BeEmpty();
+        staying.Events.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Attach_after_completed_completes_the_observer_and_keeps_nothing()
+    {
+        _sut.OnCompleted();
+
+        var observer = new TestKeyedObserver("key1");
+        _sut.Attach(observer);
+        _sut.Detach(observer);
+
+        observer.Completions.Should().Be(1);
+        observer.Events.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Joining_a_completed_subject_isolates_an_observer_that_throws_in_OnCompleted()
+    {
+        _sut.OnCompleted();
+
+        var attach = () => _sut.Attach(new ThrowingKeyedObserver("key1"));
+        var subscribe = () => _sut.Subscribe(new ThrowingKeyedObserver("key1"));
+
+        attach.Should().NotThrow("a change token attaches as it is made, so the throw would fail the write of its entry");
+        subscribe.Should().NotThrow();
+    }
+
+    [Fact]
+    public void An_attached_observer_is_completed_with_the_subject()
+    {
+        var observer = new TestKeyedObserver("key1");
+        _sut.Attach(observer);
+
+        _sut.OnCompleted();
+        _sut.Detach(observer);
+
+        observer.Completions.Should().Be(1);
+    }
+
+    [Fact]
     public void Subscribe_after_completed_calls_OnCompleted_immediately()
     {
         _sut.OnCompleted();

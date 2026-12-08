@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -165,6 +166,29 @@ public sealed class StaleReadBranchTests(RedisContainerFixture fixture) : IAsync
         (Reads() - before).Should().Be(1);
     }
 
+    // The report comes from what the two reads found. A custom factory's miss entry that says it was found is handed to the caller and is still a miss.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_confirm_read_that_finds_no_entry_is_reported_as_a_miss_whatever_the_factory_s_miss_entry_says(bool confirmFails)
+    {
+        var node = await _rig.NodeAsync(o => o.EntryFactory = new FoundMissEntryFactory(), services: s => s.AddSingleton<ICachingTelemetryProvider>(_telemetry));
+        var age = confirmFails ? TimeSpan.FromSeconds(1) : FrameWriteRig.Window + TimeSpan.FromSeconds(1);
+        var (key, _) = await StoreRawAsync(node, "v", Now - age);
+        if (confirmFails)
+        {
+            BeforeConfirmRead(() => throw new InvalidOperationException("down"));
+        }
+
+        var (hits, misses) = (Count(".Hits."), Count(".Misses."));
+
+        var entry = await StaleReadAsync(node, key);
+
+        entry.Found.Should().BeTrue("the caller gets the factory's miss entry as it is");
+        (Count(".Misses.") - misses).Should().Be(1, "neither read found an entry");
+        (Count(".Hits.") - hits).Should().Be(0);
+    }
+
     private static async Task<ICacheEntry<string?>> StaleReadAsync(FrameWriteRig.Node node, CacheKey key) =>
         await ((IStaleCopyTier)node.Redis).GetCacheEntryOrStaleAsync<string>(key, Policy, Ct);
 
@@ -172,6 +196,8 @@ public sealed class StaleReadBranchTests(RedisContainerFixture fixture) : IAsync
         EntryFrame.Write(((IByteCodecCache)node.Redis).Encode(value, null), expiration, FrameWriteRig.Window, null);
 
     private int Reads() => _telemetry.Metrics.Count(m => m.Name.StartsWith("Caching.Stats.", StringComparison.Ordinal));
+
+    private int Count(string outcome) => _telemetry.Metrics.Count(m => m.Name.StartsWith("Caching.Stats.", StringComparison.Ordinal) && m.Name.Contains(outcome, StringComparison.Ordinal));
 
     /// <summary>Runs <paramref name="action"/> once, as the confirm read (the second transaction) begins.</summary>
     private void BeforeConfirmRead(Action action)

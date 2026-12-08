@@ -267,6 +267,38 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
     }
 
     [Fact]
+    public async Task A_restored_connection_expires_an_attached_observer_until_it_detaches()
+    {
+        var sut = await Sut();
+        await WaitForSubscribeAsync();
+        IDetachableTopic<ICacheEvent> detachable = sut;
+        var left = new KeptEntry();
+        var kept = new KeptEntry();
+        detachable.TryAttach(left).Should().BeTrue();
+        detachable.TryAttach(kept).Should().BeTrue();
+        detachable.Detach(left);
+
+        _redisConnector.OnConnectionFailed += Raise.Event<EventHandler>(_redisConnector, EventArgs.Empty);
+        _redisConnector.OnConnectionRestored += Raise.Event<EventHandler>(_redisConnector, EventArgs.Empty);
+
+        await kept.Missed.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
+
+        left.Missed.Task.IsCompleted.Should().BeFalse("it left before the connection came back");
+    }
+
+    [Fact]
+    public async Task A_subject_from_outside_the_library_attaches_no_observer()
+    {
+        var subject = new HeldSubject();
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        var sut = await Sut();
+
+        ((IDetachableTopic<ICacheEvent>)sut).TryAttach(new KeptEntry()).Should().BeFalse();
+
+        subject.Joining.IsSet.Should().BeFalse("the topic did not subscribe the observer either");
+    }
+
+    [Fact]
     public async Task A_restored_connection_expires_what_the_topic_keeps()
     {
         var sut = await Sut();

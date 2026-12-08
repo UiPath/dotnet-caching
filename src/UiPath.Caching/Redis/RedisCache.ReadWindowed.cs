@@ -11,11 +11,14 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
-        var ret = StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
+        StartEntryRead<T>(cacheKey, methodName, out var redisKey, out var operation, out var connected, token);
         if (!connected)
         {
-            return TShape.Of(ret, false, redisKey, operation);
+            return TShape.Of(DefaultEntry<T>(), fromRead: false, expired: false, redisKey, operation);
         }
+
+        // The miss entry is made only when the read ends without one, and after the read is reported. A hit would discard it.
+        ICacheEntry<T?>? ret = null;
 
         var expired = false;
         // Until the server answers, a failure says nothing about the key: the miss it leaves is unconfirmed.
@@ -27,13 +30,13 @@ internal sealed partial class RedisCache
             {
                 // The pipeline gave its default: the read was refused.
                 ret = UnconfirmedMiss<T>.Instance;
-                return TShape.Of(ret, false, redisKey, operation);
+                return TShape.Of(ret, fromRead: true, expired: false, redisKey, operation);
             }
 
             answered = true;
 
             (var entry, _, expired, var unreadable) = InterpretEntryRead<T, TFormat>(redisKey, value, life, null, format);
-            ret = entry ?? ret;
+            ret = entry;
 
             await RemoveUnreadableEntryAsync<T>(redisKey, value, unreadable, token).ConfigureAwait(false);
         }
@@ -52,9 +55,10 @@ internal sealed partial class RedisCache
         }
         finally
         {
-            TrackEntryRead(ref operation, ret, redisKey, TShape.DeferTelemetry);
+            // Reported from what the read found. The miss entry is made after this, so a factory that throws replaces no exception of the read and leaves no read unreported.
+            TrackEntryRead(ref operation, ret is { Found: true }, redisKey, TShape.DeferTelemetry);
         }
 
-        return TShape.Of(ret, expired, redisKey, operation);
+        return TShape.Of(ret ?? MissAfterRead<T>(operation, redisKey, TShape.DeferTelemetry), fromRead: ret is not null, expired, redisKey, operation);
     }
 }
