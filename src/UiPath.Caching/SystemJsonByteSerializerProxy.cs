@@ -23,7 +23,7 @@ public class SystemJsonByteSerializerProxy(JsonSerializerOptions? options = null
         Serialize(value);
 
     public virtual T? Deserialize<T>(byte[]? value) =>
-        value is null or { Length: 0 } ? default : JsonSerializer.Deserialize<T>(value, options);
+        DeserializeSpan<T>(value);
 
     public bool TryDeserialize<T>(string? value, out T? result)
     {
@@ -74,4 +74,12 @@ public class SystemJsonByteSerializerProxy(JsonSerializerOptions? options = null
             return false;
         }
     }
+
+    /// <summary>The proxy when it is exactly this type. Null for a subclass, which may override a method, and for any other proxy.</summary>
+    internal static SystemJsonByteSerializerProxy? ExactOrNull(ISerializerProxy<byte[]> proxy) =>
+        proxy.GetType() == typeof(SystemJsonByteSerializerProxy) ? (SystemJsonByteSerializerProxy)proxy : null;
+
+    /// <summary>The body of <see cref="Deserialize{T}(byte[])"/>, from a span, so a slice of a reply needs no array of its own. A null or empty value is the default.</summary>
+    internal T? DeserializeSpan<T>(ReadOnlySpan<byte> value) =>
+        value.IsEmpty ? default : JsonSerializer.Deserialize<T>(value, options);
 }

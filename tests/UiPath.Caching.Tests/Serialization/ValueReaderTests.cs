@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using UiPath.Caching.Config;
@@ -8,7 +10,10 @@ namespace UiPath.Caching.Tests.Serialization;
 
 public class ValueReaderTests
 {
+    // Leading spaces are valid JSON, so the stored value is large and the value read from it is small.
+    private const int PaddedLength = 64 * 1024;
     private static readonly CachePolicy NamesASerializer = new() { Serializer = new SerializerPolicy { Write = "fast" } };
+    private static readonly byte[] TextJson = Encoding.UTF8.GetBytes("\"text\"");
 
     public static TheoryData<string, string> JsonValues() => new()
     {
@@ -284,6 +289,150 @@ public class ValueReaderTests
         sut.SniffsFor(NamesASerializer).Should().BeFalse();
     }
 
+    [Fact]
+    public void The_default_proxy_reads_a_part_of_an_array_in_place()
+    {
+        var array = new byte[1 + PaddedLength];
+        array.AsSpan().Fill((byte)' ');
+        array[^1] = (byte)'7';
+        ReadOnlyMemory<byte> part = array.AsMemory(1);
+        var sut = Reader();
+        sut.Read<int>(part).Value.Should().Be(7);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var outcome = sut.Read<int>(part);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        outcome.Value.Should().Be(7);
+        outcome.IsMiss.Should().BeFalse();
+        allocated.Should().BeLessThan(PaddedLength, "a copy of the part would allocate its {0} bytes", PaddedLength);
+    }
+
+    [Fact]
+    public void The_default_proxy_reads_the_memory_of_a_null_array_as_no_value()
+    {
+        var outcome = Reader().Read<string>(default(ReadOnlyMemory<byte>));
+
+        outcome.Value.Should().BeNull();
+        outcome.IsMiss.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_subclass_of_the_default_proxy_reads_a_part_of_an_array_through_its_own_Deserialize()
+    {
+        var proxy = new RecordingJsonSubclass();
+
+        var outcome = Reader(proxy).Read<string>(Part(TextJson, offset: 1, after: 0, out _));
+
+        outcome.Value.Should().Be("text");
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().Equal(TextJson);
+    }
+
+    [Fact]
+    public void A_proxy_other_than_the_default_gets_the_array_of_memory_that_spans_all_of_it()
+    {
+        var proxy = new RecordingProxy();
+        var array = TextJson.ToArray();
+
+        var outcome = Reader(proxy).Read<string>(new ReadOnlyMemory<byte>(array));
+
+        outcome.Value.Should().Be("text");
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().BeSameAs(array);
+    }
+
+    [Fact]
+    public void A_proxy_other_than_the_default_gets_an_empty_array_as_it_is()
+    {
+        var proxy = new RecordingProxy();
+        var empty = new byte[0];
+
+        Reader(proxy).Read<string>(new ReadOnlyMemory<byte>(empty)).Value.Should().BeNull();
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().BeSameAs(empty);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 1)]
+    [InlineData(2, 3)]
+    public void A_proxy_other_than_the_default_gets_a_copy_of_memory_that_is_a_part_of_an_array(int offset, int after)
+    {
+        var proxy = new RecordingProxy();
+
+        var outcome = Reader(proxy).Read<string>(Part(TextJson, offset, after, out var array));
+
+        outcome.Value.Should().Be("text");
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().NotBeSameAs(array);
+        proxy.LastRead.Should().Equal(TextJson);
+    }
+
+    [Fact]
+    public void A_proxy_other_than_the_default_gets_null_for_the_memory_of_a_null_array()
+    {
+        var proxy = new RecordingProxy();
+        var sut = Reader(proxy);
+
+        sut.Read<string>(default(ReadOnlyMemory<byte>)).Value.Should().BeNull();
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().BeNull();
+    }
+
+    [Fact]
+    public void A_null_array_reaches_a_proxy_other_than_the_default_as_null()
+    {
+        var proxy = new RecordingProxy();
+        var sut = Reader(proxy);
+
+        sut.Read<string>((byte[])null!).Value.Should().BeNull();
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
+    [InlineData(2, 3)]
+    public void A_header_in_memory_gives_the_registered_serializer_the_body_in_place(int offset, int after)
+    {
+        var fast = new SegmentRecordingSerializer(0x11);
+        var sut = Reader(registry: Registry(("fast", fast)));
+
+        var outcome = sut.Read<byte[]>(Part([0x11, 1, 2, 3], offset, after, out var array));
+
+        outcome.Value.Should().Equal(1, 2, 3);
+        outcome.SourceFormat.Should().Be(0x11);
+        fast.LastFormatId.Should().Be(0x11);
+        fast.LastSource.Array.Should().BeSameAs(array, "the body is a view of the stored bytes, not a copy");
+        fast.LastSource.Offset.Should().Be(offset + 1);
+        fast.LastSource.Count.Should().Be(3);
+    }
+
+    [Fact]
+    public void A_header_in_memory_with_no_registered_serializer_is_unreadable()
+    {
+        var sut = Reader(registry: Registry(("fast", new PassthroughValueSerializer(0x10))));
+
+        var outcome = sut.Read<string>(Part([0x11, 1], offset: 1, after: 1, out _));
+
+        outcome.IsUnreadable.Should().BeTrue();
+        outcome.UnreadableFormat.Should().Be(0x11);
+    }
+
+    /// <summary>The memory of <paramref name="value"/> inside a longer array, with other bytes before and after it.</summary>
+    private static ReadOnlyMemory<byte> Part(byte[] value, int offset, int after, out byte[] array)
+    {
+        array = new byte[offset + value.Length + after];
+        array.AsSpan().Fill(0xEE);
+        value.CopyTo(array, offset);
+        return new ReadOnlyMemory<byte>(array, offset, value.Length);
+    }
+
     private static ValueSerializerRegistry Registry(params (string Name, ICacheValueSerializer Serializer)[] entries) =>
         new(entries.Select(e => RegistryEntry.Of(e.Name, e.Serializer)));
 
@@ -310,6 +459,64 @@ public class ValueReaderTests
         public bool TryDeserialize<T>(string? value, out T? result) => throw new NotSupportedException();
 
         public bool TryDeserialize<T>(object? value, out T? result) => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingProxy : ISerializerProxy<byte[]>
+    {
+        private readonly SystemJsonByteSerializerProxy _json = new();
+
+        public int Reads { get; private set; }
+
+        public byte[]? LastRead { get; private set; }
+
+        public byte[]? Serialize(object? value) => throw new NotSupportedException();
+
+        public T? Deserialize<T>(byte[]? value)
+        {
+            Reads++;
+            LastRead = value;
+            return _json.Deserialize<T>(value);
+        }
+
+        public bool TryDeserialize<T>(string? value, out T? result) => throw new NotSupportedException();
+
+        public bool TryDeserialize<T>(object? value, out T? result) => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingJsonSubclass : SystemJsonByteSerializerProxy
+    {
+        public int Reads { get; private set; }
+
+        public byte[]? LastRead { get; private set; }
+
+        public override T? Deserialize<T>(byte[]? value)
+            where T : default
+        {
+            Reads++;
+            LastRead = value;
+            return base.Deserialize<T>(value);
+        }
+    }
+
+    /// <summary>Records where the body it is given lies, to tell a view of the stored bytes from a copy.</summary>
+    private sealed class SegmentRecordingSerializer(int formatId) : ICacheValueSerializer
+    {
+        public IReadOnlyList<int> FormatIds { get; } = [formatId];
+
+        public int LastFormatId { get; private set; }
+
+        public ArraySegment<byte> LastSource { get; private set; }
+
+        public int Serialize<T>(T value, IBufferWriter<byte> target) => throw new NotSupportedException();
+
+        public T? Deserialize<T>(int formatId, ReadOnlySequence<byte> source)
+        {
+            LastFormatId = formatId;
+            source.IsSingleSegment.Should().BeTrue();
+            MemoryMarshal.TryGetArray(source.First, out var segment).Should().BeTrue();
+            LastSource = segment;
+            return (T)(object)source.ToArray();
+        }
     }
 
 #pragma warning disable S2094 // The subclass is the test subject.

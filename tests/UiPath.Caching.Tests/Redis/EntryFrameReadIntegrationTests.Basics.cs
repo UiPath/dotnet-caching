@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 
@@ -5,6 +6,9 @@ namespace UiPath.Caching.Tests.Redis;
 
 public sealed partial class EntryFrameReadIntegrationTests
 {
+    // Longer than a frame head, so a proxy that got the whole frame or a part of it would not see these bytes.
+    private static readonly string LongValue = new('v', 200);
+
     public static TheoryData<Read, Scripts> CutTtlReads => Cross([Read.Get, Read.Entry, Read.BatchGet, Read.BatchEntry], [Scripts.Off, Scripts.On, Scripts.Refused]);
 
     [Theory]
@@ -343,5 +347,83 @@ public sealed partial class EntryFrameReadIntegrationTests
 
             answer.Found.Should().Be(kind == "fresh", read.ToString());
         }
+    }
+
+    [Fact]
+    public async Task A_subclass_of_the_default_proxy_still_reads_through_its_own_Deserialize()
+    {
+        var proxy = new CountingJsonProxy();
+        var node = await ClientClockNodeAsync(proxy);
+        var (key, raw) = await KeyAsync(node);
+        (await node.Cache.SetAsync(key, LongValue, Long, Ct)).Should().BeTrue();
+        EntryFrame.LooksDeadline((byte[]?)await Db.StringGetAsync(raw)).Should().BeTrue("the value is read from a deadline frame");
+
+        (await node.Cache.GetAsync<string>(key, Ct)).Should().Be(LongValue);
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().Equal(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(LongValue));
+    }
+
+    [Fact]
+    public async Task A_custom_proxy_reads_a_framed_value_through_its_own_Deserialize()
+    {
+        var proxy = new CountingCustomProxy();
+        var node = await ClientClockNodeAsync(proxy);
+        var (key, raw) = await KeyAsync(node);
+        (await node.Cache.SetAsync(key, LongValue, Long, Ct)).Should().BeTrue();
+        EntryFrame.LooksDeadline((byte[]?)await Db.StringGetAsync(raw)).Should().BeTrue("the value is read from a deadline frame");
+
+        (await node.Cache.GetAsync<string>(key, Ct)).Should().Be(LongValue);
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().Equal(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(LongValue));
+    }
+
+    // A node on the client clock stores a value in a deadline frame, and reads it with the proxy it is given.
+    private Task<Node> ClientClockNodeAsync(ISerializerProxy<byte[]> proxy) =>
+        NodeAsync(
+            configure: o =>
+            {
+                o.EntryMetadataEnabled = true;
+                o.FormatNegotiation.Mode = FormatNegotiationMode.Force;
+                o.FrameClock = FrameClock.Client;
+            },
+            services: s => s.AddSingleton(proxy));
+
+    private sealed class CountingJsonProxy : SystemJsonByteSerializerProxy
+    {
+        public int Reads { get; private set; }
+
+        public byte[]? LastRead { get; private set; }
+
+        public override T? Deserialize<T>(byte[]? value)
+            where T : default
+        {
+            Reads++;
+            LastRead = value;
+            return base.Deserialize<T>(value);
+        }
+    }
+
+    private sealed class CountingCustomProxy : ISerializerProxy<byte[]>
+    {
+        private readonly SystemJsonByteSerializerProxy _json = new();
+
+        public int Reads { get; private set; }
+
+        public byte[]? LastRead { get; private set; }
+
+        public byte[]? Serialize(object? value) => _json.Serialize(value);
+
+        public T? Deserialize<T>(byte[]? value)
+        {
+            Reads++;
+            LastRead = value;
+            return _json.Deserialize<T>(value);
+        }
+
+        public bool TryDeserialize<T>(string? value, out T? result) => _json.TryDeserialize(value, out result);
+
+        public bool TryDeserialize<T>(object? value, out T? result) => _json.TryDeserialize(value, out result);
     }
 }

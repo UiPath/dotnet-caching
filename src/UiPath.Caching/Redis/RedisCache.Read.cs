@@ -336,8 +336,7 @@ internal sealed partial class RedisCache
         }
         else if (format.Sniff)
         {
-            stored = (byte[]?)value;
-            var outcome = _formats.Reader!.Read<T>(stored!, format.Readable);
+            var outcome = ReadSniffed<T>(value, format.Readable, offerRewrite, out stored);
             if (outcome.IsMiss)
             {
                 return InterpretSniffedMiss(value, outcome, quiet, out undecoded);
@@ -354,7 +353,7 @@ internal sealed partial class RedisCache
                 return (false, default, 0);
             }
 
-            deserialized = _serializer.Deserialize<T>(value);
+            deserialized = DeserializeHeaderless<T>(value);
         }
 
         undecoded = deserialized is null && value.Length() != 0;
@@ -363,12 +362,41 @@ internal sealed partial class RedisCache
             return (false, default, 0);
         }
 
-        if (offerRewrite && format.Sniff && stored is not null)
+        // Only a sniffed read that offers a rewrite kept the bytes.
+        if (stored is not null)
         {
             OfferRewriteWhenWanted(key, stored, format, deserialized);
         }
 
         return (true, deserialized, 0);
+    }
+
+    /// <summary>Reads a value by its format header. Only a rewrite keeps the bytes, in <paramref name="stored"/>.</summary>
+    private ReadOutcome<T> ReadSniffed<T>(in RedisValue value, ReadableFormats? readable, bool offerRewrite, out byte[]? stored)
+    {
+        if (offerRewrite)
+        {
+            stored = value;
+            return _formats.Reader!.Read<T>(stored.AsMemory(), readable);
+        }
+
+        // The memory of a reply is a view of it, so a frame's inner bytes are read in place. An array of them would be a copy.
+        stored = null;
+        ReadOnlyMemory<byte> inPlace = value;
+        return _formats.Reader!.Read<T>(inPlace, readable);
+    }
+
+    /// <summary>A value with no header, read in place by the default JSON proxy and through the array by any other.</summary>
+    private T? DeserializeHeaderless<T>(in RedisValue value)
+    {
+        if (_defaultProxy is not { } proxy)
+        {
+            return _serializer.Deserialize<T>(value);
+        }
+
+        // The memory of a reply is a view of it, where an array of a frame's inner bytes would be a copy.
+        ReadOnlyMemory<byte> inPlace = value;
+        return proxy.DeserializeSpan<T>(inPlace.Span);
     }
 
     private void OfferRewriteWhenWanted<T, TFormat>(RedisKey key, byte[] stored, TFormat format, T? deserialized)

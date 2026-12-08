@@ -22,6 +22,9 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     private readonly IMemorySerializerProxy? _memorySerializer;
 
+    /// <summary>The serializer when it is exactly the default proxy, which reads a frame's inner bytes in place. Null for a subclass or any other proxy.</summary>
+    private readonly SystemJsonByteSerializerProxy? _defaultProxy;
+
     private readonly ILogger<RedisCache> _logger;
 
     private readonly Action<Exception> _logFailure;
@@ -77,6 +80,7 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
         _rewriteScriptRefused = RewriteScriptsRefused;
         _serializer = serializer;
         _memorySerializer = serializer as IMemorySerializerProxy;
+        _defaultProxy = SystemJsonByteSerializerProxy.ExactOrNull(serializer);
         _removeUnreadable = redisCacheOptions.RemoveUnreadable;
         if (!Enum.IsDefined(redisCacheOptions.FrameClock))
         {
