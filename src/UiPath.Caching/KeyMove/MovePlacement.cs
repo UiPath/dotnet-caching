@@ -83,5 +83,5 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
     internal MoveScripts WitnessScripts(RecordSide side) =>
         (side == RecordSide.Src ? src : dst).MoveScriptsOn(Database(side), SideCapabilities.Label(side));
 
-    private IDatabase Database(RecordSide side) => side == RecordSide.Src ? views.SourcePrefixed : views.Destination;
+    internal IDatabase Database(RecordSide side) => side == RecordSide.Src ? views.SourcePrefixed : views.Destination;
 }

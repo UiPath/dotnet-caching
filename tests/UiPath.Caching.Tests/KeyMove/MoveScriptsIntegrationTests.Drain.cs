@@ -223,12 +223,12 @@ public partial class MoveScriptsIntegrationTests
     }
 
     [Fact]
-    public async Task Streamretire_returns_one_for_an_absent_stream_and_refuses_the_target()
+    public async Task Streamretire_returns_two_for_an_absent_stream_and_refuses_the_target()
     {
         await using var env = await DrainEnvironmentAsync();
         var stream = env.Make("stream");
 
-        (await Retire(env, stream)).Should().Be(1);
+        (await Retire(env, stream)).Should().Be(MoveScripts.StreamAbsent);
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, "another-id", Old, null, [])).Should().Be(MoveScripts.IdentityMismatch, "the identity is checked before the absence");
         await env.Db.StreamAddAsync(stream, "f", "v");
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, New, null, [])).Should().Be(MoveScripts.DrainSideMismatch);
@@ -280,7 +280,7 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamCreateConsumerGroupAsync(stream, "g", "0-0");
         var read = await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: shape == "tail_deleted_unread" ? 1 : 2);
         await env.Db.StreamAcknowledgeAsync(stream, "g", [.. read.Select(entry => entry.Id)]);
-        string[] abandoned = [];
+        (string, string)[] abandoned = [];
         switch (shape)
         {
             case "tail_deleted_unread":
@@ -288,7 +288,7 @@ public partial class MoveScriptsIntegrationTests
                 break;
             case "abandoned":
                 await env.Db.StreamCreateConsumerGroupAsync(stream, "idle", "0-0");
-                abandoned = ["idle"];
+                abandoned = [("idle", "0-0")];
                 break;
             case "empty":
                 await env.Db.StreamTrimAsync(stream, 0);
@@ -297,6 +297,41 @@ public partial class MoveScriptsIntegrationTests
 
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, abandoned)).Should().Be(1);
         (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Streamgroupsdestroy_destroys_only_the_named_groups_under_the_identity_and_never_on_the_target()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "keep", "0-0");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "gone", "0-0");
+
+        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, "another-id", Old, ["gone"])).Should().Be(MoveScripts.IdentityMismatch);
+        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, New, ["gone"])).Should().Be(MoveScripts.DrainSideMismatch);
+        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, ["gone", "never"])).Should().Be(1);
+        (await env.Db.StreamGroupInfoAsync(stream)).Select(g => g.Name).Should().Equal("keep");
+        (await env.Scripts.StreamGroupsDestroyAsync(env.Make("absent"), env.Ctl, MoveTestEnvironment.Id, Old, ["gone"])).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Streamretire_counts_an_abandoned_group_that_moved_since_its_position_was_checked()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "live", "0-0");
+        var live = await env.Db.StreamReadGroupAsync(stream, "live", "c", ">");
+        await env.Db.StreamAcknowledgeAsync(stream, "live", live[0].Id);
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
+        await env.Db.StreamReadGroupAsync(stream, "dead", "c", ">");
+        var moved = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "dead").LastDeliveredId!;
+        RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "dead", position];
+
+        ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], AbandonedAt("0-0"))).Should().Be(MoveScripts.StreamNotDrained, "the group is no longer where it was checked");
+        (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();
+        ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], AbandonedAt(moved))).Should().Be(1);
     }
 
     [Fact]
@@ -360,13 +395,14 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 1);
         await env.Db.StreamCreateConsumerGroupAsync(stream, "idle", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "idle", "c", ">", count: 2);
+        var idle = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "idle").LastDeliveredId!;
 
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1), [])).Should().Be(MoveScripts.DrainCountChanged, "the total counts every group that is not abandoned");
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (3, 1), ["idle"])).Should().Be(MoveScripts.DrainCountChanged, "the entry count changed");
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (3, 1), [("idle", idle)])).Should().Be(MoveScripts.DrainCountChanged, "the entry count changed");
         ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], [MoveTestEnvironment.Id, Old, "x", "1"])).Should().Be(MoveScripts.DrainBadArgument);
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();
 
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1), ["idle"])).Should().Be(1);
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1), [("idle", idle)])).Should().Be(1);
         (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
     }
 
@@ -416,11 +452,11 @@ public partial class MoveScriptsIntegrationTests
         var stream = env.Make("stream");
         await env.Db.StreamAddAsync(stream, "f", "1");
         await env.Db.StreamAddAsync(stream, "f", "2");
-        string[] abandoned = [];
+        (string, string)[] abandoned = [];
         if (shape == "every_group_abandoned")
         {
             await env.Db.StreamCreateConsumerGroupAsync(stream, "idle", "0-0");
-            abandoned = ["idle"];
+            abandoned = [("idle", "0-0")];
         }
 
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, abandoned)).Should().Be(MoveScripts.StreamNotDrained);

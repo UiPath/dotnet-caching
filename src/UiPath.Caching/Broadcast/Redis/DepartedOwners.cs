@@ -97,6 +97,11 @@ internal sealed class DepartedOwners
         return entry.Age <= _fresh ? Verdict.Live : Verdict.Unknown;
     }
 
+    /// <summary>The nodes whose entry left or went stale, or null when no node advertises and so nothing can be judged departed.</summary>
+    /// <remarks>A name with no entry is not departed here: only the maintainer's idle proof and quarantine may delete its group.</remarks>
+    public IReadOnlyCollection<string>? DepartedNodes() =>
+        _anyFresh ? [.. _byNode.Keys.Where(node => Judge(node) is Verdict.Left or Verdict.Stale)] : null;
+
     public bool IsAbsent(string group) => !_byNode.ContainsKey(group);
 
     /// <summary>The verdict for an owner with no entry.</summary>

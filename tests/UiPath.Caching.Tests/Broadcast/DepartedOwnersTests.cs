@@ -27,6 +27,19 @@ public sealed class DepartedOwnersTests
         owners.Judge("urn:left").Should().Be(DepartedOwners.Verdict.Left);
     }
 
+    [Fact]
+    public void The_departed_nodes_are_the_entries_that_left_or_went_stale_and_none_when_no_node_advertises()
+    {
+        var owners = new DepartedOwners(
+            [Entry("urn:live", left: false, TimeSpan.Zero), Entry("urn:left", left: true, TimeSpan.Zero), Entry("urn:stale", left: false, TimeSpan.FromSeconds(5))],
+            Negotiation,
+            TimeSpan.FromMilliseconds(200));
+        var silent = new DepartedOwners([Entry("urn:stale", left: false, TimeSpan.FromSeconds(5))], Negotiation, TimeSpan.FromMilliseconds(200));
+
+        owners.DepartedNodes().Should().BeEquivalentTo("urn:left", "urn:stale");
+        silent.DepartedNodes().Should().BeNull("nothing advertises, so nothing can be judged");
+    }
+
     private static StoredAdvertisement Entry(string node, bool left, TimeSpan age) =>
         new(node, new NodeAdvertisement("test", node, [NodeAdvertisement.Json], new Dictionary<string, IReadOnlyList<string>>(), Left: left), age);
 }
