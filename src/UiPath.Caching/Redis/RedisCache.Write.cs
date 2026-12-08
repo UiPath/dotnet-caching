@@ -181,9 +181,13 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>Borrowed memory is safe here because every write awaits its command and the connection copies the value while writing it; pooled memory goes back only then.</summary>
+    /// <remarks>A format that frames gets the room of its longest head before the value, so the frame is completed there instead of in a copy.</remarks>
     private (RedisValue Value, SerializedPayload Payload) SerializeValue<T, TFormat>(T? value, TFormat format)
         where TFormat : struct, IValueFormat
     {
+        // Only a value serializer and the built-in JSON serializer write into a buffer of ours. Memory another serializer lends has no room, so none is measured for it.
+        var roomy = !NeverFramed<TFormat>() && (format.Writer is not null || _defaultProxy is not null);
+        var headRoom = roomy ? EntryFrame.MaxHeadLength(format.Frame) : 0;
         if (format.Writer is { } writer)
         {
             if (SerializerMetricsOn)
@@ -191,14 +195,14 @@ internal sealed partial class RedisCache
                 TrackSerializer(Metrics.SerializerWrite, _valueSerializers.NameOf(writer), Name);
             }
 
-            var headered = SerializedPayload.Serialize(writer, _valueSerializers.FormatIdsOf(writer).Span, value!);
+            var headered = SerializedPayload.Serialize(writer, _valueSerializers.FormatIdsOf(writer).Span, value!, headRoom);
             return (headered.Memory, headered);
         }
 
         TrackJsonWrite(format);
         if (_memorySerializer is { } memory)
         {
-            var payload = SerializedPayload.Serialize(memory, value);
+            var payload = SerializedPayload.Serialize(memory, value, headRoom);
             return (payload.Memory, payload);
         }
         return (_serializer.Serialize(value), default);
@@ -243,13 +247,13 @@ internal sealed partial class RedisCache
             {
                 var (serialized, payload) = IsDefault(value) ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
                 _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-                if (!NeverFramed<TFormat>())
-                {
-                    (serialized, expiration) = Framed(serialized, expiration, format.Frame);
-                }
-
                 using (payload)
                 {
+                    if (!NeverFramed<TFormat>())
+                    {
+                        (serialized, expiration) = Framed(serialized, expiration, format.Frame, payload.HeadRoom);
+                    }
+
                     ret = await SetSerializedAsync<TFormat>(redisKey, serialized, expiration, token).ConfigureAwait(false);
                 }
             }
@@ -393,6 +397,7 @@ internal sealed partial class RedisCache
             keys[j] = redisKeys[i];
             var value = keyValues[i].Value;
             RedisValue serialized;
+            var headRoom = 0;
             if (IsDefault(value))
             {
                 if (!_cacheNullValues || expiration <= TimeSpan.Zero)
@@ -407,10 +412,11 @@ internal sealed partial class RedisCache
             else
             {
                 (serialized, payloads[i]) = SerializeValue(value, format);
+                headRoom = payloads[i].HeadRoom;
                 _auditKeySize?.Invoke(Logged(keyValues[i].Key, redisKeys[i], typeof(T)), serialized);
             }
 
-            (stored[j], lives[j]) = spec.Until is { } until ? (FramedUntil(serialized, until, spec).Stored, default) : Framed(serialized, expiration, spec);
+            (stored[j], lives[j]) = spec.Until is { } until ? (FramedUntil(serialized, until, spec, headRoom).Stored, default) : Framed(serialized, expiration, spec, headRoom);
         }
 
         return CommitFramedSlotAsync(keys, stored, lives, spec, token);
@@ -479,13 +485,13 @@ internal sealed partial class RedisCache
                 NoteWritten(redisKey);
                 var (serialized, payload) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(value, format);
                 _auditKeySize?.Invoke(Logged(cacheKey, redisKey, typeof(T)), serialized);
-                if (!NeverFramed<TFormat>())
-                {
-                    (serialized, expiration) = format.Frame.Until is { } until ? (FramedUntil(serialized, until, format.Frame).Stored, expiration) : Framed(serialized, expiration, format.Frame);
-                }
-
                 using (payload)
                 {
+                    if (!NeverFramed<TFormat>())
+                    {
+                        (serialized, expiration) = format.Frame.Until is { } until ? (FramedUntil(serialized, until, format.Frame, payload.HeadRoom).Stored, expiration) : Framed(serialized, expiration, format.Frame, payload.HeadRoom);
+                    }
+
                     ret = await TryAddSerializedAsync(redisKey, serialized, expiration, format, token).ConfigureAwait(false);
                 }
             }

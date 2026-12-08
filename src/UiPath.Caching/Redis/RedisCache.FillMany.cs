@@ -166,7 +166,7 @@ internal sealed partial class RedisCache : IFillManyTier
                 _auditKeySize?.Invoke(Logged(entries[i].Key, redisKeys[i], typeof(T)), serialized[i]);
                 if (!NeverFramed<TFormat>())
                 {
-                    serialized[i] = FramedUntil(serialized[i], deadline.At, format.Frame).Stored;
+                    serialized[i] = FramedUntil(serialized[i], deadline.At, format.Frame, payloads[i].HeadRoom).Stored;
                 }
             }
 

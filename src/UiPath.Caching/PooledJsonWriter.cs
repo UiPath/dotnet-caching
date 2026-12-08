@@ -5,6 +5,7 @@ using UiPath.Caching.Serialization;
 namespace UiPath.Caching;
 
 /// <summary>Writes JSON into an array rented from <see cref="Pool"/>. One per thread, since serializing is synchronous; a nested call takes a fresh one. A payload up to 16 KB is returned in its own exact-size array; a larger one keeps the rented array until the payload is disposed.</summary>
+/// <remarks>A caller that puts a head before the payload asks for head room: that many bytes stay free before the payload, in the same array, and the payload owns them.</remarks>
 internal sealed class PooledJsonWriter : IBufferWriter<byte>
 {
     private const int MinimumBufferSize = 256;
@@ -24,16 +25,17 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
     internal static ArrayPool<byte> Pool { get; set; } = ArrayPool<byte>.Shared;
 
     /// <summary>The bytes <see cref="JsonSerializer.SerializeToUtf8Bytes{TValue}(TValue, JsonSerializerOptions?)"/> writes for <c>(object?)value</c>: the <see cref="object"/> contract, so a converter registered for <see cref="object"/> sees every value and otherwise the runtime type picks the converter.</summary>
-    public static SerializedPayload Serialize<T>(T? value, JsonSerializerOptions? options)
+    public static SerializedPayload Serialize<T>(T? value, JsonSerializerOptions? options, int headRoom = 0)
     {
         var writer = _cached ?? new PooledJsonWriter();
         _cached = null;
         try
         {
+            writer.Reserve(headRoom);
             var json = writer.JsonFor(options ?? JsonSerializerOptions.Default);
             JsonSerializer.Serialize<object?>(json, value, options);
             json.Flush();
-            return writer.Detach();
+            return writer.Detach(headRoom);
         }
         catch
         {
@@ -47,13 +49,14 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
     }
 
     /// <summary>The bytes <paramref name="serializer"/> writes behind its format header, in the same pooled buffer type as the JSON path. <paramref name="formatIds"/> are the ids the registry validated, not the serializer's live list.</summary>
-    public static SerializedPayload SerializeValue<T>(ICacheValueSerializer serializer, ReadOnlySpan<int> formatIds, T value)
+    public static SerializedPayload SerializeValue<T>(ICacheValueSerializer serializer, ReadOnlySpan<int> formatIds, T value, int headRoom = 0)
     {
         var writer = _cached ?? new PooledJsonWriter();
         _cached = null;
         try
         {
-            return writer.WriteWithHeader(serializer, formatIds, value);
+            writer.Reserve(headRoom);
+            return writer.WriteWithHeader(serializer, formatIds, value, headRoom);
         }
         catch
         {
@@ -92,7 +95,7 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
         SkipValidation = true,
     };
 
-    private SerializedPayload WriteWithHeader<T>(ICacheValueSerializer serializer, ReadOnlySpan<int> ids, T value)
+    private SerializedPayload WriteWithHeader<T>(ICacheValueSerializer serializer, ReadOnlySpan<int> ids, T value, int headRoom)
     {
         if (ids.IsEmpty)
         {
@@ -104,7 +107,7 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
         _written += headerLength;
 
         var id = serializer.Serialize(value, this);
-        if (_written == headerLength)
+        if (_written == headRoom + headerLength)
         {
             throw new InvalidOperationException($"{serializer.GetType().Name} wrote no bytes; a serializer must not write zero bytes.");
         }
@@ -114,8 +117,18 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
             throw new InvalidOperationException($"{serializer.GetType().Name} returned format id 0x{id:X2}, which is not one of its FormatIds.");
         }
 
-        ValueHeader.Write(_buffer, id);
-        return Detach();
+        ValueHeader.Write(_buffer.AsSpan(headRoom), id);
+        return Detach(headRoom);
+    }
+
+    /// <summary>Starts the payload <paramref name="headRoom"/> bytes into the buffer. A write that failed left nothing behind, so the buffer is empty here.</summary>
+    private void Reserve(int headRoom)
+    {
+        if (headRoom > 0)
+        {
+            EnsureCapacity(headRoom);
+            _written = headRoom;
+        }
     }
 
     private Utf8JsonWriter JsonFor(JsonSerializerOptions options)
@@ -134,22 +147,24 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
 
     // A small payload is copied out so the rented array goes straight back into this writer: a burst of writes in
     // flight would otherwise hold more rented arrays than the pool keeps, and each one would be a fresh allocation.
-    private SerializedPayload Detach()
+    // The head room comes along either way. The copy limit counts the payload alone, so the room moves no payload across it.
+    private SerializedPayload Detach(int headRoom)
     {
-        if (_written <= CopyLimit)
+        var length = _written - headRoom;
+        if (length <= CopyLimit)
         {
             var copy = GC.AllocateUninitializedArray<byte>(_written);
-            _buffer.AsSpan(0, _written).CopyTo(copy);
+            _buffer.AsSpan(headRoom, length).CopyTo(copy.AsSpan(headRoom));
             _written = 0;
             if (_buffer.Length > KeepLimit)
             {
                 Pool.Return(_buffer);
                 _buffer = [];
             }
-            return new SerializedPayload(copy);
+            return headRoom == 0 ? new SerializedPayload(copy) : SerializedPayload.FromOwned(copy, headRoom);
         }
 
-        var payload = SerializedPayload.FromRented(_buffer, _written);
+        var payload = SerializedPayload.FromRented(_buffer, headRoom, length);
         _buffer = [];
         _written = 0;
         return payload;

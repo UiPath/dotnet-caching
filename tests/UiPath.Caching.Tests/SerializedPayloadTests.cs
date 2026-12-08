@@ -10,6 +10,9 @@ namespace UiPath.Caching.Tests;
 [Collection(WriterPoolCollection.Name)]
 public class SerializedPayloadTests
 {
+    // The payload size up to which the writer copies the bytes out of its rented array.
+    private const int CopyLimit = 16 * 1024;
+
     public static IEnumerable<TheoryDataRow<object?>> Values() =>
     [
         new(null),
@@ -227,20 +230,102 @@ public class SerializedPayloadTests
     }
 
     [Fact]
-    public void A_large_payload_keeps_its_rented_array_until_disposed()
+    public async Task A_large_payload_keeps_its_rented_array_until_disposed()
     {
         using var pool = new RecordingPool();
         var sut = new SystemJsonByteSerializerProxy();
         var value = new string('x', 20_000);
 
-        var payload = SerializedPayload.Serialize(sut, value);
-        MemoryMarshal.TryGetArray(payload.Memory, out var segment).Should().BeTrue();
-        pool.RentedByThisThread.Should().Contain(segment.Array!);
+        // A fresh thread starts with no cached writer. A writer that kept a buffer of an earlier payload would rent nothing here.
+        await Task.Factory.StartNew(
+            () =>
+            {
+                var payload = SerializedPayload.Serialize(sut, value);
+                MemoryMarshal.TryGetArray(payload.Memory, out var segment).Should().BeTrue();
+                pool.RentedByThisThread.Should().Contain(segment.Array!);
+                pool.Returned.Should().NotContain(segment.Array!);
+
+                payload.Dispose();
+
+                pool.Returned.Should().Contain(segment.Array!);
+            },
+            TestContext.Current.CancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(CopyLimit - 2)]
+    [InlineData(CopyLimit - 1)]
+    [InlineData(100_000)]
+    public void Room_before_a_payload_leaves_its_bytes_and_the_kind_of_its_array_as_they_are(int length)
+    {
+        using var pool = new RecordingPool();
+        var value = new string('x', length);
+        using var plain = PooledJsonWriter.Serialize(value, null);
+        var rented = plain.Memory.Length > CopyLimit;
+
+        var roomy = PooledJsonWriter.Serialize(value, null, headRoom: 11);
+
+        plain.HeadRoom.Should().Be(0);
+        roomy.HeadRoom.Should().Be(11);
+        roomy.Memory.Span.SequenceEqual(plain.Memory.Span).Should().BeTrue();
+        roomy.Memory.Span.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(value)).Should().BeTrue();
+        MemoryMarshal.TryGetArray(roomy.Memory, out var segment).Should().BeTrue();
+        segment.Offset.Should().Be(11);
+        if (rented)
+        {
+            pool.RentedByThisThread.Should().Contain(segment.Array!);
+        }
+        else
+        {
+            segment.Array!.Length.Should().Be(11 + roomy.Memory.Length);
+            pool.RentedByThisThread.Should().NotContain(segment.Array);
+        }
+
         pool.Returned.Should().NotContain(segment.Array!);
+        roomy.Dispose();
 
-        payload.Dispose();
+        pool.Returned.Count(returned => ReferenceEquals(returned, segment.Array)).Should().Be(rented ? 1 : 0);
+    }
 
-        pool.Returned.Should().Contain(segment.Array!);
+    [Fact]
+    public void A_payload_written_after_one_with_room_starts_at_the_start_of_its_array()
+    {
+        var value = new string('x', 300);
+        using var roomy = PooledJsonWriter.Serialize(value, null, headRoom: 11);
+
+        using var plain = PooledJsonWriter.Serialize(value, null);
+
+        MemoryMarshal.TryGetArray(plain.Memory, out var segment).Should().BeTrue();
+        segment.Offset.Should().Be(0);
+        segment.Array!.Length.Should().Be(plain.Memory.Length);
+        plain.Memory.Span.SequenceEqual(roomy.Memory.Span).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Memory_a_serializer_lends_has_no_room_whatever_lies_before_it()
+    {
+        var bytes = new byte[40];
+
+        using var lent = SerializedPayload.Serialize(new RawByteSerializerProxy(), new ReadOnlyMemory<byte>(bytes, 32, 8), headRoom: 11);
+        using var kept = new SerializedPayload(new ReadOnlyMemory<byte>(bytes, 32, 8));
+
+        lent.HeadRoom.Should().Be(0);
+        kept.HeadRoom.Should().Be(0);
+        default(SerializedPayload).HeadRoom.Should().Be(0);
+    }
+
+    [Fact]
+    public void The_built_in_serializer_keeps_the_room_it_is_asked_for()
+    {
+        var sut = new SystemJsonByteSerializerProxy();
+
+        using var payload = SerializedPayload.Serialize(sut, "s", headRoom: 11);
+
+        payload.HeadRoom.Should().Be(11);
+        payload.Memory.ToArray().Should().Equal(sut.Serialize("s"));
     }
 
     [Fact]

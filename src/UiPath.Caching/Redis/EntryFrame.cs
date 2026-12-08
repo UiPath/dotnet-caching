@@ -23,6 +23,8 @@ internal readonly struct EntryFrame
     private const byte DeadlineFlag = 16;
     private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag | DeadlineFlag;
     private const int PreciseHeadLength = ExpirationOffset + 2 * sizeof(long);
+    private const string ReservedInnerMessage = "An entry frame cannot contain a frame or tombstone header.";
+    private const string NoFlagMessage = "An entry frame requires a window or a validator.";
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly long MinUnixMilliseconds = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
@@ -119,48 +121,13 @@ internal readonly struct EntryFrame
     {
         if (StartsWithReservedHeader(inner))
         {
-            throw new ArgumentException("An entry frame cannot contain a frame or tombstone header.", nameof(inner));
+            throw new ArgumentException(ReservedInnerMessage, nameof(inner));
         }
 
-        var lastModified = validators?.LastModified;
-        var hasWindow = window > TimeSpan.Zero;
-        var length = hasWindow ? HeadLength : ExpirationOffset;
-        byte flags = hasWindow ? WindowFlag : (byte)0;
-        if (lastModified.HasValue)
-        {
-            flags |= LastModifiedFlag;
-            length += sizeof(long);
-        }
-
-        if (etagLength != 0)
-        {
-            flags |= ETagFlag;
-            length += sizeof(ushort) + etagLength;
-        }
-
-        if (flags == 0)
-        {
-            throw new ArgumentException("An entry frame requires a window or a validator.", nameof(validators));
-        }
-
+        var length = HeadLengthOf(window, deadline: false, validators, etagLength);
         var result = new byte[checked(length + inner.Length)];
-        var bytes = result.AsSpan();
-        bytes[0] = Header;
-        bytes[1] = Version;
-        bytes[2] = flags;
-
-        var offset = ExpirationOffset;
-        if (hasWindow)
-        {
-            var milliseconds = expiration == DateTimeOffset.MaxValue ? long.MaxValue : expiration.ToUnixTimeMilliseconds();
-            var seconds = (uint)Math.Clamp(window.Ticks / TimeSpan.TicksPerSecond, 1L, uint.MaxValue);
-            BinaryPrimitives.WriteInt64LittleEndian(bytes[ExpirationOffset..], milliseconds);
-            BinaryPrimitives.WriteUInt32LittleEndian(bytes[WindowOffset..], seconds);
-            offset = HeadLength;
-        }
-
-        WriteValidators(bytes, ref offset, validators, etagLength);
-        inner.CopyTo(bytes[offset..]);
+        WriteHead(result.AsSpan(0, length), expiration, window, deadline: false, validators, etagLength);
+        inner.CopyTo(result.AsSpan(length));
         return result;
     }
 
@@ -169,35 +136,73 @@ internal readonly struct EntryFrame
     {
         if (StartsWithReservedHeader(inner))
         {
-            throw new ArgumentException("An entry frame cannot contain a frame or tombstone header.", nameof(inner));
+            throw new ArgumentException(ReservedInnerMessage, nameof(inner));
         }
 
-        var lastModified = validators?.LastModified;
-        var length = DeadlineHeadLength;
-        var flags = DeadlineFlag;
-        if (lastModified.HasValue)
+        var length = HeadLengthOf(TimeSpan.Zero, deadline: true, validators, etagLength);
+        var result = new byte[checked(length + inner.Length)];
+        WriteHead(result.AsSpan(0, length), expiration, TimeSpan.Zero, deadline: true, validators, etagLength);
+        inner.CopyTo(result.AsSpan(length));
+        return result;
+    }
+
+    /// <summary>The length of the head <see cref="WriteHead"/> writes. A deadline head takes no window.</summary>
+    public static int HeadLengthOf(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    {
+        var length = MeasureHead(window, deadline, validators, etagLength);
+        if (length == ExpirationOffset)
+        {
+            throw new ArgumentException(NoFlagMessage, nameof(validators));
+        }
+
+        return length;
+    }
+
+    /// <summary>Writes the head alone into <paramref name="head"/>, which is <see cref="HeadLengthOf"/> bytes, so a writer with room before the value completes the frame without copying the value.</summary>
+    public static void WriteHead(Span<byte> head, DateTimeOffset expiration, TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    {
+        var offset = ExpirationOffset;
+        byte flags = 0;
+        if (deadline)
+        {
+            flags = DeadlineFlag;
+            BinaryPrimitives.WriteInt64LittleEndian(head[ExpirationOffset..], expiration == DateTimeOffset.MaxValue ? long.MaxValue : expiration.ToUnixTimeMilliseconds());
+            offset = DeadlineHeadLength;
+        }
+        else if (window > TimeSpan.Zero)
+        {
+            flags = WindowFlag;
+            var milliseconds = expiration == DateTimeOffset.MaxValue ? long.MaxValue : expiration.ToUnixTimeMilliseconds();
+            var seconds = (uint)Math.Clamp(window.Ticks / TimeSpan.TicksPerSecond, 1L, uint.MaxValue);
+            BinaryPrimitives.WriteInt64LittleEndian(head[ExpirationOffset..], milliseconds);
+            BinaryPrimitives.WriteUInt32LittleEndian(head[WindowOffset..], seconds);
+            offset = HeadLength;
+        }
+
+        if (validators?.LastModified is not null)
         {
             flags |= LastModifiedFlag;
-            length += sizeof(long);
         }
 
         if (etagLength != 0)
         {
             flags |= ETagFlag;
-            length += sizeof(ushort) + etagLength;
         }
 
-        var result = new byte[checked(length + inner.Length)];
-        var bytes = result.AsSpan();
-        bytes[0] = Header;
-        bytes[1] = Version;
-        bytes[2] = flags;
-        BinaryPrimitives.WriteInt64LittleEndian(bytes[ExpirationOffset..], expiration == DateTimeOffset.MaxValue ? long.MaxValue : expiration.ToUnixTimeMilliseconds());
+        head[0] = Header;
+        head[1] = Version;
+        head[2] = flags;
+        WriteValidators(head, ref offset, validators, etagLength);
+    }
 
-        var offset = DeadlineHeadLength;
-        WriteValidators(bytes, ref offset, validators, etagLength);
-        inner.CopyTo(bytes[offset..]);
-        return result;
+    /// <summary>The longest head a write under <paramref name="spec"/> takes, which is the room to keep before its value. A write that drops the window takes a shorter one.</summary>
+    public static int MaxHeadLength(in FrameSpec spec)
+    {
+        // Only a write without a window takes the deadline head, and the head with the window is the longer one.
+        var length = MeasureHead(spec.Window, spec.Deadline && spec.Window <= TimeSpan.Zero, spec.Validators, spec.ETagLength);
+
+        // The first three bytes alone are a head without a flag, which no write takes.
+        return length == ExpirationOffset ? 0 : length;
     }
 
     // Precise move frames carry both original UTC deadlines. The precise-write gate admits only readers that advertise this extension.
@@ -275,6 +280,32 @@ internal readonly struct EntryFrame
 
         var until = LogicalExpiration(deadline).UtcTicks + Window.Ticks;
         return new DateTimeOffset(Math.Min(until, deadline.UtcTicks), TimeSpan.Zero);
+    }
+
+    // The one measure of a head. HeadLengthOf and MaxHeadLength both take it, so the room a writer keeps and the head written into it cannot drift apart.
+    private static int MeasureHead(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    {
+        var length = ExpirationOffset;
+        if (deadline)
+        {
+            length = DeadlineHeadLength;
+        }
+        else if (window > TimeSpan.Zero)
+        {
+            length = HeadLength;
+        }
+
+        if (validators?.LastModified is not null)
+        {
+            length += sizeof(long);
+        }
+
+        if (etagLength != 0)
+        {
+            length += sizeof(ushort) + etagLength;
+        }
+
+        return length;
     }
 
     private static void WriteValidators(Span<byte> bytes, ref int offset, EntryValidators? validators, int etagLength)

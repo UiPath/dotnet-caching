@@ -1,14 +1,19 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using UiPath.Caching.Redis;
+using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Tests.Redis;
 
 public class EntryFrameTests
 {
+    private const byte Filler = 0xAA;
     private static readonly DateTimeOffset Expiration = DateTimeOffset.FromUnixTimeMilliseconds(1_725_001_002_003);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
     private static ReadOnlySpan<byte> Inner => """{"value":123}"""u8;
+
+    private static FrameSpec DeadlineSpec => new(TimeSpan.Zero, null) { Deadline = true };
 
     [Theory]
     [InlineData(1)]
@@ -150,6 +155,155 @@ public class EntryFrameTests
         var act = () => EntryFrame.WriteDeadline([0x0E], Expiration, null, 0);
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(0x10)]
+    [InlineData(0x12)]
+    [InlineData(0x14)]
+    [InlineData(0x16)]
+    public void The_head_writer_and_the_inner_bytes_make_the_frame_the_whole_writers_make(byte flags)
+    {
+        var deadline = (flags & 0x10) != 0;
+        var window = (flags & 1) == 0 ? TimeSpan.Zero : Window;
+        var validators = EntryValidators.From((flags & 4) == 0 ? null : "\"café\"", (flags & 2) == 0 ? null : Expiration.AddDays(-1));
+        var etagLength = EntryFrame.MeasureETag(validators?.ETag, out _);
+        var whole = deadline
+            ? EntryFrame.WriteDeadline(Inner, Expiration, validators, etagLength)
+            : EntryFrame.Write(Inner, Expiration, window, validators, etagLength);
+
+        var length = EntryFrame.HeadLengthOf(window, deadline, validators, etagLength);
+        var pieces = new byte[length + Inner.Length];
+        EntryFrame.WriteHead(pieces.AsSpan(0, length), Expiration, window, deadline, validators, etagLength);
+        Inner.CopyTo(pieces.AsSpan(length));
+
+        whole[2].Should().Be(flags);
+        pieces.Should().Equal(whole);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_head_writer_writes_never_as_the_whole_writers_do(bool deadline)
+    {
+        var window = deadline ? TimeSpan.Zero : Window;
+        var whole = deadline
+            ? EntryFrame.WriteDeadline(Inner, DateTimeOffset.MaxValue, null, 0)
+            : EntryFrame.Write(Inner, DateTimeOffset.MaxValue, window, null, 0);
+
+        var head = new byte[EntryFrame.HeadLengthOf(window, deadline, null, 0)];
+        EntryFrame.WriteHead(head, DateTimeOffset.MaxValue, window, deadline, null, 0);
+
+        head.Should().Equal(whole[..head.Length]);
+        BinaryPrimitives.ReadInt64LittleEndian(head.AsSpan(EntryFrame.ExpirationOffset)).Should().Be(long.MaxValue);
+    }
+
+    [Fact]
+    public void A_head_with_no_window_no_validator_and_no_deadline_has_no_length()
+    {
+        var act = () => EntryFrame.HeadLengthOf(TimeSpan.Zero, deadline: false, null, 0);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void The_room_of_a_spec_holds_every_head_a_write_under_it_takes()
+    {
+        for (var bits = 1; bits < 16; bits++)
+        {
+            var window = (bits & 1) == 0 ? TimeSpan.Zero : Window;
+            var validators = EntryValidators.From((bits & 4) == 0 ? null : "\"café\"", (bits & 2) == 0 ? null : Expiration.AddDays(-1));
+            var etagLength = EntryFrame.MeasureETag(validators?.ETag, out _);
+            var spec = new FrameSpec(window, validators) { ETagLength = etagLength, Deadline = (bits & 8) != 0 };
+
+            var room = EntryFrame.MaxHeadLength(spec);
+
+            // A write keeps the window unless its value never expires, and only a write without one takes the deadline head.
+            room.Should().Be(EntryFrame.HeadLengthOf(window, spec.Deadline && window <= TimeSpan.Zero, validators, etagLength), $"of the spec with bits {bits}");
+            if (spec.Deadline || validators is not null)
+            {
+                room.Should().BeGreaterThanOrEqualTo(EntryFrame.HeadLengthOf(TimeSpan.Zero, spec.Deadline, validators, etagLength), $"of the spec with bits {bits}");
+            }
+        }
+    }
+
+    [Fact]
+    public void No_spec_takes_no_room() =>
+        EntryFrame.MaxHeadLength(default).Should().Be(0);
+
+    [Fact]
+    public void The_room_of_a_spec_is_no_shorter_than_the_head_of_any_write_under_it()
+    {
+        var written = new SortedSet<byte>();
+        foreach (var etag in (string[])["\"café\"", new string('e', EntryFrame.MaxETagBytes)])
+        {
+            for (var bits = 0; bits < 16; bits++)
+            {
+                var validators = EntryValidators.From((bits & 4) == 0 ? null : etag, (bits & 2) == 0 ? null : Expiration.AddDays(-1));
+                var etagLength = EntryFrame.MeasureETag(validators?.ETag, out _);
+                var spec = new FrameSpec((bits & 1) == 0 ? TimeSpan.Zero : Window, validators) { ETagLength = etagLength, Deadline = (bits & 8) != 0 };
+                foreach (var never in (bool[])[false, true])
+                {
+                    // As a write decides it: a value that never expires drops the window, and only a write without one takes the deadline head.
+                    var window = never ? TimeSpan.Zero : spec.Window;
+                    if (!spec.Deadline && !EntryFrame.Needed(window, validators, etagLength))
+                    {
+                        continue;
+                    }
+
+                    var deadline = spec.Deadline && window <= TimeSpan.Zero;
+                    var head = new byte[EntryFrame.HeadLengthOf(window, deadline, validators, etagLength)];
+                    EntryFrame.WriteHead(head, Expiration, window, deadline, validators, etagLength);
+                    written.Add(head[2]);
+
+                    EntryFrame.MaxHeadLength(spec).Should().BeGreaterThanOrEqualTo(head.Length, $"of the spec with bits {bits}, an ETag of {etagLength} B and never {never}");
+                }
+            }
+        }
+
+        written.Should().Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 0x10, 0x12, 0x14, 0x16 }, "these are the flags a write produces");
+    }
+
+    [Fact]
+    public void A_room_that_holds_the_head_is_where_the_frame_starts()
+    {
+        var buffer = WithRoom(16);
+
+        ReadOnlyMemory<byte> framed = RedisCache.Frame(buffer.AsMemory(16), Expiration, TimeSpan.Zero, DeadlineSpec, headRoom: 16);
+
+        MemoryMarshal.TryGetArray(framed, out var segment).Should().BeTrue();
+        segment.Array.Should().BeSameAs(buffer);
+        segment.Offset.Should().Be(16 - EntryFrame.DeadlineHeadLength);
+        framed.ToArray().Should().Equal(EntryFrame.WriteDeadline(Inner, Expiration, null, 0));
+    }
+
+    // The room is the caller's claim. One that the memory does not bear out, or that is too short for the head of 11 bytes, takes the copy.
+    [Theory]
+    [InlineData(16, 64)]
+    [InlineData(16, 17)]
+    [InlineData(8, 16)]
+    [InlineData(0, 16)]
+    [InlineData(16, 4)]
+    [InlineData(16, 10)]
+    [InlineData(8, 8)]
+    public void A_room_that_does_not_match_the_memory_or_the_head_takes_the_copy(int offset, int headRoom)
+    {
+        var buffer = WithRoom(offset);
+
+        ReadOnlyMemory<byte> framed = RedisCache.Frame(buffer.AsMemory(offset), Expiration, TimeSpan.Zero, DeadlineSpec, headRoom);
+
+        MemoryMarshal.TryGetArray(framed, out var segment).Should().BeTrue();
+        segment.Array.Should().NotBeSameAs(buffer);
+        framed.ToArray().Should().Equal(EntryFrame.WriteDeadline(Inner, Expiration, null, 0));
+        buffer.AsSpan(0, offset).ToArray().Should().OnlyContain(b => b == Filler);
+        buffer.AsSpan(offset).ToArray().Should().Equal(Inner.ToArray());
     }
 
     [Theory]
@@ -327,6 +481,14 @@ public class EntryFrameTests
         frame.StaleUntil(DateTimeOffset.MaxValue).Should().Be(DateTimeOffset.MaxValue);
         frame.LogicalExpiration(DateTimeOffset.MinValue).Should().Be(DateTimeOffset.MinValue);
         frame.StaleUntil(DateTimeOffset.MinValue).Should().Be(DateTimeOffset.MinValue);
+    }
+
+    private static byte[] WithRoom(int room)
+    {
+        var buffer = new byte[room + Inner.Length];
+        buffer.AsSpan(0, room).Fill(Filler);
+        Inner.CopyTo(buffer.AsSpan(room));
+        return buffer;
     }
 
     private static EntryFrame Read(byte[] bytes)

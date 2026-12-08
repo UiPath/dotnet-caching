@@ -250,7 +250,7 @@ public class ValueRewriterTests
     }
 
     [Fact]
-    public void A_payload_over_the_copy_limit_goes_back_to_the_pool_when_checking_it_throws()
+    public async Task A_payload_over_the_copy_limit_goes_back_to_the_pool_when_checking_it_throws()
     {
         using var pool = new RecordingPool();
         // The first check of the value passes, the one of what the target wrote back does not: the serializer that wrote the original rejects it.
@@ -258,13 +258,20 @@ public class ValueRewriterTests
         var sut = new ValueRewriter(new SystemJsonByteSerializerProxy(), new ValueSerializerRegistry([RegistryEntry.Of("source", source), RegistryEntry.Of("target", _other)]));
         byte[] original = [0x10, .. new string('a', 40_000).Select(c => (byte)c)];
 
-        var act = () => sut.TryReencode<string>(original, _other, out _);
+        // A fresh thread starts with no cached writer. A writer that kept a large buffer of an earlier payload would return it here, unrented.
+        await Task.Factory.StartNew(
+            () =>
+            {
+                var act = () => sut.TryReencode<string>(original, _other, out _);
 
-        act.Should().Throw<InvalidOperationException>();
-        pool.RentedByThisThread.Should().NotBeEmpty("a payload that large keeps its rented array until it is disposed");
-        // Counted, and only the large ones: the shared pool hands a returned array out again, so one never returned looks like one that was,
-        // and the writer of this thread may return a small one it rented before the pool was swapped.
-        pool.Returned.Count(array => array.Length > 16 * 1024).Should().Be(pool.RentedByThisThread.Count(array => array.Length > 16 * 1024), "every large array this call rented was given back");
+                act.Should().Throw<InvalidOperationException>();
+                pool.RentedByThisThread.Should().NotBeEmpty("a payload that large keeps its rented array until it is disposed");
+                // Counted, and only the large ones: the shared pool hands a returned array out again, so one never returned looks like one that was.
+                pool.Returned.Count(array => array.Length > 16 * 1024).Should().Be(pool.RentedByThisThread.Count(array => array.Length > 16 * 1024), "every large array this call rented was given back");
+            },
+            TestContext.Current.CancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
     }
 
     [Fact]

@@ -183,6 +183,32 @@ public class ValueSerializerPayloadTests
         Encoding.UTF8.GetString(payload.Memory.Span).Should().Be("\"s\"");
     }
 
+    [Theory]
+    [InlineData(300, 0)]
+    [InlineData(5000, 7)]
+    [InlineData(200 * 1024, 0)]
+    public void Room_before_a_headered_payload_leaves_its_bytes_as_they_are(int length, int chunk)
+    {
+        var body = new byte[length];
+        new Random(7).NextBytes(body);
+        using var plain = Write(new Fake([0x1A5], 0x1A5, body, chunk), 1);
+
+        using var roomy = SerializedPayload.Serialize(new Fake([0x1A5], 0x1A5, body, chunk), [0x1A5], 1, headRoom: 11);
+
+        plain.HeadRoom.Should().Be(0);
+        roomy.HeadRoom.Should().Be(11);
+        roomy.Memory.Span[..2].ToArray().Should().Equal(0x1F, 0xA5);
+        roomy.Memory.Span.SequenceEqual(plain.Memory.Span).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Zero_byte_serializer_output_behind_room_throws()
+    {
+        var act = () => SerializedPayload.Serialize(new Fake([0x10], 0x10, []), [0x10], 1, headRoom: 11);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*must not write zero bytes*");
+    }
+
     private static SerializedPayload Write<T>(Fake serializer, T value) =>
         SerializedPayload.Serialize(serializer, [.. serializer.FormatIds], value);
 
