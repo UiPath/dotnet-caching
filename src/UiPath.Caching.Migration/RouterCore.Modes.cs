@@ -76,10 +76,10 @@ internal sealed partial class RouterCore
     public bool LibraryStarted => Volatile.Read(ref _libraryDown) == 0;
 
     /// <summary>Completes the first time a library start succeeds, and stays complete.</summary>
-    internal Task LibraryStartedOnce => _libraryStartedOnce.Task;
+    internal Task LibraryStartedOnce => _libraryFactory is null ? Task.CompletedTask : _libraryStartedOnce.Task;
 
-    /// <summary>The error of the last library start that failed; null before any did and once one succeeded. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
-    internal Exception? LastStartFailure => Volatile.Read(ref _lastStartFailure);
+    /// <summary>The error of the last library start that failed; null before any did, once one succeeded, and while the bypass flag is on, since no start is tried then. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
+    internal Exception? LastStartFailure => Volatile.Read(ref _flagSeen) == 1 ? null : Volatile.Read(ref _lastStartFailure);
 
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
@@ -259,6 +259,10 @@ internal sealed partial class RouterCore
         await settled.ConfigureAwait(false);
     }
 
+    /// <summary>Says that a host has waited the start wait bound for a library whose starts have not failed, so a start that hangs, or one the bypass flag keeps off, is not silent.</summary>
+    internal void NoteStartPending() =>
+        LogLibraryStartPending(Volatile.Read(ref _flagSeen) == 1 ? "the bypass flag keeps the library off" : "the start attempt has not returned");
+
     private FlagState StartFlag()
     {
         if (BypassFlag is null)
@@ -355,7 +359,14 @@ internal sealed partial class RouterCore
         }
 
         var value = polled.Value ? 1 : 0;
-        if (Interlocked.Exchange(ref _flagSeen, value) != value && notify)
+        var changed = Interlocked.Exchange(ref _flagSeen, value) != value;
+        if (value == 1)
+        {
+            // No start is tried while the flag is on, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
+            Volatile.Write(ref _lastStartFailure, null);
+        }
+
+        if (changed && notify)
         {
             Run(ReconcileInBackground);
         }
@@ -753,6 +764,9 @@ internal sealed partial class RouterCore
 
     [LoggerMessage(Level = LogLevel.Error, Message = "The library stack could not start; every call stays on the source path and the start is retried.")]
     private partial void LogLibraryStartFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The library stack has not started after the start wait bound and no attempt failed: {Reason}.")]
+    private partial void LogLibraryStartPending(string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "The library stack started.")]
     private partial void LogLibraryStarted();

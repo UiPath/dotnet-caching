@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -238,20 +240,119 @@ public sealed class ModeBoundsTests : RouterTestBase
     }
 
     [Fact]
-    public async Task The_start_signal_keeps_waiting_past_the_bound_when_no_start_has_failed()
+    public async Task The_start_signal_keeps_waiting_past_the_bound_when_no_start_has_failed_and_logs_it()
     {
         var clock = new SignalingTimeProvider(Clock);
-        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var logger = new RecordingLogger();
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
         var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
-        var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
-        await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+        core.UseLibrary(_ => new TaskCompletionSource<LibraryParts>().Task);
 
-        clock.Advance(RouterCore.StartWaitBound);
-        await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+        try
+        {
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
 
-        waiting.IsCompleted.Should().BeFalse("nothing failed, so a late start is a wait and not a fault");
-        await router.DisposeAsync();
-        await waiting.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>();
+            clock.Advance(RouterCore.StartWaitBound);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+            waiting.IsCompleted.Should().BeFalse("nothing failed, so a late start is a wait and not a fault");
+            logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Message.Contains("start attempt has not returned"), "a start that hangs is not silent");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_reports_no_failure_from_before_a_bypass_flag_turned_on_and_completes_when_it_clears()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var logger = new RecordingLogger();
+        var flag = new TestFlag();
+        var interval = TimeSpan.FromMilliseconds(500);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger) { BypassFlag = new PolledFlag(flag.ReadAsync, interval, clock) };
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        var attempts = 0;
+        core.UseLibrary(_ => Interlocked.Increment(ref attempts) == 1 ? throw new InvalidOperationException("no library") : Task.FromResult(Parts(new FakeMigrationCache())));
+        router.Start();
+
+        try
+        {
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+            waiting.IsCompleted.Should().BeFalse("the first attempt failed");
+            await ChangeFlagAsync(core, flag, true, clock, interval);
+
+            // The retry finds the flag on and tries nothing, so the failure it left is no longer what is happening.
+            clock.Advance(interval);
+            await clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), Ct);
+            clock.Advance(RouterCore.StartWaitBound);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+            waiting.IsCompleted.Should().BeFalse("the flag keeps the start off, so the old failure is not reported");
+            logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Message.Contains("bypass flag keeps the library off"));
+            await ChangeFlagAsync(core, flag, false, clock, interval);
+            await clock.AdvanceUntilAsync(waiting, TimeSpan.FromSeconds(1), Ct);
+            attempts.Should().Be(2, "only the attempt after the flag cleared ran again");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_reports_no_failure_from_before_a_bypass_flag_while_the_retry_delay_is_longer_than_the_bound()
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var flag = new TestFlag();
+        var interval = TimeSpan.FromMilliseconds(500);
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), NullLogger.Instance) { BypassFlag = new PolledFlag(flag.ReadAsync, interval, clock) };
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => throw new InvalidOperationException("no library"));
+        router.Start();
+
+        try
+        {
+            // Every failed start doubles the wait for the next, up to a minute, which is longer than the bound.
+            foreach (var seconds in new[] { 1, 2, 4, 8, 16, 32 })
+            {
+                await clock.WaitForDelayAsync(TimeSpan.FromSeconds(seconds), Ct);
+                clock.Advance(TimeSpan.FromSeconds(seconds));
+            }
+
+            await clock.WaitForDelayAsync(TimeSpan.FromSeconds(60), Ct);
+            await ChangeFlagAsync(core, flag, true, clock, interval);
+            var waiting = router.WaitUntilStartedAsync(CancellationToken.None);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+            clock.Advance(RouterCore.StartWaitBound);
+            await clock.WaitForTimerAsync(RouterCore.StartWaitBound, Ct);
+
+            waiting.IsCompleted.Should().BeFalse("the start loop is asleep for a minute and has not seen the flag, but the flag keeps the start off, so the failure from before it is not reported");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_start_signal_is_complete_for_a_router_with_no_library_to_start()
+    {
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+
+        try
+        {
+            core.LibraryStarted.Should().BeTrue();
+            router.WaitUntilStartedAsync(CancellationToken.None).IsCompletedSuccessfully.Should().BeTrue("a router with no library has none to wait for");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -580,6 +681,22 @@ public sealed class ModeBoundsTests : RouterTestBase
         finally
         {
             release.Set();
+        }
+    }
+
+    private static async Task ChangeFlagAsync(RouterCore core, TestFlag flag, bool value, SignalingTimeProvider clock, TimeSpan interval)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Seen() => changed.TrySetResult();
+        core.BypassFlag!.Changed += Seen;
+        try
+        {
+            flag.Value = value;
+            await clock.AdvanceUntilAsync(changed.Task, interval, Ct);
+        }
+        finally
+        {
+            core.BypassFlag.Changed -= Seen;
         }
     }
 
