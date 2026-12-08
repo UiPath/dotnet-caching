@@ -1695,10 +1695,12 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Reverse_try_add_on_different_cluster_slots_requires_an_absent_source(bool sourceExists, bool arrivesAtFill)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public async Task Reverse_try_add_on_different_cluster_slots_requires_an_absent_source(bool sourceExists, bool arrivesAtFill, bool servable)
     {
         await using var kit = await OpenAsync(cluster: true);
         // The source tag is fixed. The two standard tags differ and therefore offer a cross-slot key.
@@ -1709,23 +1711,274 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
         using var metrics = new MeterCollector(kit.Cid);
         var now = kit.Clock.GetUtcNow();
+        var fresh = servable ? now.AddMinutes(1) : now;
         if (arrivesAtFill)
         {
             kit.Schedule.Hook = (step, _) => step == SchedulePointStep.Fill
-                ? PutAsync(kit, key, "old", now, now.AddMinutes(1))
+                ? PutAsync(kit, key, "old", fresh, now.AddMinutes(2))
                 : Task.CompletedTask;
         }
         else if (sourceExists)
         {
-            await PutAsync(kit, key, "old", now, now.AddMinutes(1));
+            await PutAsync(kit, key, "old", fresh, now.AddMinutes(2));
         }
 
         var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
 
-        result.Outcome.Should().Be(sourceExists ? AddOutcome.NotSent : AddOutcome.Added);
+        result.Outcome.Should().Be(!sourceExists ? AddOutcome.Added : servable ? AddOutcome.Exists : AddOutcome.NotSent, "a peer row in the source slot answers the same before and after the create");
         (await kit.ExistsAsync(kit.L(key))).Should().Be(sourceExists);
         (await kit.ExistsAsync(kit.N(key))).Should().Be(!sourceExists);
-        metrics.Count("move_reverse_create_cross_slot").Should().Be(sourceExists ? 1 : 0);
+        metrics.Count("move_reverse_create_cross_slot").Should().Be(sourceExists && (arrivesAtFill || !servable) ? 1 : 0, "a servable row there before the add is answered by its read, before the slots are checked");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reverse_try_add_on_different_cluster_slots_undoes_its_create_only_while_its_fence_is_its_own(bool peerReplacesStandard)
+    {
+        KeyMoveKit? opened = null;
+        var peerWrote = 0;
+        var replaced = 0;
+        const string first = "a{layout}";
+        const string peerStandard = "peer standard";
+        string key = first;
+        await using var kit = await OpenAsync(
+            cluster: true,
+            interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            {
+                if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is not [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags])
+                {
+                    return InterceptingProxy.Proceed;
+                }
+
+                if (keys.Length == 2 && script.Contains("EXISTS', KEYS[1]) == 1 then return 2 end", StringComparison.Ordinal) && Interlocked.Exchange(ref peerWrote, 1) == 0)
+                {
+                    return Task.Run(async () =>
+                    {
+                        var checkedAbsent = await db.ScriptEvaluateAsync(script, keys, values, flags);
+                        var now = opened!.Clock.GetUtcNow();
+                        await PutAsync(opened, key, "peer", now.AddMinutes(1), now.AddMinutes(2));
+                        return checkedAbsent;
+                    });
+                }
+
+                if (peerReplacesStandard && keys.Length == 2 && script.Contains("DEL', KEYS[2])", StringComparison.Ordinal) && Interlocked.Exchange(ref replaced, 1) == 0)
+                {
+                    return Task.Run(async () =>
+                    {
+                        await db.StringSetAsync(keys[0], "peer nonce");
+                        await db.StringSetAsync(keys[1], peerStandard);
+                        return await db.ScriptEvaluateAsync(script, keys, values, flags);
+                    });
+                }
+
+                return InterceptingProxy.Proceed;
+            }));
+        opened = kit;
+        key = kit.Names.SlotOf(kit.L(first)) != kit.Names.SlotOf(kit.N(first)) ? first : "b{layout}";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        using var metrics = new MeterCollector(kit.Cid);
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
+
+        result.Outcome.Should().Be(AddOutcome.Exists);
+        (await kit.ExistsAsync(kit.L(key))).Should().BeTrue();
+        if (peerReplacesStandard)
+        {
+            (await kit.GetAsync(kit.N(key))).Should().Be(peerStandard, "a standard row a peer replaced has another fence and stays");
+        }
+        else
+        {
+            (await kit.Client.ReadAsync(key, Ct)).Value.Should().Be(new Item("peer"));
+            (await kit.ExistsAsync(kit.N(key))).Should().BeFalse("the create is undone while it still holds its own value");
+        }
+
+        metrics.Count("move_reverse_create_cross_slot").Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("none", 1L, true, false)]
+    [InlineData("peer", 2L, false, true)]
+    [InlineData("other identity", -1L, false, false)]
+    public async Task The_cross_slot_confirm_keeps_the_create_only_when_the_in_place_row_is_absent_and_the_stage_is_the_same(string source, long expected, bool kept, bool counted)
+    {
+        await using var kit = await OpenAsync();
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        if (source == "peer")
+        {
+            await kit.Db.StringSetAsync(inPlace.Data, "peer");
+        }
+
+        using var metrics = new MeterCollector(kit.Cid);
+
+        var status = await kit.Client.ConfirmCrossSlotCreateAsync(kit.SideData, inPlace, standard, source == "other identity" ? "other" : kit.Id, create);
+
+        status.Should().Be(expected);
+        (await kit.ExistsAsync(kit.N(key))).Should().Be(kept);
+        metrics.Count("move_reverse_create_cross_slot").Should().Be(counted ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_undoes_the_create_when_the_gate_of_the_cache_is_closed()
+    {
+        await using var kit = await OpenAsync();
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        await kit.Db.HashSetAsync(inPlace.Control, $"c:{kit.Cid}", "CLOSED");
+
+        var status = await kit.Client.ConfirmCrossSlotCreateAsync(kit.SideData, inPlace, standard, kit.Id, create);
+
+        status.Should().Be(-2);
+        (await kit.ExistsAsync(kit.N(key))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_leaves_a_standard_row_whose_fence_a_peer_replaced()
+    {
+        await using var kit = await OpenAsync();
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        await kit.Db.StringSetAsync(inPlace.Data, "peer");
+        await kit.Db.StringSetAsync(standard.Data, "peer standard");
+        await kit.Db.StringSetAsync(standard.Fence, "peer nonce");
+
+        var status = await kit.Client.ConfirmCrossSlotCreateAsync(kit.SideData, inPlace, standard, kit.Id, create);
+
+        status.Should().Be(2);
+        (await kit.GetAsync(kit.N(key))).Should().Be("peer standard");
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_leaves_a_standard_row_of_identical_bytes_under_the_fence_of_a_peer()
+    {
+        await using var kit = await OpenAsync();
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        await kit.Db.StringSetAsync(inPlace.Data, "peer");
+        await kit.Db.StringSetAsync(standard.Fence, "peer nonce");
+
+        var status = await kit.Client.ConfirmCrossSlotCreateAsync(kit.SideData, inPlace, standard, kit.Id, create);
+
+        status.Should().Be(2);
+        (await kit.GetAsync(kit.N(key))).Should().Be("created", "a peer add or fill replaced the fence, so the row is the peer's even with the same bytes");
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_leaves_a_standard_row_a_peer_set_wrote_under_the_fence_of_the_create()
+    {
+        await using var kit = await OpenAsync();
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        await kit.Db.StringSetAsync(inPlace.Data, "peer");
+        var set = await kit.SideData.Scripts.SourceSetAsync(standard.Data, standard.Control, kit.Id, "peer set", MoveScripts.NoExpiry, onlyIfAbsent: false);
+
+        var status = await kit.Client.ConfirmCrossSlotCreateAsync(kit.SideData, inPlace, standard, kit.Id, create);
+
+        set.Should().Be(MoveScripts.Published, "the set of the first reverse stage writes the row and leaves the fence of the create");
+        (await kit.Db.StringGetAsync(standard.Fence)).ToString().Should().Be(create.Nonce);
+        status.Should().Be(2);
+        (await kit.GetAsync(kit.N(key))).Should().Be("peer set");
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_throws_and_counts_when_the_undo_of_the_create_fails()
+    {
+        var fail = false;
+        await using var kit = await OpenAsync(interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            Volatile.Read(ref fail) && method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] { Length: 2 }, ..] && script.Contains("DEL', KEYS[2])", StringComparison.Ordinal)
+                ? Task.FromException<RedisResult>(new TimeoutException("The undo timed out."))
+                : InterceptingProxy.Proceed));
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        await kit.Db.StringSetAsync(inPlace.Data, "peer");
+        Volatile.Write(ref fail, true);
+        using var metrics = new MeterCollector(kit.Cid);
+
+        var act = async () => await kit.Client.ConfirmCrossSlotCreateAsync(kit.Plane.Data!, inPlace, standard, kit.Id, create);
+
+        await act.Should().ThrowAsync<TimeoutException>();
+        metrics.Count("move_reverse_create_undo_failed").Should().Be(1);
+        (await kit.ExistsAsync(kit.N(key))).Should().BeTrue("the undo did not run, so the create is still there and the add must not say it is not");
+    }
+
+    [Fact]
+    public async Task Reverse_try_add_on_different_cluster_slots_reports_unknown_when_the_undo_of_its_create_fails()
+    {
+        KeyMoveKit? opened = null;
+        var peerWrote = 0;
+        const string first = "a{layout}";
+        string key = first;
+        await using var kit = await OpenAsync(
+            cluster: true,
+            interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            {
+                if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is not [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags])
+                {
+                    return InterceptingProxy.Proceed;
+                }
+
+                if (keys.Length == 2 && script.Contains("DEL', KEYS[2])", StringComparison.Ordinal))
+                {
+                    return Task.FromException<RedisResult>(new TimeoutException("The undo timed out."));
+                }
+
+                if (keys.Length == 2 && script.Contains("EXISTS', KEYS[1]) == 1 then return 2 end", StringComparison.Ordinal) && Interlocked.Exchange(ref peerWrote, 1) == 0)
+                {
+                    return Task.Run(async () =>
+                    {
+                        var checkedAbsent = await db.ScriptEvaluateAsync(script, keys, values, flags);
+                        var now = opened!.Clock.GetUtcNow();
+                        await PutAsync(opened, key, "peer", now.AddMinutes(1), now.AddMinutes(2));
+                        return checkedAbsent;
+                    });
+                }
+
+                return InterceptingProxy.Proceed;
+            }));
+        opened = kit;
+        key = kit.Names.SlotOf(kit.L(first)) != kit.Names.SlotOf(kit.N(first)) ? first : "b{layout}";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        using var metrics = new MeterCollector(kit.Cid);
+
+        var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
+
+        result.Outcome.Should().Be(AddOutcome.Unknown);
+        metrics.Count("move_reverse_create_undo_failed").Should().Be(1);
+    }
+
+    [Fact]
+    public async Task The_cross_slot_confirm_undoes_the_create_before_it_rethrows_a_failed_check()
+    {
+        var fail = false;
+        await using var kit = await OpenAsync(interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            Volatile.Read(ref fail) && method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] { Length: 2 }, ..] && script.Contains("EXISTS', KEYS[1]) == 1 then return 2 end", StringComparison.Ordinal)
+                ? Task.FromException<RedisResult>(new TimeoutException("The check timed out."))
+                : InterceptingProxy.Proceed));
+        const string key = "k";
+        await kit.PrepareAsync(key);
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        var (inPlace, standard, create) = await PlaceCreateAsync(kit, key);
+        Volatile.Write(ref fail, true);
+
+        var act = async () => await kit.Client.ConfirmCrossSlotCreateAsync(kit.Plane.Data!, inPlace, standard, kit.Id, create);
+
+        await act.Should().ThrowAsync<TimeoutException>();
+        (await kit.ExistsAsync(kit.N(key))).Should().BeFalse("a create that could not be confirmed is not left behind");
     }
 
     [Theory]
@@ -2086,6 +2339,18 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
     // Each ValueTask is awaited once, and the write starts before the first await, as a direct call does.
     private static async Task<bool> WriteOnceAsync(ICache<Item> cache, bool tryAdd, Item value) =>
         tryAdd ? await cache.TryAddAsync("k", value, Ct).ConfigureAwait(false) : await cache.SetAsync([new(new CacheKey("k"), value)], Ct).ConfigureAwait(false);
+
+    // The keys of a reverse add and its created standard row, as the cross slot create leaves them.
+    private static async Task<(FencedKeys InPlace, FencedKeys Standard, MoveScripts.ReverseCreate Create)> PlaceCreateAsync(KeyMoveKit kit, string key)
+    {
+        const string created = "created";
+        var create = new MoveScripts.ReverseCreate(created, 60_000, MoveScripts.NewNonce(), 30_000, default);
+        await kit.Db.StringSetAsync(kit.N(key), created);
+        await kit.Db.StringSetAsync(kit.Names.ForwardFence(kit.N(key)), create.Nonce);
+        var inPlace = new FencedKeys(kit.Names.ReverseFence(kit.L(key)), kit.L(key), kit.Names.ControlFor(kit.Group, kit.L(key)));
+        var standard = new FencedKeys(kit.Names.ForwardFence(kit.N(key)), kit.N(key), kit.Names.ControlFor(kit.Group, kit.N(key)));
+        return (inPlace, standard, create);
+    }
 
     private static async Task PutAsync(KeyMoveKit kit, string key, string? value, DateTimeOffset? fresh = null, DateTimeOffset? physical = null)
     {

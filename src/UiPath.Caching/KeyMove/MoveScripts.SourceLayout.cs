@@ -31,6 +31,11 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    private const string DeleteIfFenced = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('GET', KEYS[2]) == ARGV[2] then return redis.call('DEL', KEYS[2]) end
+        return 0
+        """;
+
     private static readonly string CheckedStringFill = CompareString + FillScript.Replace(FillAbsent, FillCompared, StringComparison.Ordinal);
     private static readonly string GatedStandardFill = FillScript.Replace(FillAbsent, CheckCacheGate + "\n" + FillAbsent, StringComparison.Ordinal);
 
@@ -42,6 +47,9 @@ internal sealed partial class MoveScripts
 
     public Task<long> CheckReverseSourceAbsentAsync(FencedKeys source, string id, string cacheId) =>
         LayoutAsync(ProbeReverseSourceAbsent, [source.Data, source.Control], [id, cacheId]);
+
+    /// <summary>Deletes the row a create wrote, only while its fence holds that create's nonce and the row holds its value: a peer add or fill replaces the fence, a peer set changes the value.</summary>
+    public Task<long> DeleteStandardIfFencedAsync(FencedKeys standard, string nonce, RedisValue value) => LayoutAsync(DeleteIfFenced, [standard.Fence, standard.Data], [nonce, value]);
 
     public Task<long> CreateStandardIfAbsentAsync(FencedKeys standard, string id, string cacheId, ReverseCreate create)
     {
