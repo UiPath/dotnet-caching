@@ -139,6 +139,7 @@ internal sealed partial class RoutedCache<T>
 
     private async ValueTask ClearLegacyAsync(CancellationToken cancellationToken)
     {
+        var source = _registration.Source ?? throw NoSource.ClearRefused(_registration.Name);
         if (_library.Moving)
         {
             throw new NotSupportedException($"Cache '{_registration.Name}' cannot be cleared by the router while its group's keys move: the move has its own clear, which closes the cache's gate on both sides.");
@@ -176,7 +177,7 @@ internal sealed partial class RoutedCache<T>
                     await ClearLocalAndPublishAsync().ConfigureAwait(false);
                 }
 
-                await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
+                await source.ClearAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {

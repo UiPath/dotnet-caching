@@ -20,6 +20,7 @@ public interface IRouter
 
     /// <summary>Clears one routed cache by name. A group whose keys are moving has its own clear.</summary>
     /// <remarks>An in-place clear blocks local writers while draining and scanning. The router source timeout bounds the local drain, the pending-mutation wait and lease acquisition. Each scan has the configured cache scan timeout and observes caller cancellation. Cleanup has a fresh budget. The local fence reopens when that budget ends, and the shared source fence remains held until the scan stops and the lease is released.</remarks>
+    /// <exception cref="NotSupportedException">The cache is registered with no source, which is the only way the router clears keys.</exception>
     Task ClearAsync(string cacheName, CancellationToken cancellationToken = default);
 
     /// <summary>Puts every call on the source path and returns once calls started in library mode have ended, or the source timeout has passed.</summary>

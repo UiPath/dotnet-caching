@@ -35,7 +35,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _core = core;
         _registration = registration;
         _cutover = core.CutoverFor(registration.Group);
-        _source = new SourceHashPathClient<T>(registration.Source, registration.Name);
+        _source = new SourceHashPathClient<T>(registration.Source ?? RetiredHashSource<T>.Instance, registration.Name);
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
@@ -75,6 +75,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
+        var source = _registration.Source ?? throw NoSource.ClearRefused(_registration.Name);
         ThrowIfMoving();
         Route route = default;
         var stampPending = LibraryStampPending;
@@ -107,7 +108,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
                 Forget();
             }
 
-            await _registration.Source.ClearAsync(cancellationToken).ConfigureAwait(false);
+            await source.ClearAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -211,6 +212,11 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
             }
 
             return (plain, new VersionClients<IHashPathClient<T>>(v => Plain(key => versioned(key, v))));
+        }
+
+        if (_registration.Source is null)
+        {
+            NoSource.RequireDoneAndSwept(plane, _registration.Name, _registration.Group);
         }
 
         if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)

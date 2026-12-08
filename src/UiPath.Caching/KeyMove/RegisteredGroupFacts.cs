@@ -2,9 +2,11 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>The cache traits and claim registration for a key move group.</summary>
 /// <param name="claimWired">A real move claim is wired, which a router group needs before it may start.</param>
+/// <param name="sourceless">The caches registered with no source, by group.</param>
 internal sealed class RegisteredGroupFacts(
     IReadOnlyList<KeyMoveCache> caches,
-    bool claimWired = false) : IGroupFacts
+    bool claimWired = false,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? sourceless = null) : IGroupFacts, ISourcelessGroups
 {
     /// <summary>A NoOrigin cache among the managed ones makes the group enter switching.</summary>
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => Managed(group, cacheIds).Any(c => c.NoOrigin);
@@ -14,6 +16,9 @@ internal sealed class RegisteredGroupFacts(
     public bool ClaimWired(string group) => claimWired;
 
     public string ClaimDescriptor(string group) => "rt";
+
+    public IReadOnlyList<string> SourcelessCaches(string group) =>
+        sourceless is not null && sourceless.TryGetValue(group, out var names) ? names : [];
 
     public TimeSpan? LongestSourceTtl(string group)
     {

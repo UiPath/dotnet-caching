@@ -23,11 +23,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private long? _sampleDurZeroSince;
     private string? _sampleDurZeroIdentity;
     private string? _srcReadAlert;
+    private HashSet<string> _alerted = [];
     private bool _srcRetired;
 
     public GroupRegistration Registration { get; } = registration;
-
-    public HashSet<string> Alerted { get; } = [];
 
     public ActedState? Acknowledged
     {
@@ -37,6 +36,17 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             {
                 return _acknowledged;
             }
+        }
+    }
+
+    /// <summary>Takes <paramref name="current"/> as the active alerts and returns the ones that were not active before. The node's start and the monitor loop both step a group, so the swap is made under the lock and no code is told twice.</summary>
+    public IReadOnlyList<string> TakeNewAlerts(IReadOnlyCollection<string> current)
+    {
+        lock (_gate)
+        {
+            var added = current.Where(code => !_alerted.Contains(code)).ToArray();
+            _alerted = [.. current];
+            return added;
         }
     }
 

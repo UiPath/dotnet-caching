@@ -320,14 +320,10 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     private void RaiseAlerts(GroupTracker tracker)
     {
-        var current = GroupRuleEvaluator.Evaluate(tracker.View(), options).Alerts;
-        foreach (var code in current.Where(c => !tracker.Alerted.Contains(c)))
+        foreach (var code in tracker.TakeNewAlerts(GroupRuleEvaluator.Evaluate(tracker.View(), options).Alerts))
         {
             Notify(tracker.Registration.Name, code);
         }
-
-        tracker.Alerted.Clear();
-        tracker.Alerted.UnionWith(current);
     }
 
     // The callback belongs to the caller: its failure must not stop the group's loop, so it is swallowed here.

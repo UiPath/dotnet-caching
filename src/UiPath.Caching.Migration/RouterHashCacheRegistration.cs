@@ -7,7 +7,11 @@ public sealed class RouterHashCacheRegistration<T>
 
     public required string Group { get; init; }
 
-    public required ISourceHashCache<T> Source { get; init; }
+    /// <summary>Null registers no source, which needs <see cref="WithoutSource"/>, as <see cref="RouterCacheRegistration{T}.Source"/> says.</summary>
+    public ISourceHashCache<T>? Source { get; init; }
+
+    /// <summary>Registers the cache with no <see cref="Source"/>, on purpose, as <see cref="RouterCacheRegistration{T}.WithoutSource"/> says.</summary>
+    public bool WithoutSource { get; init; }
 
     /// <summary>The caller key to the full Redis key text, used verbatim on the library path.</summary>
     public required Func<string, string> RedisKey { get; init; }

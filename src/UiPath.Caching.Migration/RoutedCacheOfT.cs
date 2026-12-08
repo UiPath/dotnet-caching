@@ -56,7 +56,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _moveManaged = moveManaged || registration.KeyMove is not null;
         _registration = registration;
         _cutover = core.CutoverFor(registration.Group);
-        _source = new SourcePathClient<T>(registration.Source, core.Clock, registration.CacheNulls, registration.SourcePolicy);
+        _source = new SourcePathClient<T>(registration.Source ?? RetiredSource<T>.Instance, core.Clock, registration.CacheNulls, registration.SourcePolicy);
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
         _eventName = version is null ? registration.Name : $"{registration.Name}@{version}";
         _topic = new TopicKey($"router:{_eventName}");
@@ -324,19 +324,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         RequireMoveBinding(library.KeyMove, binding);
         if (library.KeyMove is not { } plane || binding is null)
         {
-            if (versioned is null)
-            {
-                return (plain, null);
-            }
+            return PlainOnly(library, plain, versioned);
+        }
 
-            // Without a key move group no node keeps a version set, so the union is the own and the previous version.
-            // Once per cache: a library start that keeps failing prepares the cache on every attempt.
-            if (Interlocked.Exchange(ref _noVersionSetLogged, 1) == 0)
-            {
-                _core.LogNoVersionSet(_registration.Name);
-            }
-
-            return (plain, new VersionClients<IPathClient<T>>(v => PlainClient(library, key => versioned(key, v))));
+        if (_registration.Source is null)
+        {
+            NoSource.RequireDoneAndSwept(plane, _registration.Name, _registration.Group);
         }
 
         if (_registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } standardKey)
@@ -356,14 +349,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
             SettleSourceAdmission = SourceSettlement,
         };
         var client = new KeyMoveClient<T>(parts);
-        VersionClients<IPathClient<T>>? others = null;
-        if (versioned is not null)
-        {
-            // Another version runs the same state's delete steps over its own L and N, through a client of its own.
-            var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
-            _versions!.Attach(() => plane.VersionsOf(_registration.Name), () => plane.SharesStandardKeys(_registration.Name));
-            others = new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v))));
-        }
+        var others = versioned is null ? null : VersionedClients(library, plane, parts, versioned);
 
         if (library.Movers is { } movers)
         {
@@ -371,6 +357,31 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         }
 
         return (client, others);
+    }
+
+    private (IPathClient<T> Client, VersionClients<IPathClient<T>>? Versions) PlainOnly(LibraryParts library, IPathClient<T> plain, Func<string, string, string>? versioned)
+    {
+        if (versioned is null)
+        {
+            return (plain, null);
+        }
+
+        // Without a key move group no node keeps a version set, so the union is the own and the previous version.
+        // Once per cache: a library start that keeps failing prepares the cache on every attempt.
+        if (Interlocked.Exchange(ref _noVersionSetLogged, 1) == 0)
+        {
+            _core.LogNoVersionSet(_registration.Name);
+        }
+
+        return (plain, new VersionClients<IPathClient<T>>(v => PlainClient(library, key => versioned(key, v))));
+    }
+
+    // Another version runs the same state's delete steps over its own L and N, through a client of its own.
+    private VersionClients<IPathClient<T>> VersionedClients(LibraryParts library, IKeyMovePlane plane, KeyMoveClientParts<T> parts, Func<string, string, string> versioned)
+    {
+        var standardOf = library.Binder?.StandardKeyOfVersion(_registration.Name) ?? throw NoStandardKeyOfVersion(_registration.Name);
+        _versions!.Attach(() => plane.VersionsOf(_registration.Name), () => plane.SharesStandardKeys(_registration.Name));
+        return new VersionClients<IPathClient<T>>(v => KeyMoveClient<T>.ForVersion(parts, v, versioned, standardOf, PlainClient(library, key => versioned(key, v))));
     }
 
     private void HoldSourceAdmission(string key, TimeSpan settleWithin, AdmittedUnit admission) =>

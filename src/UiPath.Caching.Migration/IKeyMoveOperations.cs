@@ -21,6 +21,7 @@ public interface IKeyMoveOperations
 
     /// <summary>Creates the key move state of <paramref name="group"/> in <see cref="KeyMoveStage.Off"/> with the caches its registration names; a state still in that stage takes the registration's caches again.</summary>
     /// <returns>False when the group cannot initialize or refresh its Off state. An instance move group requires its registration enrollment to initialize.</returns>
+    /// <exception cref="InvalidOperationException">The group has a cache registered with no source, which a move cannot start on.</exception>
     Task<bool> InitializeAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>

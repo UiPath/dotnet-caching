@@ -23,6 +23,7 @@ internal static class KeyMoveGateIds
     public const string StartGroupListed = "start.group_listed";
     public const string StartServerPreflight = "start.server_preflight";
     public const string StartCacheSet = "start.cache_set";
+    public const string StartSourcelessCache = "start.sourceless_cache";
     public const string StartStandardEmpty = "start.standard_empty";
     public const string StartClaimAvailable = "start.claim_available";
     public const string StartHashKeys = "start.hash_keys";
