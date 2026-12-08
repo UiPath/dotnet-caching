@@ -149,6 +149,27 @@ public sealed class RouterMoveClaimTests(RedisContainerFixture fixture)
         (await claimKit.Store.ReadAsync()).Moves[field].Should().Be(new ClaimValue(ClaimGrammar.Closed, token, "rt", $"{state.Ep}:S5"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reopen_restores_a_router_row_that_a_failover_lost(bool olderIdle)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var token = MoveScripts.NewNonce();
+        var field = $"rt:{kit.Group}";
+        if (olderIdle)
+        {
+            await claimKit.Connection.GetDatabase().HashSetAsync(claimKit.Store.Key, field, $"idle|{MoveScripts.NewNonce()}|rt|");
+        }
+
+        (await claimKit.Claim.ReopenAsync(kit.Group, token, kit.Fence, ct)).Should().Be(ClaimOutcome.Done);
+
+        (await claimKit.Store.ReadAsync()).Moves[field].Should().Be(new ClaimValue(ClaimGrammar.Open, token, "rt", ""));
+    }
+
     [Fact]
     public async Task A_competing_move_after_claim_loss_holds_the_live_group_for_the_operator()
     {

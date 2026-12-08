@@ -9,33 +9,45 @@ internal sealed partial class StageDriver
     {
         var key = services.Names.State(group);
         var marker = state.Field(StateFields.ColdStart);
-        if (state.State == KeyMoveStates.Done)
+        if (state.State != KeyMoveStates.Done)
         {
-            if (marker.Length == 0)
-            {
-                marker = state.Claim.Length > 0 ? state.Claim : NoClaim;
-                if (await services.Scripts.FieldsAsync(key, state.Id, [(StateFields.ColdStart, marker)], [], Fence(group)).ConfigureAwait(false) != MoveScripts.Written)
-                {
-                    return null;
-                }
+            return await PurgeAfterFlipAsync(group, state, marker, input, cancellationToken).ConfigureAwait(false);
+        }
 
-                Notify(group, "abandon_started", ApprovalKinds.Abandon);
-                KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.Abandon);
-            }
-
-            // The claim stays open until the sweep stores lswept.
-            if (marker != NoClaim && state.Swept == state.Id && Settle(group, await services.Claim.ReopenAsync(group, marker, Fence(group), cancellationToken).ConfigureAwait(false)) != ClaimOutcome.Done)
+        if (marker.Length == 0)
+        {
+            marker = state.Claim.Length > 0 ? state.Claim : NoClaim;
+            if (await services.Scripts.FieldsAsync(key, state.Id, [(StateFields.ColdStart, marker)], [], Fence(group)).ConfigureAwait(false) != MoveScripts.Written)
             {
-                Notify(group, "abandon_refused", "the move claim could not be reopened");
                 return null;
             }
 
-            var ep = state.Ep + 1;
-            var target = new StateTarget(KeyMoveStates.Off, "none", 0, ep, MoveScripts.NewNonce(), StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, state.Id), time.GetUtcNow().ToUnixTimeMilliseconds(), Clear: [StateFields.Fg, StateFields.Rg]);
-            return await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, new SequenceOptions(Ledger: services.Ledger, HoldsLease: () => services.HoldsLease(group), Fence: Fence(group)), cancellationToken).ConfigureAwait(false);
+            Notify(group, "abandon_started", ApprovalKinds.Abandon);
+            KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.Abandon);
         }
 
-        return await PurgeAfterFlipAsync(group, state, marker, input, cancellationToken).ConfigureAwait(false);
+        return await FlipOffAsync(group, state, marker, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<TransitionResult?> FlipOffAsync(string group, StateRecord state, string marker, CancellationToken cancellationToken)
+    {
+        // The claim stays open until the sweep stores lswept. A claim that binds publication is checked against its peer again, open or not, and guards the flip's marker.
+        var bound = marker != NoClaim && services.Claim.BindsPublication;
+        if (marker != NoClaim && (state.Swept == state.Id || bound) && Settle(group, await services.Claim.ReopenAsync(group, marker, Fence(group), cancellationToken).ConfigureAwait(false)) != ClaimOutcome.Done)
+        {
+            Notify(group, "abandon_refused", "the move claim could not be reopened");
+            return null;
+        }
+
+        var ep = state.Ep + 1;
+        var target = new StateTarget(KeyMoveStates.Off, "none", 0, ep, MoveScripts.NewNonce(), StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, state.Id), time.GetUtcNow().ToUnixTimeMilliseconds(), Clear: [StateFields.Fg, StateFields.Rg]);
+        var sequence = new SequenceOptions(
+            Ledger: services.Ledger,
+            HoldsLease: () => services.HoldsLease(group),
+            Fence: Fence(group),
+            AfterMarker: bound ? (proof, ct) => services.Claim.CommitGuardAsync(group, marker, proof, ct) : null,
+            BindClaimPublication: bound);
+        return await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<TransitionResult?> FinishPurgeAsync(string group, StateRecord state, string marker, CancellationToken cancellationToken)

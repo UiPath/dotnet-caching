@@ -267,6 +267,40 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_cold_start_flip_of_a_claim_that_binds_publication_waits_for_the_claim_guard()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.AcceptRefill = true;
+        kit.Claim.BindsPublication = true;
+        var done = await ToDoneAsync(kit);
+        kit.Claim.Calls.Clear();
+        kit.Claim.Guarded.Clear();
+        kit.Claim.GuardBlocks = true;
+        await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
+
+        for (var step = 0; step < 3; step++)
+        {
+            await kit.StepAsync(Ten);
+        }
+
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S0" && !s.Durable, "the guard holds the flip and every resume of it after its marker");
+        kit.Claim.Calls.Should().Contain("reopen", "an unswept claim is checked again before the flip");
+        kit.Claim.Guarded.Should().HaveCountGreaterThan(1).And.OnlyContain(g => g.Token == done.Claim && g.Marker != null);
+        kit.Claim.Calls.Count(c => c == "reopen").Should().BeGreaterThan(1, "a resume has no reopen of its own, so it reopens before its guard");
+
+        kit.Claim.Calls.Clear();
+        kit.Claim.GuardBlocks = false;
+
+        // The reopen left the claim open, which a resume reads before it decides to release.
+        kit.Claim.ForcedStatus = ClaimStatus.Open;
+        var flipped = await kit.StepUntilAsync("S0", "none", advance: Ten);
+
+        flipped.Field(StateFields.ColdStart).Should().NotBeEmpty("the purge after the flip has not run");
+        kit.Claim.Calls.Should().NotContain("idle", "the claim stays open until the purge after the flip");
+    }
+
+    [Fact]
     public async Task A_group_with_a_cache_that_does_not_accept_a_refill_is_never_abandoned()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

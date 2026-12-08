@@ -45,7 +45,8 @@ internal sealed partial class StageDriver
             state.NPop,
             WayBack: wayBack,
             TakeClaim: kind == "X1" && state.Claim.Length > 0,
-            ReleaseClaim: status == ClaimStatus.Open,
+            // A resumed cold flip keeps the claim open until its purge has run.
+            ReleaseClaim: status == ClaimStatus.Open && state.Field(StateFields.ColdStart).Length == 0,
             RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
     }
 
@@ -261,6 +262,24 @@ internal sealed partial class StageDriver
     private SequenceOptions SequenceFor(string group, TransitionSpec spec, string token, long ep, StateRecord state)
     {
         var release = spec.ReleaseClaim && token.Length > 0 ? $"{token}:{ep}:{KeyMoveStates.Off}" : string.Empty;
+
+        // A cold flip that a resume repeats keeps the guard its first run had.
+        var guarded = spec.TakeClaim || IsGuardedColdFlip(state, token);
+        return new SequenceOptions(
+            WayBack: spec.WayBack,
+            Release: release,
+            Ledger: services.Ledger,
+            HoldsLease: () => services.HoldsLease(group),
+            Fence: Fence(group),
+            BeforeCommit: BeforeCommitFor(group, spec, token, state),
+            BeforeDurable: release.Length == 0 ? null : ct => CertifyAsync(group, token, ep, ct),
+            AfterMarker: guarded ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null,
+            ContractJournalAvailable: CheckedJournal(state),
+            BindClaimPublication: guarded && services.Claim.BindsPublication);
+    }
+
+    private Func<CancellationToken, Task<TransitionResult?>>? BeforeCommitFor(string group, TransitionSpec spec, string token, StateRecord state)
+    {
         Func<CancellationToken, Task<TransitionResult?>>? beforeCommit = null;
         if (spec.TakeClaim)
         {
@@ -273,23 +292,26 @@ internal sealed partial class StageDriver
                 _ => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim could not be opened"),
             };
         }
+        else if (IsGuardedColdFlip(state, token))
+        {
+            // A new leader or a restart has no reopen of its own, so the resume reopens before the marker guard needs it.
+            beforeCommit = async ct => await services.Claim.ReopenAsync(group, token, Fence(group), ct).ConfigureAwait(false) switch
+            {
+                ClaimOutcome.Done => null,
+                ClaimOutcome.Refused => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim is live on the other instance"),
+                _ => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim could not be reopened"),
+            };
+        }
         else if (spec.RecheckViews)
         {
             beforeCommit = ct => RecheckCloseAsync(group, state.CacheIds, ct);
         }
 
-        return new SequenceOptions(
-            WayBack: spec.WayBack,
-            Release: release,
-            Ledger: services.Ledger,
-            HoldsLease: () => services.HoldsLease(group),
-            Fence: Fence(group),
-            BeforeCommit: beforeCommit,
-            BeforeDurable: release.Length == 0 ? null : ct => CertifyAsync(group, token, ep, ct),
-            AfterMarker: spec.TakeClaim ? (marker, ct) => services.Claim.CommitGuardAsync(group, token, marker, ct) : null,
-            ContractJournalAvailable: CheckedJournal(state),
-            BindClaimPublication: spec.TakeClaim && services.Claim.BindsPublication);
+        return beforeCommit;
     }
+
+    private bool IsGuardedColdFlip(StateRecord state, string token) =>
+        services.Claim.BindsPublication && state is { State: KeyMoveStates.Off, Durable: false } && token.Length > 0 && state.Field(StateFields.ColdStart) == token;
 
     private async Task<TransitionResult?> RecheckCloseAsync(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken)
     {

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
@@ -14,6 +15,7 @@ internal sealed class RouterMoveClaim(
     Func<string, RedisKey>? stateKey = null) : IMoveClaim
 {
     public const string ConflictReason = "claim_conflict";
+    public const string ReopenLeftOpenReason = "claim_reopen_left_open";
 
     private const string Descriptor = "rt";
     private readonly ConcurrentDictionary<string, (string Token, long Since)> _pending = new(StringComparer.Ordinal);
@@ -168,8 +170,52 @@ internal sealed class RouterMoveClaim(
         }
     }
 
-    public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
-        WriteAsync(fence, () => store.ReopenAsync(Field(group), token), cancellationToken);
+    public async Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        if (instance is not { } topology)
+        {
+            return await ReopenSingleAsync(group, token, fence, cancellationToken).ConfigureAwait(false);
+        }
+
+        // A promotion can drop only the local instance claim, so the peer's claim is read in the same generations before and after.
+        _opened.TryRemove(group, out _);
+        if (await topology.Evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } before ||
+            await topology.Evidence.ReadAsync(before, cancellationToken).ConfigureAwait(false) is not { } pair)
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        var (here, other) = topology.Side == RecordSide.Src ? (pair.Src, pair.Dst) : (pair.Dst, pair.Src);
+        if (!here.Malformed && RestoreMode(here.Moves.GetValueOrDefault(Field(group)), token) is { } restore)
+        {
+            return await RestoreLostAsync(group, token, restore, fence, cancellationToken).ConfigureAwait(false);
+        }
+
+        var reopenable = CheckReopen(here, other, Field(group), token);
+        if (reopenable != ClaimOutcome.Done)
+        {
+            return reopenable;
+        }
+
+        var outcome = await WriteAsync(fence, () => store.ReopenAsync(Field(group), token), cancellationToken).ConfigureAwait(false);
+        if (outcome != ClaimOutcome.Done)
+        {
+            return outcome;
+        }
+
+        outcome = await CheckInstanceAsync(before, group, token, open: true, cancellationToken).ConfigureAwait(false);
+        if (outcome == ClaimOutcome.Done)
+        {
+            _opened[group] = (token, before);
+        }
+        else
+        {
+            // A refused read-back puts the router's CLOSED back, so the open does not block the instance move's own repair.
+            await RestoreClosedAsync(group, token, here.Moves.GetValueOrDefault(Field(group)), fence, cancellationToken).ConfigureAwait(false);
+        }
+
+        return outcome;
+    }
 
     public Task<ClaimOutcome> CertifyAsync(string group, string token, long ep, string terminal, LeaseFence? fence, CancellationToken cancellationToken) =>
         WriteAsync(fence, () => store.CertifyAsync(Field(group), token, ep, terminal == KeyMoveStates.Done), cancellationToken);
@@ -272,6 +318,87 @@ internal sealed class RouterMoveClaim(
         (state.State == KeyMoveStates.Done && state.Swept == state.Id && value?.Status != ClaimGrammar.Closed)
         || (state.State == KeyMoveStates.Off && value is { Status: ClaimGrammar.Open } && state.Claim == value.Token
             && state.Release == $"{value.Token}:{state.Ep}:{KeyMoveStates.Off}");
+
+    // A failover can drop the router's row, or roll it back to this move's PENDING or an older move's idle; the durable state still names this claim.
+    private static bool? RestoreMode(ClaimValue? own, string token) => own switch
+    {
+        null => true,
+        { IsMalformed: false, Status: ClaimGrammar.Idle } when own.Token != token => true,
+        { IsMalformed: false, Status: ClaimGrammar.Pending } when own.Token == token => false,
+        _ => null,
+    };
+
+    private static ClaimOutcome CheckReopen(ClaimRecord here, ClaimRecord other, string field, string token)
+    {
+        if (here.Malformed)
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        if (here.Moves.GetValueOrDefault(field) is not { Status: ClaimGrammar.Closed or ClaimGrammar.Open } own || own.Token != token)
+        {
+            return ClaimOutcome.Refused;
+        }
+
+        return InstanceClaimEvidence.Check(other, null, token, open: false);
+    }
+
+    private async Task RestoreClosedAsync(string group, string token, ClaimValue? own, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        if (own is not { Status: ClaimGrammar.Closed } closed || closed.Cert.Split(':') is not [var ep, var stage] ||
+            !long.TryParse(ep, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch))
+        {
+            return;
+        }
+
+        // The router's own release: the certificate it had, then CLOSED.
+        var restored = await WriteAsync(fence, () => store.CertifyAsync(Field(group), token, epoch, stage == KeyMoveStates.Done), cancellationToken).ConfigureAwait(false);
+        if (Settled(group, restored))
+        {
+            restored = await WriteAsync(fence, () => store.CloseAsync(Field(group), token), cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!Settled(group, restored))
+        {
+            alert?.Invoke(new KeyMoveAlert(group, ReopenLeftOpenReason, "a refused router reopen could not put its CLOSED back; the router claim stays open"));
+        }
+    }
+
+    private async Task<ClaimOutcome> ReopenSingleAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        ClaimValue? own;
+        try
+        {
+            own = ClaimGrammar.Parse(await store.ReadFieldAsync(Field(group), cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        return RestoreMode(own, token) is { } restore
+            ? await RestoreLostAsync(group, token, restore, fence, cancellationToken).ConfigureAwait(false)
+            : await WriteAsync(fence, () => store.ReopenAsync(Field(group), token), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ClaimOutcome> RestoreLostAsync(string group, string token, bool restore, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // A competing move after a claim loss holds the group for the operator, and upkeep honours that hold.
+            if (stateKey is not null &&
+                await stateDatabase.HashGetAsync(stateKey(group), StateFields.HoldOp, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false) == ConflictReason)
+            {
+                return ClaimOutcome.Refused;
+            }
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return ClaimOutcome.Failed;
+        }
+
+        return await OpenAsync(group, token, restore, fence, cancellationToken).ConfigureAwait(false);
+    }
 
     private Task<ClaimOutcome> CheckInstanceAsync(GenerationPair generation, string group, string token, bool open, CancellationToken cancellationToken)
     {
