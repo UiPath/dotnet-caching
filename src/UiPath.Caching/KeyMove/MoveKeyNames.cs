@@ -14,6 +14,9 @@ internal sealed class MoveKeyNames
 
     internal const string WriteDeadlineSuffix = "}:state:write-deadline:";
 
+    private const string KeyRecordStart = "key:";
+    private const string MarkerSuffix = ":marker";
+
     private static readonly char[] ForbiddenNameCharacters = ['+', '@', '=', '{', '}'];
 
     private readonly int? _prefixSlot;
@@ -105,9 +108,9 @@ internal sealed class MoveKeyNames
     /// <summary>The logical record names of a data key on one side, all in the data key's slot.</summary>
     public InstanceKeyRecords InstanceRecords(RecordSide side, string group, string dataKey)
     {
-        var perKey = InSlotOf(dataKey, "key:" + dataKey);
+        var perKey = InSlotOf(dataKey, KeyRecordStart + dataKey);
         var fence = InstanceFence(side, dataKey);
-        var effect = new CheckedMoveKeys(ControlFor(group, dataKey), fence, dataKey, perKey.Append(":marker"), perKey.Append(":tokens"));
+        var effect = new CheckedMoveKeys(ControlFor(group, dataKey), fence, dataKey, perKey.Append(MarkerSuffix), perKey.Append(":tokens"));
         return new InstanceKeyRecords(effect, perKey.Append(":peer-witnesses"));
     }
 
@@ -318,6 +321,37 @@ internal sealed class MoveKeyNames
         }
 
         return RedisHashTag.HasValidTag(dataKey) ? ForwardFence(dataKey) : InSlotOf(dataKey, "g:" + ShortHash(dataKey));
+    }
+
+    /// <summary>The glob of every instance marker record, as a logical pattern.</summary>
+    internal string InstanceMarkerPattern() =>
+        $"{MasterScanner.EscapeGlob(LibraryPrefix + Keyspace)}:{(Cluster ? "{*}:" : string.Empty)}{KeyRecordStart}*{MarkerSuffix}";
+
+    /// <summary>The data key whose marker record is <paramref name="markerKey"/>; null when the name is no such record.</summary>
+    internal string? InstanceMarkedKey(string markerKey)
+    {
+        var head = LibraryPrefix + Keyspace + ":";
+        if (!markerKey.StartsWith(head, StringComparison.Ordinal) || !markerKey.EndsWith(MarkerSuffix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var start = head.Length;
+        if (Cluster)
+        {
+            // The slot tag holds no brace, so the first close ends it.
+            var close = markerKey.IndexOf("}:", start, StringComparison.Ordinal);
+            start = close < 0 ? markerKey.Length : close + 2;
+        }
+
+        var end = markerKey.Length - MarkerSuffix.Length;
+        if (end - start <= KeyRecordStart.Length || string.CompareOrdinal(markerKey, start, KeyRecordStart, 0, KeyRecordStart.Length) != 0)
+        {
+            return null;
+        }
+
+        var dataKey = markerKey[(start + KeyRecordStart.Length)..end];
+        return InSlotOf(dataKey, KeyRecordStart + dataKey).Append(MarkerSuffix) == markerKey ? dataKey : null;
     }
 
     internal InstanceKeyRecords WitnessRecords(RecordSide side, string group, string dataKey)

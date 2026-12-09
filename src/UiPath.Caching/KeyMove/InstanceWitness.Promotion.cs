@@ -82,6 +82,11 @@ internal sealed partial class InstanceWitness
         }
         catch (Exception ex) when (Unreachable(ex))
         {
+            if (logger is not null)
+            {
+                LogMarkerSweepFailed(logger, ex, group, logical);
+            }
+
             return InstancePromotionOutcome.Unknown;
         }
     }
@@ -116,6 +121,9 @@ internal sealed partial class InstanceWitness
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The cleanup of a marker after a landed move of key {Key} in group {Group} failed; the marker stays for the sweeper.")]
     private static partial void LogMarkerCleanupFailed(ILogger logger, Exception exception, string group, string key);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The cleanup of the marker of key {Key} in group {Group} failed; the marker stays for the next pass.")]
+    private static partial void LogMarkerSweepFailed(ILogger logger, Exception exception, string group, string key);
 
     private async Task<InstancePromotionOutcome> PromoteCoreAsync(PromotionUnit unit, CancellationToken cancellationToken)
     {

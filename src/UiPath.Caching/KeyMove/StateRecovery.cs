@@ -119,7 +119,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     private static (StateTarget Target, RecoveryResult? Refusal) ConfigureInstanceReassert(
         string confirm, bool named, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, RecoveryEvidence evidence, StateTarget target, bool releasing, string? repairId)
     {
-        target = target with { Recovery = true, NamedRecovery = named };
+        target = KeepSweep(target with { Recovery = true, NamedRecovery = named }, stored, evidence);
         if (releasing)
         {
             return (target with { ReleaseWitnessQuarantine = evidence.CommittedId }, null);
@@ -131,6 +131,12 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         };
         return ConfigureQuarantineRequest(confirm, target, stored, repairId);
     }
+
+    // A repair keeps the sweep of the done identity it repairs, so the sweep does not reopen after the source is stopped.
+    private static StateTarget KeepSweep(StateTarget target, StateRecord? stored, in RecoveryEvidence evidence) =>
+        evidence is { State: KeyMoveStates.Done, Direction: MoverPasses.Forward } && stored is { Swept.Length: > 0 } && stored.Swept == evidence.CommittedId
+            ? target with { Clear = [.. (target.Clear ?? []).Where(field => field != StateFields.Swept)], Set = [.. target.Set ?? [], (StateFields.Swept, target.Id)] }
+            : target;
 
     private static (RecoveryEvidence Evidence, RecoveryResult? Failure) SelectQuarantineEvidence(string confirm, StateRecord? stored)
     {

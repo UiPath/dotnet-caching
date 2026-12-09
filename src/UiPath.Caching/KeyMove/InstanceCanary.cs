@@ -8,7 +8,15 @@ namespace UiPath.Caching.KeyMove;
 /// </summary>
 /// <remarks>A completed pass is reused for <paramref name="reuseFor"/> while the identity and the generations stay, since the gate reads it on every authorization.</remarks>
 /// <param name="reuseFor">Shorter than the gate's advert freshness, so reused evidence is never expired at the gate.</param>
-internal sealed class InstanceCanary(InstanceMoverSides sides, Func<string, IReadOnlyList<MoveScan>> scans, Func<string, CancellationToken, Task<StateRecord?>> readState, TimeProvider time, TimeSpan reuseFor, int count = 500)
+/// <param name="ownership">The key ownership of a group, as its mover sees it: a key only other groups own is not counted.</param>
+internal sealed class InstanceCanary(
+    InstanceMoverSides sides,
+    Func<string, IReadOnlyList<MoveScan>> scans,
+    Func<string, CancellationToken, Task<StateRecord?>> readState,
+    TimeProvider time,
+    TimeSpan reuseFor,
+    int count = 500,
+    Func<string, Func<string, InstanceKeyOwnership>>? ownership = null)
 {
     private const string EndCursor = "0";
 
@@ -49,6 +57,7 @@ internal sealed class InstanceCanary(InstanceMoverSides sides, Func<string, IRea
     private async Task<long> CountAsync(string group, CancellationToken cancellationToken)
     {
         var view = sides.View(RecordSide.Src);
+        var ownershipOf = ownership?.Invoke(group);
         long found = 0;
         foreach (var primary in await sides.Primaries(RecordSide.Src, cancellationToken).ConfigureAwait(false))
         {
@@ -58,7 +67,7 @@ internal sealed class InstanceCanary(InstanceMoverSides sides, Func<string, IRea
                 do
                 {
                     var page = await view.ScanPageAsync(primary, scan, cursor, count, cancellationToken).ConfigureAwait(false);
-                    found += page.Keys.Count(key => view.TryGetOwnedLogicalKey(key, out _));
+                    found += page.Keys.Count(key => view.TryGetOwnedLogicalKey(key, out var logical) && ownershipOf?.Invoke(logical) != InstanceKeyOwnership.Foreign);
                     cursor = page.Cursor;
                 }
                 while (cursor != EndCursor);

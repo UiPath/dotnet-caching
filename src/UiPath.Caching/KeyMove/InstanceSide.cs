@@ -117,6 +117,16 @@ internal sealed class InstanceSide
     public Task<SideScanPage> ScanPageAsync(IServer primary, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
         _capabilities.ScanPageAsync(primary, _views.Raw(_side), scan with { Pattern = _views.ScanPattern(_side, scan.Pattern) }, cursor, count, cancellationToken);
 
+    /// <summary>The scan of every instance marker record on this side.</summary>
+    public MoveScan MarkerScan() => new(_names.InstanceMarkerPattern(), KeyMoveKind.String);
+
+    /// <summary>Returns the owned data key whose marker record is <paramref name="physical"/>.</summary>
+    public bool TryGetMarkedKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
+    {
+        logical = TryGetLogicalKey(physical, out var name) && _names.InstanceMarkedKey(name) is { } key && IsOwnedLogicalKey(key) ? key : null;
+        return logical is not null;
+    }
+
     /// <summary>The record names of a data key, as logical names for <see cref="Database"/>.</summary>
     public InstanceKeyRecords Records(string group, string logical) => _names.InstanceRecords(_side, group, logical);
 

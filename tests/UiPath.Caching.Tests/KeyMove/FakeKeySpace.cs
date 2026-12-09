@@ -19,6 +19,9 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
     // Runs on every ownership question, which a scan asks once per key it finds.
     public Action<string>? OnOwnerOf { get; set; }
 
+    // The caches each group lists; a group not listed has none.
+    public Dictionary<string, IReadOnlyList<string>> CachesByGroup { get; } = [];
+
     // A group of set caches only: the key space lists no data pattern for it.
     public bool SetsOnly { get; set; }
 
@@ -74,7 +77,7 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
 
     public bool HoldsStrings(string group, MoveSide side, string pattern) => true;
 
-    public IReadOnlyList<string> CacheIds(string group) => [];
+    public IReadOnlyList<string> CacheIds(string group) => CachesByGroup.GetValueOrDefault(group) ?? [];
 
     public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];
 
