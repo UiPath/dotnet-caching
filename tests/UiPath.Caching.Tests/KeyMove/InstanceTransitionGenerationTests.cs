@@ -8,6 +8,8 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
 {
+    private const string ExpiredDeadline = "deadline";
+
     [Theory]
     [InlineData(true, false, false, StateFields.HoldOp)]
     [InlineData(true, true, false, StateFields.HoldAuto)]
@@ -310,6 +312,164 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         await kit.RawDst.StringSetAsync(lease.Fence.Key, "successor");
         (await kit.DstState.RunAsync(resend, wayBack: false)).Code.Should().Be(MoveScripts.LeaseNotHeld);
         (await kit.ReadStateAsync()).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_marker_resend_after_a_lost_reply_stops_at_a_hold_placed_after_the_approval(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value);
+        // The script plan names the marker by its script, the WATCH plan by its queued command.
+        var lost = new TwoServerKit.Cut(RecordSide.Dst, scripts ? "CMT" : "cmt", TwoServerKit.CutMode.Lost, times: 1);
+        kit.Cuts.Add(lost);
+        kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        var resent = false;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step == "dst:cmt" && lost.Fired > 0 && !resent)
+            {
+                resent = true;
+                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "stop");
+            }
+        };
+
+        var first = await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()));
+        var resumed = await kit.ResumeAsync(kit.Group, null, ct);
+
+        lost.Fired.Should().Be(1);
+        resent.Should().BeTrue("the marker was sent again after its lost reply");
+        kit.Trace.Should().NotContain("dst:ctlcommit").And.NotContain("src:ctlcommit");
+        first.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        resumed.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Field(StateFields.HoldOp).Should().Be("stop");
+        stored.Durable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, StateFields.HoldOp)]
+    [InlineData(false, StateFields.HoldAuto)]
+    [InlineData(true, ExpiredDeadline)]
+    [InlineData(false, ExpiredDeadline)]
+    public async Task A_hold_or_expired_deadline_at_the_commit_marker_stops_the_gated_sequence(bool scripts, string change)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var initial = kit.Time.GetUtcNow();
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value);
+        var expire = change == ExpiredDeadline;
+        kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        kit.ScriptTimeOffset = step => step == "dst:cmt" && expire ? 4500 : 0;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step != "dst:cmt")
+            {
+                return;
+            }
+
+            if (!expire)
+            {
+                await kit.RawDst.HashSetAsync(kit.StateKey, change, "paused");
+                return;
+            }
+
+            kit.Time.Advance(TimeSpan.FromSeconds(7));
+            if (!scripts)
+            {
+                await kit.RawDst.KeyExpireAsync(kit.WriteDeadlineKey!.Value, initial.UtcDateTime.AddSeconds(-1));
+            }
+        };
+
+        var result = await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()));
+
+        kit.Trace.Should().Contain("dst:cmt");
+        result.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Field(StateFields.CommitBegun).Should().NotBe(target.Id);
+        stored.Durable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, StateFields.CanaryAt)]
+    [InlineData(false, StateFields.CopiedAt)]
+    public async Task A_close_field_changed_at_the_commit_marker_refuses_the_gated_marker(bool scripts, string field)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        _ = await kit.SeedAsync();
+        await kit.RawDst.HashSetAsync(
+            kit.StateKey,
+            [
+                new HashEntry(StateFields.State, KeyMoveStates.Copied),
+                new HashEntry(StateFields.Direction, "fwd"),
+                new HashEntry(StateFields.NPop, 1),
+                new HashEntry(StateFields.CanaryAt, "10"),
+                new HashEntry(StateFields.CopiedAt, "8"),
+            ]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Done) with { NPop = 1 };
+        var ct = TestContext.Current.CancellationToken;
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value).Approval!;
+        var plain = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
+        (await plain.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        kit.BeforeExecAsync = step => step == "dst:cmt" ? kit.RawDst.HashSetAsync(kit.StateKey, field, "11") : Task.CompletedTask;
+        var gate = approval.ForWrite((await kit.DstState.ReadOwnerTimeAsync(ct))!.Value)!;
+
+        var written = await kit.DstState.RunAsync(MoveScripts.CommitBeginOp(kit.StateKey, target.Id, null, gate: gate), wayBack: false);
+
+        kit.Trace.Should().Contain("dst:cmt");
+        written.Code.Should().NotBe(MoveScripts.Written);
+        (await kit.ReadStateAsync())!.Field(StateFields.CommitBegun).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_gated_marker_rewrite_stopped_by_a_hold_reports_no_write_over_the_marker_it_already_showed(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value).Approval!;
+        var plain = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
+        (await plain.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.CommitBegun, target.Id);
+        kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        kit.BeforeExecAsync = step => step == "dst:cmt" ? kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "stop") : Task.CompletedTask;
+        var gate = approval.ForWrite((await kit.DstState.ReadOwnerTimeAsync(ct))!.Value)!;
+
+        var written = await kit.DstState.RunAsync(MoveScripts.CommitBeginOp(kit.StateKey, target.Id, null, gate: gate, refreshMarkerProof: true), wayBack: false);
+
+        kit.Trace.Should().Contain("dst:cmt");
+        written.Code.Should().NotBe(MoveScripts.Written, "the marker was there before the rewrite, and the hold stopped the rewrite");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failed_time_read_refuses_the_gated_state_write(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value);
+        kit.FailTime = side => side == RecordSide.Dst;
+
+        var result = await kit.RunAsync(prior, target, approval.Bind(new SequenceOptions()));
+
+        result.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        var stored = (await kit.ReadStateAsync())!;
+        stored.Id.Should().Be(prior.Id);
+        stored.Durable.Should().Be(prior.Durable);
     }
 
     [Theory]

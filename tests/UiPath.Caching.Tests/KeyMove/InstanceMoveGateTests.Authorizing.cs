@@ -72,12 +72,12 @@ public sealed partial class InstanceMoveGateTests
         var copied = input.Start.State;
         var evidence = kind switch
         {
-            "expired" => Canary(copied, now - CloseOptions.AdvertFresh - TimeSpan.FromTicks(1)),
-            "edge_of_freshness" => Canary(copied, now - CloseOptions.AdvertFresh + TimeSpan.FromSeconds(1)),
-            "future" => Canary(copied, now + TimeSpan.FromSeconds(1)),
-            "previous_source_primary" => Canary(copied, now) with { Generations = new GenerationPair(Generation with { RunId = "previous" }, Generation) },
-            "previous_destination_primary" => Canary(copied, now) with { Generations = new GenerationPair(Generation, Generation with { ReplicationId = "previous" }) },
-            _ => Canary(copied, now),
+            "expired" => Canary(copied, now - CloseOptions.AdvertFresh - TimeSpan.FromTicks(1), input.Time),
+            "edge_of_freshness" => Canary(copied, now - CloseOptions.AdvertFresh + TimeSpan.FromSeconds(1), input.Time),
+            "future" => Canary(copied, now + TimeSpan.FromSeconds(1), input.Time),
+            "previous_source_primary" => Canary(copied, now, input.Time) with { Generations = new GenerationPair(Generation with { RunId = "previous" }, Generation) },
+            "previous_destination_primary" => Canary(copied, now, input.Time) with { Generations = new GenerationPair(Generation, Generation with { ReplicationId = "previous" }) },
+            _ => Canary(copied, now, input.Time),
         };
         input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
 
@@ -229,8 +229,12 @@ public sealed partial class InstanceMoveGateTests
         decision.Approval!.ExpiresAt.Should().BeOnOrBefore(started + PlannerKit.Defaults.AdvertFresh);
     }
 
-    private static InstanceCanaryEvidence Canary(StateRecord copied, DateTimeOffset completedAt) =>
-        new(Group, copied.Identity, new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt);
+    private static InstanceCanaryEvidence Canary(StateRecord copied, DateTimeOffset completedAt, TimeProvider time) =>
+        new(Group, copied.Identity, new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt, Stamp(time, completedAt));
+
+    // The monotonic timestamp as far from now as the wall stamp is.
+    private static long Stamp(TimeProvider time, DateTimeOffset at) =>
+        time.GetTimestamp() - (long)((time.GetUtcNow() - at).TotalSeconds * time.TimestampFrequency);
 
     private static Task<InstanceGateDecision> DecideAsync(bool copy, InstanceMoveGateInput input, StateTarget target) =>
         copy
@@ -270,7 +274,7 @@ public sealed partial class InstanceMoveGateTests
         var input = ready with
         {
             Start = start,
-            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, ready.Time.GetUtcNow())),
+            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, ready.Time.GetUtcNow(), ready.Time)),
         };
         return (WithViews(WithOwnClaims(input)), TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 });
     }

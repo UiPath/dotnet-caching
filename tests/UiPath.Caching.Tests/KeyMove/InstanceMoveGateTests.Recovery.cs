@@ -177,7 +177,7 @@ public sealed partial class InstanceMoveGateTests
         input = WithViews(input with
         {
             Start = start,
-            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow())),
+            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
         });
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
         var pair = new GenerationPair(Generation, Generation);
@@ -191,7 +191,7 @@ public sealed partial class InstanceMoveGateTests
         {
             var noCanary = input with
             {
-                ReadCanary = (_, _) => Task.FromResult(identity is null ? null : Canary(copied, input.Time.GetUtcNow()) with { StateIdentity = identity }),
+                ReadCanary = (_, _) => Task.FromResult(identity is null ? null : Canary(copied, input.Time.GetUtcNow(), input.Time) with { StateIdentity = identity }),
             };
             var denied = await InstanceMoveGates.BeforeCloseAsync(noCanary, options, target, Ct);
             denied.Approval.Should().BeNull();
