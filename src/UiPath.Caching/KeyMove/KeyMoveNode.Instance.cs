@@ -9,6 +9,8 @@ internal sealed partial class KeyMoveNode
     /// <summary>The parts of an instance move, set by its host before the node starts; null runs the node on the router's own connection only.</summary>
     internal InstanceNodeParts? InstanceParts { get; set; }
 
+    private static InstanceMovePauseSettings DefaultPause { get; } = new();
+
     private static async Task<bool> HoldsFenceAsync(IDatabase database, LeaseFence fence) =>
         await database.StringGetAsync(fence.Key, Master).ConfigureAwait(false) == fence.Token;
 
@@ -16,7 +18,7 @@ internal sealed partial class KeyMoveNode
     // Every Dst key and record is named through the Dst view, which carries the connection prefix.
     private ModeWiring WireInstance(InstanceNodeParts parts, ControlSampler sampler, Action<string, string> report)
     {
-        var (placement, views, connections, generations, srcCaps, dstCaps) = parts;
+        var (placement, views, connections, generations, srcCaps, dstCaps, rolls, srcTopology, dstTopology) = parts;
         var database = views.Destination;
         var state = _setup.State;
         var app = placement.App;
@@ -67,6 +69,20 @@ internal sealed partial class KeyMoveNode
             tokens,
             group => _leases.TryGetValue(group, out var lease) ? lease.Fence : null);
         var samples = new TwoServerStateReader(store, sampler, new SrcRecordReader(() => views.SourcePrefixed, srcNames));
+        var pause = new InstanceMovePass(new InstanceMovePassParts(
+            placement,
+            stateScripts,
+            generations,
+            rolls,
+            baselines,
+            side => side == RecordSide.Src ? srcTopology : dstTopology,
+            group => _setup.Caches.Any(cache => cache.Group == group && cache.Durable),
+            HoldsLease,
+            PauseSettings,
+            _time)
+        {
+            Alert = _setup.Alert,
+        });
         return new ModeWiring(
             store,
             stateScripts,
@@ -74,14 +90,15 @@ internal sealed partial class KeyMoveNode
             new InstanceControlUpkeep(records, sequence, store, recovery, state, _time, report),
             new StateRecovery(store, samples, records, sequence, _time, reader, recovery),
             steps,
-            new InstanceMonitorReader(store, samples));
+            new InstanceMonitorReader(store, samples),
+            pause);
     }
 
     private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, Action<string, string> report)
     {
         var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
         var sequence = new TransitionSequence(topology, names, _setup.State, _time, report);
-        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, _setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store);
+        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, _setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
     }
 
     // Limit: one ExpectedReplicasPerMaster sets replicaFree for both writers, so a pair with replicas on one side only keeps the other side's barrier stuck, which fails closed.
@@ -96,10 +113,12 @@ internal sealed partial class KeyMoveNode
         return new ServerRecordWriter(barrier, caps, SideCapabilities.Label(side), key => database.HashGetAllAsync(key, Master), holdsFence);
     }
 
+    private InstanceMovePauseSettings PauseSettings(string group) => (_setup.Stages as IInstanceMoveSettingsSource)?.PauseSettings(group) ?? DefaultPause;
+
     private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
 
     private void Alert(string group, string code, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     // The parts that differ between a key move on the router's connection and an instance move over two instances.
-    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored);
+    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause);
 }

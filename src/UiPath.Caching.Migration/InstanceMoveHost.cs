@@ -88,7 +88,16 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                 generations,
                 views.Changes,
                 rolls);
-            var parts = new Parts(WitnessOn(readScripts), WitnessOn(effectScripts), breaker, effectScripts, effectChanges, wait, new InstanceKeyScan(sides, node.Setup.KeySpace), new InstanceNodeParts(placement, views, barriers, generations, srcCaps, dstCaps));
+            var parts = new Parts(WitnessOn(readScripts), WitnessOn(effectScripts), breaker, effectScripts, effectChanges, wait, new InstanceKeyScan(sides, node.Setup.KeySpace), new InstanceNodeParts(
+                placement,
+                views,
+                barriers,
+                generations,
+                srcCaps,
+                dstCaps,
+                rolls,
+                TopologyOf(barriers, RecordSide.Src, src, views.SourcePrefix, srcCaps, node.Setup.State, time),
+                TopologyOf(barriers, RecordSide.Dst, dst, views.DestinationPrefix, dstCaps, node.Setup.State, time)));
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned);
         }
         catch
@@ -134,6 +143,17 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
     private static bool IsCluster(IRedisConnector connector) =>
         connector.Database.Multiplexer.GetServers().Any(server => server.ServerType == ServerType.Cluster);
+
+    // The probe opens its own channel per primary from the connector's configuration, so a connector with a credential callback keeps it.
+    private static MultiplexerTopology TopologyOf(SideConnections barriers, RecordSide side, IRedisConnector connector, string prefix, SideCapabilities caps, KeyMoveStateOptions state, TimeProvider time) => new(
+        barriers.Barrier(side).Multiplexer,
+        prefix,
+        true,
+        caps.Version,
+        state.ExpectedReplicasPerMaster,
+        barrierWait: state.BarrierWait,
+        time: time,
+        configurationFactory: cancellationToken => new ValueTask<ConfigurationOptions>(SideConnections.ConfigurationOfAsync(connector, cancellationToken)));
 
     private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. view.Multiplexer.GetServers().Where(server => !server.IsReplica)];
 

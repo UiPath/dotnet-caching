@@ -37,6 +37,9 @@ internal sealed class InstanceMovePause(Func<InstanceMovePauseSettings> settings
         Failing,
     }
 
+    /// <summary>True when no failure or limit is open, so the generations seen hold nothing a new leader would still have to count.</summary>
+    public bool Settled => _lastFailure is null && _limit is null;
+
     /// <summary>Applies a decision to the state hash under the leader's lease.</summary>
     public static async Task<bool> ApplyAsync(InstancePauseDecision decision, MoveScripts scripts, StackExchange.Redis.RedisKey state, LeaseFence fence)
     {
@@ -86,6 +89,16 @@ internal sealed class InstanceMovePause(Func<InstanceMovePauseSettings> settings
         _clearedLast = clear;
         return new InstancePauseDecision(set, clear, Alerts(held, set, clear, options, now));
     }
+
+    /// <summary>Sets the generations a new leader compares its first reading with, so a failover before it took the lease still counts.</summary>
+    public void Seed(ServerGeneration? src, ServerGeneration? dst)
+    {
+        _generations[(int)RecordSide.Src] ??= src;
+        _generations[(int)RecordSide.Dst] ??= dst;
+    }
+
+    /// <summary>The last generation of the side this pause saw.</summary>
+    public ServerGeneration? Known(RecordSide side) => _generations[(int)side];
 
     internal static bool IsOwn(string hold) =>
         hold.StartsWith(FailurePrefix, StringComparison.Ordinal) || hold.StartsWith(LimitPrefix, StringComparison.Ordinal) || hold.StartsWith(DurablePrefix, StringComparison.Ordinal);

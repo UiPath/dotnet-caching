@@ -54,6 +54,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         if (!services.HoldsLease(group))
         {
             stability.Reset(group);
+            await ForgetPauseAsync(group).ConfigureAwait(false);
             return null;
         }
 
@@ -83,6 +84,13 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         {
             Notify(group, "move_contract_hold_unconfirmed", "The data-side contract journal is unavailable.");
         }
+
+        if (await PausedStateAsync(group, state, cancellationToken).ConfigureAwait(false) is not { } paused)
+        {
+            return null;
+        }
+
+        state = paused;
 
         // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed.
         if (!state.HasContractHold && !state.ContractJournalUnavailable && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
@@ -114,6 +122,24 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
         await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
         return new StepOutcome(plan, result);
+    }
+
+    private ValueTask ForgetPauseAsync(string group) => services.Pause?.ForgetAsync(group) ?? ValueTask.CompletedTask;
+
+    // The hold this pass writes is read back before the step decides, never taken from the decision; a refused write ends the pass.
+    private async Task<StateRecord?> PausedStateAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (services.Pause is not { } pause || Fence(group) is not { } fence)
+        {
+            return state;
+        }
+
+        return await pause.RunAsync(group, state, fence, cancellationToken).ConfigureAwait(false) switch
+        {
+            InstancePassOutcome.Unchanged => state,
+            InstancePassOutcome.Written => await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false),
+            _ => null,
+        };
     }
 
     private async Task CompleteSweepAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)

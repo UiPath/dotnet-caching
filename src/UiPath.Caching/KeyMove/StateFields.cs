@@ -47,6 +47,10 @@ internal static class StateFields
     public const string GatedTransit = "gatedTransit";
     public const string HoldOp = "hold:op";
     public const string HoldAuto = "hold:auto";
+
+    /// <summary>The last generation of each side the leader's pause saw in this move, as <c>moveId|runId|replid</c>, so a new leader compares with it.</summary>
+    public const string PauseSrcGeneration = "pause:gen:src";
+    public const string PauseDstGeneration = "pause:gen:dst";
     public const string ContractHoldPrefix = "contract_broken:";
     public const string ContractPendingPrefix = "pending:contract:";
     public const string ContractRevision = "contract:revision";

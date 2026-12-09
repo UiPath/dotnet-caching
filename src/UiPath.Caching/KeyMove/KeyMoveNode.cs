@@ -217,6 +217,10 @@ internal sealed partial class KeyMoveNode
                     var wiring = _wiring;
                     _wiring = null;
                     await CloseClaimConnectionAsync(wiring?.ClaimConnection).ConfigureAwait(false);
+                    if (wiring?.Pause is { } pause)
+                    {
+                        await pause.DisposeAsync().ConfigureAwait(false);
+                    }
                 }
             }
         }
@@ -234,7 +238,15 @@ internal sealed partial class KeyMoveNode
 
     internal LeaseFence FenceOf(string group) => _leases[group].Fence;
 
+    internal Task ReleaseLeaseAsync(string group) => _leases[group].ReleaseAsync();
+
+    /// <summary>Rebuilds the services over the connector's current connection, as a replaced connection does.</summary>
+    internal Task RewireNowAsync() => RewireAsync([.. _setup.Groups.Select(g => g.Name)], _stop!.Token);
+
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
+
+    internal Task<StepOutcome?> StepDriverAsync(string group, CancellationToken cancellationToken) =>
+        _driver?.StepAsync(group, cancellationToken) ?? Task.FromResult<StepOutcome?>(null);
 
     /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
     internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)
@@ -422,7 +434,8 @@ internal sealed partial class KeyMoveNode
             claimConnection,
             new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
             new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
-            mode.Monitored);
+            mode.Monitored,
+            mode.Pause);
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
@@ -483,7 +496,8 @@ internal sealed partial class KeyMoveNode
                 wiring.DoneSweep.CompleteAsync,
                 group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
                 group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),
-                wiring.Sets),
+                wiring.Sets,
+                wiring.Pause),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),
@@ -538,6 +552,12 @@ internal sealed partial class KeyMoveNode
                 await _driver.StopAsync().ConfigureAwait(false);
             }
 
+            // The leader keeps what its pause saw and its open probes; the new connection changes neither.
+            if (wiring.Pause is { } next && previous?.Pause is { } current)
+            {
+                next.TakeOver(current);
+            }
+
             _reader.Attach(wiring.Monitored);
             foreach (var lease in _leases.Values)
             {
@@ -554,6 +574,11 @@ internal sealed partial class KeyMoveNode
         }
         catch
         {
+            if (wiring.Pause is { } next && previous?.Pause is { } current)
+            {
+                current.TakeOver(next);
+            }
+
             await CloseClaimConnectionAsync(wiring.ClaimConnection).ConfigureAwait(false);
             throw;
         }
@@ -798,7 +823,8 @@ internal sealed partial class KeyMoveNode
         IConnectionMultiplexer? ClaimConnection,
         DoneSweep DoneSweep,
         SetDrainGate Sets,
-        IStateReader Monitored)
+        IStateReader Monitored,
+        InstanceMovePass? Pause)
     {
         /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
         public bool Instance => Sequence is InstanceTransitionSequence;
