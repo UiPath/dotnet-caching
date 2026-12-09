@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
@@ -7,7 +8,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
-public sealed class InstanceMoveClearRedisTests(TwoServerFixture fixture)
+public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture)
 {
     private const string Value = "v1";
 
@@ -71,6 +72,28 @@ public sealed class InstanceMoveClearRedisTests(TwoServerFixture fixture)
         generations.Reads.Should().Be(4, "the first side's scan read the pair before and after, and the second side never started");
     }
 
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(65, 64)]
+    public async Task The_deletes_of_a_batch_wait_for_their_replicas_together(int keys, int together)
+    {
+        var waits = new BatchWaits(together);
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Durable = true, ReplicaWait = (_, key, cancellationToken) => waits.ConfirmAsync(key, cancellationToken) });
+        await rig.UseAsync(KeyMoveStates.Copying);
+        var client = Clearing(rig);
+        var names = Enumerable.Range(0, keys).Select(n => $"items:{n}").ToArray();
+        await Task.WhenAll(names.Select(key => rig.Raw(RecordSide.Src).StringSetAsync(rig.Data(RecordSide.Src, key), ItemCodec.Instance.Encode(new Item(Value)))));
+        waits.Armed = true;
+
+        await ClearAsync(client);
+
+        waits.Most.Should().Be(together, "a batch holds at most 64 deletes, and they all wait at once");
+        foreach (var key in names)
+        {
+            (await rig.Raw(RecordSide.Src).KeyExistsAsync(rig.Data(RecordSide.Src, key))).Should().BeFalse();
+        }
+    }
+
     private static async Task ClearAsync(InstanceMoveClient<Item> client)
     {
         using var held = client.AdmitClear();
@@ -90,6 +113,59 @@ public sealed class InstanceMoveClearRedisTests(TwoServerFixture fixture)
         {
             var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
             return Task.FromResult<IReadOnlyList<IServer>>([mux.GetServer(mux.GetEndPoints()[0])]);
+        }
+    }
+
+    // The first replica wait of each key holds until the given number of keys wait at once, so a batch run one delete at a time never finishes.
+    private sealed partial class BatchWaits(int together)
+    {
+        private readonly TaskCompletionSource _full = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly HashSet<string> _seen = [];
+        private readonly Lock _gate = new();
+        private int _waiting;
+
+        public bool Armed { get; set; }
+
+        public int Most { get; private set; }
+
+        public async Task<bool> ConfirmAsync(RedisKey key, CancellationToken cancellationToken)
+        {
+            if (!Armed || !First(key))
+            {
+                return true;
+            }
+
+            await _full.Task.WaitAsync(cancellationToken);
+            lock (_gate)
+            {
+                _waiting--;
+            }
+
+            return true;
+        }
+
+        [GeneratedRegex(@"items:\d+")]
+        private static partial Regex LogicalName();
+
+        private bool First(RedisKey key)
+        {
+            var logical = LogicalName().Match(key.ToString()).Value;
+            lock (_gate)
+            {
+                if (logical.Length == 0 || !_seen.Add(logical))
+                {
+                    return false;
+                }
+
+                _waiting++;
+                Most = Math.Max(Most, _waiting);
+                if (_waiting == together)
+                {
+                    _full.TrySetResult();
+                }
+
+                return true;
+            }
         }
     }
 

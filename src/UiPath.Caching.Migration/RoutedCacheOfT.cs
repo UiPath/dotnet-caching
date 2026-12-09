@@ -287,10 +287,10 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     private static bool Subscribed(ITopic<ICacheEvent>? topic) => topic is not null && (topic is not ITopicSubscriptionState state || state.IsSubscribed);
 
-    private static async ValueTask<bool> BothAsync(ValueTask<bool> own, ValueTask<bool> direct)
+    private static async ValueTask<bool> BothAsync(ValueTask<bool> first, ValueTask<bool> second)
     {
-        var ownPublished = await own.ConfigureAwait(false);
-        return await direct.ConfigureAwait(false) && ownPublished;
+        var firstPublished = await first.ConfigureAwait(false);
+        return await second.ConfigureAwait(false) && firstPublished;
     }
 
     private static void ThrowIfNeitherClientAnswered(bool firstUnavailable, PathRead<T> second, string name)
@@ -1253,23 +1253,19 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     // A key, or the clear for null, goes on each instance the adopted state publishes on, and on both while none is known; it is published only
     // once each of them took it, so the retrier sends it again on both. On the destination a key is always a removal, which evicts as a set does.
-    private async ValueTask<bool> PublishOnInstancesAsync(InstanceChannel channel, string? key, DateTimeOffset? setDeadline = null, bool announce = false)
+    private ValueTask<bool> PublishOnInstancesAsync(InstanceChannel channel, string? key, DateTimeOffset? setDeadline = null, bool announce = false)
     {
         var state = channel.State;
-        var published = true;
         var onSource = state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Src);
-        if (onSource || _direct is not null)
-        {
-            // Direct caches of the value type stay on the source, so its direct peer topic is published in every state.
-            published = await PublishOnSourceAsync(key, setDeadline, announce, ownTopic: onSource).ConfigureAwait(false);
-        }
 
-        if (state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Dst))
-        {
-            published &= await TryPublishAsync((Channel: channel, Key: key, _core.Clock), static s => s.Channel.PublishAsync(s.Key, s.Clock)).ConfigureAwait(false);
-        }
-
-        return published;
+        // Direct caches of the value type stay on the source, so its direct peer topic is published in every state.
+        var source = onSource || _direct is not null
+            ? PublishOnSourceAsync(key, setDeadline, announce, ownTopic: onSource)
+            : ValueTask.FromResult(true);
+        var destination = state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Dst)
+            ? TryPublishAsync((Channel: channel, Key: key, _core.Clock), static s => s.Channel.PublishAsync(s.Key, s.Clock))
+            : ValueTask.FromResult(true);
+        return BothAsync(source, destination);
     }
 
     private ValueTask<bool> PublishOnSourceAsync(string? key, DateTimeOffset? setDeadline, bool announce, bool ownTopic)

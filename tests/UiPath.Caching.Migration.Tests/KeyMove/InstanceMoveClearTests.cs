@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
@@ -102,6 +103,35 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         Clock.Advance(TimeSpan.FromMinutes(5));
 
         await FluentActions.Awaiting(() => clear).Should().ThrowAsync<TimeoutException>().WithMessage("*'items'*did not finish in time*");
+    }
+
+    [Fact]
+    public async Task A_budget_that_runs_out_during_a_delete_times_the_clear_out()
+    {
+        var runtime = Runtime(InstanceStates.Record(KeyMoveStates.Copying, 3));
+        runtime.Keys[RecordSide.Src] = ["a"];
+        runtime.AdmitsLeft = 1;
+        runtime.OnScan = _ => Clock.Advance(TimeSpan.FromMinutes(5));
+        var routed = Attach(runtime);
+
+        var clear = () => routed.ClearAsync(Ct).AsTask();
+
+        await clear.Should().ThrowAsync<TimeoutException>().WithMessage("*'items'*did not finish in time*");
+    }
+
+    [Fact]
+    public async Task A_caller_that_cancels_during_a_delete_sees_the_clear_cancelled()
+    {
+        var runtime = Runtime(InstanceStates.Record(KeyMoveStates.Copying, 3));
+        runtime.Keys[RecordSide.Src] = ["a"];
+        runtime.AdmitsLeft = 1;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        runtime.OnScan = _ => caller.Cancel();
+        var routed = Attach(runtime);
+
+        var clear = () => routed.ClearAsync(caller.Token).AsTask();
+
+        await clear.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
@@ -242,6 +272,39 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         Invalidations(_destination).Should().Be(0);
     }
 
+    [Fact]
+    public async Task The_destination_clear_event_does_not_wait_for_the_source_event()
+    {
+        var routed = Attach(Runtime(InstanceStates.Record(KeyMoveStates.Copying, 3)));
+        Bus.Hold = new TaskCompletionSource();
+
+        var clear = routed.ClearAsync(Ct).AsTask();
+
+        Invalidations(_destination).Should().Be(1, "the source's event is still held");
+        clear.IsCompleted.Should().BeFalse();
+        Bus.Hold.SetResult();
+        await clear;
+        Invalidations(Bus).Should().BePositive();
+    }
+
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(65, 64)]
+    public async Task The_deletes_of_a_batch_are_all_sent_before_any_answers(int keys, int together)
+    {
+        var writes = InstanceMoveRuntimeStub.Database<Holding>();
+        var held = (Holding)(object)writes;
+        var runtime = Runtime(InstanceStates.Record(KeyMoveStates.Done, 3, swept: "id"), writes);
+        runtime.Keys[RecordSide.Dst] = [.. Enumerable.Range(0, keys).Select(n => $"k{n}")];
+
+        var clear = ClearAsync(Client(runtime), runtime);
+
+        held.Waiting.Should().Be(together, "a batch sends all its deletes at once, at most 64");
+        held.Gate.SetResult();
+        await clear;
+        held.Calls.Should().Be(keys);
+    }
+
     private static int Invalidations(FakeBus bus) =>
         bus.Events.Count(e => e.Type == KnownEventTypes.TopicInvalidated);
 
@@ -251,9 +314,9 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         return client.ClearAsync(started, Ct);
     }
 
-    private static ScanningRuntime Runtime(StateRecord? state)
+    private static ScanningRuntime Runtime(StateRecord? state, IDatabase? writes = null)
     {
-        var inner = InstanceMoveRuntimeStub.Detached(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var inner = InstanceMoveRuntimeStub.Detached(new ManualTimeProvider(DateTimeOffset.UnixEpoch), writes: writes);
         inner.Current = state;
         return new ScanningRuntime(inner);
     }
@@ -285,6 +348,34 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         };
         var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
         return new RoutedCache<Item>(core, registration);
+    }
+
+    // A writer's database whose every call waits on one gate, then answers the default; it counts the calls and those still waiting.
+    internal class Holding : InstanceMoveRuntimeStub.Inert
+    {
+        private static readonly MethodInfo HeldOf = typeof(Holding).GetMethod(nameof(HeldAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
+        private int _calls;
+        private int _waiting;
+
+        public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public int Waiting => Volatile.Read(ref _waiting);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod?.ReturnType is { IsGenericType: true } type && type.GetGenericTypeDefinition() == typeof(Task<>)
+                ? HeldOf.MakeGenericMethod(type.GetGenericArguments()[0]).Invoke(this, null)
+                : base.Invoke(targetMethod, args);
+
+        private async Task<T?> HeldAsync<T>()
+        {
+            Interlocked.Increment(ref _calls);
+            Interlocked.Increment(ref _waiting);
+            await Gate.Task;
+            Interlocked.Decrement(ref _waiting);
+            return default;
+        }
     }
 
     // The stub's state and parts, with a key scan that hands each side's listed keys and records the sides it was asked for.
