@@ -34,6 +34,8 @@ public sealed class InstanceControlWatchTests
     [InlineData("id")]
     [InlineData("state")]
     [InlineData("np")]
+    [InlineData("direction")]
+    [InlineData("conflicting")]
     [InlineData("durable")]
     [InlineData("missing")]
     public async Task Records_that_differ_or_are_missing_do_not_agree(string difference)
@@ -44,6 +46,8 @@ public sealed class InstanceControlWatchTests
             "id" => Record("another"),
             "state" => Record(state: KeyMoveStates.Switching),
             "np" => Record(nPop: 1),
+            "direction" => Record() with { Direction = MoverPasses.Reverse },
+            "conflicting" => Record() with { Conflicting = true },
             "durable" => Record(durable: false),
             _ => null,
         };

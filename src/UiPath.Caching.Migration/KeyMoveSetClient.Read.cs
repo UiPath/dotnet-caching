@@ -321,7 +321,7 @@ internal sealed partial class KeyMoveSetClient
         {
             return await RunOnAsync(side, _r.Read, read, token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (_p.Ends is not null && ex is RedisException or TimeoutException)
+        catch (Exception ex) when (_p.Ends is not null && Absorbed(ex, token))
         {
             throw Unavailable(ex);
         }
@@ -334,7 +334,7 @@ internal sealed partial class KeyMoveSetClient
         {
             return (true, await RunOnAsync(sides.OtherSide, _r.Pop, pop, token).ConfigureAwait(false));
         }
-        catch (Exception ex) when (OtherUnread(ex))
+        catch (Exception ex) when (OtherUnread(ex, token))
         {
             return (false, default!);
         }

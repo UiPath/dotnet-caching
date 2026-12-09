@@ -135,16 +135,26 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(false, "count")]
-    [InlineData(false, "members")]
-    [InlineData(false, "contains")]
-    [InlineData(true, "count")]
-    [InlineData(true, "members")]
-    [InlineData(true, "contains")]
-    public async Task A_read_that_fails_on_either_instance_fails_the_call_as_the_string_client_answers_unavailable(bool reverse, string read)
+    [InlineData(false, false, "count")]
+    [InlineData(false, false, "members")]
+    [InlineData(false, false, "contains")]
+    [InlineData(false, false, "item")]
+    [InlineData(false, true, "count")]
+    [InlineData(false, true, "members")]
+    [InlineData(false, true, "contains")]
+    [InlineData(false, true, "item")]
+    [InlineData(true, false, "count")]
+    [InlineData(true, false, "members")]
+    [InlineData(true, false, "contains")]
+    [InlineData(true, false, "item")]
+    [InlineData(true, true, "count")]
+    [InlineData(true, true, "members")]
+    [InlineData(true, true, "contains")]
+    [InlineData(true, true, "item")]
+    public async Task A_read_that_fails_on_either_instance_fails_the_call_as_the_string_client_answers_unavailable(bool reverse, bool breakSource, string read)
     {
         var failing = false;
-        var broken = reverse ? RecordSide.Src : RecordSide.Dst;
+        var broken = breakSource ? RecordSide.Src : RecordSide.Dst;
         IDatabase Wrap(RecordSide side, IDatabase db) => Support.InterceptingProxy.Wrap(db, (_, _) =>
         {
             if (failing && side == broken)
@@ -168,6 +178,9 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
                 case "members":
                     await kit.Client.MembersAsync<string>(Key, null, Ct);
                     break;
+                case "item":
+                    await kit.Client.ContainsItemAsync(Key, "a", Ct);
+                    break;
                 default:
                     await kit.Client.ContainsAsync<string>(Key, Ct);
                     break;
@@ -175,6 +188,55 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
         }
 
         await FluentActions.Awaiting(Call).Should().ThrowAsync<CacheUnavailableException>();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_read_the_pipeline_abandons_is_unanswered_like_a_failed_one(bool reverse, bool breakSource)
+    {
+        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
+        var broken = breakSource ? RecordSide.Src : RecordSide.Dst;
+        IDatabase Wrap(RecordSide side, IDatabase db) => side != broken ? db : Support.InterceptingProxy.Wrap(db, (method, _) =>
+            method.Name == nameof(IDatabase.SetLengthAsync) ? throw new AbandonedException() : Support.InterceptingProxy.Proceed);
+
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, Wrap, breaker);
+
+        await FluentActions.Awaiting(() => kit.Client.CountAsync<string>(Key, Ct).AsTask()).Should().ThrowAsync<CacheUnavailableException>();
+
+        (breaker.State != SourceBreakerState.Closed).Should().Be(breakSource, "only the source's failures count toward its breaker");
+    }
+
+    [Fact]
+    public async Task A_write_the_pipeline_abandons_on_the_source_counts_toward_the_breaker()
+    {
+        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
+        IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw new AbandonedException());
+
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse: true, Wrap, breaker);
+        await Task.WhenAny(kit.Client.AddAsync<string>(Key, "x", null, Ct).AsTask());
+
+        breaker.State.Should().NotBe(SourceBreakerState.Closed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_batch_counts_one_failure_of_the_source_and_not_one_per_member(bool reverse)
+    {
+        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 2 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
+        IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw DatabaseHooks.Down());
+        string[] members = ["a", "b", "c", "d", "e"];
+
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, Wrap, breaker);
+        await Task.WhenAny(kit.Client.AddAsync<string>(Key, members, null, Ct).AsTask());
+        var afterOne = breaker.State;
+        await Task.WhenAny(kit.Client.AddAsync<string>(Key, members, null, Ct).AsTask());
+
+        afterOne.Should().Be(SourceBreakerState.Closed);
+        breaker.State.Should().NotBe(SourceBreakerState.Closed);
     }
 
     [Fact]
@@ -251,4 +313,7 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
 
         (await kit.Db(kit.Target).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
     }
+
+    // What the read pipeline throws when it gives up a call: neither a Redis nor a timeout exception.
+    public sealed class AbandonedException : Exception;
 }
