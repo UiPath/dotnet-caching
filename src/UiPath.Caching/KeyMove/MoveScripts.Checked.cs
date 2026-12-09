@@ -112,6 +112,14 @@ internal sealed partial class MoveScripts
     internal static bool QueueAborted(Exception exception) =>
         exception is RedisServerException && exception.Message.StartsWith(ExecAbortReply, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Whether a server queues a transaction of deletes under a full memory, by what it reports of itself: Redis from 7.4, Valkey from 8.1 by its own version. Any other product, and any version that does not parse, is taken to refuse them.</summary>
+    internal static bool QueuesDeletes(ProductVariant product, string? productVersion, Version? serverVersion) => product switch
+    {
+        ProductVariant.Redis => serverVersion is { } version && version >= QueuedDeleteMinimum,
+        ProductVariant.Valkey => Version.TryParse(productVersion, out var version) && version >= ValkeyQueuedDeleteMinimum,
+        _ => false,
+    };
+
     internal Task<CheckedMoveResult> CheckedEffectAsync(
         CheckedMoveKeys keys,
         CheckedMoveExpectation expected,
@@ -236,13 +244,13 @@ internal sealed partial class MoveScripts
     internal async Task<bool> WriteLeavesSideUnansweredAsync(RedisKey key, bool memoryBound = true) => await WriteRefusalAsync(key, memoryBound).ConfigureAwait(false) is not null;
 
     /// <summary>The error a write of nothing to <paramref name="key"/> gets when the primary cannot serve it, else null; the write leaves any value, life or absence as it is.</summary>
-    /// <param name="memoryBound">True when the discarded transaction stores data, so the server also refuses it for memory: the probe is then <c>SETRANGE</c>, and so it is below Redis 7.4, where a full memory discards every transaction. Otherwise it is <c>HDEL</c> of a field that is never there, which Redis does not refuse for memory, so a full memory is not blamed for a discard of deletes alone.</param>
+    /// <param name="memoryBound">True when the discarded transaction stores data, so the server also refuses it for memory: the probe is then <c>SETRANGE</c>, and so it is below Redis 7.4, where a full memory discards every transaction. Otherwise it is <c>HDEL</c> of a field that is never there, which Redis does not refuse for memory, so a full memory is not blamed for a discard of deletes alone. That holds for Redis from 7.4 and Valkey from 8.1, picked by product (<see cref="QueuesDeletes(ProductVariant, string?, Version?)"/>).</param>
     /// <remarks>A user without the grant for the probe command gets <c>NOPERM</c>, which is no refusal to serve, so a queue-time refusal stays unblamed for that user.</remarks>
     internal async Task<Exception?> WriteRefusalAsync(RedisKey key, bool memoryBound = true)
     {
         try
         {
-            if (memoryBound || _serverVersion is not { } version || version < QueuedDeleteMinimum)
+            if (memoryBound || !QueuesDeletes(key))
             {
                 _ = await _db.StringSetRangeAsync(key, 0, RedisValue.EmptyString, Master).ConfigureAwait(false);
             }
@@ -366,6 +374,20 @@ internal sealed partial class MoveScripts
 
         var fence = transaction.StringSetAsync(keys.Fence, replaced.Fence, TimeSpan.FromMilliseconds(replaced.FenceLife), When.Always, Master);
         return replaced.Mark ? Task.WhenAll(fence, transaction.StringSetAsync(keys.Marker, token, null, When.Always, Master)) : fence;
+    }
+
+    // What the connection already knows of the primary that gets the probe; no round trip.
+    private bool QueuesDeletes(RedisKey key)
+    {
+        try
+        {
+            var product = _db.Multiplexer.GetServer(key, flags: Master).GetProductVariant(out var productVersion);
+            return QueuesDeletes(product, productVersion, _serverVersion);
+        }
+        catch (Exception ex) when (ex is RedisException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     // An EXEC the server aborted or denied applied nothing, and a primary that refused the queued command leaves its side unanswered; any other failure leaves the outcome unknown.

@@ -28,6 +28,7 @@ public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLif
     private readonly string _cacheName = $"Rd{Guid.NewGuid():N}"[..12];
     private readonly string _app = $"rd{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _nodes = [];
+    private readonly CacheKeyCasingScope _casing = new();
     private DateTimeOffset _serverTime;
     private ConnectionMultiplexer? _redis;
 
@@ -61,6 +62,8 @@ public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLif
 
             await _redis.DisposeAsync();
         }
+
+        _casing.Dispose();
     }
 
     [Theory]

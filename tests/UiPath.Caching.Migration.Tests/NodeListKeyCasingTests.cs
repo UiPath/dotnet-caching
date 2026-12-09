@@ -12,18 +12,28 @@ public sealed class NodeListKeyCasingTests
     [InlineData(CacheKeyCasing.Sensitive, "Caching:Nodes", "app$s$Caching$Nodes")]
     public void The_node_list_key_is_the_one_the_stack_uses(CacheKeyCasing casing, string expected, string withNamespace)
     {
-        var before = CacheKey.DefaultCasing;
+        using var scope = new CacheKeyCasingScope();
         CacheKey.DefaultCasing = casing;
-        try
+        var stack = new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance };
+
+        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), stack).Should().Be((RedisKey)expected);
+        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { KeyNamespace = "App", Separator = '$' }, new RedisCacheOptions())
+            .Should().Be((RedisKey)withNamespace);
+    }
+
+    [Theory]
+    [InlineData(CacheKeyCasing.Insensitive, CacheKeyCasing.Sensitive)]
+    [InlineData(CacheKeyCasing.Sensitive, CacheKeyCasing.Insensitive)]
+    public void A_casing_scope_puts_back_the_casing_it_found(CacheKeyCasing found, CacheKeyCasing set)
+    {
+        using var outer = new CacheKeyCasingScope();
+        CacheKey.DefaultCasing = found;
+
+        using (new CacheKeyCasingScope())
         {
-            var stack = new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance };
-            RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), stack).Should().Be((RedisKey)expected);
-            RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { KeyNamespace = "App", Separator = '$' }, new RedisCacheOptions())
-                .Should().Be((RedisKey)withNamespace);
+            CacheKey.DefaultCasing = set;
         }
-        finally
-        {
-            CacheKey.DefaultCasing = before;
-        }
+
+        CacheKey.DefaultCasing.Should().Be(found);
     }
 }
