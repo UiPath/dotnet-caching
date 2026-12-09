@@ -29,6 +29,10 @@ internal static partial class StepPlanner
             : StepPlan.Wait(code, $"{gate}:{residue}");
     }
 
+    // Over two instances each stream is retired on its drained side, and marked, once every node acknowledged the copied state.
+    private static async Task<StepPlan?> StreamsLeftAsync(StepInput i, string code, string gate) =>
+        i.StreamsLeft is { } streams && await streams().ConfigureAwait(false) is { } left ? StepPlan.Wait(code, $"{gate}:{left}") : null;
+
     // G14 for sets: nothing was added to the new side, so a set there is not the move's and the start refuses it.
     private static async Task<GateFailure?> ReceivingSetsAsync(StepInput i)
     {

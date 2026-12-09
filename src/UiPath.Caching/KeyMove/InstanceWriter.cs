@@ -54,6 +54,9 @@ internal sealed class InstanceWriter
         Write,
     }
 
+    /// <summary>The life of the fence a BUMP leaves, for this writer and for the mover's promotions.</summary>
+    internal static TimeSpan FenceLife { get; } = TimeSpan.FromHours(1);
+
     /// <summary>The replica wait after each effect of a durable cache; null when none is wired.</summary>
     internal IReplicaWait? ReplicaWait => _replicaWait;
 

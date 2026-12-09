@@ -108,6 +108,21 @@ public class StepPlannerSetsTests
         plan.AlertList.Should().Contain(new StageAlert(code, $"{KeyMoveGateIds.SetsNewSideBeforeDone}:q"));
     }
 
+    [Theory]
+    [InlineData("X5", KeyMoveGateIds.CloseStreamsDrained)]
+    [InlineData("X10", KeyMoveGateIds.WayBackStreamsDrained)]
+    public async Task A_step_out_of_copied_waits_while_a_stream_is_not_retired_and_runs_once_every_one_is(string step, string gate)
+    {
+        var (state, _, code, _, input) = Case(step);
+
+        var waits = await DecideAsync(input(state, null) with { StreamsLeft = () => Task.FromResult<string?>("s1=NotDrained") });
+        var runs = await DecideAsync(input(state, null) with { StreamsLeft = () => Task.FromResult<string?>(null) });
+
+        waits.Kind.Should().Be(StepKind.None);
+        waits.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(code, $"{gate}:s1=NotDrained"));
+        runs.Spec!.Code.Should().Be(step);
+    }
+
     [Fact]
     public async Task A_group_with_no_set_cache_reads_no_side()
     {

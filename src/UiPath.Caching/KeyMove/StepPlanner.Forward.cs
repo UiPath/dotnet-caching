@@ -259,6 +259,11 @@ internal static partial class StepPlanner
             return sets;
         }
 
+        if (await StreamsLeftAsync(i, ClosePending, KeyMoveGateIds.CloseStreamsDrained).ConfigureAwait(false) is { } streams)
+        {
+            return streams;
+        }
+
         if (await StartGates.ReplicasAsync(i).ConfigureAwait(false) is { } preflight)
         {
             return StepPlan.Wait(ReplicaUnhealthy, preflight.Reason);

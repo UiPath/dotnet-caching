@@ -23,4 +23,8 @@ internal sealed record StepInput(
     Func<Task<DrainReport?>> Drain,
     Func<Task<IReadOnlyDictionary<string, long>>> ResidueInventory,
     Func<Task<RetireVerdict>> Retire,
-    Func<string, Task<SetResidue>>? SetResidue = null);
+    Func<string, Task<SetResidue>>? SetResidue = null)
+{
+    /// <summary>The first stream of the group not yet retired on its drained side, and why; null once all are, or when the group retires none.</summary>
+    public Func<Task<string?>>? StreamsLeft { get; init; }
+}

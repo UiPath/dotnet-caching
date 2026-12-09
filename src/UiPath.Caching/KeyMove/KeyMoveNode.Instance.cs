@@ -91,7 +91,19 @@ internal sealed partial class KeyMoveNode
             new StateRecovery(store, samples, records, sequence, _time, reader, recovery),
             steps,
             new InstanceMonitorReader(store, samples),
-            pause);
+            pause,
+            new InstanceSetDrain(SetGate(parts, RecordSide.Src), SetGate(parts, RecordSide.Dst)));
+    }
+
+    // Each instance's set gate scans and drains on the host's barrier connection, under that instance's prefix.
+    private SetDrainGate SetGate(InstanceNodeParts parts, RecordSide side)
+    {
+        var barrier = parts.Connections.Barrier(side);
+        var (prefix, topology, caps) = side == RecordSide.Src
+            ? (parts.Views.SourcePrefix, parts.SourceTopology, parts.Source)
+            : (parts.Views.DestinationPrefix, parts.DestinationTopology, parts.Destination);
+        var scanner = new MasterScanner(() => barrier.Multiplexer.GetServers(), topology, barrier.Database, prefix, _time, ScanRetryDelay);
+        return new SetDrainGate(scanner, barrier, caps.MoveScriptsOn(barrier, SideCapabilities.Label(side)), parts.Placement.Names(side), _setup.Caches, _time, sidesOnInstances: true);
     }
 
     private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, Action<string, string> report)
@@ -120,5 +132,5 @@ internal sealed partial class KeyMoveNode
     private void Alert(string group, string code, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     // The parts that differ between a key move on the router's connection and an instance move over two instances.
-    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause);
+    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null);
 }

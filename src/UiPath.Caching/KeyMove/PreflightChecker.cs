@@ -113,6 +113,14 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         ConnectionProof.InfoField(info, "aof_rewrite_in_progress:") == "0" &&
         ConnectionProof.InfoField(info, "aof_rewrite_scheduled:") == "0";
 
+    /// <summary>The used bytes and the limit of one primary, for the mover's headroom guard.</summary>
+    internal static async Task<PrimaryMemory> ReadMemoryAsync(IServer server, CancellationToken cancellationToken)
+    {
+        var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
+        var info = await server.InfoRawAsync("memory", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return PrimaryMemory.FromInfo(server.EndPoint, info, limit);
+    }
+
     private static bool IsUnreadable(Exception ex) => ex is RedisException or RedisCommandException or TimeoutException or FormatException;
 
     private static bool IsSameLayout(ClusterLayout before, ClusterLayout after) =>

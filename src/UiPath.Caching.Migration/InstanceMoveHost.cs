@@ -8,8 +8,6 @@ namespace UiPath.Caching.Migration;
 /// <summary>The data plane of an instance move on this node: the witness, writer and breaker of its caches, each instance on connections of their own, and each group's transport.</summary>
 internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan, IHostedService, IAsyncDisposable
 {
-    private static readonly TimeSpan FenceLife = TimeSpan.FromHours(1);
-
     private readonly KeyMoveNode _node;
     private readonly KeyMoveData _srcData;
     private readonly KeyMoveData _dstData;
@@ -29,7 +27,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         _dstData = new KeyMoveData(effects.Database(RecordSide.Dst), parts.EffectScripts.Dst, placement.Names(RecordSide.Dst), () => changes.DestinationCurrent, () => effects.Dst.IsConnected);
         Witness = parts.Reads;
         Breaker = parts.Breaker;
-        Writer = new InstanceWriter(parts.Effects, parts.Breaker, FenceLife, parts.Wait);
+        Writer = new InstanceWriter(parts.Effects, parts.Breaker, InstanceWriter.FenceLife, parts.Wait);
         NodeParts = parts.Node;
     }
 
@@ -88,7 +86,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                 generations,
                 views.Changes,
                 rolls);
-            var parts = new Parts(WitnessOn(readScripts), WitnessOn(effectScripts), breaker, effectScripts, effectChanges, wait, new InstanceKeyScan(sides, node.Setup.KeySpace), new InstanceNodeParts(
+            var effectWitness = WitnessOn(effectScripts);
+            var parts = new Parts(WitnessOn(readScripts), effectWitness, breaker, effectScripts, effectChanges, wait, new InstanceKeyScan(sides, node.Setup.KeySpace), new InstanceNodeParts(
                 placement,
                 views,
                 barriers,
@@ -97,7 +96,11 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                 dstCaps,
                 rolls,
                 TopologyOf(barriers, RecordSide.Src, src, views.SourcePrefix, srcCaps, node.Setup.State, time),
-                TopologyOf(barriers, RecordSide.Dst, dst, views.DestinationPrefix, dstCaps, node.Setup.State, time)));
+                TopologyOf(barriers, RecordSide.Dst, dst, views.DestinationPrefix, dstCaps, node.Setup.State, time))
+            {
+                // The mover writes through the effect connections, as the caches' own writes do.
+                Movers = new InstanceMoverParts(effectWitness, sides, effectChanges),
+            });
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned);
         }
         catch

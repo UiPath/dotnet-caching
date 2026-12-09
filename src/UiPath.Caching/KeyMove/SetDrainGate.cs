@@ -7,7 +7,7 @@ namespace UiPath.Caching.KeyMove;
 /// <remarks>Within one identity the drained side only shrinks, so a residue is reused for <see cref="ReuseFor"/>, then recounted on its own keys; only an empty recount scans the masters again.</remarks>
 /// <param name="control">The database under the connector prefix, where the set keys and control records are.</param>
 /// <param name="sidesOnInstances">The two sides are two instances, so a cache whose key is the same on both still has an old side to drain.</param>
-internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time, bool sidesOnInstances = false)
+internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time, bool sidesOnInstances = false) : ISetDrain
 {
     public static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(30);
 
