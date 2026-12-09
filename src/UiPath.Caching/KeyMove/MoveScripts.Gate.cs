@@ -38,7 +38,7 @@ internal sealed partial class MoveScripts
         if ARGV[4] ~= '1' and redis.call('HGET', KEYS[1], 'cmt') == ARGV[1] then return 2 end
         """ + "\n";
 
-    private const string GatedTransitScript = TransitLease + BoundPredecessor + GatedTransitRepeat + InstanceGateScript + TransitMutation;
+    private const string GatedTransitScript = TransitLease + BoundPredecessor + GatedTransitRepeat + ExitPublicationCheck + InstanceGateScript + TransitMutation;
     private const string GatedCommitBeginScript = CommitBeginExpectation + GatedCommitBeginRepeat + InstanceGateScript + CommitBeginMutation;
     private const string GatedDurableScript = DurableLease + DurableChecks + InstanceGateScript + DurableMutation;
 

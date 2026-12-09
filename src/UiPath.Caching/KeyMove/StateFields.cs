@@ -44,6 +44,11 @@ internal static class StateFields
     public const string Updated = "upd";
     public const string Move = "mv";
     public const string CommitBegun = "cmt";
+    public const string ExitSettle = "xs";
+    public const string ExitSettleKept = "xs:k";
+    public const string ExitSettleGeneration = "xs:g";
+    public const string ExitSettleSource = "xs:sr";
+    public const string ExitSettleDestination = "xs:dr";
     public const string GatedTransit = "gatedTransit";
     public const string HoldOp = "hold:op";
     public const string HoldAuto = "hold:auto";

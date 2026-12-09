@@ -25,7 +25,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             {
                 return (UpkeepVerdict.IdentityConflict, srcMissing);
             }
-            else if (fields.GetValueOrDefault(StateFields.Durable) != "1" || state.CacheIds.Any(cid => !fields.ContainsKey("c:" + cid)))
+            else if (fields.GetValueOrDefault(StateFields.Durable) != "1" || state.CacheIds.Any(cid => !fields.ContainsKey("c:" + cid)) || HoldsUnownedFence(fields, ep))
             {
                 verdict = UpkeepVerdict.Rebuild;
             }
@@ -107,4 +107,8 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             report?.Invoke("upkeep_failed", ex.Message);
         }
     }
+
+    // An exit fence over a durable state has no publication; the same-state ENTER at the next epoch lifts it.
+    private static bool HoldsUnownedFence(IReadOnlyDictionary<string, string> fields, long ep) =>
+        fields.TryGetValue(MoveScripts.ExitFenceEpochField, out var fence) && long.TryParse(fence, out var fenced) && fenced > ep;
 }

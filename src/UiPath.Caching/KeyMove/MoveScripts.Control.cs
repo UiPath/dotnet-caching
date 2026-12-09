@@ -60,6 +60,7 @@ internal sealed partial class MoveScripts
         redis.call('HSET', KEYS[1], 'ep', ARGV[1], 'id', ARGV[2], 'st', ARGV[3], 'dir', ARGV[4], 'np', ARGV[5], 'dur', '0',
           'pst', ARGV[6], 'pdir', ARGV[7], 'pnp', ARGV[8], 'pep', ARGV[9], 'pid', ARGV[10], 'cl', ARGV[11])
         for _, f in ipairs(old) do redis.call('HDEL', KEYS[1], f) end
+        redis.call('HDEL', KEYS[1], 'xf', 'xg')
         if ARGV[12] ~= '' then redis.call('HSET', KEYS[1], 'lim', ARGV[12]) end
         for k, f in ipairs({'bf', 'fg', 'rg', 'wr:off-prior', 'wr:id'}) do
           if ARGV[13 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[13 + k]) else redis.call('HDEL', KEYS[1], f) end
@@ -282,6 +283,7 @@ internal sealed partial class MoveScripts
             ? held.Fields.Keys.Where(static f => f.StartsWith("c:", StringComparison.Ordinal))
             : held.GateIds.ToString().Split('+', StringSplitOptions.RemoveEmptyEntries).Select(static id => "c:" + id);
         var cleared = gates.ToHashSet(StringComparer.Ordinal);
+        cleared.UnionWith([ExitFenceEpochField, ExitFenceGenerationField]);
         foreach (var (cache, nonce) in record.Gates)
         {
             var field = "c:" + cache;

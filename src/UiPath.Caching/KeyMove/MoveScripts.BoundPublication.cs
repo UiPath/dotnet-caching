@@ -98,7 +98,7 @@ internal sealed partial class MoveScripts
         Field(held, StateFields.State) == publication.Stage && Field(held, StateFields.Direction) == publication.Direction &&
         Field(held, StateFields.NPop) == publication.NPop.ToString(CultureInfo.InvariantCulture) &&
         Field(held, StateFields.CommitBegun) == publication.Id && (!publication.Fresh || Field(held, StateFields.FreshInstance) == publication.Id) &&
-        Field(held, StateFields.WitnessQuarantine) != publication.Id;
+        Field(held, StateFields.WitnessQuarantine) != publication.Id && Field(held, StateFields.ExitSettle) != publication.Id;
 
     internal static (HashEntry[] Set, RedisValue[] Clear) BoundDurableChanges(BoundPublication publication, HashEntry[] held)
     {
