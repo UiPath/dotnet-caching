@@ -129,7 +129,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     private string Describe(string format) => string.Format(CultureInfo.InvariantCulture, format, _p.CacheId);
 
     // One command to a side; a command to the old side's instance asks the source breaker first and tells it when the source did not answer.
-    private async Task<TResult> RunOnAsync<TResult>(string side, IResiliencePipeline pipeline, Func<Task<TResult>> call, CancellationToken token)
+    private async Task<TResult> RunOnAsync<TResult>(string side, IResiliencePipeline pipeline, Func<Task<TResult>> call, CancellationToken token, bool count = true)
     {
         if (side != DrainSides.Old || _p.SourceBreaker is not { } breaker)
         {
@@ -145,7 +145,21 @@ internal sealed partial class KeyMoveSetClient : ISetCache
         {
             return await RunAsync(pipeline, call, token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (InstanceSourceBreaker.CountsAsDown(ex))
+        catch (Exception ex) when (count && Absorbed(ex, token))
+        {
+            breaker.Failed();
+            throw;
+        }
+    }
+
+    // The members of a batch run uncounted, so a failed batch is one failure of the source.
+    private async Task<TResult[]> CountOnceAsync<TResult>(string side, Task<TResult[]> batch, CancellationToken token)
+    {
+        try
+        {
+            return await batch.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (side == DrainSides.Old && _p.SourceBreaker is { } breaker && Absorbed(ex, token))
         {
             breaker.Failed();
             throw;
@@ -262,7 +276,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
                 checks[i] = CheckOtherAsync(sides, add.Values[chunk[i]], add.Px, token);
             }
 
-            var found = await Task.WhenAll(checks).ConfigureAwait(false);
+            var found = await CountOnceAsync(sides.OtherSide, Task.WhenAll(checks), token).ConfigureAwait(false);
             for (var i = 0; i < chunk.Length; i++)
             {
                 presences[i] = found[i];
@@ -275,11 +289,11 @@ internal sealed partial class KeyMoveSetClient : ISetCache
             writes[i] = PlaceMemberAsync(sides, add.Values[chunk[i]], add.Px, presences[i], token);
         }
 
-        return await Task.WhenAll(writes).ConfigureAwait(false);
+        return await CountOnceAsync(sides.TargetSide, Task.WhenAll(writes), token).ConfigureAwait(false);
     }
 
     private Task<DrainPresence> CheckOtherAsync(Sides sides, RedisValue member, long? px, CancellationToken token) =>
-        RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Scripts.SetPresentAsync(sides.Other, sides.OtherControl, sides.Id, sides.OtherSide, member, px ?? MoveScripts.KeepExpiry), token);
+        RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Scripts.SetPresentAsync(sides.Other, sides.OtherControl, sides.Id, sides.OtherSide, member, px ?? MoveScripts.KeepExpiry), token, count: false);
 
     // After the other side's check: SEXPC or SADDC on the target. An add with no expiration gives a new target the other side's remaining life,
     // and none only when that side has none, so a move never makes a set that outlives the one it drains. No check means the other side is absent.
@@ -309,11 +323,11 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     }
 
     private Task<long> AddToTargetAsync(Sides sides, RedisValue member, long px, bool otherMayExist, CancellationToken token) =>
-        RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetAddAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, member, px, otherMayExist), token);
+        RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetAddAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, member, px, otherMayExist), token, count: false);
 
     private async Task<long> RefreshTargetAsync(Sides sides, long life, CancellationToken token)
     {
-        var refreshed = await RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetExpireAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, life, otherMayExist: true), token).ConfigureAwait(false);
+        var refreshed = await RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Scripts.SetExpireAsync(sides.Target, sides.TargetControl, sides.Id, sides.TargetSide, life, otherMayExist: true), token, count: false).ConfigureAwait(false);
         return refreshed < 0 ? refreshed : 0;
     }
 
@@ -321,7 +335,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     // No script runs, so the call does not need the control records that RemoveGroup deletes.
     private async Task<long> NativeRemnantAddAsync(Sides sides, RedisValue[] values, long? px, CancellationToken token)
     {
-        var present = await Task.WhenAll(values.Select(v => RunOnAsync(sides.OtherSide, _r.Read, () => sides.OtherData.Db.SetContainsAsync(sides.Other, v, Master), token))).ConfigureAwait(false);
+        var present = await CountOnceAsync(sides.OtherSide, Task.WhenAll(values.Select(v => RunOnAsync(sides.OtherSide, _r.Read, () => sides.OtherData.Db.SetContainsAsync(sides.Other, v, Master), token, count: false))), token).ConfigureAwait(false);
         RedisValue[] absent = [.. values.Where((_, i) => !present[i])];
         return absent.Length == 0 ? 0 : await RunOnAsync(sides.TargetSide, _r.Write, () => NativeAddCoreAsync(sides, absent, px), token).ConfigureAwait(false);
     }
@@ -403,7 +417,7 @@ internal sealed partial class KeyMoveSetClient : ISetCache
     private bool OtherAbsent(Sides sides) => !sides.NoHint && _hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
     // The other side's instance did not answer, or its source is refused: that side stays unread and the target decides the call.
-    private bool OtherUnread(Exception ex) => _p.Ends is not null && ex is RedisException or TimeoutException or CacheUnavailableException;
+    private bool OtherUnread(Exception ex, CancellationToken token) => _p.Ends is not null && (ex is CacheUnavailableException || Absorbed(ex, token));
 
     private void NoteAbsent(Sides sides) => _hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
