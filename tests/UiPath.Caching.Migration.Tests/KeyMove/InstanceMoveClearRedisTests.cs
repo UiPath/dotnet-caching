@@ -116,6 +116,10 @@ public sealed class InstanceMoveClearRedisTests(TwoServerFixture fixture)
 
         public StateRecord? State(string group) => inner.State(group);
 
+        public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);
+
+        public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
+
         public InstanceAdmission? Admit(string group) => inner.Admit(group);
 
         public IAsyncEnumerable<string> KeysAsync(string group, string cacheId, RecordSide side, CancellationToken cancellationToken) =>

@@ -315,6 +315,10 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public StateRecord? State(string group) => inner.State(group);
 
+        public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);
+
+        public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
+
         public InstanceAdmission? Admit(string group)
         {
             if (AdmitsLeft is { } left)
