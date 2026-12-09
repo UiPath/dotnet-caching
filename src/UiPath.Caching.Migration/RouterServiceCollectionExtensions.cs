@@ -25,6 +25,14 @@ public static class RouterServiceCollectionExtensions
     private const string MoverSection = "Mover";
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
+    private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
+
+    /// <summary>How long a removal of a cut-over group's key leaves its stamped tombstone, and so the longest outage whose writes a replay may still send (less the command timeout).</summary>
+    private static readonly TimeSpan LibraryReplayGrace = TimeSpan.FromMinutes(10);
+
+    /// <summary>Frames only the writes of a group that writes the library's own format: the others stay in the source's bytes.</summary>
+    private static readonly LibraryFrameRule LibraryFrames = new(static policy => policy?.Serializer?.Write is { } write && WriteFormats.WantsMessagePack(write), LibraryReplayGrace);
+
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
     public static IServiceCollection AddCachingRouter(
         this IServiceCollection services,
@@ -192,14 +200,25 @@ public static class RouterServiceCollectionExtensions
     }
 
     /// <summary>The stack's Redis options: set here only, never bound from configuration, so the validator can check them without building the stack.</summary>
-    internal static void ConfigureStackRedis(RedisCacheOptions options)
+    /// <param name="replayLimit">The router section's <c>Redis:DisconnectedWriteReplayLimit</c>, the one stack setting it passes through.</param>
+    /// <param name="groupsCanCutOver">The router has a write format setting, so a group can write the library's format.</param>
+    internal static void ConfigureStackRedis(RedisCacheOptions options, int replayLimit = 0, bool groupsCanCutOver = false)
     {
         options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
         options.RemoveUnreadable = false;
 
         // Each registration opts into treating a cached null as a hit.
         options.CacheNullValues = true;
+
+        // Frames, stamps and tombstones are decided per call from the group's policy, never for the whole stack.
+        options.DisconnectedWriteReplayLimit = replayLimit;
+        if (replayLimit > 0 && groupsCanCutOver)
+        {
+            options.LibraryFrames = LibraryFrames;
+        }
     }
+
+    internal static int ReadReplayLimit(IConfigurationSection router) => router.GetValue<int?>(ReplayLimitSetting) ?? 0;
 
     /// <summary>The topic is removed first, so its reader is gone before the group is, and cannot make it again.</summary>
     /// <remarks>The connection is awaited, never read synchronously, so a Redis that cannot be reached leaves a task the caller's bound covers.</remarks>
@@ -362,7 +381,7 @@ public static class RouterServiceCollectionExtensions
     {
         chain.AddRedis(options =>
         {
-            ConfigureStackRedis(options);
+            ConfigureStackRedis(options, ReadReplayLimit(configuration.GetSection(sectionName)), builder.WriteFormatPredicate is not null);
 
             // With a write format setting, the stack's negotiation takes the timings the cutover was validated against, so the hold the cutover checks is the hold the stack applies; a router without one keeps the stack's own defaults.
             if (builder.WriteFormatPredicate is not null)
@@ -508,7 +527,7 @@ public static class RouterServiceCollectionExtensions
         var stackCache = new CacheOptions();
         section.Bind(stackCache);
         var stackRedis = new RedisCacheOptions();
-        ConfigureStackRedis(stackRedis);
+        ConfigureStackRedis(stackRedis, ReadReplayLimit(section), builder.WriteFormatPredicate is not null);
         RegistrationValidator.ThrowIfInvalid(stackCache, stackRedis);
         logger.LogInformation("Caching router library options: {Options}", RegistrationValidator.Describe(stackCache, stackRedis));
     }

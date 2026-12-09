@@ -125,6 +125,132 @@ public sealed class LibraryPathOutcomeTests
     }
 
     [Fact]
+    public async Task A_set_and_a_remove_made_with_the_connection_down_are_noted_under_the_groups_policy_and_unknown_within_the_window_and_the_settle_bound()
+    {
+        var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
+        var client = LeasedClient(store, new FakeConnection { IsConnected = false }, () => new WriteLease(WriteFormats.MessagePackPolicy, null));
+
+        var set = await client.SetAsync("k", new Item("v"), null, Ct);
+        var remove = await client.RemoveAsync("k", Ct);
+
+        set.Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(34)), "the note may still land, so the router must not write it through the other client too");
+        remove.Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(34)));
+        store.Noted.Select(n => (n.Key, n.Removal)).Should().Equal(("mapped:k", false), ("mapped:k", true));
+        store.Noted.Should().OnlyContain(n => ReferenceEquals(n.Policy, WriteFormats.MessagePackPolicy));
+        store.Keys.Should().BeEmpty("nothing is sent to the tier that is down");
+    }
+
+    [Fact]
+    public async Task A_noted_write_hands_the_cache_a_callback_that_tells_the_peers_of_its_key_and_none_without_a_listener()
+    {
+        var told = new List<string>();
+        var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
+        var client = new LibraryPathClient<Item>(store, new FakeConnection { IsConnected = false }, k => $"mapped:{k}", () => TimeSpan.FromSeconds(4), () => new WriteLease(WriteFormats.MessagePackPolicy, null))
+        {
+            Landed = key =>
+            {
+                told.Add(key);
+                return ValueTask.CompletedTask;
+            },
+        };
+
+        await client.SetAsync("k", new Item("v"), null, Ct);
+        await client.RemoveAsync("k", Ct);
+        foreach (var landed in store.Landed)
+        {
+            await landed!();
+        }
+
+        told.Should().Equal("k", "k");
+
+        var silent = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
+        await LeasedClient(silent, new FakeConnection { IsConnected = false }, () => new WriteLease(WriteFormats.MessagePackPolicy, null)).SetAsync("k", new Item("v"), null, Ct);
+        silent.Landed.Should().ContainSingle().Which.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_swap_made_with_the_connection_down_is_noted_as_a_plain_set()
+    {
+        var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
+        var (cache, script) = ScriptedCache.Create();
+        var client = LeasedClient(store, new FakeConnection { IsConnected = false }, () => new WriteLease(WriteFormats.MessagePackPolicy, null), cache);
+
+        var swap = await client.SetIfChangedAsync("k", new Item("v"), EqualityComparer<Item>.Default, null, Ct);
+
+        swap.Write.Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(34)));
+        store.Noted.Select(n => (n.Key, n.Removal)).Should().Equal(("mapped:k", false));
+        script.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_write_the_cache_does_not_note_stays_not_sent_and_a_create_a_fill_and_a_client_with_no_group_policy_are_never_noted()
+    {
+        var store = new FakeMigrationCache(Clock);
+        var (cache, _) = ScriptedCache.Create();
+        var down = new FakeConnection { IsConnected = false };
+        var leased = LeasedClient(store, down, () => new WriteLease(WriteFormats.MessagePackPolicy, null), cache);
+
+        (await leased.SetAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "a cache that keeps nothing leaves the write to the router");
+        (await leased.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        store.Noted.Should().HaveCount(2, "the cache was asked and kept nothing");
+
+        store.Noted.Clear();
+        store.NoteWindow = TimeSpan.FromSeconds(30);
+        (await leased.TryCreateAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(AddOutcome.NotSent);
+        (await leased.TryAddAsync("k", new Item("v"), null, Ct)).Failure.Outcome.Should().Be(WriteOutcome.NotSent);
+        (await leased.FillAsync("k", new Item("v"), null, null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        var unleased = new LibraryPathClient<Item>(store, down, k => k, TimeSpan.FromSeconds(4)) { Cache = cache };
+        (await unleased.SetAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "a write with no group policy cannot say what format it would be sent in");
+
+        store.Noted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_write_the_cache_did_not_send_because_the_connection_dropped_is_noted_and_one_it_refused_with_the_connection_up_is_not()
+    {
+        var down = new FakeConnection { IsConnected = true };
+        var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30), Write = (_, _) => Task.FromResult(StoreOutcome.NotSent) };
+        var client = LeasedClient(store, down, () => new WriteLease(WriteFormats.MessagePackPolicy, null));
+
+        (await client.SetAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "refused with the connection up: nothing says it will come back");
+        store.Noted.Should().BeEmpty();
+
+        store.Write = (_, _) =>
+        {
+            down.IsConnected = false;
+            return Task.FromResult(StoreOutcome.NotSent);
+        };
+        (await client.SetAsync("k", new Item("v"), null, Ct)).Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(34)));
+        down.IsConnected = true;
+        store.Write = (_, _) => Task.FromResult(StoreOutcome.Unknown);
+        (await client.SetAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+        store.Noted.Select(n => n.Key).Should().Equal("mapped:k");
+    }
+
+    [Fact]
+    public async Task A_note_asks_the_groups_policy_again_at_each_send_and_the_lease_it_was_noted_under_is_released()
+    {
+        var group = new GroupCutover("g");
+        var policy = WriteFormats.MessagePackPolicy;
+        var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
+        var client = LeasedClient(store, new FakeConnection { IsConnected = false }, () =>
+        {
+            group.EnterWriting();
+            return new WriteLease(policy, group);
+        });
+
+        await client.SetAsync("k", new Item("v"), null, Ct);
+
+        group.Writing.Should().BeFalse("the lease taken to read the policy ended with the call");
+        policy = WriteFormats.Envelope;
+        var held = store.Holds.Single()();
+        held.Policy.Should().BeSameAs(WriteFormats.Envelope, "the policy is the group's at the send, not at the note");
+        group.Writing.Should().BeTrue("the send holds the group in the gate's coverage");
+        held.Hold!.Dispose();
+        group.Writing.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_client_without_the_library_cache_fills_through_its_store_and_cannot_answer_expiry()
     {
         var store = new FakeMigrationCache(Clock);
@@ -222,6 +348,9 @@ public sealed class LibraryPathOutcomeTests
         script.Answers["TimeToLiveAsync"] = args => Task.FromCanceled<TimeSpan?>((CancellationToken)args[^1]!);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await client.TimeToLiveAsync("k", cancelled));
     }
+
+    private static LibraryPathClient<Item> LeasedClient(FakeMigrationCache store, FakeConnection connection, Func<WriteLease> lease, ICache? cache = null) =>
+        new(store, connection, k => $"mapped:{k}", () => TimeSpan.FromSeconds(4), lease) { Cache = cache };
 
     private static (LibraryPathClient<Item> Client, ScriptedCache Script, FakeMigrationCache Store) Client()
     {

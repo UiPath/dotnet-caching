@@ -10,6 +10,9 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Sets the key's deadline (ARGV[1], Unix milliseconds) unless it holds a tombstone, in one step.</summary>
     private const string ExpireUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PEXPIREAT', KEYS[1], ARGV[1])";
 
+    /// <summary>Sets the key (ARGV[1], for ARGV[2] milliseconds, none for 0) when it is missing or holds a tombstone, in one step; a value or a key of another type keeps it.</summary>
+    private const string AddUnlessValueScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if not ok then return 0 end if h == '' then if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end else local a, b = string.byte(h, 1, 2) if not (a == 15 and b and b >= 48 and b <= 57) then return 0 end end if tonumber(ARGV[2]) > 0 then redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) else redis.call('SET', KEYS[1], ARGV[1]) end return 1";
+
     /// <summary>How long a frame-aware node sends no refresh after the server refused its script.</summary>
     private static readonly TimeSpan RefreshScriptRetryAfter = TimeSpan.FromMinutes(5);
 
@@ -44,6 +47,9 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Runs when a fill's read has been answered with a tombstone and before the age is judged; tests let time pass there, as it does while the answer is in flight.</summary>
     internal Action? AfterFillRead { get; set; }
 
+    // The replay script needs EVAL as the rewrite scripts do, so a node that runs either sends the one-step tombstone forms.
+    private bool TombstoneScriptsOn => RewriteScriptsOn || ReplayScriptsOn;
+
     // A stamped nonce while stamps are written, else the random one an older build writes; a replay loses against the second kind. The low 16 bits count per instance from a random start, so two removals of one node within a millisecond never leave equal bytes, which a compare-and-swap of a tombstone relies on.
     internal RedisValue NewTombstone(TimeSpan grace) =>
         WriteStampNow() is not 0 and var stamp ? TombstoneValue.Create((long)grace.TotalMilliseconds, stamp, (ushort)Interlocked.Increment(ref _nonceSequence)) : TombstoneValue.Create((long)grace.TotalMilliseconds);
@@ -55,7 +61,7 @@ internal sealed partial class RedisCache : IFencedFillTier
             return TimeToLiveByFrameAsync(key);
         }
 
-        return _tombstoneGrace is null ? base.TimeToLiveOfAsync(key) : TimeToLiveUnlessTombstoneAsync(key);
+        return !_readsTombstones ? base.TimeToLiveOfAsync(key) : TimeToLiveUnlessTombstoneAsync(key);
     }
 
     private protected override Task<DateTime?> ExpireTimeOfAsync(RedisKey key)
@@ -65,7 +71,7 @@ internal sealed partial class RedisCache : IFencedFillTier
             return ExpireTimeByFrameAsync(key);
         }
 
-        return _tombstoneGrace is null ? base.ExpireTimeOfAsync(key) : ExpireTimeUnlessTombstoneAsync(key);
+        return !_readsTombstones ? base.ExpireTimeOfAsync(key) : ExpireTimeUnlessTombstoneAsync(key);
     }
 
     /// <summary>A refresh that is not awaited answers nothing.</summary>
@@ -129,8 +135,8 @@ internal sealed partial class RedisCache : IFencedFillTier
             : Database.KeyDeleteAsync(key, CommandFlags.DemandMaster);
 
     /// <summary>The number of keys removed, or -1 when the transaction did not commit.</summary>
-    private Task<long> RemoveKeysAsync(RedisKey[] keys) =>
-        _tombstoneGrace is null ? Database.KeyDeleteAsync(keys, CommandFlags.DemandMaster) : TombstoneKeysAsync(keys);
+    private Task<long> RemoveKeysAsync(RedisKey[] keys, TimeSpan? grace) =>
+        grace is not { } held ? Database.KeyDeleteAsync(keys, CommandFlags.DemandMaster) : TombstoneKeysAsync(keys, held);
 
     private void QueueRemove(ITransaction transaction, RedisKey key)
     {
@@ -144,12 +150,12 @@ internal sealed partial class RedisCache : IFencedFillTier
         }
     }
 
-    private async Task<long> TombstoneKeysAsync(RedisKey[] keys)
+    private async Task<long> TombstoneKeysAsync(RedisKey[] keys, TimeSpan grace)
     {
         var transaction = Database.CreateTransaction(asyncState: null);
         foreach (var key in keys)
         {
-            QueueRemove(transaction, key);
+            transaction.StringSetAsync(key, NewTombstone(grace), grace, When.Always, CommandFlags.DemandMaster).Forget();
         }
 
         return await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false) ? keys.Length : -1;
@@ -162,7 +168,7 @@ internal sealed partial class RedisCache : IFencedFillTier
             return ExistsUnlessExpiredAsync(key);
         }
 
-        return _tombstoneGrace is null ? Database.KeyExistsAsync(key, ReadFlagsFor(key)) : ExistsUnlessTombstoneAsync(key);
+        return !_readsTombstones ? Database.KeyExistsAsync(key, ReadFlagsFor(key)) : ExistsUnlessTombstoneAsync(key);
     }
 
     private async Task<bool> ExistsUnlessTombstoneAsync(RedisKey key)
@@ -186,7 +192,7 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>One step with scripts; without, a transaction that applies only while the key still holds what was inspected, so a tombstone is never changed.</summary>
     private async ValueTask<bool> PersistUnlessTombstoneAsync(RedisKey key)
     {
-        if (RewriteScriptsOn)
+        if (TombstoneScriptsOn)
         {
             try
             {
@@ -203,7 +209,7 @@ internal sealed partial class RedisCache : IFencedFillTier
 
     private async ValueTask<bool> ExpireUnlessTombstoneAsync(RedisKey key, DateTime expiration)
     {
-        if (RewriteScriptsOn)
+        if (TombstoneScriptsOn)
         {
             try
             {
@@ -346,8 +352,26 @@ internal sealed partial class RedisCache : IFencedFillTier
         return (await value.ConfigureAwait(false), await timeToLive.ConfigureAwait(false));
     }
 
-    /// <summary>SET NX, then a compare-and-set over the tombstone if that is what held the key: a removed key is absent.</summary>
-    private async ValueTask<bool> AddOverTombstoneAsync(RedisKey key, RedisValue serialized, TimeSpan expiration)
+    /// <summary>One script while scripts are on; otherwise SET NX, then a compare-and-set over the tombstone if that is what held the key: a removed key is absent.</summary>
+    private ValueTask<bool> AddOverTombstoneAsync(RedisKey key, RedisValue serialized, TimeSpan expiration) =>
+        TombstoneScriptsOn && expiration > TimeSpan.Zero ? AddOverTombstoneByScriptAsync(key, serialized, expiration) : AddOverTombstoneByCommandsAsync(key, serialized, expiration);
+
+    private async ValueTask<bool> AddOverTombstoneByScriptAsync(RedisKey key, RedisValue serialized, TimeSpan expiration)
+    {
+        try
+        {
+            var milliseconds = expiration == TimeSpan.MaxValue ? 0 : Math.Max(1, (long)Math.Ceiling(expiration.TotalMilliseconds));
+            return IsOne(await Database.ScriptEvaluateAsync(AddUnlessValueScript, [key], [serialized, milliseconds], CommandFlags.DemandMaster).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (RedisUtils.RefusesScript(ex))
+        {
+            _rewriteScriptRefused(ex);
+        }
+
+        return await AddOverTombstoneByCommandsAsync(key, serialized, expiration).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> AddOverTombstoneByCommandsAsync(RedisKey key, RedisValue serialized, TimeSpan expiration)
     {
         for (var attempt = 0; attempt < FillAttempts; attempt++)
         {

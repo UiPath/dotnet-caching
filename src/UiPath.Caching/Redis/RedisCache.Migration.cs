@@ -5,49 +5,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache
 {
-    [AsyncMethodBuilder(typeof(Pooled<>))]
-    public async ValueTask<StoreOutcome> WriteAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
-    {
-        RedisKey redisKey;
-        ValueFormat format;
-        TimeSpan duration;
-        try
-        {
-            NotCacheableException.ThrowIfNotCacheable<T>();
-            if (token.IsCancellationRequested || !IsConnected || !TryToRedisKey(cacheKey, token, out redisKey))
-            {
-                return StoreOutcome.NotSent;
-            }
-
-            // The migration seam writes plain values, so it asks for no frame and keeps today's conversion of the instant.
-            format = FormatFor(policy, forWrite: true);
-            duration = CallerDuration(expiration);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogRedisCacheException(ex);
-            return StoreOutcome.NotSent;
-        }
-
-        var trace = new SendTrace();
-        try
-        {
-            if (format.IsDefault)
-            {
-                await SendSetAsync(cacheKey, redisKey, value, duration, default(PlainFormat), trace, token).ConfigureAwait(false);
-            }
-            else
-            {
-                await SendSetAsync(cacheKey, redisKey, value, duration, format, trace, token).ConfigureAwait(false);
-            }
-
-            return trace.Outcome();
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            return trace.Outcome();
-        }
-    }
+    public ValueTask<StoreOutcome> WriteAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
+        _libraryFrames is null ? WritePlainAsync(cacheKey, value, expiration, policy, token) : WriteLibraryAsync(cacheKey, value, expiration, policy, token);
 
     public async ValueTask<AddOutcome> TryCreateAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
@@ -98,7 +57,9 @@ internal sealed partial class RedisCache
                 {
                     token.ThrowIfCancellationRequested();
                     s.Trace.MarkSent();
-                    return s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.NotExists, CommandFlags.DemandMaster));
+                    return s.Self._readsTombstones
+                        ? s.Trace.AcknowledgeAsync(s.Self.AddOverTombstoneAsync(s.Key, s.Serialized, s.Expiration).AsTask())
+                        : s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.NotExists, CommandFlags.DemandMaster));
                 },
                 (Self: this, Key: redisKey, Serialized: serialized, Expiration: duration, Trace: trace),
                 default,
@@ -153,6 +114,50 @@ internal sealed partial class RedisCache
         try
         {
             await SendDeleteAsync<T>(redisKey, trace, token).ConfigureAwait(false);
+            return trace.Outcome();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return trace.Outcome();
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<StoreOutcome> WritePlainAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
+    {
+        RedisKey redisKey;
+        ValueFormat format;
+        TimeSpan duration;
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            if (token.IsCancellationRequested || !IsConnected || !TryToRedisKey(cacheKey, token, out redisKey))
+            {
+                return StoreOutcome.NotSent;
+            }
+
+            // The migration seam writes plain values, so it asks for no frame and keeps today's conversion of the instant.
+            format = FormatFor(policy, forWrite: true);
+            duration = CallerDuration(expiration);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogRedisCacheException(ex);
+            return StoreOutcome.NotSent;
+        }
+
+        var trace = new SendTrace();
+        try
+        {
+            if (format.IsDefault)
+            {
+                await SendSetAsync(cacheKey, redisKey, value, duration, default(PlainFormat), trace, token).ConfigureAwait(false);
+            }
+            else
+            {
+                await SendSetAsync(cacheKey, redisKey, value, duration, format, trace, token).ConfigureAwait(false);
+            }
+
             return trace.Outcome();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

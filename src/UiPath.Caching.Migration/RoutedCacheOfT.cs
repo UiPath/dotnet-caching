@@ -13,6 +13,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
     private const WriteOutcome Unchanged = (WriteOutcome)(-1);
 
     private static readonly Route ClearRoute = new(RoutePath.Source, Route.Flag);
+    private static readonly Route LibraryRoute = new(RoutePath.Library, Route.Flag);
     /// <summary>What the local tier holds for a cached null, which it cannot hold itself.</summary>
     private static readonly object NullMarker = new();
 
@@ -460,6 +461,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         {
             CacheNulls = _registration.CacheNulls,
             Cache = library.Cache,
+            Landed = key => AnnounceRemovalAsync(key, LibraryRoute),
         };
 
     [AsyncMethodBuilder(typeof(Pooled<>))]

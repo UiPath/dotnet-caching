@@ -21,7 +21,7 @@ internal sealed partial class RedisCache
 
     public ValueTask<bool> RemoveAsync<T>(CacheKey[] cacheKey, CancellationToken token = default)
     {
-        return RemoveAsync<T>(Array.ConvertAll(cacheKey, k => ToRedisKey(k, token)), token);
+        return RemoveAsync<T>(Array.ConvertAll(cacheKey, k => ToRedisKey(k, token)), _tombstoneGrace, token);
     }
 
     public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default) =>
@@ -84,7 +84,7 @@ internal sealed partial class RedisCache
                 ret = await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return s.Self._tombstoneGrace is null ? s.Self.Database.KeyPersistAsync(s.Key, s.Self.RefreshFlags).AsValueTask() : s.Self.PersistUnlessTombstoneAsync(s.Key);
+                    return !s.Self._readsTombstones ? s.Self.Database.KeyPersistAsync(s.Key, s.Self.RefreshFlags).AsValueTask() : s.Self.PersistUnlessTombstoneAsync(s.Key);
                 },
                 (Self: this, Key: redisKey),
                 default,
@@ -95,7 +95,7 @@ internal sealed partial class RedisCache
                 ret = await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return s.Self._tombstoneGrace is null ? s.Self.Database.KeyExpireAsync(s.Key, s.Expiration.UtcDateTime, s.Self.RefreshFlags).AsValueTask() : s.Self.ExpireUnlessTombstoneAsync(s.Key, s.Expiration.UtcDateTime);
+                    return !s.Self._readsTombstones ? s.Self.Database.KeyExpireAsync(s.Key, s.Expiration.UtcDateTime, s.Self.RefreshFlags).AsValueTask() : s.Self.ExpireUnlessTombstoneAsync(s.Key, s.Expiration.UtcDateTime);
                 },
                 (Self: this, Key: redisKey, Expiration: expiration),
                 default,
@@ -536,7 +536,7 @@ internal sealed partial class RedisCache
         return _write.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            return s.Self._tombstoneGrace is null
+            return !s.Self._readsTombstones
                 ? s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.NotExists, CommandFlags.DemandMaster).AsValueTask()
                 : s.Self.AddOverTombstoneAsync(s.Key, s.Serialized, s.Expiration);
         },
@@ -583,7 +583,7 @@ internal sealed partial class RedisCache
         return ret;
     }
 
-    private async ValueTask<bool> RemoveAsync<T>(RedisKey[] redisKey, CancellationToken token)
+    private async ValueTask<bool> RemoveAsync<T>(RedisKey[] redisKey, TimeSpan? grace, CancellationToken token)
     {
         bool ret = default;
         token.ThrowIfCancellationRequested();
@@ -594,13 +594,13 @@ internal sealed partial class RedisCache
             await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
             var responses = await PerSlotAsync(
                 SlotGroups(redisKey, _logger),
-                (Self: this, Keys: redisKey, Token: token),
+                (Self: this, Keys: redisKey, Grace: grace, Token: token),
                 static (s, group) => s.Self._write.ExecuteAsync(static (r, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return r.Self.RemoveKeysAsync(r.Keys).AsValueTask();
+                    return r.Self.RemoveKeysAsync(r.Keys, r.Grace).AsValueTask();
                 },
-                (s.Self, Keys: Pick(s.Keys, group)),
+                (s.Self, Keys: Pick(s.Keys, group), s.Grace),
                 -1L,
                 s.Token),
                 -1L,

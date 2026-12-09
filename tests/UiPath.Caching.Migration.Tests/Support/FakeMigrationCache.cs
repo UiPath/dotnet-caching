@@ -30,7 +30,7 @@ internal sealed class FakeConnection : IConnectionState
 #pragma warning restore CS0067
 
 /// <summary>The library cache as a script: a read answers a value, a <see cref="SnapshotOutcome"/> or nothing (absent), and a write answers a <see cref="StoreOutcome"/>.</summary>
-internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigrationCache, IFrameTier
+internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigrationCache, IFrameTier, IWriteNotes
 {
     /// <summary>Returned by <see cref="Read"/> for a key that holds a cached null.</summary>
     public static readonly object StoredNull = new();
@@ -50,6 +50,18 @@ internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigratio
 
     public List<CacheKey> Keys { get; } = [];
 
+    /// <summary>How long a noted write may still land; null while this cache keeps no note.</summary>
+    public TimeSpan? NoteWindow { get; set; }
+
+    /// <summary>Each write and removal the cache was asked to note, as the key, whether it was a removal and the policy it was noted under.</summary>
+    public List<(string Key, bool Removal, CachePolicy? Policy)> Noted { get; } = [];
+
+    /// <summary>The source of the policy each note asks for again when it is sent.</summary>
+    public List<Func<WriteHold>> Holds { get; } = [];
+
+    /// <summary>What each note was given to tell the peers when its write lands, in order.</summary>
+    public List<Func<ValueTask>?> Landed { get; } = [];
+
     /// <summary>The policy each read was given, in order.</summary>
     public List<CachePolicy?> ReadPolicies { get; } = [];
 
@@ -60,6 +72,23 @@ internal sealed class FakeMigrationCache(TimeProvider? clock = null) : IMigratio
     public List<CachePolicy?> CreatePolicies { get; } = [];
 
     private DateTimeOffset Expiration => clock?.ToDateTimeOffset(TimeSpan.FromMinutes(1)) ?? DateTimeOffset.MaxValue;
+
+    TimeSpan? IWriteNotes.NoteWrite<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, Func<WriteHold> current, Func<ValueTask>? landed, CancellationToken token)
+        where T : default
+    {
+        Noted.Add((cacheKey.Name, false, policy));
+        Holds.Add(current);
+        Landed.Add(landed);
+        return NoteWindow;
+    }
+
+    TimeSpan? IWriteNotes.NoteRemoval<T>(CacheKey cacheKey, CachePolicy? policy, Func<WriteHold> current, Func<ValueTask>? landed, CancellationToken token)
+    {
+        Noted.Add((cacheKey.Name, true, policy));
+        Holds.Add(current);
+        Landed.Add(landed);
+        return NoteWindow;
+    }
 
     public async ValueTask<SnapshotRead<T>> ReadSnapshotAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {

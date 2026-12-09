@@ -45,10 +45,7 @@ internal static class RegistrationValidator
             violations.Add($"Redis.{nameof(RedisCacheOptions.EntryFactory)} is set: the entry must be the value the source writes.");
         }
 
-        if (redisOptions.EntryMetadataEnabled)
-        {
-            violations.Add($"Redis.{nameof(RedisCacheOptions.EntryMetadataEnabled)} is on: the source must receive values in its own format.");
-        }
+        AddWriteFormatViolations(redisOptions, violations);
 
         if (redisOptions.RemoveUnreadable)
         {
@@ -191,5 +188,34 @@ internal static class RegistrationValidator
         }
 
         return null;
+    }
+
+    // The settings the router applies per call, to the writes of a group that has cut over, and the replay limit that needs them.
+    private static void AddWriteFormatViolations(RedisCacheOptions redisOptions, List<string> violations)
+    {
+        if (redisOptions.EntryMetadataEnabled)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.EntryMetadataEnabled)} is on: the source must receive values in its own format.");
+        }
+
+        if (redisOptions.WriteStamp)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.WriteStamp)} is on: the router stamps only the writes of a group that has cut over, per call.");
+        }
+
+        if (redisOptions.RemoveTombstone is not null)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.RemoveTombstone)} is set: the router leaves a tombstone only for the removals of a group that has cut over, per call.");
+        }
+
+        if (redisOptions.DisconnectedWriteReplayLimit < 0)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.DisconnectedWriteReplayLimit)} is {redisOptions.DisconnectedWriteReplayLimit}: it must be 0 (off) or more.");
+        }
+
+        if (redisOptions.DisconnectedWriteReplayLimit > 0 && redisOptions.LibraryFrames is null)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.DisconnectedWriteReplayLimit)} is {redisOptions.DisconnectedWriteReplayLimit}: the router keeps writes only for a group that writes the library's format, which needs UseWriteFormatWhen.");
+        }
     }
 }

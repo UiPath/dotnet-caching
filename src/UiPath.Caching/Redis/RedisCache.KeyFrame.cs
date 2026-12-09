@@ -60,7 +60,7 @@ internal sealed partial class RedisCache
             await after().ConfigureAwait(false);
         }
 
-        return ReadOfKeyReply(reply, sentAt, _tombstoneGrace is not null);
+        return ReadOfKeyReply(reply, sentAt, _readsTombstones);
     }
 
     /// <summary>
@@ -106,7 +106,7 @@ internal sealed partial class RedisCache
         }
 
         var firstBytes = ((ReadOnlyMemory<byte>)first).Span;
-        if (_tombstoneGrace is not null && TombstoneValue.IsHead(firstBytes))
+        if (_readsTombstones && TombstoneValue.IsHead(firstBytes))
         {
             return new KeyRead(KeyKind.Tombstone, default, KeyLife.Of(timeToLive, sentAt));
         }
@@ -203,7 +203,7 @@ internal sealed partial class RedisCache
         }
 
         var firstBytes = ((ReadOnlyMemory<byte>)first).Span;
-        if (_tombstoneGrace is not null && TombstoneValue.IsHead(firstBytes))
+        if (_readsTombstones && TombstoneValue.IsHead(firstBytes))
         {
             return false;
         }
@@ -311,7 +311,7 @@ internal sealed partial class RedisCache
         plain ? (serialized, lifetime) : SendFormOf(serialized, lifetime, until, anchor);
 
     private bool CanAddOver(in RedisValue held, KeyLife life) =>
-        (_tombstoneGrace is not null && TombstoneValue.Is(held))
+        (_readsTombstones && TombstoneValue.Is(held))
         || (TryReadFrame(held, out var frame) && frame.HasWindow && !IsAlive(held, life));
 
     /// <summary>What one read of a key learned: its class, the frame when it holds one with a window, and the life of the key from that read.</summary>

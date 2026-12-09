@@ -10,6 +10,8 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier
 {
     private const string WriteStampNeedsMessage = "RedisCacheOptions.WriteStamp needs EntryMetadataEnabled, RemoveTombstone and a FormatNegotiation mode other than Force.";
+    private const string LibraryFramesNeedMessage = "The router's library frames need a positive removal grace and a FormatNegotiation mode other than Force.";
+    private const string ReplayNeedsStampMessage = "RedisCacheOptions.DisconnectedWriteReplayLimit needs RedisCacheOptions.WriteStamp, or the router's library frames.";
     private const string FrameClockUndefinedMessage = "RedisCacheOptions.FrameClock must be Server or Client; it is {0}.";
     private const string FrameClockIgnoredMessage = "RedisCacheOptions.FrameClock is Client but ReadFrom is Replica, so the option is ignored: a read that may go to a replica is judged by the server's clock, because a lagging replica could answer a frame the primary has ended.";
 
@@ -54,6 +56,11 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     private readonly TimeSpan? _tombstoneGrace;
 
+    private readonly LibraryFrameRule? _libraryFrames;
+
+    /// <summary>Whether a value may be a tombstone: stack-wide with <c>RemoveTombstone</c>, or where the router leaves one for a cut-over group.</summary>
+    private readonly bool _readsTombstones;
+
     private readonly ConcurrentDictionary<Type, object> _generations = new();
 
     private ValueSerializerRegistry _valueSerializers = ValueSerializerRegistry.Empty;
@@ -96,26 +103,18 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
             LogFrameClockIgnored();
         }
 
-        if (redisCacheOptions.RemoveTombstone is { } grace)
+        _tombstoneGrace = TombstoneGraceOf(redisCacheOptions);
+        var stamped = WriteStampOf(redisCacheOptions, _tombstoneGrace);
+        _libraryFrames = LibraryFramesOf(redisCacheOptions);
+        _libraryGrace = _libraryFrames is { } rule ? WholeMilliseconds(rule.RemovalGrace) : null;
+        _writeStamp = stamped || _libraryFrames is not null;
+        _readsTombstones = _tombstoneGrace is not null || _libraryFrames is not null;
+        if (redisCacheOptions.DisconnectedWriteReplayLimit > 0 && !_writeStamp)
         {
-            if (grace <= TimeSpan.Zero)
-            {
-                throw new InvalidOperationException($"RedisCacheOptions.{nameof(RedisCacheOptions.RemoveTombstone)} must be positive; it is {grace}.");
-            }
-
-            var milliseconds = Math.Max(1, (long)Math.Ceiling(grace.TotalMilliseconds));
-            _tombstoneGrace = TimeSpan.FromMilliseconds(milliseconds);
+            throw new InvalidOperationException(ReplayNeedsStampMessage);
         }
 
-        if (redisCacheOptions.WriteStamp)
-        {
-            if (!redisCacheOptions.EntryMetadataEnabled || _tombstoneGrace is null || redisCacheOptions.FormatNegotiation.Mode == FormatNegotiationMode.Force)
-            {
-                throw new InvalidOperationException(WriteStampNeedsMessage);
-            }
-
-            _writeStamp = true;
-        }
+        _replayLimit = Math.Max(0, redisCacheOptions.DisconnectedWriteReplayLimit);
 
         _formats = new ValueFormatResolver(serializer, ValueSerializerRegistry.Empty, DefaultPolicy, classifyHeadersWithNoRegistry: !_removeUnreadable);
         _read = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Read));
@@ -163,6 +162,48 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
     void ISharedTier.InvalidatedAll() => NoteAllInvalidated();
 
     IDisposable ISharedTier.DemandMaster() => DemandMaster();
+
+    private static TimeSpan WholeMilliseconds(TimeSpan span) => TimeSpan.FromMilliseconds(Math.Max(1, (long)Math.Ceiling(span.TotalMilliseconds)));
+
+    private static TimeSpan? TombstoneGraceOf(RedisCacheOptions options)
+    {
+        if (options.RemoveTombstone is not { } grace)
+        {
+            return null;
+        }
+
+        if (grace <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"RedisCacheOptions.{nameof(RedisCacheOptions.RemoveTombstone)} must be positive; it is {grace}.");
+        }
+
+        return WholeMilliseconds(grace);
+    }
+
+    private static bool WriteStampOf(RedisCacheOptions options, TimeSpan? tombstoneGrace)
+    {
+        if (!options.WriteStamp)
+        {
+            return false;
+        }
+
+        if (!options.EntryMetadataEnabled || tombstoneGrace is null || options.FormatNegotiation.Mode == FormatNegotiationMode.Force)
+        {
+            throw new InvalidOperationException(WriteStampNeedsMessage);
+        }
+
+        return true;
+    }
+
+    private static LibraryFrameRule? LibraryFramesOf(RedisCacheOptions options)
+    {
+        if (options.LibraryFrames is { } rule && (rule.RemovalGrace <= TimeSpan.Zero || options.FormatNegotiation.Mode == FormatNegotiationMode.Force))
+        {
+            throw new InvalidOperationException(LibraryFramesNeedMessage);
+        }
+
+        return options.LibraryFrames;
+    }
 
     [LoggerMessage(Level = LogLevel.Trace, Message = "Refreshing key {RedisKey} at expiration {Expiration}")]
     private partial void LogRefreshingKey(LoggedKey redisKey, DateTimeOffset? expiration);

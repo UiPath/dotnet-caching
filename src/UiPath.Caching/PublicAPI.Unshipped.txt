@@ -22,6 +22,8 @@ UiPath.Caching.Redis.FormatNegotiationOptions.UpgradeHold.get -> System.TimeSpan
 UiPath.Caching.Redis.FormatNegotiationOptions.UpgradeHold.set -> void
 UiPath.Caching.Redis.FormatNegotiationOptions.ViewInterval.get -> System.TimeSpan
 UiPath.Caching.Redis.FormatNegotiationOptions.ViewInterval.set -> void
+UiPath.Caching.Redis.RedisCacheOptions.DisconnectedWriteReplayLimit.get -> int
+UiPath.Caching.Redis.RedisCacheOptions.DisconnectedWriteReplayLimit.set -> void
 UiPath.Caching.Redis.RedisCacheOptions.EntryMetadataEnabled.get -> bool
 UiPath.Caching.Redis.RedisCacheOptions.EntryMetadataEnabled.set -> void
 UiPath.Caching.Redis.RedisCacheOptions.FormatNegotiation.get -> UiPath.Caching.Redis.FormatNegotiationOptions!

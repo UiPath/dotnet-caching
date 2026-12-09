@@ -7,22 +7,13 @@ internal sealed partial class MultilayerCache
     private const string ReplayNeedsStampMessage = "DisconnectedWriteReplayLimit needs RedisCacheOptions.WriteStamp and a RemoveTombstone grace longer than the connection's command timeout.";
 
     private WriteReplay? _replay;
-    private IReplayTier? _replayTier;
-    private IDisposable? _replayViewHandle;
-    private EventHandler? _replayRestoredHandler;
-    private int _replaying;
-    private int _replayAgain;
-    private int _replayRead;
-    private int _horizonWarned;
-    private long _restoredAt;
-    private long _restoreGeneration;
-    private Task _drain = Task.CompletedTask;
+    private WriteReplayEngine? _replayEngine;
 
     /// <summary>How many keys wait to be written to the shared tier again.</summary>
     internal int ReplayQueued => _replay?.Count ?? 0;
 
     /// <summary>The pass that replays the queue, or a finished task when none runs; tests wait on it.</summary>
-    internal Task ReplayDrain => Volatile.Read(ref _drain);
+    internal Task ReplayDrain => _replayEngine?.Drain ?? Task.CompletedTask;
 
     /// <summary>How many writes of new keys were not queued because the limit was reached.</summary>
     internal long ReplayRefused => _replay?.Refused ?? 0;
@@ -37,15 +28,7 @@ internal sealed partial class MultilayerCache
     internal long ReplayUnsure => _replay?.Unsure ?? 0;
 
     /// <summary>The place of a write that is about to be made, taken at the call: a failed write is noted with it, though it fails later. None, and no cost, with the limit at zero or while the last view or the clock does not allow a replay.</summary>
-    internal WriteReplay.Ticket TakeTicket()
-    {
-        if (_replay is not { } replay || _replayTier is not { } tier || tier.ReplayView.Verdict != ReplayVerdict.Open)
-        {
-            return default;
-        }
-
-        return tier.NoteStampNow() is > 0 and var stamp ? replay.Take(stamp, _clock.GetTimestamp()) : default;
-    }
+    internal WriteReplay.Ticket TakeTicket() => _replayEngine?.TakeTicket() ?? default;
 
     // A set or removal that did not reach the shared tier is kept with the stamp of its call; a fill and a rehydration make no note. The closure is made in its own method, because a closure over parameters is allocated at entry, and a write with no ticket must not allocate.
     internal bool NoteSet<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Ticket ticket) =>
@@ -76,22 +59,11 @@ internal sealed partial class MultilayerCache
             throw new InvalidOperationException(ReplayNeedsStampMessage);
         }
 
-        _replayTier = tier;
-        _replay = new WriteReplay(limit);
-        _replayRestoredHandler = (_, _) => ReplayRestored();
-        _connectionState.OnConnectionRestored += _replayRestoredHandler;
-        _replayViewHandle = tier.OnView(ReplayViewTaken);
+        _replayEngine = new WriteReplayEngine(limit, tier, _connectionState, GetInnerCacheDisconnected, _clock, () => Disposed, _logger);
+        _replay = _replayEngine.Store;
     }
 
-    private void StopReplay()
-    {
-        if (_replayRestoredHandler is { } handler)
-        {
-            _connectionState.OnConnectionRestored -= handler;
-        }
-
-        _replayViewHandle?.Dispose();
-    }
+    private void StopReplay() => _replayEngine?.Detach();
 
     // A batch takes its stamp as it notes: the keys of a batch have no call of their own.
     private void NoteSets<T>(List<CacheEntryValue<T>> entries, CachePolicy policy, bool noted)
@@ -213,34 +185,27 @@ internal sealed partial class MultilayerCache
         return noted;
     }
 
-    // Nothing is kept unless the last view is open, whatever it was at the call: a write in flight across a drop view must not leave a note behind it.
     private bool Note(CacheEntryOptions options, WriteReplay.Ticket ticket, ushort random, WriteReplay.Replayer replayer)
     {
-        if (_replay is not { } replay || _replayTier?.ReplayView.Verdict != ReplayVerdict.Open)
+        if (_replayEngine is not { } engine)
         {
             return false;
         }
 
-        if (!replay.TryNote(options.CacheKey.Name, ticket, random, replayer))
+        var noted = engine.Note(options.CacheKey.Name, ticket, random, replayer, out var full);
+        if (full)
         {
             LogReplayQueueFull(Logged(options));
-            return false;
         }
 
-        // A restore that came between the read of the connection and the note found nothing to replay.
-        if (!GetInnerCacheDisconnected())
-        {
-            ReplayAgain(replay);
-        }
-
-        return true;
+        return noted;
     }
 
     private async ValueTask<ReplayAnswer> ReplaySetAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Note note, CancellationToken token)
     {
         try
         {
-            var answer = await _replayTier!.ReplaySetAsync(options.CacheKey, value, options.Expiration, policy, note.Stamp, token).ConfigureAwait(false);
+            var answer = await ((IReplayTier)_innerCache).ReplaySetAsync(options.CacheKey, value, options.Expiration, policy, note.Stamp, token).ConfigureAwait(false);
             switch (answer)
             {
                 case ReplayAnswer.Written or ReplayAnswer.Same:
@@ -265,7 +230,7 @@ internal sealed partial class MultilayerCache
     {
         try
         {
-            var answer = await _replayTier!.ReplayRemoveAsync(options.CacheKey, note.Stamp, note.Random, token).ConfigureAwait(false);
+            var answer = await ((IReplayTier)_innerCache).ReplayRemoveAsync(options.CacheKey, note.Stamp, note.Random, token).ConfigureAwait(false);
             if (answer is ReplayAnswer.Written or ReplayAnswer.Same)
             {
                 _ = await _eventPublisher.CacheRemovedAsync(options.WithToken(token), typeof(T)).ConfigureAwait(false);
@@ -279,176 +244,6 @@ internal sealed partial class MultilayerCache
             return ReplayAnswer.Skipped;
         }
     }
-
-    // The marks are set at every restore, with notes or not, so a note that comes just after one drains on a view and a sample taken since. The node list is read once for the drain: nothing else reads it after a restore.
-    private void ReplayRestored()
-    {
-        if (_replay is not { } replay || _replayTier is not { } tier)
-        {
-            return;
-        }
-
-        Volatile.Write(ref _restoreGeneration, tier.ReplayView.Generation);
-        Volatile.Write(ref _restoredAt, _clock.GetTimestamp());
-        Volatile.Write(ref _replayRead, 1);
-        if (replay.Count > 0)
-        {
-            ReplayAgain(replay);
-        }
-    }
-
-    // Each view is the other trigger: it covers a list that was held, a script that failed and a tier that never went down. A view that drops the notes does so at once, whatever the connection reads, so a node that leaves no stamped tombstone cannot lose its removal to a replay by leaving before the next view.
-    private void ReplayViewTaken()
-    {
-        if (_replay is not { Count: > 0 } replay || _replayTier is not { } tier)
-        {
-            return;
-        }
-
-        if (tier.ReplayView.Verdict == ReplayVerdict.Drop)
-        {
-            replay.DropAll();
-        }
-        else if (!GetInnerCacheDisconnected())
-        {
-            ReplayAgain(replay);
-        }
-    }
-
-    private void ReplayAgain(WriteReplay replay)
-    {
-        Volatile.Write(ref _replayAgain, 1);
-        StartDrain(replay);
-    }
-
-    private void StartDrain(WriteReplay replay)
-    {
-        if (Interlocked.CompareExchange(ref _replaying, 1, 0) == 0)
-        {
-            // No token: the drain stops at shutdown by its own check of Disposed, and a start the token cancelled would leave the replaying flag set, since only the drain's finally clears it.
-            Volatile.Write(ref _drain, Task.Run(() => DrainReplayAsync(replay), CancellationToken.None));
-        }
-    }
-
-    private async Task DrainReplayAsync(WriteReplay replay)
-    {
-        try
-        {
-            while (!Disposed && Interlocked.Exchange(ref _replayAgain, 0) == 1)
-            {
-                if (GetInnerCacheDisconnected())
-                {
-                    return;
-                }
-
-                // Cleared after the read: a restore during it asks for no second read, and its own marks decide whether this view serves.
-                if (Volatile.Read(ref _replayRead) == 1)
-                {
-                    await _replayTier!.ReadViewAsync(CancellationToken.None).ConfigureAwait(false);
-                    Volatile.Write(ref _replayRead, 0);
-                }
-
-                await ReplayPassAsync(replay, _replayTier!).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            Volatile.Write(ref _replaying, 0);
-
-            // A trigger that came after the last pass, before the flag was cleared, is run now.
-            if (Volatile.Read(ref _replayAgain) == 1 && !Disposed)
-            {
-                StartDrain(replay);
-            }
-        }
-    }
-
-    private async Task ReplayPassAsync(WriteReplay replay, IReplayTier tier)
-    {
-        var view = tier.ReplayView;
-        if (view.Verdict == ReplayVerdict.Drop)
-        {
-            replay.DropAll();
-            return;
-        }
-
-        if (view.Generation <= Volatile.Read(ref _restoreGeneration) || view.Verdict != ReplayVerdict.Open || tier.StampClock is not { Usable: true } stamps || !stamps.SampledSince(Volatile.Read(ref _restoredAt)))
-        {
-            return;
-        }
-
-        TimeSpan horizon;
-        try
-        {
-            horizon = tier.Horizon;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogReplayHorizonUnread(ex);
-            return;
-        }
-
-        if (horizon <= TimeSpan.Zero && Interlocked.Exchange(ref _horizonWarned, 1) == 0)
-        {
-            LogReplayHorizonNone(horizon);
-        }
-
-        foreach (var (key, note) in replay.Snapshot())
-        {
-            if (Disposed || GetInnerCacheDisconnected() || !await ReplayNoteAsync(replay, tier, stamps, horizon, key, note).ConfigureAwait(false))
-            {
-                return;
-            }
-        }
-    }
-
-    // False ends the pass: the tier is not open for a replay any more, or it did not take this one and the rest would wait as long.
-    private async Task<bool> ReplayNoteAsync(WriteReplay replay, IReplayTier tier, WriteStampClock stamps, TimeSpan horizon, string key, WriteReplay.Note note)
-    {
-        // The verdict is read again before each send: a view that came during the pass may have dropped or held the replay.
-        switch (tier.ReplayView.Verdict)
-        {
-            case ReplayVerdict.Drop:
-                replay.DropAll();
-                return false;
-            case not ReplayVerdict.Open:
-                return false;
-        }
-
-        if (!replay.IsCurrent(key, note))
-        {
-            return true;
-        }
-
-        // The age is the monotonic time since the note, not the distance of its stamp from the clock, which a step moves.
-        var age = _clock.GetElapsedTime(note.Born);
-        if (age >= horizon)
-        {
-            replay.Expire(key, note);
-            return true;
-        }
-
-        // The server's time at the note less its stamp: a clock that stepped between the note and a sample says so here. The offset is the newest one.
-        if (stamps.OffsetMilliseconds is not { } offset || Math.Abs(offset - (note.Stamp - (stamps.Now() - (long)age.TotalMilliseconds))) > (long)WriteStampClock.Cut.TotalMilliseconds)
-        {
-            replay.Skew(key, note);
-            return true;
-        }
-
-        if (await note.Replay(note, CancellationToken.None).ConfigureAwait(false) is ReplayAnswer.Failed or ReplayAnswer.Held)
-        {
-            return false;
-        }
-
-        replay.Complete(key, note);
-        return true;
-    }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Every write kept for replay is dropped at its first pass: the longest a note may wait is {Horizon}. The RemoveTombstone grace must be longer than the connection's command timeout.")]
-    private partial void LogReplayHorizonNone(TimeSpan horizon);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The replay of writes made while the shared tier was down waits: the longest a note may wait could not be read.")]
-    private partial void LogReplayHorizonUnread(Exception exception);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "The write of {CacheKey} made while the shared tier was down is not queued for replay: the queue is full.")]
     private partial void LogReplayQueueFull(LoggedKey cacheKey);

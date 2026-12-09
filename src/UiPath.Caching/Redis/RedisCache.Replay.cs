@@ -77,7 +77,7 @@ internal sealed partial class RedisCache : IReplayTier
 
     ReplayView IReplayTier.ReplayView => FrameWrites.ReplayView;
 
-    TimeSpan IReplayTier.Horizon => _writeStamp && _tombstoneGrace is { } grace ? grace - CommandTimeout : TimeSpan.Zero;
+    TimeSpan IReplayTier.Horizon => _writeStamp && ReplayGrace is { } grace ? grace - CommandTimeout : TimeSpan.Zero;
 
     private TimeSpan CommandTimeout => _commandTimeout ??= ReadCommandTimeout();
 
@@ -112,7 +112,7 @@ internal sealed partial class RedisCache : IReplayTier
     async ValueTask<ReplayAnswer> IReplayTier.ReplayRemoveAsync(CacheKey cacheKey, long stamp, ushort random, CancellationToken cancellationToken)
     {
         var redisKey = ToRedisKey(cacheKey, cancellationToken);
-        if (_tombstoneGrace is not { } grace || !_writeStamp)
+        if (ReplayGrace is not { } grace || !_writeStamp)
         {
             return ReplayAnswer.Skipped;
         }
@@ -173,7 +173,7 @@ internal sealed partial class RedisCache : IReplayTier
 
     private async ValueTask<ReplayAnswer> ReplayAsync(RedisKey redisKey, string operation, long stamp, long ttlMilliseconds, RedisValue bytes, RedisValue inner, CancellationToken token)
     {
-        if (!RewriteScriptsOn)
+        if (!ReplayScriptsOn)
         {
             return ReplayAnswer.Failed;
         }
@@ -200,7 +200,7 @@ internal sealed partial class RedisCache : IReplayTier
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
         {
-            _rewriteScriptRefused(ex);
+            ReplayScriptsRefused(ex);
             return ReplayAnswer.Failed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
@@ -208,5 +208,11 @@ internal sealed partial class RedisCache : IReplayTier
             LogRedisCacheException(ex);
             return ReplayAnswer.Failed;
         }
+    }
+
+    private void ReplayScriptsRefused(Exception ex)
+    {
+        ReplayScriptRefused();
+        LogRewriteScriptRefused(ex);
     }
 }
