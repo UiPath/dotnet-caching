@@ -19,6 +19,8 @@ internal static partial class FrameScripts
         end
         local a, b, f = string.byte(h, 1, 3)
         if a == 15 and b and b >= 48 and b <= 57 then return {3, '', t} end
+        local stamped = f and f >= 32 and f < 64
+        if stamped then f = f - 32 end
         if a ~= 14 or b ~= 1 or not f or f > 7 or bit.band(f, 1) == 0 or #h < 15 then return {1, '', t} end
         local w = string.byte(h, 12) + 256 * string.byte(h, 13) + 65536 * string.byte(h, 14) + 16777216 * string.byte(h, 15)
         if w == 0 then return {1, '', t} end
@@ -35,6 +37,10 @@ internal static partial class FrameScripts
           o = o + 2
           if l == 0 or l > 1024 or l > n - o then return {1, '', t} end
           o = o + l
+        end
+        if stamped then
+          if n - o < 8 then return {1, '', t} end
+          o = o + 8
         end
         if n > o then
           local c = string.byte(redis.call('GETRANGE', KEYS[1], o, o))

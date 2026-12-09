@@ -203,11 +203,11 @@ public sealed class ConditionalRefreshRedisAllocationTests(RedisContainerFixture
         RedisValue stored = raw;
         var life = TimeSpan.FromMinutes(1);
 
-        RedisCache.SendFormFor(stored, life, open: true);
-        RedisCache.SendFormFor(stored, life, open: false);
+        RedisCache.SendFormFor(stored, life, new RedisCache.SendGate(true, true));
+        RedisCache.SendFormFor(stored, life, new RedisCache.SendGate(false, true));
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var (openBytes, openTtl) = RedisCache.SendFormFor(stored, life, open: true);
-        var (closedBytes, closedTtl) = RedisCache.SendFormFor(stored, life, open: false);
+        var (openBytes, openTtl) = RedisCache.SendFormFor(stored, life, new RedisCache.SendGate(true, true));
+        var (closedBytes, closedTtl) = RedisCache.SendFormFor(stored, life, new RedisCache.SendGate(false, true));
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         openBytes.Should().Be(stored);

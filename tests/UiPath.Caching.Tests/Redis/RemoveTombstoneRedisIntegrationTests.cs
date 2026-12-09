@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
@@ -752,6 +753,38 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
         }
     }
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task A_generated_value_that_replaces_unreadable_bytes_is_stamped_when_its_generator_started(bool scripts, bool batch)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var redis = (RedisCache)(await Node("a", scripts, Grace, o => { o.EntryMetadataEnabled = true; o.WriteStamp = true; })).Provider.CreateCache();
+        // The gate is init-only and the provider takes it from the negotiation, which this row has no use for.
+        typeof(RedisCache).GetField("<FrameWrites>k__BackingField", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(redis, new ClockStamps(Clock));
+        var a = (ICache)redis;
+        var key = $"it-{Guid.NewGuid():N}";
+        await a.SetAsync(key, "seed", Ttl, Ct);
+        var redisKey = Find(key);
+        await Raw.KeyDeleteAsync(redisKey);
+        var started = Clock.GetUtcNow().ToUnixTimeMilliseconds();
+
+        async Task Generate()
+        {
+            Clock.Advance(TimeSpan.FromSeconds(5));
+            await Raw.StringSetAsync(redisKey, "not json{", Ttl);
+        }
+
+        _ = batch
+            ? await BatchAsync(a, key, Generate)
+            : await a.GetOrAddAsync<string>(key, async _ => { await Generate(); return "from-a"; }, Ttl, Ct);
+
+        EntryFrame.TryReadWriteStamp((byte[])(await Raw.StringGetAsync(redisKey))!, out var stamp).Should().BeTrue("the generated value replaced the unreadable bytes as a frame");
+        stamp.Should().Be(started, "the replace is stamped when the generator started, as a fill is, not when it stored");
+    }
+
+    [Theory]
     [InlineData(false, 1, "from-a")]
     [InlineData(true, 1, "from-a")]
     [InlineData(false, 10, "unreadable")]
@@ -925,5 +958,14 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
 
         public string[] Unreadable() =>
             [.. telemetry.Metrics.Where(m => m.Name == ValueReader.UnreadableMetric).Select(m => m.Properties!["format"]?.ToString() ?? string.Empty)];
+    }
+
+    private sealed class ClockStamps(TimeProvider clock) : IEntryFrameWrites
+    {
+        public bool Configured => true;
+
+        public bool Allowed => true;
+
+        public long WriteStampNow() => clock.GetUtcNow().ToUnixTimeMilliseconds();
     }
 }

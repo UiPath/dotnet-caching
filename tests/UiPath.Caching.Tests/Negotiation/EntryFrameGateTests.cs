@@ -25,7 +25,7 @@ public class EntryFrameGateTests
 
         var negotiation = node.GetRequiredService<FormatNegotiation>();
         negotiation.IsActive.Should().BeTrue();
-        negotiation.Advertisement!.ValueReads.Should().Equal("json", NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame);
+        negotiation.Advertisement!.ValueReads.Should().Equal("json", NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame);
         negotiation.Negotiator.Should().NotBeNull();
     }
 

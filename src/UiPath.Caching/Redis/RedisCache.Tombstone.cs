@@ -44,6 +44,10 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Runs when a fill's read has been answered with a tombstone and before the age is judged; tests let time pass there, as it does while the answer is in flight.</summary>
     internal Action? AfterFillRead { get; set; }
 
+    // A stamped nonce while stamps are written, else the random one an older build writes; a replay loses against the second kind. The low 16 bits count per instance from a random start, so two removals of one node within a millisecond never leave equal bytes, which a compare-and-swap of a tombstone relies on.
+    internal RedisValue NewTombstone(TimeSpan grace) =>
+        WriteStampNow() is not 0 and var stamp ? TombstoneValue.Create((long)grace.TotalMilliseconds, stamp, (ushort)Interlocked.Increment(ref _nonceSequence)) : TombstoneValue.Create((long)grace.TotalMilliseconds);
+
     private protected override Task<TimeSpan?> TimeToLiveOfAsync(RedisKey key)
     {
         if (EntryMetadataEnabled)
@@ -68,8 +72,6 @@ internal sealed partial class RedisCache : IFencedFillTier
     private static bool IsOne(RedisResult? reply) => reply is { IsNull: false } && (long)reply == 1;
 
     private static bool IsTombstoneHead(RedisValue head) => !head.IsNull && TombstoneValue.IsHead(((ReadOnlyMemory<byte>)head).Span);
-
-    private static RedisValue NewTombstone(TimeSpan grace) => TombstoneValue.Create((long)grace.TotalMilliseconds);
 
     private async Task<TimeSpan?> TimeToLiveUnlessTombstoneAsync(RedisKey key)
     {
@@ -375,15 +377,15 @@ internal sealed partial class RedisCache : IFencedFillTier
         return false;
     }
 
-    /// <summary>Replaces the unreadable bytes the key holds, and only those: a removal or write that landed since has changed the key, which is <see cref="UnreadableReplace.Changed"/> for the fill to decide again.</summary>
-    private ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, CancellationToken token)
+    /// <summary>Replaces the unreadable bytes the key holds, and only those: a removal or write that landed since has changed the key, which is <see cref="UnreadableReplace.Changed"/> for the fill to decide again. <paramref name="age"/> is how long ago a generated value was read from its origin, which its write stamp is behind the clock.</summary>
+    private ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset deadline, TFormat format, CancellationToken token, TimeSpan age = default)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
-            ? ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, token)
-            : ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, token);
+            ? ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, token, age)
+            : ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, format.Frame.Anchor), format, token, age);
 
     /// <summary>As the overload above, with the deadline whose anchor its replace evaluates after the read.</summary>
-    private async ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, TFormat format, CancellationToken token)
+    private async ValueTask<UnreadableReplace> ReplaceUnreadableAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, T? value, TDeadline deadline, TFormat format, CancellationToken token, TimeSpan age = default)
         where TFormat : struct, IValueFormat
         where TDeadline : struct, IWriteDeadline
     {
@@ -423,7 +425,7 @@ internal sealed partial class RedisCache : IFencedFillTier
             {
                 if (!NeverFramed<TFormat>())
                 {
-                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom, age).Stored;
                 }
 
                 return await ReplaceUntilAsync(redisKey, held, serialized, deadline).ConfigureAwait(false) switch

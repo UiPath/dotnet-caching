@@ -14,6 +14,10 @@ internal static class TombstoneValue
 
     private const byte Separator = (byte)':';
     private const int NonceLength = 16;
+    private const int StampDigits = 12;
+    private const int RandomBits = 16;
+    private const ulong StampMarker = 1UL << 63;
+    private const ulong StampMarkerOfDigits = 1UL << ((StampDigits * 4) - 1);
 
     public static byte[] Create(long graceMilliseconds) => Create(graceMilliseconds, Random.Shared.NextInt64());
 
@@ -28,7 +32,31 @@ internal static class TombstoneValue
         return bytes;
     }
 
+    /// <summary>A tombstone whose nonce says when it was written: the top bit set, which no random nonce has, 47 bits of Unix milliseconds, then <paramref name="random"/>.</summary>
+    public static byte[] Create(long graceMilliseconds, long stampMilliseconds, ushort random) =>
+        Create(graceMilliseconds, unchecked((long)(StampMarker | ((ulong)stampMilliseconds << RandomBits) | random)));
+
     public static bool Is(RedisValue value) => TryRead(value, out _);
+
+    /// <summary>The Unix milliseconds a stamped tombstone was written at; false for a tombstone with a random nonce.</summary>
+    public static bool TryReadStamp(RedisValue value, out long stampMilliseconds)
+    {
+        stampMilliseconds = 0;
+        if (!TryRead(value, out _))
+        {
+            return false;
+        }
+
+        var bytes = ((ReadOnlyMemory<byte>)value).Span;
+        var nonce = bytes[(bytes.IndexOf(Separator) + 1)..];
+        if (!Utf8Parser.TryParse(nonce[..StampDigits], out ulong digits, out _, 'x') || digits < StampMarkerOfDigits)
+        {
+            return false;
+        }
+
+        stampMilliseconds = (long)(digits - StampMarkerOfDigits);
+        return true;
+    }
 
     public static bool TryRead(RedisValue value, out long graceMilliseconds)
     {

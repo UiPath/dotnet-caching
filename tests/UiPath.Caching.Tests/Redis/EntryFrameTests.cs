@@ -136,7 +136,8 @@ public class EntryFrameTests
 
     [Theory]
     [InlineData("0E0110", true)]
-    [InlineData("0E0120", false)]
+    [InlineData("0E0120", true)]
+    [InlineData("0E0140", false)]
     public void LooksFramed_accepts_the_deadline_flag(string hex, bool expected) =>
         EntryFrame.LooksFramed(Convert.FromHexString(hex)).Should().Be(expected);
 

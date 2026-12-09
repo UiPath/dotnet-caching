@@ -730,6 +730,163 @@ public class FormatNegotiatorTests
         _telemetry.Metrics.Should().NotContain(m => m.Name == Metrics.FormatFallback);
     }
 
+    [Fact]
+    public void Stamps_need_every_node_to_read_them_and_a_clock_known_to_be_close_to_the_servers()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromMinutes(5));
+        var log = new RecordedLogger();
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            log,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: stamps);
+        var frames = (IEntryFrameWrites)sut;
+        var unstamped = 0;
+        sut.OnUnstampedWrite = () => unstamped++;
+        var current = Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame]);
+        Settle(sut, View(current));
+
+        frames.WriteStampNow().Should().Be(0, "no sample yet counts as above the cut");
+
+        stamps.Observe(stamps.Now() + 5_000, stamps.Now(), stamps.Now());
+        frames.WriteStampNow().Should().Be(0, "an offset above the cut");
+        unstamped.Should().Be(2, "each write that goes out with no stamp is reported");
+        log.Records.Count(r => r.Message.Contains("writes no stamps", StringComparison.Ordinal)).Should().Be(1, "and said once");
+
+        stamps.Observe(stamps.Now() + 400, stamps.Now(), stamps.Now());
+        frames.WriteStampNow().Should().Be(stamps.Now());
+
+        sut.Observe(View(current, FrameNode("legacy")));
+        frames.WriteStampNow().Should().Be(0, "a node that does not read flag 32 closes the gate");
+        frames.Allowed.Should().BeTrue("ordinary frames stay open");
+        _telemetry.Metrics.Should().NotContain(m => m.Name == Metrics.FormatFallback);
+    }
+
+    [Fact]
+    public void An_unstamped_write_is_logged_once_for_a_cause_that_stays_and_never_for_the_rollout()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromMinutes(5));
+        var log = new RecordedLogger();
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            log,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: stamps);
+        var frames = (IEntryFrameWrites)sut;
+        var unstamped = 0;
+        sut.OnUnstampedWrite = () => unstamped++;
+        var current = Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame]);
+        int Said() => log.Records.Count(r => r.Message.Contains("writes no stamps", StringComparison.Ordinal));
+
+        frames.WriteStampNow().Should().Be(0, "the clock has no sample yet");
+        stamps.Observe(stamps.Now(), stamps.Now(), stamps.Now());
+        sut.Observe(View(current));
+        frames.WriteStampNow().Should().Be(0, "the upgrade hold has not passed");
+        unstamped.Should().Be(2, "each is reported");
+        Said().Should().Be(0, "the no-sample state and the upgrade hold are the rollout");
+
+        _clock.Advance(_options.UpgradeHold);
+        sut.Observe(View(current));
+        stamps.Observe(stamps.Now(), stamps.Now(), stamps.Now());
+        frames.WriteStampNow().Should().Be(stamps.Now());
+
+        sut.Observe(View(current, FrameNode("legacy")));
+        frames.WriteStampNow().Should().Be(0);
+        frames.WriteStampNow().Should().Be(0);
+
+        unstamped.Should().Be(4);
+        Said().Should().Be(1, "a node that does not read stamps is a cause that stays, and is said once");
+    }
+
+    [Fact]
+    public void The_stamp_gate_follows_the_nodes_that_read_stamps_and_is_closed_without_a_clock()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromMinutes(5));
+        FormatNegotiator Build(WriteStampClock? clock) => new(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            new RecordedLogger(),
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: clock);
+        var current = Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame]);
+        var sut = Build(stamps);
+        var frames = (IEntryFrameWrites)sut;
+        Settle(sut, View(current));
+
+        frames.StampAllowed.Should().BeTrue("every node reads stamps");
+
+        sut.Observe(View(current, FrameNode("legacy")));
+        frames.StampAllowed.Should().BeFalse("a node that does not read flag 32 closes it");
+        frames.Allowed.Should().BeTrue("ordinary frames stay open");
+
+        var bare = Build(null);
+        Settle(bare, View(current));
+        ((IEntryFrameWrites)bare).StampAllowed.Should().BeFalse("with no clock the node does not stamp");
+    }
+
+    [Fact]
+    public void A_sample_older_than_the_age_limit_is_no_cause_to_warn_about()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromSeconds(30));
+        var log = new RecordedLogger();
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            log,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: stamps);
+        var frames = (IEntryFrameWrites)sut;
+        Settle(sut, View(Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame])));
+        stamps.Observe(stamps.Now(), stamps.Now(), stamps.Now());
+        _clock.Advance(TimeSpan.FromMinutes(2));
+
+        frames.WriteStampNow().Should().Be(0, "the sample is older than the limit");
+
+        log.Records.Should().NotContain(r => r.Message.Contains("writes no stamps", StringComparison.Ordinal), "an old sample is a pause in the ticks, which a tick ends");
+    }
+
+    [Fact]
+    public void A_server_that_refused_the_node_list_scripts_is_named_as_the_cause_when_a_write_goes_out_unstamped()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromMinutes(5));
+        var log = new RecordedLogger();
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            log,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: stamps);
+        var frames = (IEntryFrameWrites)sut;
+        Settle(sut, View(Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame])));
+        stamps.NoteScriptsRefused();
+
+        frames.WriteStampNow().Should().Be(0);
+
+        log.Records.Should().ContainSingle(r => r.Message.Contains("refused the node list scripts", StringComparison.Ordinal));
+    }
+
     private static (string Id, NodeAdvertisement Ad) FrameNode(string id) =>
         Node(id, ["10", NodeAdvertisement.Frame1], new Dictionary<string, IReadOnlyList<string>> { ["plain"] = ["json", "10"] });
 

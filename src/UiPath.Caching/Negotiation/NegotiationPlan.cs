@@ -44,6 +44,7 @@ internal static class NegotiationPlan
         {
             reads.Add(NodeAdvertisement.Frame1);
             reads.Add(NodeAdvertisement.PreciseFrame);
+            reads.Add(NodeAdvertisement.StampFrame);
         }
 
         var strict = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

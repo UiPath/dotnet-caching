@@ -50,6 +50,8 @@ static UiPath.Caching.Config.NamedCachingCollectionExtensions.AddNamedCachingOnP
 UiPath.Caching.Redis.RedisCacheProvider.CountFormatsByKeyAsync(UiPath.Caching.CacheKey keyPattern, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, long>!>!
 UiPath.Caching.Redis.RedisCacheOptions.RemoveTombstone.get -> System.TimeSpan?
 UiPath.Caching.Redis.RedisCacheOptions.RemoveTombstone.set -> void
+UiPath.Caching.Redis.RedisCacheOptions.WriteStamp.get -> bool
+UiPath.Caching.Redis.RedisCacheOptions.WriteStamp.set -> void
 UiPath.Caching.Redis.RedisCacheOptions.RemoveUnreadable.get -> bool
 UiPath.Caching.Redis.RedisCacheOptions.RemoveUnreadable.set -> void
 UiPath.Caching.Cache<T>.SetIfChangedAsync(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>

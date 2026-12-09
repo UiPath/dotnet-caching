@@ -26,6 +26,8 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private readonly int _eventSlot;
     private readonly int _frameSlot;
     private readonly int _preciseFrameSlot;
+    private readonly int _stampFrameSlot;
+    private readonly WriteStampClock? _stampClock;
     private readonly FormatNegotiationOptions _options;
     private readonly TimeProvider _clock;
     private readonly ICachingTelemetryProvider _telemetry;
@@ -40,6 +42,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private volatile Snapshot _snapshot;
     private long _lastView;
     private long _generation;
+    private int _unstampedLogged;
     private long? _graceStart;
     private bool _hasView;
     private bool _failed;
@@ -55,7 +58,9 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         IReadOnlyList<string>? eventTokens = null,
         IFormatWriteGate? writeGate = null,
         IReadOnlyList<string>? frameTokens = null,
-        IReadOnlyList<string>? preciseFrameTokens = null)
+        IReadOnlyList<string>? preciseFrameTokens = null,
+        IReadOnlyList<string>? stampFrameTokens = null,
+        WriteStampClock? stampClock = null)
     {
         options.Validate();
         _writeGate = writeGate;
@@ -65,8 +70,11 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
             .. eventTokens is null ? [] : new[] { new Slot(null, eventTokens, [], []) },
             .. frameTokens is null ? [] : new[] { new Slot(null, frameTokens, [], [], IsFrame: true) },
             .. preciseFrameTokens is null ? [] : new[] { new Slot(null, preciseFrameTokens, [], [], IsFrame: true) },
+            .. stampFrameTokens is null ? [] : new[] { new Slot(null, stampFrameTokens, [], [], IsFrame: true) },
         ];
         var next = _slots.Length;
+        _stampFrameSlot = stampFrameTokens is null ? -1 : --next;
+        _stampClock = stampClock;
         _preciseFrameSlot = preciseFrameTokens is null ? -1 : --next;
         _frameSlot = frameTokens is null ? -1 : --next;
         _eventSlot = eventTokens is null ? -1 : next - 1;
@@ -101,6 +109,28 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     bool IEntryFrameWrites.Allowed => WritesFrames;
 
     bool IEntryFrameWrites.PreciseAllowed => WritesFrames && FrameAllowed(_preciseFrameSlot);
+
+    bool IEntryFrameWrites.StampAllowed => _stampClock is not null && WritesFrames && FrameAllowed(_stampFrameSlot);
+
+    /// <summary>Runs for each write that goes out with no stamp while the option is on: a node that does not read stamps, or a clock not known to be close to the server's. A seam for tests, so the write path keeps no shared counter.</summary>
+    internal Action? OnUnstampedWrite { get; set; }
+
+    long IEntryFrameWrites.WriteStampNow()
+    {
+        if (_stampClock is not { } stamps)
+        {
+            return 0;
+        }
+
+        var stamp = stamps.Stamp();
+        if (stamp != 0 && WritesFrames && FrameAllowed(_stampFrameSlot))
+        {
+            return stamp;
+        }
+
+        NoteUnstamped(stamps, stamp != 0);
+        return 0;
+    }
 
     TResult IEntryFrameWrites.WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit)
     {
@@ -229,6 +259,44 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
             { Settled: false } => ReasonSettling,
             _ => null,
         };
+    }
+
+    // Said once, and only for a cause that stays: scripts the server refuses, a clock whose newest sample is not within the cut, or a node list that blocks the stamp. The upgrade hold, a list still settling, a clock with no sample yet, a sample that is old and a clock that stepped since it are the rollout or pass at the next tick, and say nothing.
+    private void NoteUnstamped(WriteStampClock stamps, bool clockUsable)
+    {
+        OnUnstampedWrite?.Invoke();
+        if (Volatile.Read(ref _unstampedLogged) != 0)
+        {
+            return;
+        }
+
+        var reason = UnstampedReason(stamps, clockUsable);
+        if (reason is not null && Interlocked.Exchange(ref _unstampedLogged, 1) == 0)
+        {
+            _logger.LogWarning(
+                "WriteStamp is on, but this node writes no stamps: {Reason}. Writes go out as before, and a replay of a write that missed the shared tier cannot tell them from an older one.",
+                reason);
+        }
+    }
+
+    private string? UnstampedReason(WriteStampClock stamps, bool clockUsable)
+    {
+        if (!clockUsable)
+        {
+            if (stamps.ScriptsRefused)
+            {
+                return "the server refused the node list scripts, so the clock gets no sample";
+            }
+
+            return stamps.Sampled && !stamps.WithinCut ? "its clock is not within 1 second of the server's" : null;
+        }
+
+        if (_stampFrameSlot >= 0 && _reasons[_stampFrameSlot] is { } blocked and not (ReasonNoView or ReasonSettling))
+        {
+            return $"the node list blocks it ({blocked})";
+        }
+
+        return null;
     }
 
     // A closure seen here lasts until a view restarts the hold and publishes its snapshot, so reopening before that never resumes the write: the closure is recorded against the newest snapshot, under the lock the view takes, so it is either counted by that view or stands for the snapshot it publishes.
@@ -364,39 +432,45 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         return _clock.GetElapsedTime(_candidateSince[i]!.Value, now) >= _options.UpgradeHold;
     }
 
+    private bool ExtendsFrames(int i) => i == _preciseFrameSlot || i == _stampFrameSlot;
+
+    private void ReportFallback(int i)
+    {
+        var slot = _slots[i];
+        var kind = slot.Kind;
+        _telemetry.TrackMetric(
+            Metrics.FormatFallback,
+            1,
+            slot.Writer is null
+                ? [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind)]
+                : [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind), new("policy", string.Join(',', slot.Policies))]);
+        if (slot.IsFrame)
+        {
+            _logger.LogWarning("Entry frame writes stopped: {Reason}.", _reasons[i]);
+        }
+        else
+        {
+            _logger.LogWarning("The {Kind} format {Format} falls back to JSON: {Reason}.", kind, string.Join('+', slot.Tokens), _reasons[i]);
+        }
+    }
+
     private void Transition(WriterState[] previous, bool[] allowed)
     {
         for (var i = 0; i < allowed.Length; i++)
         {
-            // The precise slot extends ordinary frame writes, whose slot owns the fallback to JSON.
-            if (i == _preciseFrameSlot)
+            // The precise and stamp slots extend ordinary frame writes, whose slot owns the fallback to JSON.
+            if (ExtendsFrames(i))
             {
                 continue;
             }
 
-            var slot = _slots[i];
-            var kind = slot.Kind;
-            var format = string.Join('+', slot.Tokens);
             if (previous[i].Allowed && !allowed[i])
             {
-                _telemetry.TrackMetric(
-                    Metrics.FormatFallback,
-                    1,
-                    slot.Writer is null
-                        ? [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind)]
-                        : [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind), new("policy", string.Join(',', slot.Policies))]);
-                if (slot.IsFrame)
-                {
-                    _logger.LogWarning("Entry frame writes stopped: {Reason}.", _reasons[i]);
-                }
-                else
-                {
-                    _logger.LogWarning("The {Kind} format {Format} falls back to JSON: {Reason}.", kind, format, _reasons[i]);
-                }
+                ReportFallback(i);
             }
             else if (!previous[i].Allowed && allowed[i])
             {
-                _logger.LogInformation("The {Kind} format {Format} is now written.", kind, format);
+                _logger.LogInformation("The {Kind} format {Format} is now written.", _slots[i].Kind, string.Join('+', _slots[i].Tokens));
             }
         }
     }

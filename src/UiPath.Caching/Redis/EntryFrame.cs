@@ -21,7 +21,9 @@ internal readonly struct EntryFrame
     // No negotiation slot of its own, unlike the precise flag: no released build reads frames without knowing this flag.
     // A build of main from before it takes such a frame for a plain value, so it must not share Redis with a client-clock node.
     private const byte DeadlineFlag = 16;
-    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag | DeadlineFlag;
+    // Written only while every node on the node list reads it (the frame-stamp advertisement). A build from before it takes such a frame for a plain value.
+    private const byte StampFlag = 32;
+    private const byte AllFlags = WindowFlag | LastModifiedFlag | ETagFlag | PreciseFlag | DeadlineFlag | StampFlag;
     private const int PreciseHeadLength = ExpirationOffset + 2 * sizeof(long);
     private const string ReservedInnerMessage = "An entry frame cannot contain a frame or tombstone header.";
     private const string NoFlagMessage = "An entry frame requires a window or a validator.";
@@ -61,26 +63,35 @@ internal readonly struct EntryFrame
     public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame) =>
         TryRead(stored, out frame, decodeETag: true);
 
-    public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame, bool decodeETag)
+    public static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame, bool decodeETag) =>
+        TryRead(stored, out frame, decodeETag, out _);
+
+    /// <summary>Reads the write stamp of a frame: the Unix milliseconds of the node's clock for the write, null for a frame written without one. A set is stamped as it is stored. A get-or-add or a fill is stamped when its generator started, the moment the value was read from its origin, as a removal's fence counts it. False when <paramref name="stored"/> is no frame.</summary>
+    public static bool TryReadWriteStamp(ReadOnlyMemory<byte> stored, out long? stamp) =>
+        TryRead(stored, out _, decodeETag: false, out stamp);
+
+    /// <summary>The frame without its write stamp, which sits last in the head: the inner bytes when nothing else is left to say, else a copy with flag 32 and the eight bytes gone. False when <paramref name="stored"/> is no frame or carries no stamp.</summary>
+    public static bool TryStripStamp(ReadOnlyMemory<byte> stored, out ReadOnlyMemory<byte> stripped)
     {
-        frame = default;
-        var bytes = stored.Span;
-        if (bytes.Length < ExpirationOffset || bytes[0] != Header || bytes[1] != Version || bytes[2] is 0 or > AllFlags)
+        stripped = default;
+        if (!TryRead(stored, out var frame, decodeETag: false, out var stamp) || stamp is null)
         {
             return false;
         }
 
-        var flags = bytes[2];
-        var offset = ExpirationOffset;
-        if (!TryReadWindow(bytes, flags, ref offset, out var expiration, out var window, out var physicalUntil) ||
-            !TryReadLastModified(bytes, flags, ref offset, out var lastModified) ||
-            !TryReadETag(bytes, flags, ref offset, out var etag) ||
-            StartsWithReservedHeader(bytes[offset..]))
+        var flags = (byte)(stored.Span[2] & ~StampFlag);
+        if (flags == 0)
         {
-            return false;
+            stripped = frame.Inner;
+            return true;
         }
 
-        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..], physicalUntil, (flags & DeadlineFlag) != 0);
+        var head = stored.Length - frame.Inner.Length - sizeof(long);
+        var result = new byte[stored.Length - sizeof(long)];
+        stored.Span[..head].CopyTo(result);
+        result[2] = flags;
+        frame.Inner.Span.CopyTo(result.AsSpan(head));
+        stripped = result;
         return true;
     }
 
@@ -117,39 +128,39 @@ internal readonly struct EntryFrame
     public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators) =>
         Write(inner, expiration, window, validators, MeasureETag(validators?.ETag, out _));
 
-    public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators, int etagLength)
+    public static byte[] Write(ReadOnlySpan<byte> inner, DateTimeOffset expiration, TimeSpan window, EntryValidators? validators, int etagLength, long stamp = 0)
     {
         if (StartsWithReservedHeader(inner))
         {
             throw new ArgumentException(ReservedInnerMessage, nameof(inner));
         }
 
-        var length = HeadLengthOf(window, deadline: false, validators, etagLength);
+        var length = HeadLengthOf(window, deadline: false, validators, etagLength, stamp);
         var result = new byte[checked(length + inner.Length)];
-        WriteHead(result.AsSpan(0, length), expiration, window, deadline: false, validators, etagLength);
+        WriteHead(result.AsSpan(0, length), expiration, window, deadline: false, validators, etagLength, stamp);
         inner.CopyTo(result.AsSpan(length));
         return result;
     }
 
     /// <summary>A frame that holds the key's deadline, <see cref="DateTimeOffset.MaxValue"/> for no TTL, and the validators.</summary>
-    public static byte[] WriteDeadline(ReadOnlySpan<byte> inner, DateTimeOffset expiration, EntryValidators? validators, int etagLength)
+    public static byte[] WriteDeadline(ReadOnlySpan<byte> inner, DateTimeOffset expiration, EntryValidators? validators, int etagLength, long stamp = 0)
     {
         if (StartsWithReservedHeader(inner))
         {
             throw new ArgumentException(ReservedInnerMessage, nameof(inner));
         }
 
-        var length = HeadLengthOf(TimeSpan.Zero, deadline: true, validators, etagLength);
+        var length = HeadLengthOf(TimeSpan.Zero, deadline: true, validators, etagLength, stamp);
         var result = new byte[checked(length + inner.Length)];
-        WriteHead(result.AsSpan(0, length), expiration, TimeSpan.Zero, deadline: true, validators, etagLength);
+        WriteHead(result.AsSpan(0, length), expiration, TimeSpan.Zero, deadline: true, validators, etagLength, stamp);
         inner.CopyTo(result.AsSpan(length));
         return result;
     }
 
     /// <summary>The length of the head <see cref="WriteHead"/> writes. A deadline head takes no window.</summary>
-    public static int HeadLengthOf(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    public static int HeadLengthOf(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength, long stamp = 0)
     {
-        var length = MeasureHead(window, deadline, validators, etagLength);
+        var length = MeasureHead(window, deadline, validators, etagLength, stamp);
         if (length == ExpirationOffset)
         {
             throw new ArgumentException(NoFlagMessage, nameof(validators));
@@ -159,7 +170,7 @@ internal readonly struct EntryFrame
     }
 
     /// <summary>Writes the head alone into <paramref name="head"/>, which is <see cref="HeadLengthOf"/> bytes, so a writer with room before the value completes the frame without copying the value.</summary>
-    public static void WriteHead(Span<byte> head, DateTimeOffset expiration, TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    public static void WriteHead(Span<byte> head, DateTimeOffset expiration, TimeSpan window, bool deadline, EntryValidators? validators, int etagLength, long stamp = 0)
     {
         var offset = ExpirationOffset;
         byte flags = 0;
@@ -189,17 +200,26 @@ internal readonly struct EntryFrame
             flags |= ETagFlag;
         }
 
+        if (stamp != 0)
+        {
+            flags |= StampFlag;
+        }
+
         head[0] = Header;
         head[1] = Version;
         head[2] = flags;
         WriteValidators(head, ref offset, validators, etagLength);
+        if (stamp != 0)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(head[offset..], stamp);
+        }
     }
 
     /// <summary>The longest head a write under <paramref name="spec"/> takes, which is the room to keep before its value. A write that drops the window takes a shorter one.</summary>
     public static int MaxHeadLength(in FrameSpec spec)
     {
         // Only a write without a window takes the deadline head, and the head with the window is the longer one.
-        var length = MeasureHead(spec.Window, spec.Deadline && spec.Window <= TimeSpan.Zero, spec.Validators, spec.ETagLength);
+        var length = MeasureHead(spec.Window, spec.Deadline && spec.Window <= TimeSpan.Zero, spec.Validators, spec.ETagLength, spec.Stamps ? 1 : 0);
 
         // The first three bytes alone are a head without a flag, which no write takes.
         return length == ExpirationOffset ? 0 : length;
@@ -282,8 +302,33 @@ internal readonly struct EntryFrame
         return new DateTimeOffset(Math.Min(until, deadline.UtcTicks), TimeSpan.Zero);
     }
 
+    private static bool TryRead(ReadOnlyMemory<byte> stored, out EntryFrame frame, bool decodeETag, out long? writeStamp)
+    {
+        frame = default;
+        writeStamp = null;
+        var bytes = stored.Span;
+        if (bytes.Length < ExpirationOffset || bytes[0] != Header || bytes[1] != Version || bytes[2] is 0 or > AllFlags)
+        {
+            return false;
+        }
+
+        var flags = bytes[2];
+        var offset = ExpirationOffset;
+        if (!TryReadWindow(bytes, flags, ref offset, out var expiration, out var window, out var physicalUntil) ||
+            !TryReadLastModified(bytes, flags, ref offset, out var lastModified) ||
+            !TryReadETag(bytes, flags, ref offset, out var etag) ||
+            !TryReadStamp(bytes, flags, ref offset, out writeStamp) ||
+            StartsWithReservedHeader(bytes[offset..]))
+        {
+            return false;
+        }
+
+        frame = new EntryFrame(expiration, window, decodeETag ? DecodeETag(etag) : null, lastModified, stored[offset..], physicalUntil, (flags & DeadlineFlag) != 0);
+        return true;
+    }
+
     // The one measure of a head. HeadLengthOf and MaxHeadLength both take it, so the room a writer keeps and the head written into it cannot drift apart.
-    private static int MeasureHead(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength)
+    private static int MeasureHead(TimeSpan window, bool deadline, EntryValidators? validators, int etagLength, long stamp)
     {
         var length = ExpirationOffset;
         if (deadline)
@@ -305,7 +350,7 @@ internal readonly struct EntryFrame
             length += sizeof(ushort) + etagLength;
         }
 
-        return length;
+        return stamp == 0 ? length : length + sizeof(long);
     }
 
     private static void WriteValidators(Span<byte> bytes, ref int offset, EntryValidators? validators, int etagLength)
@@ -456,6 +501,30 @@ internal readonly struct EntryFrame
 
         etag = bytes.Slice(offset, length);
         offset += length;
+        return true;
+    }
+
+    private static bool TryReadStamp(ReadOnlySpan<byte> bytes, byte flags, ref int offset, out long? stamp)
+    {
+        stamp = null;
+        if ((flags & StampFlag) == 0)
+        {
+            return true;
+        }
+
+        if (bytes.Length - offset < sizeof(long))
+        {
+            return false;
+        }
+
+        var milliseconds = BinaryPrimitives.ReadInt64LittleEndian(bytes[offset..]);
+        offset += sizeof(long);
+        if (milliseconds <= 0)
+        {
+            return false;
+        }
+
+        stamp = milliseconds;
         return true;
     }
 

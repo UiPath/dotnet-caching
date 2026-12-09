@@ -41,6 +41,9 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
 
     public RedisKey Key { get; } = key;
 
+    /// <summary>Takes the server milliseconds the write and read scripts return, when stamps are written.</summary>
+    public WriteStampClock? StampClock { get; init; }
+
     /// <summary>True once scripts were refused: then a read takes TIME and HGETALL as two commands, which on a cluster may reach two servers.</summary>
     public bool ScriptsRefused => _scriptsRefused;
 
@@ -69,12 +72,14 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
         {
             try
             {
-                await Database.ScriptEvaluateAsync(WriteScript, [Key], [nodeId, text], CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+                var before = StampClock?.Now() ?? 0;
+                var reply = await Database.ScriptEvaluateAsync(WriteScript, [Key], [nodeId, text], CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+                StampClock?.Observe((long)reply, before, StampClock.Now());
                 return;
             }
             catch (Exception ex) when (IsScriptRefusal(ex))
             {
-                _scriptsRefused = true;
+                NoteRefusal();
             }
         }
 
@@ -96,8 +101,10 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
         {
             try
             {
+                var before = StampClock?.Now() ?? 0;
                 var result = ((RedisResult[]?)await Database.ScriptEvaluateAsync(ReadScript, [Key], flags: CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false))!;
                 now = (long)result[0];
+                StampClock?.Observe(now, before, StampClock.Now());
                 var flat = ((RedisResult[]?)result[1])!;
                 entries = new HashEntry[flat.Length / 2];
                 for (var i = 0; i < entries.Length; i++)
@@ -107,7 +114,7 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
             }
             catch (Exception ex) when (IsScriptRefusal(ex))
             {
-                _scriptsRefused = true;
+                NoteRefusal();
                 (now, entries) = await ReadWithCommandsAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -147,7 +154,7 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
             }
             catch (Exception ex) when (IsScriptRefusal(ex))
             {
-                _scriptsRefused = true;
+                NoteRefusal();
             }
         }
 
@@ -177,5 +184,11 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
         var entries = Database.HashGetAllAsync(Key, CommandFlags.DemandMaster);
         var now = ServerTimeAsync(cancellationToken);
         return (await now.ConfigureAwait(false), await entries.WaitAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    private void NoteRefusal()
+    {
+        _scriptsRefused = true;
+        StampClock?.NoteScriptsRefused();
     }
 }
