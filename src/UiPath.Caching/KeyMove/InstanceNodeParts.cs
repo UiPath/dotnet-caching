@@ -19,4 +19,7 @@ internal sealed record InstanceNodeParts(
 
     /// <summary>The streams of each group; null retires none.</summary>
     public InstanceStreamParts? Streams { get; init; }
+
+    /// <summary>What the host knows of the gates; null leaves the node without gate inputs.</summary>
+    public InstanceGateParts? Gates { get; init; }
 }

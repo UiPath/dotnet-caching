@@ -14,6 +14,7 @@ internal sealed class RouterAdvertiser(
     ILogger logger) : IDisposable
 {
     private const int PruneEvery = 10;
+    private const string MirrorWriteFailed = "The router's node advertisement could not be written on the mirror; the next write retries.";
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(500);
 
     private readonly Lock _lifetimeGate = new();
@@ -31,6 +32,9 @@ internal sealed class RouterAdvertiser(
     public TimeSpan Gone => TimeSpan.FromTicks(Math.Max(interval.Ticks * 10, Fresh.Ticks * 2));
 
     public bool Stopped => Volatile.Read(ref _left) == 1;
+
+    /// <summary>A second node hash that gets every entry the store gets, such as the one on an instance move's source; its failures are logged only.</summary>
+    public RouterAdvertisementStore? Mirror { get; init; }
 
     internal Task Shutdown { get; private set; } = Task.CompletedTask;
 
@@ -67,7 +71,7 @@ internal sealed class RouterAdvertiser(
             await _writing.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await store.WriteAsync(Field, Current(), cancellationToken).ConfigureAwait(false);
+                await WriteStoresAsync(cancellationToken).ConfigureAwait(false);
                 return true;
             }
             finally
@@ -111,7 +115,7 @@ internal sealed class RouterAdvertiser(
             await _writing.WaitAsync(timeout.Token).ConfigureAwait(false);
             try
             {
-                await store.WriteAsync(Field, Current(), timeout.Token).ConfigureAwait(false);
+                await WriteStoresAsync(timeout.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -228,12 +232,48 @@ internal sealed class RouterAdvertiser(
         return !_stop.IsCancellationRequested;
     }
 
+    private async Task WriteStoresAsync(CancellationToken cancellationToken)
+    {
+        var current = Current();
+        await store.WriteAsync(Field, current, cancellationToken).ConfigureAwait(false);
+        if (Mirror is not { } mirror)
+        {
+            return;
+        }
+
+        // Capped at one interval, so a source that hangs delays no refresh of the store by more.
+        using var cap = new CancellationTokenSource(interval, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cap.Token);
+        try
+        {
+            await mirror.WriteAsync(Field, current, linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, MirrorWriteFailed);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // A stop ended the write; the entry on the mirror expires on its own.
+            _ = ex;
+        }
+    }
+
     private async Task PruneAsync()
+    {
+        await PruneAsync(store).ConfigureAwait(false);
+        if (Mirror is { } mirror)
+        {
+            await PruneAsync(mirror).ConfigureAwait(false);
+        }
+    }
+
+    private async Task PruneAsync(RouterAdvertisementStore target)
     {
         try
         {
-            var entries = await store.ReadAsync(_stop.Token).ConfigureAwait(false);
-            await store.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], _stop.Token).ConfigureAwait(false);
+            var entries = await target.ReadAsync(_stop.Token).ConfigureAwait(false);
+            await target.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], _stop.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

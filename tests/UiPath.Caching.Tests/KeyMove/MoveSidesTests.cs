@@ -582,7 +582,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         var sourceOptions = new RedisCacheOptions { KeyPrefix = "{old}:" };
         var destinationOptions = new RedisCacheOptions
         {
-            InstanceMove = new InstanceMoveOptions("g", ["g"], src, Substitute.For<IMigrationStageSource>()),
+            InstanceMove = new InstanceMoveOptions("g", ["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero },
         };
 
         using var views = await MoveViews.CreateAsync(dst, sourceOptions, destinationOptions, false, NullLogger.Instance, TestContext.Current.CancellationToken);
@@ -636,10 +636,31 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     {
         using var src = Substitute.For<IRedisConnector>();
         var stage = Substitute.For<IMigrationStageSource>();
-        var options = new InstanceMoveOptions("g", ["g"], src, stage);
+        var options = new InstanceMoveOptions("g", ["g"], src, stage) { ClockRegressionBound = TimeSpan.Zero };
 
         FluentActions.Invoking(() => options.Validate(sourceReadFrom, destinationReadFrom, keyMoveConfigured))
             .Should().Throw<InvalidOperationException>().WithMessage($"*{invalid}*");
+    }
+
+    [Theory]
+    [InlineData(null, "needs ClockRegressionBound")]
+    [InlineData(-1L, "cannot be negative")]
+    [InlineData(0L, null)]
+    public void An_instance_move_needs_a_clock_regression_bound_of_zero_or_more(long? ticks, string? invalid)
+    {
+        using var src = Substitute.For<IRedisConnector>();
+        var options = new InstanceMoveOptions("g", ["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = ticks is { } t ? TimeSpan.FromTicks(t) : null };
+
+        var act = FluentActions.Invoking(() => options.Validate(RedisReadFrom.Master, RedisReadFrom.Master, false));
+
+        if (invalid is null)
+        {
+            act.Should().NotThrow();
+        }
+        else
+        {
+            act.Should().Throw<InvalidOperationException>().WithMessage($"*{invalid}*");
+        }
     }
 
     [Theory]
@@ -648,7 +669,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     public void The_instance_move_group_must_be_listed_once(string group, string[] groups, string invalid)
     {
         using var src = Substitute.For<IRedisConnector>();
-        var options = new InstanceMoveOptions(group, groups, src, Substitute.For<IMigrationStageSource>());
+        var options = new InstanceMoveOptions(group, groups, src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
 
         FluentActions.Invoking(() => options.Validate(RedisReadFrom.Master, RedisReadFrom.Master, false))
             .Should().Throw<InvalidOperationException>().WithMessage($"*{invalid}*");

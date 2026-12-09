@@ -34,7 +34,7 @@ internal sealed record InstanceMoveGateSide(
         IGenerationSource generations,
         PreflightChecker preflight,
         SideCapabilities capabilities,
-        ServerGeneration capabilityGeneration,
+        ServerGeneration? capabilityGeneration,
         bool primaryOnly,
         IConnectionMultiplexer preflightAdmin,
         IReadOnlyCollection<string> requiredReceivingStreams,

@@ -9,11 +9,27 @@ internal sealed record InstanceMoveOptions(
     IMigrationStageSource StageSource,
     string? SourceMaintainerSearchPattern = null)
 {
+    private const string MissingClockBound = "The instance move needs ClockRegressionBound: how far Redis time on the destination can fall behind elapsed time, including a change of primary.";
+    private const string NegativeClockBound = "The instance move's ClockRegressionBound cannot be negative.";
+
+    /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default.</summary>
+    public TimeSpan? ClockRegressionBound { get; init; }
+
     public void Validate(RedisReadFrom sourceReadFrom, RedisReadFrom destinationReadFrom, bool keyMoveConfigured)
     {
         ArgumentNullException.ThrowIfNull(Source);
         ArgumentNullException.ThrowIfNull(StageSource);
         ArgumentNullException.ThrowIfNull(Groups);
+        if (ClockRegressionBound is not { } bound)
+        {
+            throw new InvalidOperationException(MissingClockBound);
+        }
+
+        if (bound < TimeSpan.Zero)
+        {
+            throw new InvalidOperationException(NegativeClockBound);
+        }
+
         if (keyMoveConfigured)
         {
             throw new InvalidOperationException("An instance move cannot be configured together with a key move.");

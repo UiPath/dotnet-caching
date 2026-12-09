@@ -19,6 +19,9 @@ internal sealed record AdvertisementSetup(
     TimeSpan LivenessWindow,
     TimeSpan MaxViewAge)
 {
+    /// <summary>The node hash on an instance move's source, which the advertiser also writes; null without an instance move.</summary>
+    public RouterAdvertisementStore? SourceStore { get; init; }
+
     /// <summary>Null, logged, when the options cannot be read: the router then runs without an entry, and its cutover has no store.</summary>
     public static AdvertisementSetup? TryCreate(IServiceProvider root, RouterBuilder builder, string processId, IConfigurationSection section, ILogger logger)
     {
@@ -57,7 +60,10 @@ internal sealed record AdvertisementSetup(
                 scope,
                 negotiation.AdvertiseInterval,
                 negotiation.LivenessWindow,
-                negotiation.MaxViewAge);
+                negotiation.MaxViewAge)
+            {
+                SourceStore = builder.InstanceMove is { } move ? new RouterAdvertisementStore(SourceDatabase(move.Source), store.Key) : null,
+            };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -65,4 +71,10 @@ internal sealed record AdvertisementSetup(
             return null;
         }
     }
+
+    private static Func<CancellationToken, ValueTask<IDatabase>> SourceDatabase(IRedisConnector source) => async token =>
+    {
+        await source.ConnectAsync(token).ConfigureAwait(false);
+        return source.Database;
+    };
 }

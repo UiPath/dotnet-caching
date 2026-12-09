@@ -139,6 +139,41 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         (await drain.LeftAsync(kit.Group, marked, Ct)).Should().BeNull("a marked stream is not retired again");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_close_gate_input_of_an_instance_leader_reads_the_close_canary_of_its_own_mover(bool mover)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await CopiedAsync(kit);
+        using var stepped = new SemaphoreSlim(0);
+        var gates = InstanceNodeTests.Gates(kit, InstanceNodeTests.Adverts(() => []), await InstanceNodeTests.SnapshotAsync(kit, Ct), TimeSpan.Zero);
+        var node = Node(kit, stepped: stepped, gates: gates, movers: mover);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, InstanceNodeTests.Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: []) with { Group = kit.Group }, Ct);
+
+            var read = await gate.ReadCanary!(kit.Group, Ct);
+
+            if (mover)
+            {
+                read.Should().BeSameAs(await node.ReadCanary!(kit.Group, Ct), "the close gate reads the canary of the node's own mover");
+                read!.StateIdentity.Should().Be(state.Identity);
+            }
+            else
+            {
+                read.Should().BeNull("a node without a mover has no canary, so the close gate refuses");
+            }
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task The_close_canary_of_an_instance_node_finds_a_key_written_to_the_source_after_the_copy()
     {
@@ -401,7 +436,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         return (witness, sides);
     }
 
-    private static KeyMoveNode Node(TwoServerKit kit, IReadOnlyList<KeyMoveCache>? caches = null, FakeKeySpace? space = null, IMigrationStageSource? stages = null, SemaphoreSlim? stepped = null)
+    private static KeyMoveNode Node(TwoServerKit kit, IReadOnlyList<KeyMoveCache>? caches = null, FakeKeySpace? space = null, IMigrationStageSource? stages = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, bool movers = true)
     {
         var rolls = new InstanceRollWatch();
         var (witness, sides) = MoverParts(kit, rolls);
@@ -419,6 +454,14 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
                 Caches = caches ?? [],
                 Driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
                 DriverStepped = _ => stepped?.Release(),
+                Alert = alert =>
+                {
+                    // A loop step that failed ends with this alert and no step.
+                    if (alert.Code == "step_failed")
+                    {
+                        stepped?.Release();
+                    }
+                },
             },
             kit.Time)
         {
@@ -433,7 +476,8 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
                 Topology(kit, RecordSide.Src),
                 Topology(kit, RecordSide.Dst))
             {
-                Movers = new InstanceMoverParts(witness, sides, kit.Views.Changes),
+                Movers = movers ? new InstanceMoverParts(witness, sides, kit.Views.Changes) : null,
+                Gates = gates,
             },
         };
     }

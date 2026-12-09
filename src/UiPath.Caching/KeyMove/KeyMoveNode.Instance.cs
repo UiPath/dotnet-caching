@@ -9,6 +9,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The parts of an instance move, set by its host before the node starts; null runs the node on the router's own connection only.</summary>
     internal InstanceNodeParts? InstanceParts { get; set; }
 
+    /// <summary>The gate inputs of an instance move; null before the node is started, outside an instance move or without adverts.</summary>
+    internal InstanceGateInputs? GateInputs => _wiring?.Gates;
+
     private static InstanceMovePauseSettings DefaultPause { get; } = new();
 
     private static async Task<bool> HoldsFenceAsync(IDatabase database, LeaseFence fence) =>
@@ -92,7 +95,8 @@ internal sealed partial class KeyMoveNode
             steps,
             new InstanceMonitorReader(store, samples),
             pause,
-            new InstanceSetDrain(SetGate(parts, RecordSide.Src), SetGate(parts, RecordSide.Dst)));
+            new InstanceSetDrain(SetGate(parts, RecordSide.Src), SetGate(parts, RecordSide.Dst)),
+            WireGates(parts, sampler, srcClaim, dstClaim, store, pause));
     }
 
     // Each instance's set gate scans and drains on the host's barrier connection, under that instance's prefix.
@@ -125,6 +129,26 @@ internal sealed partial class KeyMoveNode
         return new ServerRecordWriter(barrier, caps, SideCapabilities.Label(side), key => database.HashGetAllAsync(key, Master), holdsFence);
     }
 
+    // The gates read the source's own states, which earlier moves of other groups may have left there.
+    private InstanceGateInputs? WireGates(InstanceNodeParts parts, ControlSampler sampler, ClaimStore srcClaim, ClaimStore dstClaim, StateStore store, InstanceMovePass pause)
+    {
+        if (parts.Gates is not { } gates || _adverts is not { } adverts)
+        {
+            return null;
+        }
+
+        // The source view is resolved per read, as the rest of the wiring does, so a reconnect of the source connector is followed.
+        var views = parts.Views;
+        var srcNames = parts.Placement.Names(RecordSide.Src);
+        IStateReader SrcState() => new StateStore(views.SourcePrefixed, srcNames, parts.Source.MoveScriptsOn(views.SourcePrefixed, SideCapabilities.Label(RecordSide.Src)), sampler, _time);
+        var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, _setup.Caches, pause.ReadWaitProofAsync) { ReadCanary = CanaryAsync };
+        return new InstanceGateInputs(gates, parts, readers, _setup.Driver, _setup.State, _time);
+    }
+
+    // The mover starts after the wiring, so the close canary is read at call time; a node without a mover has none, and the close gate refuses.
+    private Task<InstanceCanaryEvidence?> CanaryAsync(string group, CancellationToken cancellationToken) =>
+        ReadCanary is { } read ? read(group, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
+
     private InstanceMovePauseSettings PauseSettings(string group) => (_setup.Stages as IInstanceMoveSettingsSource)?.PauseSettings(group) ?? DefaultPause;
 
     private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
@@ -132,5 +156,5 @@ internal sealed partial class KeyMoveNode
     private void Alert(string group, string code, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     // The parts that differ between a key move on the router's connection and an instance move over two instances.
-    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null);
+    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null, InstanceGateInputs? Gates = null);
 }

@@ -56,6 +56,9 @@ internal sealed class Router : IRouter, IAsyncDisposable
     /// <summary>The stream hold of the instance move groups; null without an instance move.</summary>
     internal InstanceStreams? InstanceStreams { get; init; }
 
+    /// <summary>The facts of the instance move's gates that the host hands its node; null without an instance move or adverts.</summary>
+    internal InstanceHostGates? InstanceGates { get; init; }
+
     internal LibraryParts? Library => _core.StartedParts;
 
     public async Task ClearAsync(string cacheName, CancellationToken cancellationToken = default)

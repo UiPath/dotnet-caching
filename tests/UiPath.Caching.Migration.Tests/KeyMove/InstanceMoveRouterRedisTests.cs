@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
@@ -20,6 +22,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 {
     private const string Group = "g1";
     private const string Section = "RouterCaching";
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
 
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
     private readonly List<ServiceProvider> _providers = [];
@@ -205,6 +208,151 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task The_router_writes_its_node_entry_on_the_source_of_an_instance_move_too()
+    {
+        var advertiser = ((Router)Router().GetRequiredService<IRouter>()).Advertiser!;
+        var key = advertiser.Mirror!.Key;
+        try
+        {
+            (await advertiser.WriteAsync(Ct)).Should().BeTrue();
+
+            (await _src!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+            (await _dst!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+        }
+        finally
+        {
+            await _src!.GetDatabase().HashDeleteAsync(key, advertiser.Field);
+            await _dst!.GetDatabase().HashDeleteAsync(key, advertiser.Field);
+        }
+    }
+
+    [Fact]
+    public async Task A_mirror_that_cannot_be_written_leaves_the_node_entry_written()
+    {
+        var key = new RedisKey("nodes" + _id);
+        var down = new InvalidOperationException("source down");
+        var logger = new LevelLogger();
+        using var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult<IDatabase>(_dst!.GetDatabase()), key),
+            "n" + _id,
+            "b",
+            [],
+            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1),
+            new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+            logger)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromException<IDatabase>(down), key),
+        };
+
+        (await advertiser.WriteAsync(Ct)).Should().BeTrue();
+
+        (await _dst!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+        logger.Levels.Should().Equal(LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_mirror_that_hangs_is_given_up_after_one_interval_and_leaves_the_node_entry_written()
+    {
+        var key = new RedisKey("nodes" + _id);
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult<IDatabase>(_dst!.GetDatabase()), key),
+            "n" + _id,
+            "b",
+            [],
+            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(
+                _ =>
+                {
+                    reached.TrySetResult();
+                    return new ValueTask<IDatabase>(new TaskCompletionSource<IDatabase>().Task);
+                },
+                key),
+        };
+
+        var write = advertiser.WriteAsync(Ct);
+        await reached.Task.WaitAsync(Ct);
+        write.IsCompleted.Should().BeFalse("the mirror has not answered");
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        (await write.WaitAsync(Ct)).Should().BeTrue();
+        (await _dst!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_broadcast_kind_of_each_side_is_the_kind_of_its_own_registered_topic(bool pubSub)
+    {
+        var provider = Router(configure: pubSub ? PubSub : null);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+        var kind = pubSub ? InstanceBroadcast.PubSub : InstanceBroadcast.Streams;
+
+        var parts = InstanceMoveHost.GatesOf(
+            options with { SourceTopics = new UnknownTopics() },
+            router.InstanceGates!,
+            router.KeyMove!.Setup.KeySpace,
+            (string.Empty, string.Empty),
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"));
+
+        parts.Broadcast.Source.Should().Be(InstanceBroadcast.Unknown);
+        parts.Broadcast.Destination.Should().Be(kind);
+        InstanceMoveHost.BroadcastOf(options.SourceTopics).Should().Be(kind);
+    }
+
+    [Fact]
+    public void The_router_reads_the_gate_settings_and_the_destination_opt_in_from_its_section()
+    {
+        var provider = Router(configure: settings =>
+        {
+            settings[$"{Section}:InstanceMove:CapacityGrowthFactor"] = "2";
+            settings[$"{Section}:InstanceMove:DestinationPubSub"] = "true";
+        });
+
+        var gates = ((Router)provider.GetRequiredService<IRouter>()).InstanceGates!;
+
+        gates.Settings.CapacityGrowthFactor.Should().Be(2);
+        gates.DestinationPubSubOptIn.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_host_hands_its_node_the_gate_facts_of_the_router_and_the_generations_of_its_probes()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var gates = router.InstanceGates!;
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = gates };
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+        try
+        {
+            var parts = host.NodeParts.Gates!;
+
+            parts.Capabilities.Generations.Should().Be(await host.NodeParts.Generations.ReadPairAsync(Ct)).And.NotBeNull();
+            parts.SourceAdverts.Should().BeSameAs(gates.SourceAdverts);
+            parts.Registration.NodeListKey.Should().Be(router.Advertiser!.Mirror!.Key.ToString());
+            parts.Broadcast.Should().Be(new InstanceMoveBroadcast(InstanceBroadcast.Streams, InstanceBroadcast.Streams, false, false));
+            parts.ClockRegressionBound.Should().Be(Bound);
+            parts.Groups.Should().Equal(Group);
+            parts.ReceivingStreams(Group).Should().NotBeEmpty().And.Equal(router.InstanceStreams!.KeysOf(Group));
+            parts.StreamCaches.Should().Equal("items");
+            parts.Maintainer(Group).Check().Should().BeNull();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_host_refuses_a_router_key_prefix_that_differs_from_the_prefix_of_its_connection()
     {
         var provider = Router(redis: options => options.KeyPrefix = $"{{x{_id}}}:");
@@ -342,6 +490,13 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         ["Caching:Broadcast:RedisPubSub:Enabled"] = "false",
     };
 
+    private static void PubSub(Dictionary<string, string?> settings)
+    {
+        settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisPubSub;
+        settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "false";
+        settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
+    }
+
     private InstanceMoveOptions TaggedSource() => _move! with { Source = new PrefixingConnector(_src!, $"{{s{_id}}}:") };
 
     private async Task<string> PublishedStreamAsync(IServiceProvider provider, string eventName)
@@ -381,7 +536,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         return provider.GetRequiredService<IRedisConnector>();
     }
 
-    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null)
+    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null, Action<Dictionary<string, string?>>? configure = null)
     {
         var app = "imr" + _id;
         var settings = Connection(TwoServerFixture.Dst!, app);
@@ -390,8 +545,9 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var move = _move = new InstanceMoveOptions(Group, [Group], source ?? SourceConnector(app), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)));
+        var move = _move = new InstanceMoveOptions(Group, [Group], source ?? SourceConnector(app), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = Bound };
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
         services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
@@ -418,5 +574,18 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
         return provider;
+    }
+
+    // The levels of the entries written, in order.
+    private sealed class LevelLogger : ILogger
+    {
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Levels.Add(logLevel);
     }
 }
