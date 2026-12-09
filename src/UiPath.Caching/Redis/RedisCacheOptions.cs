@@ -84,6 +84,13 @@ public class RedisCacheOptions : ICacheOptions
     /// </remarks>
     public TimeSpan? RemoveTombstone { get; set; }
 
+    /// <summary>Off by default. Stamps each string entry with the writing node's clock, and each removal's tombstone, so a later replay of a write that missed the shared tier can tell a newer write or removal from an older one.</summary>
+    /// <remarks>
+    /// Needs <see cref="EntryMetadataEnabled"/>, <see cref="RemoveTombstone"/> and format negotiation that is not forced. Every node that shares the keys must be this build or later: an older build reads a stamped entry as an unreadable value, which is a miss on every read and, with a serializer registry and <see cref="RemoveUnreadable"/>, a delete. To roll back, turn it off, wait out the longest TTL, then roll back.
+    /// A node stamps only while its clock is known to be within one second of the server's, from the server time the node list reads already return: the ordering is as good as that bound. A set is stamped as it is stored, and a get-or-add or a fill when its generator started, so a removal that lands while the generator runs wins a replay. It costs 8 bytes per framed entry, or 11 where no frame was needed, and each stamped write checks the clock sample and the gate (three monotonic reads) and reads the clock once, a read or a hit does none of it. With the option on every string value is a frame, so <c>MigrateOnRead</c> skips them.
+    /// </remarks>
+    public bool WriteStamp { get; set; }
+
     /// <summary>Enables entry frame writes when format negotiation allows them. Off by default.</summary>
     public bool EntryMetadataEnabled { get; set; }
 

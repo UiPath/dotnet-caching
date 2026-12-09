@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
@@ -121,6 +122,23 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         value.Should().BeNull();
         _ = _transaction.Received(1).KeyDeleteAsync((RedisKey)"test:str:k", CommandFlags.DemandMaster);
         _ = _database.DidNotReceive().KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        conditions.Should().ContainSingle().Which.Should().Be(Condition.StringEqual("test:str:k", stored).ToString());
+    }
+
+    [Fact]
+    public async Task A_frame_with_a_flag_the_reader_does_not_know_is_a_miss_and_is_removed_as_a_build_before_the_stamp_treats_a_stamped_frame()
+    {
+        var sut = Create(out _);
+        var conditions = CaptureConditions();
+        var stored = EntryFrame.Write("\"v\""u8.ToArray(), DateTimeOffset.UnixEpoch.AddDays(30), TimeSpan.FromMinutes(1), null);
+        stored[2] |= 0x40;
+        EntryFrame.TryRead(stored, out _).Should().BeFalse("the flag is outside what this reader knows, as flag 32 is for a build before the stamp");
+        _database.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((RedisValue)stored);
+
+        var value = await sut.GetAsync<string>("k", policy: null, Token);
+
+        value.Should().BeNull();
+        _ = _transaction.Received(1).KeyDeleteAsync((RedisKey)"test:str:k", CommandFlags.DemandMaster);
         conditions.Should().ContainSingle().Which.Should().Be(Condition.StringEqual("test:str:k", stored).ToString());
     }
 

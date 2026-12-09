@@ -296,10 +296,13 @@ internal sealed partial class RedisCache
         try
         {
             await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+
+            // One stamp check for the whole batch, not one for each slot or key.
+            var stamp = NeverFramed<TFormat>() ? 0 : StampFor(format.Frame, default);
             var committed = await PerSlotAsync(
                 SlotGroups(redisKeys, _logger),
-                (Self: this, KeyValues: keyValues, Keys: redisKeys, Payloads: payloads, Expiration: expiration, Format: format, Token: token),
-                static (s, group) => s.Self.SetSlotAsync(s.KeyValues, s.Keys, s.Payloads, group, s.Expiration, s.Format, s.Token),
+                (Self: this, KeyValues: keyValues, Keys: redisKeys, Payloads: payloads, Expiration: expiration, Format: format, Stamp: stamp, Token: token),
+                static (s, group) => s.Self.SetSlotAsync(s.KeyValues, s.Keys, s.Payloads, group, s.Expiration, s.Format, s.Stamp, s.Token),
                 false,
                 LogRedisCacheException).ConfigureAwait(false);
             ret = Array.TrueForAll(committed, static c => c);
@@ -341,12 +344,12 @@ internal sealed partial class RedisCache
         token);
 
     /// <summary>One transaction for the keys of one slot; it serializes into <paramref name="payloads"/>, which the caller disposes.</summary>
-    private ValueTask<bool> SetSlotAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, CancellationToken token)
+    private ValueTask<bool> SetSlotAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, long stamp, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         if (!NeverFramed<TFormat>())
         {
-            return SetSlotFramedAsync(keyValues, redisKeys, payloads, group, expiration, format, token);
+            return SetSlotFramedAsync(keyValues, redisKeys, payloads, group, expiration, format, stamp, token);
         }
 
         var transaction = Database.CreateTransaction(asyncState: null);
@@ -384,13 +387,14 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The framed slot: the bytes are built once, and each attempt builds its transaction inside the callback from them, with one gate answer and, for an instant, one remainder.</summary>
-    private ValueTask<bool> SetSlotFramedAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, CancellationToken token)
+    private ValueTask<bool> SetSlotFramedAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, long stamp, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         var spec = format.Frame;
         var keys = new RedisKey[group.Length];
         var stored = new RedisValue[group.Length];
         var lives = new TimeSpan[group.Length];
+
         for (var j = 0; j < group.Length; j++)
         {
             var i = group[j];
@@ -416,7 +420,7 @@ internal sealed partial class RedisCache
                 _auditKeySize?.Invoke(Logged(keyValues[i].Key, redisKeys[i], typeof(T)), serialized);
             }
 
-            (stored[j], lives[j]) = spec.Until is { } until ? (FramedUntil(serialized, until, spec, headRoom).Stored, default) : Framed(serialized, expiration, spec, headRoom);
+            (stored[j], lives[j]) = spec.Until is { } until ? (FramedUntilWith(serialized, until, spec, stamp, headRoom).Stored, default) : FramedWith(serialized, expiration, spec, stamp, headRoom);
         }
 
         return CommitFramedSlotAsync(keys, stored, lives, spec, token);
@@ -432,7 +436,7 @@ internal sealed partial class RedisCache
                 return new ValueTask<bool>(false);
             }
 
-            var open = s.Self.FrameWrites.Allowed;
+            var open = s.Self.GateNow();
             var transaction = s.Self.Database.CreateTransaction(asyncState: null);
             for (var j = 0; j < s.Keys.Length; j++)
             {

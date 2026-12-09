@@ -18,8 +18,8 @@ internal sealed partial class RedisCache
         /// <summary>The bytes and TTL of one send; null once the life left is not positive.</summary>
         (RedisValue Bytes, TimeSpan Ttl)? Send(RedisCache self, RedisValue stored);
 
-        /// <summary>The bytes and TTL of one key of a batch whose remainder and gate answer were read once for the attempt.</summary>
-        (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, bool open);
+        /// <summary>The bytes and TTL of one key of a batch whose remainder and gate answers were read once for the attempt.</summary>
+        (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, SendGate gate);
     }
 
     /// <summary>Whether <typeparamref name="TDeadline"/> is today's deadline, which never reads the gate; the JIT folds it.</summary>
@@ -34,7 +34,7 @@ internal sealed partial class RedisCache
         public (RedisValue Bytes, TimeSpan Ttl)? Send(RedisCache self, RedisValue stored) =>
             self.RemainingOrZero(At) is var left && left > TimeSpan.Zero ? (stored, left) : null;
 
-        public (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, bool open) => (stored, left);
+        public (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, SendGate gate) => (stored, left);
     }
 
     private readonly record struct AnchoredWriteDeadline(DateTimeOffset At, WriteAnchor Anchor) : IWriteDeadline
@@ -43,6 +43,6 @@ internal sealed partial class RedisCache
 
         public (RedisValue Bytes, TimeSpan Ttl)? Send(RedisCache self, RedisValue stored) => self.SendFormLeft(stored, At, Anchor);
 
-        public (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, bool open) => SendFormFor(stored, left, open);
+        public (RedisValue Bytes, TimeSpan Ttl) Form(RedisValue stored, TimeSpan left, SendGate gate) => SendFormFor(stored, left, gate);
     }
 }

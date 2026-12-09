@@ -128,6 +128,8 @@ internal sealed class FormatNegotiation
         var decides = options.Mode != FormatNegotiationMode.Force &&
             (!registry.IsEmpty || eventTokens is not null || frameTokens is not null);
         IReadOnlyList<string>? preciseFrameTokens = decides && frameTokens is not null ? [NodeAdvertisement.PreciseFrame] : null;
+        var stamps = decides && frameTokens is not null && redisOptions.WriteStamp ? new WriteStampClock(clock, options.AdvertiseInterval * 2) : null;
+        IReadOnlyList<string>? stampFrameTokens = stamps is null ? null : [NodeAdvertisement.StampFrame];
         var writeGate = decides || frameTokens is not null ? services.GetService<IFormatWriteGate>() : null;
         var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
         return new()
@@ -142,7 +144,9 @@ internal sealed class FormatNegotiation
                     eventTokens: eventTokens,
                     writeGate: writeGate,
                     frameTokens: frameTokens,
-                    preciseFrameTokens: preciseFrameTokens)
+                    preciseFrameTokens: preciseFrameTokens,
+                    stampFrameTokens: stampFrameTokens,
+                    stampClock: stamps)
                 : null,
             Advertisement = NegotiationPlan.Advertisement(
                 registry,
@@ -152,7 +156,7 @@ internal sealed class FormatNegotiation
                 eventTokens: events?.ReadTokens,
                 entryMetadataEnabled: redisOptions.EntryMetadataEnabled),
             NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),
-            Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)),
+            Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)) { StampClock = stamps },
             NodeList = new StreamNodeList(new RedisStreamGroupSource(connector), options),
             StreamKeys = streams is null ? null : streams.StreamKeys,
             PubSub = pubSub,

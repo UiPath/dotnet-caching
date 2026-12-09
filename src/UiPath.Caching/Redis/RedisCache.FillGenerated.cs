@@ -98,8 +98,8 @@ internal sealed partial class RedisCache
                     return filled.Existing;
                 case FillOutcome.Unreadable:
                     var replaced = NeverFramed<TFormat>()
-                        ? await ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, run.Token).ConfigureAwait(false)
-                        : await ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, anchor), format, run.Token).ConfigureAwait(false);
+                        ? await ReplaceUnreadableAsync(cacheKey, redisKey, value, new PlainWriteDeadline(deadline), format, run.Token, Clock.GetElapsedTime(startedAt)).ConfigureAwait(false)
+                        : await ReplaceUnreadableAsync(cacheKey, redisKey, value, new AnchoredWriteDeadline(deadline, anchor), format, run.Token, Clock.GetElapsedTime(startedAt)).ConfigureAwait(false);
                     switch (replaced)
                     {
                         case UnreadableReplace.Stored:
@@ -183,7 +183,7 @@ internal sealed partial class RedisCache
             {
                 if (filled[i].Outcome == FillOutcome.Unreadable)
                 {
-                    switch (await ReplaceUnreadableAsync(pending[i].Key, ToRedisKey(pending[i].Key, token), pending[i].Value, deadline, format, token).ConfigureAwait(false))
+                    switch (await ReplaceUnreadableAsync(pending[i].Key, ToRedisKey(pending[i].Key, token), pending[i].Value, deadline, format, token, Clock.GetElapsedTime(startedAt)).ConfigureAwait(false))
                     {
                         case UnreadableReplace.Changed:
                             (changed ??= []).Add(pending[i]);

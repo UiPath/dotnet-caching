@@ -67,6 +67,24 @@ public sealed class KeyPromotionFrameTests(RedisFixture fixture)
         (await kit.ExistsAsync(target)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(FramePath.Forward)]
+    [InlineData(FramePath.Reverse)]
+    public async Task A_stamped_frame_moves_without_its_stamp(FramePath path)
+    {
+        await using var kit = await CreateAsync();
+        var now = kit.Clock.GetUtcNow();
+        var stamped = EntryFrame.Write(Encoding.UTF8.GetBytes("v1"), now.AddMinutes(1), TimeSpan.FromHours(1), null, 0, 1_800_000_000_123);
+        EntryFrame.TryReadWriteStamp(stamped, out _).Should().BeTrue("the source copy carries a stamp");
+
+        var (read, target) = await ReadAsync(kit, path, stamped, TimeSpan.FromMinutes(61));
+
+        read.Value.Should().Be(new Item("v1"));
+        var moved = (byte[]?)await kit.Db.StringGetAsync(target);
+        EntryFrame.TryReadWriteStamp(moved!, out _).Should().BeFalse("a moved copy is written without a stamp");
+        await ShouldHoldPlainAsync(kit, target, "v1", TimeSpan.FromMinutes(1));
+    }
+
     [Fact]
     public async Task A_promoted_value_is_served_until_its_logical_deadline()
     {

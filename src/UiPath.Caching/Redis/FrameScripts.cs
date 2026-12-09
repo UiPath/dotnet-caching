@@ -41,8 +41,10 @@ internal static partial class FrameScripts
         if n < 3 then return today() end
         local v = redis.call('GETRANGE', KEYS[1], 0, 24)
         local f = string.byte(v, 3)
+        local stamped = f >= 32 and f < 64
+        if stamped then f = f - 32 end
         local deadline = f == 16 or f == 18 or f == 20 or f == 22
-        if f == 0 or (f > 7 and not deadline) then return today() end
+        if (f == 0 and not stamped) or f >= 32 or (f > 7 and not deadline) then return today() end
         local windowed = f % 2 == 1
         local o = 4
         if deadline then
@@ -63,6 +65,10 @@ internal static partial class FrameScripts
           o = o + 2
           if len == 0 or len > 1024 or len > n - o + 1 then return today() end
           o = o + len
+        end
+        if stamped then
+          if n - o + 1 < 8 then return today() end
+          o = o + 8
         end
         local c
         if o <= #v then

@@ -53,7 +53,7 @@ internal sealed partial class RedisCache : IFillManyTier
         }
 
         // One flush for the slot: every key is sent before any reply is awaited.
-        var gate = !NeverFramedDeadline<TDeadline>() && self.FrameWrites.Allowed;
+        var gate = NeverFramedDeadline<TDeadline>() ? default : self.GateNow();
         var batch = self.Database.CreateBatch();
         var sets = new Task<bool>[open.Count];
         for (var k = 0; k < open.Count; k++)
@@ -127,6 +127,18 @@ internal sealed partial class RedisCache : IFillManyTier
         }
     }
 
+    // One stamp for the batch: its generator is one, and the stamp check is made once. None where nothing is framed, and no clock read for the age of a generator when no stamp is written.
+    private long BatchStamp<TFormat>(TFormat format, FillFence fence)
+        where TFormat : struct, IValueFormat
+    {
+        if (NeverFramed<TFormat>() || !format.Frame.Stamps)
+        {
+            return 0;
+        }
+
+        return StampFor(format.Frame, fence.Age(this));
+    }
+
     private ValueTask<FillResult<T>[]> TryFillManyInternalAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset deadline, TFormat format, FillFence fence, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         NeverFramed<TFormat>()
@@ -153,6 +165,8 @@ internal sealed partial class RedisCache : IFillManyTier
         NoteWritten(redisKeys);
         try
         {
+            // One stamp for the batch: its generator is one, and the stamp check is made once.
+            var stamp = BatchStamp(format, fence);
             for (var i = 0; i < entries.Length; i++)
             {
                 var isNull = IsDefault(entries[i].Value);
@@ -166,7 +180,7 @@ internal sealed partial class RedisCache : IFillManyTier
                 _auditKeySize?.Invoke(Logged(entries[i].Key, redisKeys[i], typeof(T)), serialized[i]);
                 if (!NeverFramed<TFormat>())
                 {
-                    serialized[i] = FramedUntil(serialized[i], deadline.At, format.Frame, payloads[i].HeadRoom).Stored;
+                    serialized[i] = FramedUntilWith(serialized[i], deadline.At, format.Frame, stamp, payloads[i].HeadRoom).Stored;
                 }
             }
 

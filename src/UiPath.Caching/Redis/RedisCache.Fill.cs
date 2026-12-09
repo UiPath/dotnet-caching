@@ -303,7 +303,7 @@ internal sealed partial class RedisCache
             {
                 if (!NeverFramed<TFormat>())
                 {
-                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
+                    serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom, format.Frame.Stamps ? fence.Age(this) : default).Stored;
                 }
 
                 // Scripts off: one plain NX, which a win answers as a write does. Null is a command the pipeline gave up on, which is not a loss.
@@ -793,6 +793,9 @@ internal sealed partial class RedisCache
     private readonly record struct FillFence(TimeSpan Elapsed, long ReceivedAt, bool Active)
     {
         public long ElapsedMilliseconds(RedisCache self) => (long)Math.Ceiling((Elapsed + self.Clock.GetElapsedTime(ReceivedAt)).TotalMilliseconds);
+
+        /// <summary>How long ago the generator started, which a fill's write stamp is that far behind the clock; none for a write that is no fill.</summary>
+        public TimeSpan Age(RedisCache self) => Active ? Elapsed + self.Clock.GetElapsedTime(ReceivedAt) : default;
     }
 
     private sealed class ChangeRun

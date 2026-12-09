@@ -9,6 +9,7 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier
 {
+    private const string WriteStampNeedsMessage = "RedisCacheOptions.WriteStamp needs EntryMetadataEnabled, RemoveTombstone and a FormatNegotiation mode other than Force.";
     private const string FrameClockUndefinedMessage = "RedisCacheOptions.FrameClock must be Server or Client; it is {0}.";
     private const string FrameClockIgnoredMessage = "RedisCacheOptions.FrameClock is Client but ReadFrom is Replica, so the option is ignored: a read that may go to a replica is judged by the server's clock, because a lagging replica could answer a frame the primary has ended.";
 
@@ -49,6 +50,7 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     private readonly bool _removeUnreadable;
     private readonly bool _clientFrameClock;
+    private readonly bool _writeStamp;
 
     private readonly TimeSpan? _tombstoneGrace;
 
@@ -103,6 +105,16 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
             var milliseconds = Math.Max(1, (long)Math.Ceiling(grace.TotalMilliseconds));
             _tombstoneGrace = TimeSpan.FromMilliseconds(milliseconds);
+        }
+
+        if (redisCacheOptions.WriteStamp)
+        {
+            if (!redisCacheOptions.EntryMetadataEnabled || _tombstoneGrace is null || redisCacheOptions.FormatNegotiation.Mode == FormatNegotiationMode.Force)
+            {
+                throw new InvalidOperationException(WriteStampNeedsMessage);
+            }
+
+            _writeStamp = true;
         }
 
         _formats = new ValueFormatResolver(serializer, ValueSerializerRegistry.Empty, DefaultPolicy, classifyHeadersWithNoRegistry: !_removeUnreadable);
