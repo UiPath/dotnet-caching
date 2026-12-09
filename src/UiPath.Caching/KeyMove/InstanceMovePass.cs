@@ -65,6 +65,18 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         }
     }
 
+    /// <summary>The replica wait proof of the group's side, from the probe this node runs while it leads a durable group.</summary>
+    public Task<InstanceWaitProof?> ReadWaitProofAsync(string group, RecordSide side, CancellationToken cancellationToken)
+    {
+        if (!_groups.TryGetValue(group, out var lead) || lead.Probes is not { } probes)
+        {
+            return Task.FromResult<InstanceWaitProof?>(null);
+        }
+
+        var probe = side == RecordSide.Src ? probes.Src : probes.Dst;
+        return probe.ReadWaitProofAsync(cancellationToken);
+    }
+
     /// <summary>Moves the pause and probes of every group from the pass this one replaces on a new connection.</summary>
     public void TakeOver(InstanceMovePass previous)
     {

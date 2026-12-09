@@ -63,7 +63,7 @@ public sealed class InstanceMoveRegistrationTests
     {
         var builder = new RouterBuilder().Add(Cache("items", Group));
 
-        var act = () => builder.UseInstanceMove(new InstanceMoveOptions(Group, [Group, Other], Connector(), Stages()), moves => Groups(moves, Group)).BuildKeyMove();
+        var act = () => builder.UseInstanceMove(new InstanceMoveOptions(Group, [Group, Other], Connector(), Stages()) { ClockRegressionBound = TimeSpan.Zero }, moves => Groups(moves, Group)).BuildKeyMove();
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*'{Other}'*AddGroup*");
     }
@@ -73,7 +73,7 @@ public sealed class InstanceMoveRegistrationTests
     {
         var builder = new RouterBuilder().Add(Cache("items", Group));
 
-        var act = () => builder.UseInstanceMove(new InstanceMoveOptions(Group, [Group, Group], Connector(), Stages()), moves => Groups(moves, Group));
+        var act = () => builder.UseInstanceMove(new InstanceMoveOptions(Group, [Group, Group], Connector(), Stages()) { ClockRegressionBound = TimeSpan.Zero }, moves => Groups(moves, Group));
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*'{Group}' is listed twice*");
     }
@@ -138,7 +138,7 @@ public sealed class InstanceMoveRegistrationTests
         }
     }
 
-    private static InstanceMoveOptions Options(string group) => new(group, [group], Connector(), Stages());
+    private static InstanceMoveOptions Options(string group) => new(group, [group], Connector(), Stages()) { ClockRegressionBound = TimeSpan.Zero };
 
     private static IntFlagStageSource Stages() => new((_, _, _) => ValueTask.FromResult(0));
 

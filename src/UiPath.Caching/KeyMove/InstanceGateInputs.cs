@@ -1,0 +1,153 @@
+using System.Collections.Concurrent;
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+// Each side reads with its own connections, adverts and inventory; the sides of a group are built once per source connection and capability probe, and keep their flag and membership history.
+/// <summary>The gate input of an instance move group for one leader pass.</summary>
+internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodeParts node, InstanceGateReaders readers, StageDriverOptions options, KeyMoveStateOptions state, TimeProvider time)
+{
+    private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
+    private readonly ConcurrentDictionary<string, Sides> _sides = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _probing = new(1, 1);
+    private readonly ViewStability _srcStability = new(time);
+    private readonly ViewStability _dstStability = new(time);
+    private readonly FlagViews _srcFlags = new(options, time);
+    private readonly FlagViews _dstFlags = new(options, time);
+    private CapabilitySnapshot _capabilities = gates.Capabilities;
+
+    /// <summary>The gate input of the group whose leader pass read <paramref name="start"/>.</summary>
+    public async Task<InstanceMoveGateInput> ForAsync(StepInput start, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        var capabilities = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
+        var group = start.Group;
+        var source = node.Views.Raw(RecordSide.Src);
+        var sides = _sides.AddOrUpdate(
+            group,
+            g => Build(g, source, capabilities),
+            (g, built) => ReferenceEquals(built.Connection, source.Multiplexer) && ReferenceEquals(built.Capabilities, capabilities) ? built : Build(g, source, capabilities));
+        return new InstanceMoveGateInput(
+            start,
+            sides.Src,
+            sides.Dst,
+            [group],
+            [.. gates.Groups.Where(other => other != group)],
+            [.. readers.Caches.Where(cache => cache.Group == group).Select(Requirements)],
+            gates.Broadcast,
+            gates.Maintainer(group),
+            gates.KeySpacesValid,
+            Acknowledged(start.Advertised, group, start.State, options.AdvertFresh),
+            time)
+        {
+            Settings = gates.Settings,
+            DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
+            DestinationClockRegressionBound = gates.ClockRegressionBound,
+            ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
+            ReadCanary = readers.ReadCanary,
+        };
+    }
+
+    // No plain write of the state is in flight once every node is fresh and acknowledges it, or, while it is pending, its committed predecessor:
+    // a node acknowledges only a durable identity, and only after the writes of older identities drained.
+    internal static bool Acknowledged(IReadOnlyList<NodeAdvert> advertised, string group, StateRecord? state, TimeSpan fresh)
+    {
+        if (state is null || advertised.Count == 0)
+        {
+            return false;
+        }
+
+        var prior = state.Durable ? null : InstanceGateApproval.PreviousState(state);
+        return advertised.All(advert => advert.Age >= TimeSpan.Zero && advert.Age <= fresh &&
+            (advert.Acknowledges(group, state) || (prior is not null && advert.Acknowledges(group, prior))));
+    }
+
+    internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
+
+    // A primary change since the last probe can change what a side supports, so both sides are probed again before a gate reads them.
+    private async Task<CapabilitySnapshot> CapabilitiesAsync(CancellationToken cancellationToken)
+    {
+        var current = await node.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
+        var known = Volatile.Read(ref _capabilities);
+        if (current is null || current == known.Generations)
+        {
+            return known;
+        }
+
+        await _probing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_capabilities.Generations == current)
+            {
+                return _capabilities;
+            }
+
+            var probed = await gates.Reprobe(cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _capabilities, probed);
+            return probed;
+        }
+        finally
+        {
+            _probing.Release();
+        }
+    }
+
+    private InstanceMoveCacheRequirements Requirements(KeyMoveCache cache) => new(
+        cache.Name,
+        cache.Durable,
+        cache.NoOrigin,
+        cache.AtMostOnce,
+        cache.HardExpiry,
+        HashFieldsExpire: cache.Kind == KeyMoveKind.Hash,
+        Sets: cache.Kind == KeyMoveKind.Set,
+        Streams: gates.StreamCaches.Contains(cache.Name));
+
+    private async Task<bool> PlainWritesDrainedAsync(string group, CancellationToken cancellationToken)
+    {
+        var stored = await readers.DestinationState.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+        var adverts = await readers.DestinationAdverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return Acknowledged(adverts, group, stored, options.AdvertFresh);
+    }
+
+    private Sides Build(string group, IDatabase source, CapabilitySnapshot capabilities) =>
+        new(source.Multiplexer, capabilities, Side(RecordSide.Src, group, source, capabilities), Side(RecordSide.Dst, group, node.Views.Raw(RecordSide.Dst), capabilities));
+
+    private InstanceMoveGateSide Side(RecordSide side, string group, IDatabase raw, CapabilitySnapshot capabilities)
+    {
+        var source = side == RecordSide.Src;
+        var topology = source ? node.SourceTopology : node.DestinationTopology;
+        var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay);
+        var stability = source ? _srcStability : _dstStability;
+        var durable = readers.Caches.Any(cache => cache.Group == group && cache.Durable);
+        return InstanceMoveGateSide.FromReaders(
+            side,
+            source ? readers.SourceClaim : readers.DestinationClaim,
+            source ? new PerReadState(readers.SourceState) : readers.DestinationState,
+            source ? gates.SourceAdverts : readers.DestinationAdverts,
+            (g, fleet) => stability.Observe(g, fleet, options.AdvertFresh),
+            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time),
+            node.Generations,
+            new PreflightChecker(topology, state, time),
+            capabilities.Of(side),
+            capabilities.GenerationOf(side),
+            primaryOnly: true,
+            node.Connections.Barrier(side).Multiplexer,
+            source ? [] : gates.ReceivingStreams(group),
+            durable ? cancellationToken => readers.WaitProof(group, side, cancellationToken) : null,
+            options,
+            source ? _srcFlags : _dstFlags);
+    }
+
+    // The sides of a group over one source connection and one capability probe.
+    private sealed record Sides(IConnectionMultiplexer Connection, CapabilitySnapshot Capabilities, InstanceMoveGateSide Src, InstanceMoveGateSide Dst);
+
+    // The source's reader is resolved on each call, so a view replaced over the same connection is followed.
+    private sealed class PerReadState(Func<IStateReader> resolve) : IStateReader
+    {
+        public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) => resolve().ReadAsync(group, cancellationToken);
+
+        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => resolve().ProbeAsync(group, cancellationToken);
+
+        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => resolve().SampleAsync(group, cancellationToken);
+    }
+}

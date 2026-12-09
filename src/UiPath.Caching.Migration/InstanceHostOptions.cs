@@ -10,4 +10,10 @@ internal sealed record InstanceHostOptions(InstanceMoveOptions Move, IRedisConne
 {
     /// <summary>The router connector's configured key prefix, which the destination's detected prefix must match; empty takes the detected one.</summary>
     public string DestinationPrefix { get; init; } = string.Empty;
+
+    /// <summary>The facts of the move's gates; null leaves the node without gate inputs.</summary>
+    public InstanceHostGates? Gates { get; init; }
+
+    /// <summary>The destination stream maintainer's configured search pattern; null derives it from the stream keys.</summary>
+    public string? DestinationStreamPattern { get; init; }
 }

@@ -438,7 +438,8 @@ internal sealed partial class KeyMoveNode
             new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
             mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
             mode.Monitored,
-            mode.Pause);
+            mode.Pause,
+            mode.Gates);
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
@@ -828,7 +829,8 @@ internal sealed partial class KeyMoveNode
         DoneSweep DoneSweep,
         ISetDrain Sets,
         IStateReader Monitored,
-        InstanceMovePass? Pause)
+        InstanceMovePass? Pause,
+        InstanceGateInputs? Gates)
     {
         /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
         public bool Instance => Sequence is InstanceTransitionSequence;

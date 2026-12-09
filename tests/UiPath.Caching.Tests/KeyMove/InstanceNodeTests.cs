@@ -452,7 +452,157 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task The_gate_input_of_a_leader_reads_the_source_states_through_the_view_of_each_read()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var replaced = false;
+        var source = InterceptingProxy.Wrap(kit.Views.SourcePrefixed, (_, _) => replaced ? throw new ObjectDisposedException("the replaced connection") : InterceptingProxy.Proceed);
+        var views = MoveViews.Create(() => source, () => kit.Views.Destination, kit.Views.SourcePrefix, kit.Views.Changes);
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], views, stepped: stepped, gates: Gates(kit, Adverts(() => []), await SnapshotAsync(kit, Ct), TimeSpan.Zero));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input((await kit.ReadStateAsync())!, fresh: []) with { Group = kit.Group }, Ct);
+
+            // A reconnect replaces the view after the input was built.
+            replaced = true;
+            source = kit.Views.SourcePrefixed;
+
+            await gate.Source.Invoking(side => side.ReadState(kit.Group, Ct)).Should().NotThrowAsync();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_gate_input_of_a_leader_reads_each_instance_on_its_own_connections_and_rereads_the_acks()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await kit.RawSrc.HashSetAsync(kit.Placement.Claim(RecordSide.Src).Key, "x:mark", "src");
+        await kit.RawDst.HashSetAsync(kit.Placement.Claim(RecordSide.Dst).Key, "x:mark", "dst");
+        var probed = await SnapshotAsync(kit, Ct);
+        IReadOnlyList<NodeAdvert> fleet = [];
+        IReadOnlyList<NodeAdvert> sourceFleet = [PlannerKit.Advert("on-src", group: kit.Group)];
+        var hashes = new KeyMoveCache("c1", kit.Group, false, false, false, null, "*", key => key, key => key, "*", key => key, key => key) { Kind = KeyMoveKind.Hash };
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], caches: [hashes], stepped: stepped, gates: Gates(kit, Adverts(() => sourceFleet), probed, TimeSpan.FromSeconds(3)));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => fleet), "s1", Ct);
+        try
+        {
+            // After the loop's first step the stored state no longer moves under the row.
+            await stepped.WaitAsync(Ct);
+            var state = (await kit.ReadStateAsync())!;
+            fleet = [PlannerKit.Advert("on-dst", acks: state, group: kit.Group)];
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: fleet) with { Group = kit.Group }, Ct);
+
+            (await gate.Source.ReadClaim(Ct)).Raw.Should().Contain(new KeyValuePair<string, string>("x:mark", "src"));
+            (await gate.Destination.ReadClaim(Ct)).Raw.Should().Contain(new KeyValuePair<string, string>("x:mark", "dst"));
+            (await gate.Source.ReadView!(kit.Group, Ct)).Adverts.Select(advert => advert.Node).Should().Equal("on-src");
+            (await gate.Destination.ReadView!(kit.Group, Ct)).Adverts.Select(advert => advert.Node).Should().Equal("on-dst");
+            (await gate.Source.ReadPreflight(Ct)).Memory.Select(reading => Port(reading.Memory.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.SrcMux.GetEndPoints()[0]));
+            (await gate.Destination.ReadPreflight(Ct)).Memory.Select(reading => Port(reading.Memory.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.DstMux.GetEndPoints()[0]));
+            gate.Source.CapabilityGeneration.Should().Be(probed.Generations!.Value.Src);
+            gate.Destination.CapabilityGeneration.Should().Be(probed.Generations!.Value.Dst);
+            gate.DestinationClockRegressionBound.Should().Be(TimeSpan.FromSeconds(3));
+            gate.DestinationBarrierAllowsAdmin.Should().BeTrue();
+            gate.PriorGroups.Should().Equal(kit.Group);
+            gate.OtherGroups.Should().Equal("other");
+            gate.Caches.Should().ContainSingle().Which.Should().Be(new InstanceMoveCacheRequirements("c1", HashFieldsExpire: true, Streams: true));
+            gate.PlainWritesDrained.Should().BeTrue();
+            (await gate.ReadPlainWritesDrained!(Ct)).Should().BeTrue();
+
+            fleet = [.. fleet, new NodeAdvert("joined", TimeSpan.Zero, [])];
+
+            (await gate.ReadPlainWritesDrained(Ct)).Should().BeFalse("a node that joined after the start read has not acknowledged the state");
+
+            fleet = [fleet[0]];
+            await kit.RawDst.HashSetAsync(kit.StateKey, "id", "moved");
+
+            (await gate.ReadPlainWritesDrained(Ct)).Should().BeFalse("the stored state is read again, and no node acknowledges the one that replaced it");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_leader_probes_the_capabilities_again_after_a_primary_change_and_the_gate_reads_them_with_the_new_generation()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var reprobes = 0;
+        using var stepped = new SemaphoreSlim(0);
+        var gates = Gates(kit, Adverts(() => []), await SnapshotAsync(kit, Ct), TimeSpan.Zero) with
+        {
+            Reprobe = ct =>
+            {
+                reprobes++;
+                return SnapshotAsync(kit, ct);
+            },
+        };
+        var node = Node(kit, [], stepped: stepped, gates: gates);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var input = PlannerKit.Input((await kit.ReadStateAsync())!) with { Group = kit.Group };
+            var before = await node.GateInputs!.ForAsync(input, Ct);
+
+            kit.Generations.Change(RecordSide.Dst);
+            var after = await node.GateInputs.ForAsync(input, Ct);
+            var again = await node.GateInputs.ForAsync(input, Ct);
+
+            reprobes.Should().Be(1, "the generation changed once");
+            after.Destination.CapabilityGeneration.Should().Be(await kit.Generations.ReadAsync(RecordSide.Dst, Ct)).And.NotBe(before.Destination.CapabilityGeneration);
+            after.Source.CapabilityGeneration.Should().Be(before.Source.CapabilityGeneration);
+            again.Destination.CapabilityGeneration.Should().Be(after.Destination.CapabilityGeneration);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     // A move started by its first transition carries a move id, which the pause stores its generations under.
+    internal static InstanceGateParts Gates(TwoServerKit kit, IAdvertSource sourceAdverts, CapabilitySnapshot probed, TimeSpan? bound) => new(
+        sourceAdverts,
+        new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]),
+        new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities, [kit.LibraryPrefix]),
+        new InstanceKeyRegistration((_, _) => null),
+        new InstanceMoveGateSettings(),
+        new InstanceMoveBroadcast(InstanceBroadcast.Streams, InstanceBroadcast.Streams, false, false),
+        KeySpacesValid: true,
+        bound,
+        probed,
+        ct => SnapshotAsync(kit, ct),
+        [kit.Group, "other"],
+        _ => new InstanceMaintainerPatterns(string.Empty, null, "st:*", "st:", "st:s"),
+        _ => ["st:s"],
+        new HashSet<string>(["c1"], StringComparer.Ordinal));
+
+    internal static Task<CapabilitySnapshot> SnapshotAsync(TwoServerKit kit, CancellationToken cancellationToken) =>
+        CapabilitySnapshot.ReadAsync(kit.Generations, (side, _) => Task.FromResult(side == RecordSide.Src ? kit.SrcCapabilities : kit.DstCapabilities), cancellationToken);
+
+    internal static IAdvertSource Adverts(Func<IReadOnlyList<NodeAdvert>> read)
+    {
+        var adverts = Substitute.For<IAdvertSource>();
+        adverts.ReadAsync(default).ReturnsForAnyArgs(_ => read());
+        return adverts;
+    }
+
     private static async Task MoveAsync(InstanceRecoveryKit rk)
     {
         var moved = await rk.MoveToS1Async();
@@ -474,6 +624,8 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return adverts;
     }
 
+    private static int Port(System.Net.EndPoint endpoint) => endpoint is System.Net.DnsEndPoint dns ? dns.Port : ((System.Net.IPEndPoint)endpoint).Port;
+
     private static IRedisConnector Connector(TwoServerKit kit)
     {
         var connector = Substitute.For<IRedisConnector>();
@@ -482,7 +634,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return connector;
     }
 
-    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null) =>
+    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null) =>
         new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
@@ -523,7 +675,10 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 kit.DstCapabilities,
                 rolls ?? new InstanceRollWatch(),
                 Topology(kit, RecordSide.Src),
-                Topology(kit, RecordSide.Dst)),
+                Topology(kit, RecordSide.Dst))
+            {
+                Gates = gates,
+            },
         };
 
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>

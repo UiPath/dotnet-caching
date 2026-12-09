@@ -13,10 +13,13 @@ internal static class InstanceMoveGateConfiguration
         input with
         {
             Settings = Read(router),
-            Broadcast = input.Broadcast with { DestinationPubSubOptIn = input.Broadcast.DestinationPubSubOptIn || router.GetSection(SectionName).GetValue<bool>(DestinationPubSub) },
+            Broadcast = input.Broadcast with { DestinationPubSubOptIn = input.Broadcast.DestinationPubSubOptIn || DestinationPubSubOptIn(router) },
         };
 
-    private static InstanceMoveGateSettings Read(IConfigurationSection router)
+    /// <summary>The application's opt-in to Pub/Sub invalidation on the destination.</summary>
+    public static bool DestinationPubSubOptIn(IConfigurationSection router) => router.GetSection(SectionName).GetValue<bool>(DestinationPubSub);
+
+    public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {
         var section = router.GetSection(SectionName);
         var settings = new InstanceMoveGateSettings(

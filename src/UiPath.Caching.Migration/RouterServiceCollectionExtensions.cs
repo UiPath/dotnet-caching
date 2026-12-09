@@ -173,6 +173,7 @@ public static class RouterServiceCollectionExtensions
         root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance)
     {
         DestinationPrefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty,
+        DestinationStreamPattern = root.GetRequiredKeyedService<StackServices>(StackName).MaintainerSearchPattern,
     };
 
     /// <summary>Removes this node's topic and consumer group on the router's connection and, with an instance move, on its source too.</summary>
@@ -318,7 +319,10 @@ public static class RouterServiceCollectionExtensions
             .Expose<IOptions<CacheOptions>>()
             .Expose<IOptions<RedisCacheOptions>>()
             .Expose<ISerializerProxy<byte[]>>()
-            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()]));
+            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()])
+            {
+                MaintainerSearchPattern = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaintainerSearchPattern,
+            });
 
         if (builder.InstanceMove is { } move)
         {
@@ -396,6 +400,7 @@ public static class RouterServiceCollectionExtensions
         if (builder.InstanceMove is { } move)
         {
             ValidateInstanceMove(root, move);
+            InstanceMoveGateConfiguration.Read(section);
         }
 
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
@@ -426,9 +431,11 @@ public static class RouterServiceCollectionExtensions
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
 
+            var gates = GatesOf(builder, section, setup, streams);
+
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             var instanceStreams = streams is null ? null : InstanceStreamPartsOf(root, builder, section, streams);
-            core.UseLibrary(token => StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening, instanceStreams), setup, core, timings, token));
+            core.UseLibrary(token => StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening, gates, instanceStreams), setup, core, timings, token));
             if (builder.Bridge is { } bridge)
             {
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
@@ -443,7 +450,7 @@ public static class RouterServiceCollectionExtensions
                 attached.Fresh = advertiser.Fresh;
             }
 
-            var router = new Router(core, builder.Registrations, builder.Excluded) { Advertiser = advertiser, Envelope = builder.Envelope, KeyMove = keyMove, InstanceListening = listening, InstanceStreams = streams };
+            var router = new Router(core, builder.Registrations, builder.Excluded) { Advertiser = advertiser, Envelope = builder.Envelope, KeyMove = keyMove, InstanceListening = listening, InstanceStreams = streams, InstanceGates = gates };
 
             RouterBanner.Log(logger, builder, processId);
             router.Start();
@@ -458,6 +465,12 @@ public static class RouterServiceCollectionExtensions
     }
 
     // The checks that need no connection; the tagged source prefix is read at library start.
+    // The settings were read once when the router was built, so a bad one already failed the host.
+    private static InstanceHostGates? GatesOf(RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams) =>
+        builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
+            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
+            : null;
+
     private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveOptions move)
     {
         move.Validate(RedisReadFrom.Master, root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master, keyMoveConfigured: false);
@@ -581,7 +594,7 @@ public static class RouterServiceCollectionExtensions
                 core.WriteFormats is not { } formats || formats.FormatSettled(group)));
         }
 
-        return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger);
+        return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger) { Mirror = setup.SourceStore };
     }
 
     private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions)
@@ -726,7 +739,8 @@ public static class RouterServiceCollectionExtensions
 
         // The key move node already refused an application with no KeyNamespace.
         var app = root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace ?? string.Empty;
-        var host = await InstanceMoveHost.OpenAsync(InstanceHostOptionsOf(root, move, connector, app), node, listening, root.GetRequiredService<TimeProvider>(), cancellationToken).ConfigureAwait(false);
+        var options = InstanceHostOptionsOf(root, move, connector, app) with { Gates = instance.Gates };
+        var host = await InstanceMoveHost.OpenAsync(options, node, listening, root.GetRequiredService<TimeProvider>(), cancellationToken).ConfigureAwait(false);
         started.Add(host);
         node.InstanceParts = host.NodeParts with { Streams = instance.Streams };
         return host;
@@ -843,7 +857,7 @@ public static class RouterServiceCollectionExtensions
     }
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
-    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceStreamParts? Streams = null);
+    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null);
 
     private sealed record StartedMove(IKeyMovePlane? Plane, MoveTargets? Movers, DryRunService? DryRuns, InstanceMoveHost? Instances);
 

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
+using UiPath.Caching.Broadcast;
+using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
 
@@ -58,13 +60,16 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // Before the probes, so a refused configuration costs no round trip.
             RefuseUntaggedCluster(src, views.SourcePrefix, RecordSide.Src);
             RefuseUntaggedCluster(dst, views.DestinationPrefix, RecordSide.Dst);
-            var prefix = node.Setup.LibraryPrefix;
-            var srcCaps = await SideProbe.ProbeConnectorAsync(src, prefix, prefix + "*", cancellationToken).ConfigureAwait(false);
-            var dstCaps = await SideProbe.ProbeConnectorAsync(dst, prefix, prefix + "*", cancellationToken).ConfigureAwait(false);
-            var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src));
             var barriers = owned.Add(await SideConnections.OpenAsync(src, dst, node.Setup.State, views.SourcePrefix, views.DestinationPrefix, cancellationToken).ConfigureAwait(false));
             barriers.Attach(views.Changes);
             var generations = barriers.Generations();
+
+            var prefix = node.Setup.LibraryPrefix;
+            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", ct);
+            var probed = await CapabilitySnapshot.ReadAsync(generations, ProbeAsync, cancellationToken).ConfigureAwait(false);
+            var srcCaps = probed.Source;
+            var dstCaps = probed.Destination;
+            var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src));
             var reads = owned.Add(await Connections.OpenPairAsync(src, dst, views, null, cancellationToken).ConfigureAwait(false));
             var effects = owned.Add(await Connections.OpenPairAsync(src, dst, views, node.Setup.State, cancellationToken).ConfigureAwait(false));
             var readScripts = SideScripts.On(reads, srcCaps, dstCaps);
@@ -79,9 +84,11 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix]);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix]);
             var sides = new InstanceMoverSides(
-                new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix]),
-                new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix]),
+                srcSide,
+                dstSide,
                 (side, _) => Task.FromResult(Primaries(side == RecordSide.Src ? views.SourcePrefixed : views.Destination)),
                 generations,
                 views.Changes,
@@ -100,6 +107,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             {
                 // The mover writes through the effect connections, as the caches' own writes do.
                 Movers = new InstanceMoverParts(effectWitness, sides, effectChanges),
+                Gates = options.Gates is { } gates
+                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct))
+                    : null,
             });
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned);
         }
@@ -142,6 +152,73 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var name = side == RecordSide.Src ? "source" : "destination";
             throw new InvalidOperationException($"The {name} of an instance move is a cluster, and its key prefix '{prefix}' has no hash tag: every record of a group must sit on one master.");
         }
+    }
+
+    // An unread generation pair leaves the capability generations unknown, so every gate that needs them refuses.
+    internal static InstanceGateParts GatesOf(
+        InstanceHostOptions options,
+        InstanceHostGates gates,
+        IGroupKeySpace keySpace,
+        (string Source, string Destination) prefixes,
+        (InstanceSide Source, InstanceSide Destination) sides,
+        CapabilitySnapshot probed,
+        Func<CancellationToken, Task<CapabilitySnapshot>> reprobe)
+    {
+        var groups = options.Move.Groups;
+        var streams = gates.Streams;
+        var registration = new InstanceKeyRegistration(
+            (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
+            StreamPatterns: [streams.Prefix + "*"],
+            NodeListKey: gates.NodeListKey);
+
+        // No destination listener is known to clear its entries on a stream gap yet, so a Pub/Sub destination is refused.
+        var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, ClearsOnGap: false);
+        return new InstanceGateParts(
+            gates.SourceAdverts,
+            sides.Source,
+            sides.Destination,
+            registration,
+            gates.Settings,
+            broadcast,
+            KeySpacesValid: true,
+            options.Move.ClockRegressionBound,
+            probed,
+            reprobe,
+            groups,
+            MaintainerOf(options, streams, prefixes),
+            streams.KeysOf,
+            streams.Caches);
+    }
+
+    // The maintainer takes an explicit pattern as written, with the destination's prefix; every stream key of a group must match, so the first that fails is the one checked.
+    internal static Func<string, InstanceMaintainerPatterns> MaintainerOf(InstanceHostOptions options, InstanceStreams streams, (string Source, string Destination) prefixes)
+    {
+        var destination = options.DestinationStreamPattern is { } written ? Unprefixed(written, prefixes.Destination) : streams.Prefix + "*";
+        return group =>
+        {
+            var patterns = streams.KeysOf(group).Select(key => Patterns(key)).ToList();
+            return patterns.Find(pattern => pattern.Check() is not null) ?? (patterns.Count > 0 ? patterns[0] : Patterns(string.Empty));
+        };
+
+        InstanceMaintainerPatterns Patterns(string key) => new(prefixes.Source, options.Move.SourceMaintainerSearchPattern, destination, streams.Prefix, key);
+    }
+
+    internal static InstanceBroadcast BroadcastOf(ITopicProvider topics) => topics switch
+    {
+        RedisStreamsTopicProvider => InstanceBroadcast.Streams,
+        RedisPubSubTopicProvider => InstanceBroadcast.PubSub,
+        _ => InstanceBroadcast.Unknown,
+    };
+
+    // A written pattern outside the destination's prefix names no key of the destination, so it is empty and the check refuses.
+    private static string Unprefixed(string pattern, string prefix)
+    {
+        if (prefix.Length == 0)
+        {
+            return pattern;
+        }
+
+        return pattern.StartsWith(prefix, StringComparison.Ordinal) ? pattern[prefix.Length..] : string.Empty;
     }
 
     private static bool IsCluster(IRedisConnector connector) =>
