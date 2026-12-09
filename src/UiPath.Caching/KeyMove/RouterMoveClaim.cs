@@ -87,7 +87,7 @@ internal sealed class RouterMoveClaim(
     {
         if (instance is not { } topology)
         {
-            return await WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken).ConfigureAwait(false);
+            return await WriteAsync(fence, () => store.OpenAsync(Field(group), token, Descriptor, restore), cancellationToken, retryRevision: restore).ConfigureAwait(false);
         }
 
         _opened.TryRemove(group, out _);
@@ -108,7 +108,8 @@ internal sealed class RouterMoveClaim(
         var outcome = await WriteAsync(
             fence,
             () => restore ? store.RestoreOpenAsync(field, token, Descriptor, here) : store.OpenAsync(field, token, Descriptor, restore: false),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            retryRevision: restore).ConfigureAwait(false);
         if (outcome != ClaimOutcome.Done)
         {
             return outcome;
@@ -409,23 +410,31 @@ internal sealed class RouterMoveClaim(
     private async Task<long> PendCodeAsync(string group, ClaimValue pending, CancellationToken cancellationToken)
     {
         var field = Field(group);
+
+        // Every PEND moves the revision, so a retire by any earlier owner of the token refuses, a regained lease included.
+        var touch = MoveScripts.NewNonce();
         try
         {
-            return await store.PendAsync(field, pending.Token, pending.Descriptor, string.Empty).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await store.PendAsync(field, pending.Token, pending.Descriptor, string.Empty, touchRevision: touch).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (instance is not null && Unavailable(ex))
         {
-            return await store.ReadFieldAsync(field, cancellationToken).ConfigureAwait(false) == pending.Text ? ClaimCodes.AlreadyDone : ClaimCodes.FallbackExhausted;
+            // The field alone can still show an earlier owner's PEND, so only this call's revision proves it applied.
+            return await store.ReadFieldAsync(field, cancellationToken).ConfigureAwait(false) == pending.Text
+                && await store.ReadPendRevisionAsync(cancellationToken).ConfigureAwait(false) == touch
+                ? ClaimCodes.AlreadyDone
+                : ClaimCodes.FallbackExhausted;
         }
     }
 
     private async Task<ClaimOutcome> VerifyPendAsync(string group, ClaimValue pending, GenerationPair generation, LeaseFence fence, CancellationToken cancellationToken)
     {
         var result = await CheckInstanceAsync(generation, group, pending.Token, open: false, cancellationToken).ConfigureAwait(false);
-        // TRANSIT consumes pt. Only its current owner may retire an exact provisional PEND.
+        // TRANSIT consumes pt. Only its current owner may retire an exact provisional PEND, and a takeover after the ownership check moves the revision.
         if (result == ClaimOutcome.Refused
+            && await store.ReadPendRevisionAsync(cancellationToken).ConfigureAwait(false) is var revision
             && await tokens.HoldsAsync(group, pending.Token, fence, cancellationToken).ConfigureAwait(false) == AcquisitionHold.Owned
-            && InstanceMoveClaim.Map(await store.IdleIfAsync(Field(group), pending).ConfigureAwait(false)) == ClaimOutcome.Done)
+            && InstanceMoveClaim.Map(await store.IdleIfAsync(Field(group), pending, expectedRevision: revision).ConfigureAwait(false)) == ClaimOutcome.Done)
         {
             await tokens.ClearOwnedAsync(group, pending.Token, uncertaintyOnly: false, fence, cancellationToken).ConfigureAwait(false);
         }
@@ -437,8 +446,14 @@ internal sealed class RouterMoveClaim(
     {
         var now = time.GetTimestamp();
         var (_, since) = _pending.AddOrUpdate(group, (token, now), (_, seen) => seen.Token == token ? seen : (token, now));
-        if (time.GetElapsedTime(since, now) < options.ClaimPendHold
-            || !Settled(group, await ReleaseIdleAsync(group, token, fence, cancellationToken).ConfigureAwait(false)))
+        if (time.GetElapsedTime(since, now) < options.ClaimPendHold)
+        {
+            return;
+        }
+
+        // A successor that takes the lease after the lease check and touches the PEND moves the revision read here.
+        var revision = await store.ReadPendRevisionAsync(cancellationToken).ConfigureAwait(false);
+        if (!Settled(group, await WriteAsync(fence, () => store.IdleAsync(Field(group), token, expectedRevision: revision), cancellationToken).ConfigureAwait(false)))
         {
             return;
         }
@@ -529,14 +544,19 @@ internal sealed class RouterMoveClaim(
         return outcome is ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed;
     }
 
-    private async Task<ClaimOutcome> WriteAsync(LeaseFence? fence, Func<Task<ClaimResult>> write, CancellationToken cancellationToken)
+    /// <param name="retryRevision">True when a moved PEND revision means another PEND raced the read, so the next round reads again.</param>
+    private async Task<ClaimOutcome> WriteAsync(LeaseFence? fence, Func<Task<ClaimResult>> write, CancellationToken cancellationToken, bool retryRevision = false)
     {
         try
         {
             // The app claim and group lease can occupy different slots. The claim script fences by acquisition token.
-            return await HeldAsync(fence, cancellationToken).ConfigureAwait(false)
-                ? InstanceMoveClaim.Map(await write().WaitAsync(cancellationToken).ConfigureAwait(false))
-                : ClaimOutcome.Failed;
+            if (!await HeldAsync(fence, cancellationToken).ConfigureAwait(false))
+            {
+                return ClaimOutcome.Failed;
+            }
+
+            var result = await write().WaitAsync(cancellationToken).ConfigureAwait(false);
+            return retryRevision && result.Code == ClaimCodes.PendRevisionChanged ? ClaimOutcome.Failed : InstanceMoveClaim.Map(result);
         }
         catch (Exception ex) when (Unavailable(ex))
         {

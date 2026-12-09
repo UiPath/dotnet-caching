@@ -8,11 +8,11 @@ internal static class ClaimLogic
     private const string Certify = "cert";
     private const string PreviousPointerPrefix = "prv:";
 
-    public static ClaimDecision Pend(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string descriptor, string expectedPointer, string pendRevision = "")
+    public static ClaimDecision Pend(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string descriptor, string expectedPointer, string pendRevision = "", string touchRevision = "")
     {
         var view = new Snapshot(record);
         var fk0 = ClaimGrammar.ValidField(field)?.Kind;
-        if (!ClaimGrammar.IsMove(fk0) || !ClaimGrammar.ValidToken(token) || !ClaimGrammar.ValidDescriptor(descriptor))
+        if (!ClaimGrammar.IsMove(fk0) || !ClaimGrammar.ValidToken(token) || !ClaimGrammar.ValidDescriptor(descriptor) || (touchRevision.Length > 0 && !ClaimGrammar.ValidToken(touchRevision)))
         {
             return ClaimDecision.Of(ClaimCodes.BadArgument);
         }
@@ -25,7 +25,9 @@ internal static class ClaimLogic
         var own = ClaimGrammar.Parse(view.Get(field));
         if (ExistingPendDecision(field, token, own) is { } existing)
         {
-            return existing;
+            return existing.Code == ClaimCodes.AlreadyDone && own is { Status: ClaimGrammar.Pending } && touchRevision.Length > 0
+                ? existing with { Writes = [.. existing.Writes, ClaimWrite.Set(ClaimGrammar.PendRevision, touchRevision)] }
+                : existing;
         }
 
         if (pendRevision.Length > 0 && (view.Get(ClaimGrammar.PendRevision) ?? ClaimGrammar.NoPointer) != pendRevision)
@@ -44,7 +46,7 @@ internal static class ClaimLogic
             return ClaimDecision.Of(x);
         }
 
-        return PendWrites(view, field, token, descriptor, pendRevision.Length > 0);
+        return PendWrites(view, field, token, descriptor, pendRevision.Length > 0 ? token : touchRevision);
     }
 
     public static ClaimDecision Open(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string descriptor, string expected, string revision)
@@ -89,7 +91,8 @@ internal static class ClaimLogic
     /// <param name="target"><c>cert</c>, <c>idle</c> or <c>closed</c>.</param>
     /// <param name="epoch">For <c>cert</c> only; otherwise empty.</param>
     /// <param name="terminal"><c>off</c> or <c>done</c> for <c>cert</c> only; otherwise empty.</param>
-    public static ClaimDecision Release(IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string target, string epoch, string terminal, string expected = "", string missing = "", string pendRevision = "")
+    public static ClaimDecision Release(
+        IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string target, string epoch, string terminal, string expected = "", string missing = "", string pendRevision = "", string expectedRevision = "")
     {
         var view = new Snapshot(record);
         var parsed = ClaimGrammar.ValidField(field);
@@ -105,6 +108,11 @@ internal static class ClaimLogic
 
         var (fk0, fg0) = parsed.GetValueOrDefault();
         var current = view.Get(field);
+        if (RevisionMoved(view, current, token, target, expectedRevision))
+        {
+            return ClaimDecision.Of(ClaimCodes.PendRevisionChanged);
+        }
+
         if (CanRememberSettled(current, expected, missing))
         {
             return ReleaseMissing(field, token, target, missing, pendRevision);
@@ -236,7 +244,7 @@ internal static class ClaimLogic
         return null;
     }
 
-    private static ClaimDecision PendWrites(Snapshot view, string field, string token, string descriptor, bool advanceRevision)
+    private static ClaimDecision PendWrites(Snapshot view, string field, string token, string descriptor, string revision)
     {
         var (kind, group) = ClaimGrammar.ValidField(field).GetValueOrDefault();
         kind = ClaimGrammar.Normalize(kind);
@@ -254,9 +262,9 @@ internal static class ClaimLogic
         }
 
         writes.Add(ClaimWrite.Set(field, $"{ClaimGrammar.Pending}|{token}|{descriptor}|"));
-        if (advanceRevision)
+        if (revision.Length > 0)
         {
-            writes.Add(ClaimWrite.Set(ClaimGrammar.PendRevision, token));
+            writes.Add(ClaimWrite.Set(ClaimGrammar.PendRevision, revision));
         }
 
         return new ClaimDecision(ClaimCodes.Done, writes);
@@ -287,6 +295,12 @@ internal static class ClaimLogic
 
         return own.Status is ClaimGrammar.Idle or ClaimGrammar.Closed && own.Cert == cert ? ClaimDecision.Touch(field, own) : ClaimDecision.Of(ClaimCodes.Refused);
     }
+
+    // A repeat finds this token's IDLE with the revision it wrote, so only another write refuses it.
+    private static bool RevisionMoved(Snapshot view, string? current, string token, string target, string expectedRevision) =>
+        expectedRevision.Length > 0
+        && !(target == ClaimGrammar.Idle && ClaimGrammar.Parse(current) is { IsMalformed: false, Status: ClaimGrammar.Idle } own && own.Token == token)
+        && (view.Get(ClaimGrammar.PendRevision) ?? ClaimGrammar.NoPointer) != expectedRevision;
 
     private static bool CanRememberSettled(string? current, string expected, string missing) =>
         (expected == "-" && current is null) ||

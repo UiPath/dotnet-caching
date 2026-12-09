@@ -67,8 +67,12 @@ internal sealed class ClaimStore
         await ReadFieldAsync(ClaimGrammar.PendRevision, cancellationToken).ConfigureAwait(false) ?? ClaimGrammar.NoPointer;
 
     /// <param name="expectedPointer">For <c>fm</c>, the exact <c>cur:fm</c> value the gate read, or <c>-</c> when it was absent; empty for every other kind.</param>
-    public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer, string pendRevision = "") =>
-        RunAsync(ClaimScripts.Pend, [field, token, descriptor, expectedPointer, pendRevision], record => ClaimLogic.Pend(record, field, token, descriptor, expectedPointer, pendRevision));
+    /// <param name="touchRevision">Written to <c>pend:rev</c> when <paramref name="pendRevision"/> is empty, so an earlier owner's retire refuses.</param>
+    public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer, string pendRevision = "", string touchRevision = "") =>
+        RunAsync(
+            ClaimScripts.Pend,
+            [field, token, descriptor, expectedPointer, pendRevision, touchRevision],
+            record => ClaimLogic.Pend(record, field, token, descriptor, expectedPointer, pendRevision, touchRevision));
 
     public Task<ClaimResult> PendMirrorAsync(string field, string token, string descriptor, string pendRevision)
     {
@@ -90,11 +94,13 @@ internal sealed class ClaimStore
     public Task<ClaimResult> CertifyAsync(string field, string token, long epoch, bool swept, bool confirm = true) =>
         ReleaseAsync(field, token, "cert", epoch.ToString(System.Globalization.CultureInfo.InvariantCulture), swept ? KeyMoveStates.Done : KeyMoveStates.Off, confirm);
 
-    public Task<ClaimResult> IdleAsync(string field, string token, bool confirm = true) =>
-        ReleaseAsync(field, token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, pendRevision: RetirementRevision(field));
+    /// <param name="expectedRevision">The <c>pend:rev</c> read before the caller's ownership check; empty for none.</param>
+    public Task<ClaimResult> IdleAsync(string field, string token, bool confirm = true, string expectedRevision = "") =>
+        ReleaseAsync(field, token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, pendRevision: RetirementRevision(field), expectedRevision: expectedRevision);
 
-    public Task<ClaimResult> IdleIfAsync(string field, ClaimValue expected, bool confirm = false) =>
-        ReleaseAsync(field, expected.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, expected.Text, pendRevision: RetirementRevision(field));
+    /// <param name="expectedRevision">The <c>pend:rev</c> read before the caller's ownership check; empty for none.</param>
+    public Task<ClaimResult> IdleIfAsync(string field, ClaimValue expected, bool confirm = false, string expectedRevision = "") =>
+        ReleaseAsync(field, expected.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, expected.Text, pendRevision: RetirementRevision(field), expectedRevision: expectedRevision);
 
     public Task<ClaimResult> RememberIdleAsync(string field, ClaimValue idle, ClaimValue? previous = null, bool fencePend = false) =>
         ReleaseAsync(field, idle.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm: false, expected: previous?.Text ?? "-", missing: idle.Text, pendRevision: fencePend ? MoveScripts.NewNonce() : string.Empty);
@@ -112,8 +118,15 @@ internal sealed class ClaimStore
     public Task<long> DropAsync(string field, string expected, string confirm) =>
         RunAsync(ClaimScripts.Drop, [field, expected, confirm], record => ClaimLogic.Drop(record, field, expected, confirm));
 
-    internal Task<ClaimResult> ReleaseAsync(string field, string token, string target, string epoch, string terminal, bool confirm = true, string expected = "", string missing = "", string pendRevision = "") =>
-        WriteAsync(() => RunAsync(ClaimScripts.Release, [field, token, target, epoch, terminal, expected, missing, pendRevision], record => ClaimLogic.Release(record, field, token, target, epoch, terminal, expected, missing, pendRevision), bound: true), confirm);
+    internal Task<ClaimResult> ReleaseAsync(
+        string field, string token, string target, string epoch, string terminal, bool confirm = true, string expected = "", string missing = "", string pendRevision = "", string expectedRevision = "") =>
+        WriteAsync(
+            () => RunAsync(
+                ClaimScripts.Release,
+                [field, token, target, epoch, terminal, expected, missing, pendRevision, expectedRevision],
+                record => ClaimLogic.Release(record, field, token, target, epoch, terminal, expected, missing, pendRevision, expectedRevision),
+                bound: true),
+            confirm);
 
     private static string RetirementRevision(string field) =>
         ClaimGrammar.ValidField(field)?.Kind is "im" or "imd" or "rt" ? MoveScripts.NewNonce() : string.Empty;

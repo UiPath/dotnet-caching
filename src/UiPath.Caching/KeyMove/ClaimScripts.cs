@@ -93,16 +93,22 @@ internal static class ClaimScripts
         """;
 
     private const string PendBody = """
-        -- CLAIMPEND. KEYS 1 claim. ARGV 1 field, 2 token, 3 descriptor, 4 expected format pointer, 5 expected PEND revision (optional; '-' for absent).
+        -- CLAIMPEND. KEYS 1 claim. ARGV 1 field, 2 token, 3 descriptor, 4 expected format pointer, 5 expected PEND revision (optional; '-' for absent),
+        -- 6 touch revision (optional): written to pend:rev by this call when 5 is empty, also when this token's PEND is already there.
         local fk0 = validfield(ARGV[1])
         if (not ismove(fk0)) or (not validtoken(ARGV[2])) or (not validdesc(ARGV[3])) then return -8 end
+        if ARGV[6] and ARGV[6] ~= '' and not validtoken(ARGV[6]) then return -8 end
         if fk0 == 'fm' then
           if ARGV[4] == '' or (ARGV[4] ~= '-' and parseptr(ARGV[4]) == false) then return -8 end
         elseif ARGV[4] ~= '' then return -8 end
         local s, t, d, c = parse(redis.call('HGET', KEYS[1], ARGV[1]))
         if s == false then return -9 end
         if s == 'pend' or s == 'open' then
-          if t == ARGV[2] then touch(ARGV[1], s, t, d, c) return 2 end
+          if t == ARGV[2] then
+            touch(ARGV[1], s, t, d, c)
+            if s == 'pend' and ARGV[6] and ARGV[6] ~= '' then redis.call('HSET', KEYS[1], 'pend:rev', ARGV[6]) end
+            return 2
+          end
           return 0
         end
         if s == 'closed' then return 0 end
@@ -125,7 +131,11 @@ internal static class ClaimScripts
           end
         end
         redis.call('HSET', KEYS[1], ARGV[1], 'pend|' .. ARGV[2] .. '|' .. ARGV[3] .. '|')
-        if ARGV[5] and ARGV[5] ~= '' then redis.call('HSET', KEYS[1], 'pend:rev', ARGV[2]) end
+        if ARGV[5] and ARGV[5] ~= '' then
+          redis.call('HSET', KEYS[1], 'pend:rev', ARGV[2])
+        elseif ARGV[6] and ARGV[6] ~= '' then
+          redis.call('HSET', KEYS[1], 'pend:rev', ARGV[6])
+        end
         return 1
         """;
 
@@ -155,7 +165,8 @@ internal static class ClaimScripts
         """;
 
     private const string ReleaseBody = $$"""
-        -- CLAIMREL. KEYS 1 claim. ARGV 1 field, 2 token, 3 target, 4 cert epoch, 5 cert terminal, 6 expected field, 7 settled value to remember, 8 new PEND revision (optional).
+        -- CLAIMREL. KEYS 1 claim. ARGV 1 field, 2 token, 3 target, 4 cert epoch, 5 cert terminal, 6 expected field, 7 settled value to remember, 8 new PEND revision (optional),
+        -- 9 expected PEND revision (optional; '-' for absent).
         local function writesettled(value)
           if ARGV[8] and ARGV[8] ~= '' then
             redis.call('HSET', KEYS[1], ARGV[1], value, 'pend:rev', ARGV[8])
@@ -170,7 +181,9 @@ internal static class ClaimScripts
           if (not validep(ARGV[4])) or (ARGV[5] ~= '{{KeyMoveStates.Off}}' and ARGV[5] ~= '{{KeyMoveStates.Done}}') then return -8 end
         elseif ARGV[4] ~= '' or ARGV[5] ~= '' then return -8 end
         local current = redis.call('HGET', KEYS[1], ARGV[1])
-        local previous = parse(current)
+        local previous, owner = parse(current)
+        -- A repeat finds this token's IDLE with the revision it wrote, so only another write refuses it.
+        if ARGV[9] and ARGV[9] ~= '' and not (tg == 'idle' and previous == 'idle' and owner == ARGV[2]) and (redis.call('HGET', KEYS[1], 'pend:rev') or '-') ~= ARGV[9] then return -10 end
         if (ARGV[6] == '-' and not current) or (ARGV[7] and ARGV[7] ~= '' and current == ARGV[6] and previous == 'idle') then
           local ms, mt, md, mc = parse(ARGV[7])
           if ms ~= tg or mt ~= ARGV[2] then return -8 end

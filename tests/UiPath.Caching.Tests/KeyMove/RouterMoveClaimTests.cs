@@ -129,6 +129,168 @@ public sealed class RouterMoveClaimTests(RedisContainerFixture fixture)
         (await claim.AcquireTokenAsync(group, kit.Fence, ct)).Should().NotBeNull().And.NotBe(token);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_old_leader_cannot_retire_a_pending_claim_that_a_successor_took_over(bool scripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        var state = await kit.PrepareAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var group = kit.Group;
+        var store = new ClaimStore(claimKit.Connection.GetDatabase(), kit.Kit.Names.Claim(group), scripts, fixture.ServerVersion);
+        var tokens = new StateAcquisitionTokens(kit.Kit.Scripts, kit.Kit.Db, kit.Kit.Names.State);
+        var oldFence = kit.Fence!;
+        Func<Task>? takeover = null;
+        var leaderDb = InterceptingProxy.Wrap(kit.Kit.Db, (method, args) =>
+            method.Name == nameof(IDatabaseAsync.StringGetAsync) && takeover is { } next && args is [RedisKey key, ..] && key == oldFence.Key
+                ? ReadThenAsync(kit.Kit.Db.StringGetAsync(key, CommandFlags.DemandMaster), next)
+                : InterceptingProxy.Proceed);
+        var leader = new RouterMoveClaim(store, leaderDb, tokens, kit.Kit.Options, kit.Kit.Time);
+        var successor = new RouterMoveClaim(store, kit.Kit.Db, tokens, kit.Kit.Options, kit.Kit.Time);
+        var token = (await leader.AcquireTokenAsync(group, oldFence, ct))!;
+        (await leader.PendAsync(group, token, "rt", oldFence, ct)).Should().Be(ClaimOutcome.Done);
+        await leader.RefreshAsync(group, state, oldFence, ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(60));
+        string? reused = null;
+
+        // The old leader's lease read passes. The lease then moves, and the successor touches the PEND of the same token.
+        takeover = async () =>
+        {
+            takeover = null;
+            await kit.SetLeaseFenceAsync();
+            reused = await successor.AcquireTokenAsync(group, kit.Fence, ct);
+            (await successor.PendAsync(group, token, "rt", kit.Fence, ct)).Should().Be(ClaimOutcome.Done);
+        };
+        await leader.RefreshAsync(group, state, oldFence, ct);
+
+        takeover.Should().BeNull("the old leader reached its lease check");
+        reused.Should().Be(token);
+        (await store.ReadAsync()).Moves[$"rt:{group}"].Should().Be(new ClaimValue(ClaimGrammar.Pending, token, "rt", ""));
+
+        static async Task<RedisValue> ReadThenAsync(Task<RedisValue> read, Func<Task> then)
+        {
+            var value = await read;
+            await then();
+            return value;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_restore_open_raced_by_another_PEND_fails_and_opens_on_the_next_round(bool scripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        _ = await kit.PrepareAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var group = kit.Group;
+        var key = kit.Kit.Names.Claim(group);
+        var claimDb = claimKit.Connection.GetDatabase();
+        Func<Task>? race = null;
+        race = () =>
+        {
+            race = null;
+
+            // Another group's PEND in the same app claim moves the revision after the restore read.
+            return claimDb.HashSetAsync(key, ClaimGrammar.PendRevision, MoveScripts.NewNonce());
+        };
+        var racedDb = InterceptingProxy.Wrap(claimDb, (method, args) =>
+            method.Name == nameof(IDatabaseAsync.HashGetAllAsync) && race is { } next && args is [RedisKey read, ..]
+                ? ReadThenAsync(claimDb.HashGetAllAsync(read, CommandFlags.DemandMaster), next)
+                : InterceptingProxy.Proceed);
+        var store = new ClaimStore(racedDb, key, scripts, fixture.ServerVersion);
+        var tokens = new StateAcquisitionTokens(kit.Kit.Scripts, kit.Kit.Db, kit.Kit.Names.State);
+        var claim = new RouterMoveClaim(store, kit.Kit.Db, tokens, kit.Kit.Options, kit.Kit.Time);
+        var token = MoveScripts.NewNonce();
+
+        (await claim.OpenAsync(group, token, restore: true, kit.Fence, ct)).Should().Be(ClaimOutcome.Failed);
+        race.Should().BeNull("the revision moved between the read and the OPEN");
+        (await claim.OpenAsync(group, token, restore: true, kit.Fence, ct)).Should().Be(ClaimOutcome.Done);
+        (await store.ReadAsync()).Moves[$"rt:{group}"].Status.Should().Be(ClaimGrammar.Open);
+
+        static async Task<HashEntry[]> ReadThenAsync(Task<HashEntry[]> read, Func<Task> then)
+        {
+            var value = await read;
+            await then();
+            return value;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retire_repeat_with_the_revision_read_before_it_reports_the_idle_it_wrote(bool scripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        _ = await kit.PrepareAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var store = new ClaimStore(claimKit.Connection.GetDatabase(), kit.Kit.Names.Claim(kit.Group), scripts, fixture.ServerVersion);
+        var field = $"rt:{kit.Group}";
+        var token = MoveScripts.NewNonce();
+        (await store.PendAsync(field, token, "rt", string.Empty, touchRevision: MoveScripts.NewNonce())).Should().Be(ClaimCodes.Done);
+        var revision = await store.ReadPendRevisionAsync(ct);
+
+        (await store.IdleAsync(field, token, confirm: false, expectedRevision: revision)).Code.Should().Be(ClaimCodes.Done);
+        (await store.IdleAsync(field, token, confirm: false, expectedRevision: revision)).Code.Should().Be(ClaimCodes.AlreadyDone);
+
+        (await store.ReadFieldAsync(field, ct)).Should().Be($"idle|{token}|rt|");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retire_by_the_second_leader_refuses_once_the_first_leader_regains_its_lease_and_pends_again(bool scripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.SetLeaseFenceAsync();
+        var state = await kit.PrepareAsync();
+        await using var claimKit = await ClaimKit.CreateAsync(kit, fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var group = kit.Group;
+        var store = new ClaimStore(claimKit.Connection.GetDatabase(), kit.Kit.Names.Claim(group), scripts, fixture.ServerVersion);
+        var tokens = new StateAcquisitionTokens(kit.Kit.Scripts, kit.Kit.Db, kit.Kit.Names.State);
+        var first = new RouterMoveClaim(store, kit.Kit.Db, tokens, kit.Kit.Options, kit.Kit.Time);
+        var firstFence = kit.Fence!;
+        var token = (await first.AcquireTokenAsync(group, firstFence, ct))!;
+        (await first.PendAsync(group, token, "rt", firstFence, ct)).Should().Be(ClaimOutcome.Done);
+        await kit.SetLeaseFenceAsync();
+        var secondFence = kit.Fence!;
+        Func<Task>? regain = null;
+        var secondDb = InterceptingProxy.Wrap(kit.Kit.Db, (method, args) =>
+            method.Name == nameof(IDatabaseAsync.StringGetAsync) && regain is { } next && args is [RedisKey key, ..] && key == secondFence.Key
+                ? ReadThenAsync(kit.Kit.Db.StringGetAsync(key, CommandFlags.DemandMaster), next)
+                : InterceptingProxy.Proceed);
+        var second = new RouterMoveClaim(store, secondDb, tokens, kit.Kit.Options, kit.Kit.Time);
+        await second.RefreshAsync(group, state, secondFence, ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(60));
+
+        // The second leader passes its lease check. The first leader then regains the lease with its own fence token and pends the same token again.
+        regain = async () =>
+        {
+            regain = null;
+            await kit.Kit.Db.StringSetAsync(firstFence.Key, firstFence.Token);
+            (await first.PendAsync(group, token, "rt", firstFence, ct)).Should().Be(ClaimOutcome.Done);
+        };
+        await second.RefreshAsync(group, state, secondFence, ct);
+
+        regain.Should().BeNull("the second leader reached its lease check");
+        (await store.ReadAsync()).Moves[$"rt:{group}"].Should().Be(new ClaimValue(ClaimGrammar.Pending, token, "rt", ""));
+
+        static async Task<RedisValue> ReadThenAsync(Task<RedisValue> read, Func<Task> then)
+        {
+            var value = await read;
+            await then();
+            return value;
+        }
+    }
+
     [Fact]
     public async Task Recovery_restores_a_missing_live_claim_and_requires_the_sweep_before_closing_it()
     {

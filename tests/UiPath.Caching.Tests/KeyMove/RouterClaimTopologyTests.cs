@@ -210,6 +210,97 @@ public sealed class RouterClaimTopologyTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task A_PEND_that_never_reached_the_server_fails_although_the_field_shows_the_same_PEND(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (here, peer, _, _) = Claims(kit, source);
+        var (claim, tokens, fence, token) = await RouterAsync(kit, source, ct);
+        var side = source ? RecordSide.Src : RecordSide.Dst;
+        var evidence = new InstanceClaimEvidence(source ? here : peer, source ? peer : here, kit.Generations);
+        var stateKey = kit.LibraryPrefix + "claim-state";
+        var second = new RouterMoveClaim(here, source ? kit.RawSrc : kit.RawDst, tokens, kit.Options, kit.Time, instance: (evidence, side), stateKey: _ => stateKey);
+        (await claim.PendAsync(kit.Group, token, "rt", fence, ct)).Should().Be(ClaimOutcome.Done);
+        var revision = await here.ReadPendRevisionAsync(ct);
+        kit.SrcPendCut = new TwoServerKit.Cut(source ? RecordSide.Src : RecordSide.Dst, "pend", TwoServerKit.CutMode.Down, times: 1);
+
+        (await second.PendAsync(kit.Group, token, "rt", fence, ct)).Should().Be(ClaimOutcome.Failed);
+
+        kit.SrcPendCut.Fired.Should().Be(1);
+        (await here.ReadPendRevisionAsync(ct)).Should().Be(revision);
+        (await here.ReadFieldAsync("rt:" + kit.Group, ct)).Should().Be($"pend|{token}|rt|");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_refused_PEND_cannot_retire_the_PEND_a_successor_touched_after_its_ownership_check(bool source)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var ct = TestContext.Current.CancellationToken;
+        var (here, peer, _, remoteField) = Claims(kit, source);
+        await peer.OpenAsync(remoteField, MoveScripts.NewNonce(), "inst", restore: true);
+        var db = source ? kit.RawSrc : kit.RawDst;
+        var version = (source ? kit.SrcCapabilities : kit.DstCapabilities).Version;
+        var stateKey = kit.LibraryPrefix + "claim-state";
+        var fence = new LeaseFence(kit.LibraryPrefix + "claim-lease", MoveScripts.NewNonce());
+        var successorFence = fence with { Token = MoveScripts.NewNonce() };
+        await db.StringSetAsync(fence.Key, fence.Token);
+        await db.HashSetAsync(stateKey, StateFields.Id, MoveScripts.NewNonce());
+        var holds = 0;
+        Func<Task>? afterHold = null;
+        var leaderDb = InterceptingProxy.Wrap(db, (method, args) =>
+            method.Name == nameof(IDatabaseAsync.ScriptEvaluateAsync) && afterHold is not null
+                ? AfterAsync((Task<RedisResult>)method.Invoke(db, args)!)
+                : InterceptingProxy.Proceed);
+        var leaderTokens = new StateAcquisitionTokens(new MoveScripts(leaderDb, true, version), db, _ => stateKey);
+        var successorTokens = new StateAcquisitionTokens(new MoveScripts(db, true, version), db, _ => stateKey);
+        var leader = Router(leaderTokens);
+        var successor = Router(successorTokens);
+        var token = (await leader.AcquireTokenAsync(kit.Group, fence, ct))!;
+
+        // After the old leader's second ownership check, the lease moves, the peer claim ends and the successor pends the same token.
+        afterHold = async () =>
+        {
+            if (++holds < 2)
+            {
+                return;
+            }
+
+            afterHold = null;
+            await db.StringSetAsync(fence.Key, successorFence.Token);
+            await (source ? kit.RawDst : kit.RawSrc).HashDeleteAsync(peer.Key, remoteField);
+            (await successor.AcquireTokenAsync(kit.Group, successorFence, ct)).Should().Be(token);
+            (await successor.PendAsync(kit.Group, token, "rt", successorFence, ct)).Should().Be(ClaimOutcome.Done);
+        };
+
+        (await leader.PendAsync(kit.Group, token, "rt", fence, ct)).Should().Be(ClaimOutcome.Refused);
+
+        holds.Should().Be(2);
+        (await here.ReadFieldAsync("rt:" + kit.Group, ct)).Should().Be($"pend|{token}|rt|");
+        (await successorTokens.ReadAsync(kit.Group, ct))!.Token.Should().Be(token);
+        (await successor.OpenAsync(kit.Group, token, restore: false, successorFence, ct)).Should().Be(ClaimOutcome.Done);
+
+        RouterMoveClaim Router(StateAcquisitionTokens tokens) => new(
+            here, db, tokens, kit.Options, kit.Time, instance: (new InstanceClaimEvidence(Claim(RecordSide.Src), Claim(RecordSide.Dst), kit.Generations), source ? RecordSide.Src : RecordSide.Dst), stateKey: _ => stateKey);
+
+        ClaimStore Claim(RecordSide side) => kit.Conns.Claim(side, kit.Placement, side == RecordSide.Src ? kit.SrcCapabilities : kit.DstCapabilities);
+
+        async Task<RedisResult> AfterAsync(Task<RedisResult> call)
+        {
+            var result = await call;
+            if (afterHold is { } next)
+            {
+                await next();
+            }
+
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task A_router_rechecks_PENDING_OPEN_and_the_marker_in_the_generations_that_supplied_the_claim(bool source)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
