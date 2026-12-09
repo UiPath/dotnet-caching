@@ -28,6 +28,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private readonly int _preciseFrameSlot;
     private readonly int _stampFrameSlot;
     private readonly WriteStampClock? _stampClock;
+    private readonly string? _removalToken;
     private readonly FormatNegotiationOptions _options;
     private readonly TimeProvider _clock;
     private readonly ICachingTelemetryProvider _telemetry;
@@ -46,6 +47,9 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private long? _graceStart;
     private bool _hasView;
     private bool _failed;
+    private ReplayView _replayView = ReplayView.None;
+    private long _replayGeneration;
+    private Action? _viewed;
     private string _blocking = string.Empty;
     private string? _uncountable;
 
@@ -60,7 +64,8 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         IReadOnlyList<string>? frameTokens = null,
         IReadOnlyList<string>? preciseFrameTokens = null,
         IReadOnlyList<string>? stampFrameTokens = null,
-        WriteStampClock? stampClock = null)
+        WriteStampClock? stampClock = null,
+        string? removalToken = null)
     {
         options.Validate();
         _writeGate = writeGate;
@@ -75,6 +80,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         var next = _slots.Length;
         _stampFrameSlot = stampFrameTokens is null ? -1 : --next;
         _stampClock = stampClock;
+        _removalToken = removalToken;
         _preciseFrameSlot = preciseFrameTokens is null ? -1 : --next;
         _frameSlot = frameTokens is null ? -1 : --next;
         _eventSlot = eventTokens is null ? -1 : next - 1;
@@ -112,8 +118,15 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
 
     bool IEntryFrameWrites.StampAllowed => _stampClock is not null && WritesFrames && FrameAllowed(_stampFrameSlot);
 
+    WriteStampClock? IEntryFrameWrites.StampClock => _stampClock;
+
+    ReplayView IEntryFrameWrites.ReplayView => Volatile.Read(ref _replayView);
+
     /// <summary>Runs for each write that goes out with no stamp while the option is on: a node that does not read stamps, or a clock not known to be close to the server's. A seam for tests, so the write path keeps no shared counter.</summary>
     internal Action? OnUnstampedWrite { get; set; }
+
+    /// <summary>Reads the node list now; set by the service that reads it.</summary>
+    internal Func<CancellationToken, Task>? ViewReader { get; set; }
 
     long IEntryFrameWrites.WriteStampNow()
     {
@@ -130,6 +143,22 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
 
         NoteUnstamped(stamps, stamp != 0);
         return 0;
+    }
+
+    Task IEntryFrameWrites.ReadViewAsync(CancellationToken cancellationToken) => ViewReader?.Invoke(cancellationToken) ?? Task.CompletedTask;
+
+    long IEntryFrameWrites.NoteStampNow() => _stampClock is { WithinCut: true } stamps ? stamps.Now() : 0;
+
+    IDisposable IEntryFrameWrites.OnView(Action handler)
+    {
+        Action? seen;
+        do
+        {
+            seen = Volatile.Read(ref _viewed);
+        }
+        while (Interlocked.CompareExchange(ref _viewed, seen + handler, seen) != seen);
+
+        return new ViewHandle(this, handler);
     }
 
     TResult IEntryFrameWrites.WithPreciseFrameWrite<TResult>(Func<bool, TResult> submit)
@@ -197,7 +226,10 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
             Transition(previous, allowed);
             _snapshot = Publish(allowed, now);
             Report(view);
+            Volatile.Write(ref _replayView, new ReplayView(ReplayVerdictOf(view), ++_replayGeneration));
         }
+
+        _viewed?.Invoke();
     }
 
     /// <summary>The node list could not be read: the decision stands until <see cref="FormatNegotiationOptions.MaxViewAge"/> has passed since the last view, then JSON.</summary>
@@ -297,6 +329,22 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         }
 
         return null;
+    }
+
+    // The attestation is ignored: it vouches for nodes that read frames, not for nodes whose removals leave a tombstone, and a silent node that deletes outright is the one that matters.
+    private ReplayVerdict ReplayVerdictOf(NodeListView view)
+    {
+        if (_removalToken is null)
+        {
+            return ReplayVerdict.Hold;
+        }
+
+        if (view.Ads.Any(ad => !ad.Advertisement.ValueReads.Contains(_removalToken)))
+        {
+            return ReplayVerdict.Drop;
+        }
+
+        return view.Blockers.Count > 0 || !view.Complete || SubscriberReason(view, attested: false, frame: false) is not null ? ReplayVerdict.Hold : ReplayVerdict.Open;
     }
 
     // A closure seen here lasts until a view restarts the hold and publishes its snapshot, so reopening before that never resumes the write: the closure is recorded against the newest snapshot, under the lock the view takes, so it is either counted by that view or stands for the snapshot it publishes.
@@ -588,4 +636,17 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
     private sealed record WriterState(ICacheValueSerializer? Writer, bool Allowed);
 
     private sealed record Snapshot(WriterState[] Writers, long Stamp, long Generation);
+
+    private sealed class ViewHandle(FormatNegotiator owner, Action handler) : IDisposable
+    {
+        public void Dispose()
+        {
+            Action? seen;
+            do
+            {
+                seen = Volatile.Read(ref owner._viewed);
+            }
+            while (Interlocked.CompareExchange(ref owner._viewed, seen - handler, seen) != seen);
+        }
+    }
 }

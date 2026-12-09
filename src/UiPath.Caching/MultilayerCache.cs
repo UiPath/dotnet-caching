@@ -64,6 +64,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             RecordsLocalDeadline = !_innerTier.IsShared,
         };
         _sharedInner = _innerTier.IsShared;
+        StartReplay(Math.Max(0, (multiLayerCacheOptions as InMemoryRedisCacheOptions)?.DisconnectedWriteReplayLimit ?? 0));
     }
 
     /// <summary>Its own latch, or the live answer of its inner tier.</summary>

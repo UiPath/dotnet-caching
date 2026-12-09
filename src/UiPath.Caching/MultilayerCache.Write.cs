@@ -337,7 +337,45 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> SetThroughTiersAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    private ValueTask<bool> SetThroughTiersAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token) =>
+        _replay is null ? SetThroughTiersPlainAsync(cacheKey, value, expiration, policy, token) : SetThroughTiersNotedAsync(cacheKey, value, expiration, policy, token);
+
+    // Entered only when the cache keeps notes: a ticket held across an await costs a field in the state machine, and a cache with the limit at zero must not pay it.
+    private async ValueTask<bool> SetThroughTiersNotedAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
+        if (value is null && !_multiLayerCacheOptions.CacheNullValues)
+        {
+            return await RemoveAsync<T>(cacheEntryOptions).ConfigureAwait(false);
+        }
+
+        LogReplacingCachedKey(Logged(cacheEntryOptions, typeof(T)));
+        _replay?.Forget(cacheEntryOptions.CacheKey.Name);
+        var ticket = TakeTicket();
+        var innerCacheDisconnected = GetInnerCacheDisconnected();
+        if (innerCacheDisconnected)
+        {
+            NoteSet(cacheEntryOptions, value, policy, ticket);
+            return await Layered<T>().InternalSetAsync(cacheEntryOptions, value, innerCacheDisconnected, policy).ConfigureAwait(false);
+        }
+
+        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackground(cacheEntryOptions, value, policy, ticket) is { } detached)
+        {
+            return detached;
+        }
+
+        // Written before the event, so a node it wakes reads the new value.
+        var (written, kept, _) = await Layered<T>().SetInnerAsync(cacheEntryOptions, value, innerCacheDisconnected, policy, keepRefused: false).ConfigureAwait(false);
+        if (!written)
+        {
+            NoteSet(cacheEntryOptions, value, policy, ticket);
+        }
+
+        return written && await Layered<T>().PublishSetAsync(cacheEntryOptions).ConfigureAwait(false) && kept;
+    }
+
+    private async ValueTask<bool> SetThroughTiersPlainAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy policy, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
@@ -353,7 +391,7 @@ internal sealed partial class MultilayerCache
             return await Layered<T>().InternalSetAsync(cacheEntryOptions, value, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
-        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackground(cacheEntryOptions, value, policy) is { } detached)
+        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackground(cacheEntryOptions, value, policy, default) is { } detached)
         {
             return detached;
         }
@@ -434,6 +472,12 @@ internal sealed partial class MultilayerCache
 
         var innerCacheDisconnected = GetInnerCacheDisconnected();
         var (written, kept) = await SetInnerCoreAsync(setEntries.ToArray(), innerCacheDisconnected, policy, keepRefused: false, call, token).ConfigureAwait(false);
+        if (_replay is not null)
+        {
+            // A batch that reports failure may have written some keys: the replay of one that landed answers the same and announces.
+            NoteSets(setEntries, policy, noted: innerCacheDisconnected || !written);
+        }
+
         if (innerCacheDisconnected)
         {
             if (kept && _logger.IsEnabled(LogLevel.Trace))
@@ -506,7 +550,10 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask<bool> RemoveThroughTiersAsync<T>(CacheEntryOptions options)
+    private ValueTask<bool> RemoveThroughTiersAsync<T>(CacheEntryOptions options) =>
+        _replay is null ? RemoveThroughTiersPlainAsync<T>(options) : RemoveThroughTiersNotedAsync<T>(options);
+
+    private async ValueTask<bool> RemoveThroughTiersPlainAsync<T>(CacheEntryOptions options)
     {
         LogClearingLocalCached(Logged(options, typeof(T)));
         try
@@ -518,6 +565,37 @@ internal sealed partial class MultilayerCache
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
                 static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token),
                 options.Token).ConfigureAwait(false);
+            var eventFired = await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
+            return removed && eventFired;
+        }
+        catch (OperationCanceledException) when (options.Token.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LogInnerCacheRemoveError(ex, Logged(options, typeof(T)));
+            return false;
+        }
+    }
+
+    private async ValueTask<bool> RemoveThroughTiersNotedAsync<T>(CacheEntryOptions options)
+    {
+        var ticket = TakeTicket();
+        LogClearingLocalCached(Logged(options, typeof(T)));
+        try
+        {
+            // Released before the event, so a slow one does not hold the key's background writes.
+            var removed = await _background.WriteAsync(
+                options.CacheKey.Name,
+                (Cache: this, Options: options),
+                static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
+                static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token),
+                options.Token).ConfigureAwait(false);
+            if (!removed)
+            {
+                NoteRemoval<T>(options, ticket);
+            }
 
             var eventFired = await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
             return removed && eventFired;
@@ -535,6 +613,7 @@ internal sealed partial class MultilayerCache
 
     private ValueTask<bool> RemoveAsync<T>(CacheEntryOptions options)
     {
+        _replay?.Forget(options.CacheKey.Name);
         if (_sharedInner || _background.Counting)
         {
             return RemoveThroughTiersAsync<T>(options);
@@ -573,6 +652,14 @@ internal sealed partial class MultilayerCache
                 },
                 static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(Array.ConvertAll(s.Options, static o => o.CacheKey), s.Token), s.Token),
                 token).ConfigureAwait(false);
+            foreach (var option in options)
+            {
+                _replay?.Forget(option.CacheKey.Name);
+                if (!removed)
+                {
+                    NoteRemoval<T>(option, TakeTicket());
+                }
+            }
 
             // Each key's invalidation is sent on its own, so one that fails does not keep the others from the other nodes. Started
             // together, as RemoveManyAsync does: one round trip for the batch, and their doorbells fold into one.

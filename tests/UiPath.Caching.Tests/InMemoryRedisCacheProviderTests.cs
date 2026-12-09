@@ -257,6 +257,7 @@ public class InMemoryRedisCacheProviderTests : IAsyncLifetime
             .Without(x => x.LocalSingleFlightEnabled)
             .Without(x => x.DistributedLockEnabled)
             .Without(x => x.CacheKeyStrategy)
+            .With(x => x.DisconnectedWriteReplayLimit, 0)
             .Create();
         _fixture.Inject(Options.Create(_options));
         return ValueTask.CompletedTask;

@@ -216,3 +216,5 @@ UiPath.Caching.Redis.FrameClock.Client = 1 -> UiPath.Caching.Redis.FrameClock
 UiPath.Caching.Redis.FrameClock.Server = 0 -> UiPath.Caching.Redis.FrameClock
 UiPath.Caching.Redis.RedisCacheOptions.FrameClock.get -> UiPath.Caching.Redis.FrameClock
 UiPath.Caching.Redis.RedisCacheOptions.FrameClock.set -> void
+UiPath.Caching.InMemoryRedisCacheOptions.DisconnectedWriteReplayLimit.get -> int
+UiPath.Caching.InMemoryRedisCacheOptions.DisconnectedWriteReplayLimit.set -> void

@@ -89,6 +89,15 @@ internal sealed partial class MultilayerCache
         var announced = announce
             ? await AllAsync(options, removed.Count, this, static (c, o) => c._eventPublisher.CacheRemovedAsync(o, typeof(T)), static (c, o, ex) => c.LogInnerCacheRemoveError(ex, c.Logged(o, typeof(T)))).ConfigureAwait(false)
             : null;
+        for (var i = 0; i < count; i++)
+        {
+            _replay?.Forget(names[i]);
+            if (!removed.Results[i] && !removed.Cancelled)
+            {
+                NoteRemoval<T>(options[i], TakeTicket());
+            }
+        }
+
         if (removed.Cancelled)
         {
             throw new OperationCanceledException(token);
@@ -127,10 +136,12 @@ internal sealed partial class MultilayerCache
         if (GetInnerCacheDisconnected())
         {
             KeepDisconnected(keys, entries, entryCount, policy, ref failed);
+            NoteChunk(entries, entryCount, policy, written: null);
             return failed;
         }
 
         var (written, kept, toAnnounce, announceIndex, announceCount, cancelled) = await WriteChunkAsync(entries, entryCount, expiration, policy, announce, call, token).ConfigureAwait(false);
+        NoteChunk(entries, entryCount, policy, written);
         var published = announce && announceCount > 0
             ? await AllAsync(toAnnounce, announceCount, this, static (c, o) => c.Layered<T>().PublishSetAsync(o), static (c, o, ex) => c.LogSetEventError(ex, c.Logged(o, typeof(T)))).ConfigureAwait(false)
             : [];

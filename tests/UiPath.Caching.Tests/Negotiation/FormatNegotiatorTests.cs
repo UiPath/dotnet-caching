@@ -887,6 +887,121 @@ public class FormatNegotiatorTests
         log.Records.Should().ContainSingle(r => r.Message.Contains("refused the node list scripts", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void A_replay_is_open_only_while_every_node_leaves_a_stamped_tombstone_and_the_list_is_whole()
+    {
+        var token = NodeAdvertisement.RemovalStamp(30_000);
+        FormatNegotiator Build(string? removal) => new(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            frameTokens: [NodeAdvertisement.Frame1],
+            removalToken: removal);
+        var frames = (IEntryFrameWrites)Build(token);
+        var sut = (FormatNegotiator)frames;
+        var ready = Node("ready", [NodeAdvertisement.Frame1, token]);
+        var silent = Node("silent", [NodeAdvertisement.Frame1]);
+
+        frames.ReplayView.Should().Be(ReplayView.None, "no view yet");
+        sut.Observe(View(ready));
+        frames.ReplayView.Should().Be(new ReplayView(ReplayVerdict.Open, 1));
+        sut.Observe(View(ready, silent));
+        frames.ReplayView.Should().Be(new ReplayView(ReplayVerdict.Drop, 2), "a node that deletes outright could lose a removal to a replay");
+        sut.Observe(View([ready], ["blocker"]));
+        frames.ReplayView.Should().Be(new ReplayView(ReplayVerdict.Hold, 3));
+        sut.Observe(View([ready], [], complete: false));
+        frames.ReplayView.Should().Be(new ReplayView(ReplayVerdict.Hold, 4), "a list that may miss a node says nothing");
+
+        var none = (IEntryFrameWrites)Build(null);
+        ((FormatNegotiator)none).Observe(View(ready));
+        none.ReplayView.Verdict.Should().Be(ReplayVerdict.Hold, "a node with no stamped removal cannot vouch for its own");
+    }
+
+    [Fact]
+    public void A_note_takes_the_last_sample_within_the_cut_whatever_its_age_and_a_stored_write_does_not()
+    {
+        var stamps = new WriteStampClock(_clock, TimeSpan.FromSeconds(30));
+        var sut = new FormatNegotiator(
+            [],
+            _options,
+            _clock,
+            _telemetry,
+            frameTokens: [NodeAdvertisement.Frame1],
+            preciseFrameTokens: [NodeAdvertisement.PreciseFrame],
+            stampFrameTokens: [NodeAdvertisement.StampFrame],
+            stampClock: stamps);
+        var frames = (IEntryFrameWrites)sut;
+        var unstamped = 0;
+        sut.OnUnstampedWrite = () => unstamped++;
+        var current = Node("current", [NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame]);
+        Settle(sut, View(current));
+
+        frames.NoteStampNow().Should().Be(0, "no sample has been taken");
+
+        stamps.Observe(stamps.Now(), stamps.Now(), stamps.Now());
+        _clock.Advance(TimeSpan.FromSeconds(60));
+        sut.Observe(View(current));
+        frames.WriteStampNow().Should().Be(0, "a stored write needs a sample younger than the age limit");
+        frames.NoteStampNow().Should().Be(stamps.Now(), "a note made 60 seconds into an outage still has the last sample, which was within the cut");
+        unstamped.Should().Be(1, "a note is not a write that went out without a stamp");
+
+        stamps.Observe(stamps.Now() + 5_000, stamps.Now(), stamps.Now());
+        frames.NoteStampNow().Should().Be(0, "the newest sample is above the cut");
+    }
+
+    [Fact]
+    public void An_attested_list_with_a_blocker_or_a_subscriber_count_that_does_not_add_up_holds_a_replay()
+    {
+        _options.AssumeAllNodesCanRead = true;
+        var token = NodeAdvertisement.RemovalStamp(30_000);
+        var sut = new FormatNegotiator([], _options, _clock, _telemetry, frameTokens: [NodeAdvertisement.Frame1], removalToken: token);
+        var frames = (IEntryFrameWrites)sut;
+        var ready = Node("ready", [NodeAdvertisement.Frame1, token]);
+        var counted = new SubscriberReading(true, false, true, 0, []);
+
+        sut.Observe(View(ready) with { Subscribers = counted });
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Open);
+        sut.Observe(View([ready], ["blocker"]));
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Hold, "the attestation does not vouch for a blocker");
+        sut.Observe(View(ready) with { Subscribers = SubscriberReading.Unknown });
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Hold, "uncountable subscribers may include a node that deletes outright");
+        sut.Observe(View(ready) with { Subscribers = counted with { Unaccounted = true } });
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Hold);
+        sut.Observe(View(ready) with { Subscribers = counted with { Settled = false } });
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Hold);
+    }
+
+    [Fact]
+    public void A_node_with_another_grace_makes_a_replay_drop()
+    {
+        var token = NodeAdvertisement.RemovalStamp(30_000);
+        var sut = new FormatNegotiator([], _options, _clock, _telemetry, frameTokens: [NodeAdvertisement.Frame1], removalToken: token);
+        var frames = (IEntryFrameWrites)sut;
+
+        sut.Observe(View(Node("ready", [NodeAdvertisement.Frame1, token]), Node("longer", [NodeAdvertisement.Frame1, NodeAdvertisement.RemovalStamp(60_000)])));
+
+        frames.ReplayView.Verdict.Should().Be(ReplayVerdict.Drop, "its tombstone may be gone before this node's replay arrives");
+    }
+
+    [Fact]
+    public void A_handler_of_a_view_runs_until_its_handle_is_disposed()
+    {
+        var sut = new FormatNegotiator([], _options, _clock, _telemetry, frameTokens: [NodeAdvertisement.Frame1]);
+        var frames = (IEntryFrameWrites)sut;
+        var seen = 0;
+        var first = frames.OnView(() => seen++);
+        var second = frames.OnView(() => seen += 10);
+
+        sut.Observe(View(FrameNode("a")));
+        first.Dispose();
+        sut.Observe(View(FrameNode("a")));
+        second.Dispose();
+        sut.Observe(View(FrameNode("a")));
+
+        seen.Should().Be(1 + 10 + 10);
+    }
+
     private static (string Id, NodeAdvertisement Ad) FrameNode(string id) =>
         Node(id, ["10", NodeAdvertisement.Frame1], new Dictionary<string, IReadOnlyList<string>> { ["plain"] = ["json", "10"] });
 

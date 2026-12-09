@@ -41,6 +41,7 @@ internal sealed partial class MultilayerCache
             return;
         }
 
+        StopReplay();
         Volatile.Read(ref _staleReads)?.Flush();
 
         try
