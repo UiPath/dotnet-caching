@@ -180,8 +180,11 @@ internal sealed partial class MultilayerCache
         if (GetInnerCacheDisconnected())
         {
             KeepUnfilled(options, null, value, policy);
+            NoteSet(options, value, policy, TakeTicket());
             return default;
         }
+
+        _replay?.Forget(options.CacheKey.Name);
 
         var name = options.CacheKey.Name;
         var mark = MarkInnerRead(name, options.TopicKey);

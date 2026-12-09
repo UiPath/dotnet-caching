@@ -75,6 +75,9 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
     /// <summary>How many background writes (<see cref="CachePolicy.BackgroundDistributedWrite"/>) may run at once; one that finds none free is written in the foreground. Zero turns background writes off.</summary>
     public int MaxBackgroundWrites { get; set; } = DefaultMaxBackgroundWrites;
 
+    /// <summary>How many keys a cache holds of the sets and removals it made while the shared tier was down, to send them again once it is back. Zero or less (the default) keeps none. A write is replayed only when it is newer than what the shared tier holds by more than a skew guard, so a peer's newer write or removal stays; a later write or removal of the key drops it. Needs <c>RedisCacheOptions.WriteStamp</c>, and applies to explicit sets and removals, not to fills.</summary>
+    public int DisconnectedWriteReplayLimit { get; set; }
+
     /// <summary>How long disposing the cache waits for background writes still running before it cancels them; <see cref="Timeout.InfiniteTimeSpan"/> waits for them all.</summary>
     public TimeSpan BackgroundWriteDrainTimeout { get; set; } = DefaultBackgroundWriteDrainTimeout;
 

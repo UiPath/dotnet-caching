@@ -46,6 +46,9 @@ internal sealed class WriteStampClock(TimeProvider time, TimeSpan maxAge)
         return sample.Uncertainty + step <= Cut.TotalMilliseconds ? now : 0;
     }
 
+    /// <summary>Whether the newest sample was taken at or after <paramref name="timestamp"/>, a reading of <see cref="TimeProvider.GetTimestamp"/>.</summary>
+    internal bool SampledSince(long timestamp) => _sample is { } sample && sample.At >= timestamp;
+
     /// <summary>The clock reading in Unix milliseconds, vouched for or not.</summary>
     internal long Now() => time.GetUtcNow().ToUnixTimeMilliseconds();
 

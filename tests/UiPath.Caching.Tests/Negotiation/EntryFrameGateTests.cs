@@ -29,6 +29,22 @@ public class EntryFrameGateTests
         negotiation.Negotiator.Should().NotBeNull();
     }
 
+    [Fact]
+    public void A_gate_that_overrides_nothing_allows_no_stamp_no_view_and_no_replay()
+    {
+        IEntryFrameWrites gate = new BareGate();
+
+        gate.PreciseAllowed.Should().BeFalse();
+        gate.StampAllowed.Should().BeTrue();
+        gate.StampClock.Should().BeNull();
+        gate.ReplayView.Should().Be(ReplayView.None);
+        gate.WriteStampNow().Should().Be(0);
+        gate.NoteStampNow().Should().Be(0);
+        gate.ReadViewAsync(CancellationToken.None).IsCompletedSuccessfully.Should().BeTrue();
+        gate.OnView(() => { }).Dispose();
+        gate.WithPreciseFrameWrite(precise => precise).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(FormatNegotiationMode.Force, false, true, 1)]
     [InlineData(FormatNegotiationMode.Auto, true, true, 1)]
@@ -146,5 +162,12 @@ public class EntryFrameGateTests
                 },
                 o => o.KeyNamespace = "framegate")
             .BuildServiceProvider();
+    }
+
+    private sealed class BareGate : IEntryFrameWrites
+    {
+        public bool Configured => true;
+
+        public bool Allowed => true;
     }
 }

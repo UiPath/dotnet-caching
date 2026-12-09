@@ -32,7 +32,8 @@ internal static class NegotiationPlan
         ValueReader reader,
         string library,
         IReadOnlyList<string>? eventTokens = null,
-        bool entryMetadataEnabled = false)
+        bool entryMetadataEnabled = false,
+        string? removalToken = null)
     {
         var reads = new List<string> { NodeAdvertisement.Json };
         foreach (var (_, serializer, _) in registry.Entries)
@@ -45,6 +46,10 @@ internal static class NegotiationPlan
             reads.Add(NodeAdvertisement.Frame1);
             reads.Add(NodeAdvertisement.PreciseFrame);
             reads.Add(NodeAdvertisement.StampFrame);
+            if (removalToken is not null)
+            {
+                reads.Add(removalToken);
+            }
         }
 
         var strict = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

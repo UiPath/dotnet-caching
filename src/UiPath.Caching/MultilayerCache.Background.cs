@@ -9,12 +9,22 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
     }
 
     /// <summary>Local at once for the disconnected cap; the inner write, the promotion and the event follow detached. Null when the reserved place went back: the caller writes in the foreground.</summary>
-    private bool? SetInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy)
+    private bool? SetInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Ticket ticket)
     {
         var entry = NewEntry(options, value);
+        if (ticket.Stamp != 0)
+        {
+            return SetNotedInBackground(options, value, policy, ticket, entry);
+        }
+
         return _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy), static (s, token) =>
             s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAsync(s.Options, s.Value, s.Policy, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
     }
+
+    // Its own state, which carries the ticket, so a write with no ticket keeps the state it had.
+    private bool? SetNotedInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Ticket ticket, ICacheEntry<T?> entry) =>
+        _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Ticket: ticket), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy), static (s, token) =>
+            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteNotedDetachedAsync(s.Options, s.Value, s.Policy, s.Ticket, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
 
     /// <summary>False when the reserved place went back: the caller writes in the foreground.</summary>
     private bool FillInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill)
@@ -68,6 +78,18 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return false;
         }
+    }
+
+    // The caller was told the write went through, so a detached write that fails is noted, with the place the call took: a later write of the key replaces it only if its call came later.
+    private async ValueTask<bool> WriteNotedDetachedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Ticket ticket, CancellationToken token)
+    {
+        var written = await WriteDetachedAsync(options, value, policy, token).ConfigureAwait(false);
+        if (!written)
+        {
+            NoteSet(options, value, policy, ticket);
+        }
+
+        return written;
     }
 
     private void PromoteDetached<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry)

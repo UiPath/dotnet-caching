@@ -29,6 +29,9 @@ internal sealed record NodeAdvertisement(
 
     public static string Token(int formatId) => formatId.ToString("X2", CultureInfo.InvariantCulture);
 
+    /// <summary>"My removals leave a stamped tombstone that lives this many milliseconds": advertised only with the write stamp on.</summary>
+    public static string RemovalStamp(long graceMilliseconds) => string.Create(CultureInfo.InvariantCulture, $"write-stamp-{graceMilliseconds}");
+
     /// <summary>A field it does not know is skipped, so a later version can add fields; a text without a readable <c>vr</c> is not an advertisement.</summary>
     public static bool TryParse(string text, [NotNullWhen(true)] out NodeAdvertisement? advertisement)
     {

@@ -6,7 +6,10 @@ namespace UiPath.Caching;
 /// </summary>
 internal sealed partial class MultilayerCache
 {
-    private async ValueTask<bool> SetCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token)
+    private ValueTask<bool> SetCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>
+        _replay is null ? SetCoreAnchoredPlainAsync(cacheKey, value, expiration, handed, policy, token) : SetCoreAnchoredNotedAsync(cacheKey, value, expiration, handed, policy, token);
+
+    private async ValueTask<bool> SetCoreAnchoredPlainAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
@@ -31,6 +34,43 @@ internal sealed partial class MultilayerCache
 
         // Written before the event, so a node it wakes reads the new value.
         var (written, kept, _) = await layered.SetInnerAsync(options, value, innerCacheDisconnected, policy, keepRefused: false).ConfigureAwait(false);
+        return written && await layered.PublishSetAsync(options).ConfigureAwait(false) && kept;
+    }
+
+    // Entered only when the cache keeps notes, so a cache with the limit at zero holds no ticket across an await.
+    private async ValueTask<bool> SetCoreAnchoredNotedAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, token);
+        if (value is null && !_multiLayerCacheOptions.CacheNullValues)
+        {
+            return await RemoveAsync<T>(cacheEntryOptions).ConfigureAwait(false);
+        }
+
+        LogReplacingCachedKey(Logged(cacheEntryOptions, typeof(T)));
+        _replay?.Forget(cacheEntryOptions.CacheKey.Name);
+        var ticket = TakeTicket();
+        var innerCacheDisconnected = GetInnerCacheDisconnected();
+        var layered = AnchoredLayered<T>();
+        var options = new AnchoredOptions(cacheEntryOptions, handed);
+        if (innerCacheDisconnected)
+        {
+            NoteSet(cacheEntryOptions, value, policy, ticket);
+            return await layered.InternalSetAsync(options, value, innerCacheDisconnected, policy).ConfigureAwait(false);
+        }
+
+        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackgroundAnchored(cacheEntryOptions, handed, value, policy) is { } detached)
+        {
+            return detached;
+        }
+
+        // Written before the event, so a node it wakes reads the new value.
+        var (written, kept, _) = await layered.SetInnerAsync(options, value, innerCacheDisconnected, policy, keepRefused: false).ConfigureAwait(false);
+        if (!written)
+        {
+            NoteSet(cacheEntryOptions, value, policy, ticket);
+        }
+
         return written && await layered.PublishSetAsync(options).ConfigureAwait(false) && kept;
     }
 

@@ -128,7 +128,7 @@ internal sealed class FormatNegotiation
         var decides = options.Mode != FormatNegotiationMode.Force &&
             (!registry.IsEmpty || eventTokens is not null || frameTokens is not null);
         IReadOnlyList<string>? preciseFrameTokens = decides && frameTokens is not null ? [NodeAdvertisement.PreciseFrame] : null;
-        var stamps = decides && frameTokens is not null && redisOptions.WriteStamp ? new WriteStampClock(clock, options.AdvertiseInterval * 2) : null;
+        var (stamps, removalToken) = StampsOf(redisOptions, options, clock, decides && frameTokens is not null);
         IReadOnlyList<string>? stampFrameTokens = stamps is null ? null : [NodeAdvertisement.StampFrame];
         var writeGate = decides || frameTokens is not null ? services.GetService<IFormatWriteGate>() : null;
         var library = typeof(FormatNegotiation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
@@ -146,7 +146,8 @@ internal sealed class FormatNegotiation
                     frameTokens: frameTokens,
                     preciseFrameTokens: preciseFrameTokens,
                     stampFrameTokens: stampFrameTokens,
-                    stampClock: stamps)
+                    stampClock: stamps,
+                    removalToken: removalToken)
                 : null,
             Advertisement = NegotiationPlan.Advertisement(
                 registry,
@@ -154,7 +155,8 @@ internal sealed class FormatNegotiation
                 new ValueReader(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry),
                 library,
                 eventTokens: events?.ReadTokens,
-                entryMetadataEnabled: redisOptions.EntryMetadataEnabled),
+                entryMetadataEnabled: redisOptions.EntryMetadataEnabled,
+                removalToken: removalToken),
             NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),
             Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)) { StampClock = stamps },
             NodeList = new StreamNodeList(new RedisStreamGroupSource(connector), options),
@@ -166,6 +168,18 @@ internal sealed class FormatNegotiation
             Logger = logger,
             WriteGate = writeGate,
         };
+    }
+
+    // The clock that stamps writes and the token that says how long a removal's tombstone lives, only for a node that negotiates frames and has the option on.
+    private static (WriteStampClock? Stamps, string? RemovalToken) StampsOf(RedisCacheOptions redisOptions, FormatNegotiationOptions options, TimeProvider clock, bool negotiatesFrames)
+    {
+        if (!negotiatesFrames || !redisOptions.WriteStamp)
+        {
+            return (null, null);
+        }
+
+        var removalToken = redisOptions.RemoveTombstone is { } grace ? NodeAdvertisement.RemovalStamp(Math.Max(1, (long)Math.Ceiling(grace.TotalMilliseconds))) : null;
+        return (new WriteStampClock(clock, options.AdvertiseInterval * 2), removalToken);
     }
 
     private static (RedisStreamsTopicProvider? Streams, RedisPubSubTopicProvider? PubSub) BroadcastTopics(IServiceProvider services, bool enabled)

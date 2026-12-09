@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
@@ -31,6 +32,15 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
     /// <summary>Whether each node's inner tier hands back expired copies with a miss, read when the node is built.</summary>
     public bool StaleCopies { get; set; }
+
+    /// <summary>Whether each node's inner tier stamps its writes and takes a replay, read when the node is built.</summary>
+    public bool Replays { get; set; }
+
+    /// <summary>The horizon of each node's inner tier, read when the node is built.</summary>
+    public TimeSpan ReplayHorizon { get; set; } = TimeSpan.FromSeconds(50);
+
+    /// <summary>Makes the horizon of each node added after this throw when read, as a tier does that must connect to say.</summary>
+    public bool ReplayHorizonThrows { get; set; }
 
     /// <summary>The clock each node's inner tier reports as its observed clock and measures the bounds of expired copies on; plain copies when null.</summary>
     public TimeProvider? StaleClock { get; set; }
@@ -114,6 +124,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         return from.PublishGate is { } gate ? new(gate) : new(true);
     }
 
+    /// <summary>A write or removal the inner tier was asked to send again.</summary>
+    internal sealed record ReplayCall(string Key, bool Removal, object? Value, DateTimeOffset Expiration, long Stamp, ushort Random);
+
     internal sealed class SharedStore
     {
         /// <summary>What a key holds when no serializer reads its bytes.</summary>
@@ -153,6 +166,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Inner.Clock = clock;
             Inner.Fenced = peers.Fenced;
             Inner.GivesStaleCopies = peers.StaleCopies;
+            Inner.Replays = peers.Replays;
+            Inner.Horizon = peers.ReplayHorizon;
+            Inner.HorizonThrows = peers.ReplayHorizonThrows;
             Inner.ObservedClock = peers.StaleClock;
 
             var events = new CacheEventFactory(Options.Create(cacheOptions));
@@ -409,7 +425,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     }
 
     /// <summary>The inner tier of a node over the shared store: counts its reads, can hold or fail them, and reports a connection state the test sets.</summary>
-    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier, IStaleCopyTier
+    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier, IStaleCopyTier, IReplayTier, IAnchoredTier
     {
         private static readonly MethodInfo ReadOne = typeof(NodeInner).GetMethod(nameof(ReadOneAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
         private static readonly MethodInfo ReadMany = typeof(NodeInner).GetMethod(nameof(ReadManyAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -421,6 +437,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly ConcurrentQueue<int> _batchSizes = new();
         private volatile bool _connected = true;
         private int _connectedReads;
+        private int _viewReads;
+        private TimeSpan _horizon = TimeSpan.FromSeconds(50);
+        private Action? _viewed;
         private int _openScopes;
         private Task? _afterNextRead;
         private int _singleReads;
@@ -444,6 +463,60 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         public bool Fenced { get; set; }
 
         public bool GivesStaleCopies { get; set; }
+
+        /// <summary>Whether the tier stamps its writes and takes a replay; read when the node is built.</summary>
+        public bool Replays { get; set; }
+
+        /// <summary>The longest a note may wait; reading it throws while <see cref="HorizonThrows"/> is set, as it does for a tier that must connect to say.</summary>
+        public TimeSpan Horizon
+        {
+            get => HorizonThrows ? throw new InvalidOperationException("The horizon needs the connection.") : _horizon;
+            set => _horizon = value;
+        }
+
+        public bool HorizonThrows { get; set; }
+
+        /// <summary>Runs when a set reaches no store because <see cref="WritesFail"/> is set.</summary>
+        public Action? OnWriteFailed { get; set; }
+
+        public WriteStampClock? StampClock { get; set; }
+
+        public ReplayView ReplayView { get; set; } = ReplayView.None;
+
+        /// <summary>The stamp of a write made now; zero while the node writes none.</summary>
+        public long Stamp { get; set; }
+
+        /// <summary>Takes the stamp of a write from a clock when set, in place of <see cref="Stamp"/>.</summary>
+        public Func<long>? StampNow { get; set; }
+
+        /// <summary>How many times the node list was read for a drain.</summary>
+        public int ViewReads => Volatile.Read(ref _viewReads);
+
+        /// <summary>Runs inside the read of the node list for a drain.</summary>
+        public Func<Task>? OnReadView { get; set; }
+
+        /// <summary>The answer of a replay; written unless set.</summary>
+        /// <summary>An exception a replay throws before anything is sent, as a value the serializer refuses does.</summary>
+        public Func<ReplayCall, Exception?>? ReplayThrows { get; set; }
+
+        public Func<ReplayCall, ReplayAnswer> Answer { get; set; } = static _ => ReplayAnswer.Written;
+
+        /// <summary>When set, a replay waits for it before it reaches the store, so a test holds the drain and opens it.</summary>
+        public Task ReplayGate { get; set; } = Task.CompletedTask;
+
+        /// <summary>Whether this tier takes the anchor of a write, which sends a layered set down its anchored branch; only the single-key set is made.</summary>
+        public bool TakesAnchor { get; set; }
+
+        bool IAnchoredTier.TakesAnchor => TakesAnchor;
+
+        /// <summary>Every replay the tier was asked for, in order.</summary>
+        public ConcurrentQueue<ReplayCall> Replayed { get; } = [];
+
+        /// <summary>When set, a set reaches no store and answers false, as a write that failed does.</summary>
+        public bool WritesFail { get; set; }
+
+        /// <summary>When set, a removal reaches no store and answers false.</summary>
+        public bool RemovesFail { get; set; }
 
         /// <summary>What the checked removal of an expired copy throws, while set.</summary>
         public Exception? DropFails { get; set; }
@@ -562,6 +635,90 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 (value ? OnConnectionRestored : OnConnectionFailed)?.Invoke(this, EventArgs.Empty);
             }
         }
+
+        /// <summary>How many handlers wait for a view.</summary>
+        public int ViewHandlers => _viewed?.GetInvocationList().Length ?? 0;
+
+        /// <summary>Tells the node a view was taken, as the scheduled read of the node list does.</summary>
+        public void RaiseView() => _viewed?.Invoke();
+
+        long IReplayTier.NoteStampNow() => StampNow?.Invoke() ?? Stamp;
+
+        Task IReplayTier.ReadViewAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _viewReads);
+            return OnReadView?.Invoke() ?? Task.CompletedTask;
+        }
+
+        IDisposable IReplayTier.OnView(Action handler)
+        {
+            _viewed += handler;
+            return new ViewHandle(this, handler);
+        }
+
+        async ValueTask<ReplayAnswer> IReplayTier.ReplaySetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, long stamp, CancellationToken cancellationToken)
+            where T : default
+        {
+            var call = new ReplayCall(cacheKey.Name, false, value, expiration, stamp, 0);
+            if (ReplayThrows?.Invoke(call) is { } failure)
+            {
+                throw failure;
+            }
+
+            await ReplayGate;
+            Replayed.Enqueue(call);
+            return Answer(call);
+        }
+
+        async ValueTask<ReplayAnswer> IReplayTier.ReplayRemoveAsync(CacheKey cacheKey, long stamp, ushort random, CancellationToken cancellationToken)
+        {
+            var call = new ReplayCall(cacheKey.Name, true, null, default, stamp, random);
+            await ReplayGate;
+            Replayed.Enqueue(call);
+            return Answer(call);
+        }
+
+        ValueTask<bool> IAnchoredTier.SetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
+            where T : default
+        {
+            if (WritesFail)
+            {
+                OnWriteFailed?.Invoke();
+                return new ValueTask<bool>(false);
+            }
+
+            Store.Values[cacheKey.Name] = value;
+            Store.Changes.Pulse();
+            return AfterWrite is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
+        }
+
+        ValueTask<bool> IAnchoredTier.SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<bool> IAnchoredTier.TryAddAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<FillResult<T>> IAnchoredTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<FillResult<T>> IAnchoredTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<FillResult<T>[]> IAnchoredTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, TimeSpan? generatorElapsed, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<ChangeResult<T>> IAnchoredTier.SetIfChangedAsync<T>(CacheKey cacheKey, T? value, IEqualityComparer<T> comparer, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
+
+        ValueTask<StampedWrite> IAnchoredTier.WriteIfStampAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, object? stamp, CancellationToken token)
+            where T : default =>
+            throw new NotSupportedException();
 
         /// <summary>The read of a caller that can adopt a copy: only it gets the expired copies of <see cref="SharedStore.Stale"/>.</summary>
         async ValueTask<ICacheEntry<T?>> IStaleCopyTier.GetCacheEntryOrStaleAsync<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token)
@@ -722,6 +879,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         return ReadOne.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[2]]);
                     case nameof(ICache.GetCacheEntriesAsync):
                         return ReadMany.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[2]]);
+                    case nameof(ICache.SetAsync) when WritesFail:
+                        OnWriteFailed?.Invoke();
+                        return new ValueTask<bool>(false);
+                    case nameof(ICache.RemoveAsync) when RemovesFail:
+                        return new ValueTask<bool>(false);
                     case nameof(ICache.SetAsync) when args![0] is CacheKey key:
                         Store.Values[key.Name] = args[1];
                         Store.Changes.Pulse();
@@ -937,6 +1099,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         }
 
         private sealed record Seen(object? Value);
+
+        private sealed class ViewHandle(NodeInner owner, Action handler) : IDisposable
+        {
+            public void Dispose() => owner._viewed -= handler;
+        }
 
         private sealed class MasterScope(NodeInner inner) : IDisposable
         {

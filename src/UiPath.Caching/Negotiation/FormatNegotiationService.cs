@@ -16,6 +16,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
 
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _advertising = new(1, 1);
+    private readonly SemaphoreSlim _tickGate = new(1, 1);
     private Task[] _loops = [];
     private int _stopped;
     private int _started;
@@ -42,6 +43,10 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
 
         negotiation.PubSub?.WhenConfirmed(AdvertiseConfirmed);
+        if (negotiation.Negotiator is { } negotiator)
+        {
+            negotiator.ViewReader = TickAsync;
+        }
 
         using (var startup = new CancellationTokenSource(Budget, negotiation.Clock))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, cancellationToken))
@@ -102,13 +107,17 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
     }
 
+    /// <summary>One advertise and one read of the node list, never two at once: a read asked for after a restore starts after any that is running.</summary>
     internal async Task TickAsync(CancellationToken cancellationToken)
     {
-        // Advertise before the node list is read, so a node that has just come back from an outage is not counted as unaccounted for by itself.
-        await AdvertiseAsync(cancellationToken).ConfigureAwait(false);
-        if (negotiation.Negotiator is not null)
+        await _tickGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            await RefreshAsync(cancellationToken).ConfigureAwait(false);
+            await TickCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _tickGate.Release();
         }
     }
 
@@ -190,6 +199,16 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
 
         return accounted;
+    }
+
+    private async Task TickCoreAsync(CancellationToken cancellationToken)
+    {
+        // Advertise before the node list is read, so a node that has just come back from an outage is not counted as unaccounted for by itself.
+        await AdvertiseAsync(cancellationToken).ConfigureAwait(false);
+        if (negotiation.Negotiator is not null)
+        {
+            await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<SubscriberReading?> ReadSubscribersAsync(
