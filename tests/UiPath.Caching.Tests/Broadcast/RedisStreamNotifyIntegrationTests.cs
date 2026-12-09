@@ -499,19 +499,21 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         // Explicit ids make that interleaving deterministic without depending on the machine's speed.
         await db.StreamAddAsync(_stream, "event", formatter.Encode(Event("urn:a", "before")), oldId);
         await AdvanceAsync(b, FarPoll);
+        // Checked on the server first: a poll that read nothing fails here, where waiting for the event would never end.
+        (await CaughtUpAsync("urn:b")).Should().BeTrue("the poll read the entry");
         await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
-        (await CaughtUpAsync("urn:b")).Should().BeTrue();
         received.Next = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await db.KeyDeleteAsync(_stream);
         await db.StreamAddAsync(_stream, "event", formatter.Encode(Event("urn:a", "after")), "1000-0");
         await AdvanceAsync(b, FarPoll);
-        await received.Missed.Task.WaitAsync(TestContext.Current.CancellationToken);
+        received.Missed.Task.IsCompleted.Should().BeTrue("the read that found the group gone reports the loss before the reader waits again");
         if (publishAfterRecovery)
         {
             // Even writes made after the one-off loss notification are skipped until ids pass the old cursor.
             await db.StreamAddAsync(_stream, "event", formatter.Encode(Event("urn:a", "after-recovery")), "1000-1");
         }
         await AdvanceAsync(b, FarPoll);
+        (await CaughtUpAsync("urn:b")).Should().BeTrue("the poll read the stream made anew from its start");
         await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
     }
 
@@ -700,6 +702,12 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
                 topic.NotifyLiveSet -= Live;
             }
         }
+
+        // A retried subscribe moved the clock past the reader's wait, and going live wakes a read: each reader waits again before the test goes on.
+        foreach (var topic in topics)
+        {
+            await _runs[topic].Reader.ReadAsync();
+        }
     }
 
     private async Task SettledAsync()
@@ -723,6 +731,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     private async Task AdvanceAsync(RedisStreamsTopic<ICacheEvent> topic, TimeSpan elapsed)
     {
         var run = _runs[topic];
+        run.Reader.Idle.Should().BeTrue("the clock moves only while the reader waits: a read in flight begins its next wait after the advance, and nothing ends that one");
         var idle = run.Reader.NextIdleAsync();
         run.Clock.Advance(elapsed);
         await idle;

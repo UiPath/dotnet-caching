@@ -3,14 +3,15 @@ using System.Threading.Channels;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
-internal sealed class ObservedFetchWaiter(SignalingFetchWaiter inner) : IFetchWaiter
+internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
 {
-    private readonly SignalingFetchWaiter _inner = inner;
+    private readonly IFetchWaiter _inner = inner;
     private readonly object _gate = new();
-    private readonly List<(int Version, TaskCompletionSource Done)> _nextIdle = [];
+    private readonly List<(int Version, bool Read, TaskCompletionSource Done)> _nextIdle = [];
     private readonly Channel<bool> _idle = Channel.CreateUnbounded<bool>();
 
     private int _requested;
+    private Task? _waiting;
 
     public ObservedFetchWaiter(TimeSpan pollInterval, TimeProvider clock)
         : this(new SignalingFetchWaiter(pollInterval, timeProvider: clock))
@@ -18,6 +19,30 @@ internal sealed class ObservedFetchWaiter(SignalingFetchWaiter inner) : IFetchWa
     }
 
     public bool ObservesReads => _inner.ObservesReads;
+
+    /// <summary>Whether the reader is in a wait that nothing has ended.</summary>
+    public bool Idle
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _waiting is { IsCompleted: false };
+            }
+        }
+    }
+
+    /// <summary>How many requests the reader has not answered yet.</summary>
+    public int Unanswered
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _nextIdle.Count;
+            }
+        }
+    }
 
     public static ObservedFetchWaiter Attach(RedisStreamsTopic<ICacheEvent> topic)
     {
@@ -34,20 +59,24 @@ internal sealed class ObservedFetchWaiter(SignalingFetchWaiter inner) : IFetchWa
         lock (_gate)
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _nextIdle.Add((++_requested, done));
+            _nextIdle.Add((++_requested, false, done));
             return done.Task.WaitAsync(TestContext.Current.CancellationToken);
         }
     }
 
     public async Task WaitForIdleAsync() => await _idle.Reader.ReadAsync(TestContext.Current.CancellationToken);
 
+    /// <summary>Wakes the reader and ends once it waits again after a read that began after this call, with no signal left.</summary>
     public Task ReadAsync()
     {
         lock (_gate)
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _nextIdle.Add((++_requested, done));
+            var version = _requested + 1;
+            _nextIdle.Add((version, true, done));
             _inner.Signal();
+            // Counted only once the signal is out: a wait that began before it is ended by it, so it is not the idle one.
+            _requested = version;
             return done.Task.WaitAsync(TestContext.Current.CancellationToken);
         }
     }
@@ -71,7 +100,16 @@ internal sealed class ObservedFetchWaiter(SignalingFetchWaiter inner) : IFetchWa
             _idle.Writer.TryWrite(true);
             lock (_gate)
             {
-                _nextIdle.RemoveAll(item => item.Version <= version && item.Done.TrySetResult());
+                _waiting = wait;
+                if (_nextIdle.Exists(item => item.Read && item.Version > version))
+                {
+                    // A read was asked for while this wait began, and its signal may have ended an earlier wait: one more ends this one.
+                    _inner.Signal();
+                }
+                else
+                {
+                    _nextIdle.RemoveAll(item => item.Version <= version && item.Done.TrySetResult());
+                }
             }
         }
         return wait;

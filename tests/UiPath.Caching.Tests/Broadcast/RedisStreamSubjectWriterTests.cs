@@ -1202,10 +1202,11 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             clock: _clock);
 
         (await WaitUntil(() => Volatile.Read(ref reads) >= 5)).Should().BeTrue("the recovery the waiter raised ended the back-off");
-        waiter.Timeouts.Should().HaveCountGreaterThanOrEqualTo(5);
-        waiter.Timeouts.Take(3).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(20), "the first failures retry at the base interval, whatever a live doorbell lets a quiet loop wait");
-        waiter.Timeouts[3].Should().BeCloseTo(StreamConstants.MaxErrorBackoff, TimeSpan.FromSeconds(1), "the first step asks for the whole back-off, not the poll");
-        waiter.Timeouts[4].Should().BeLessThanOrEqualTo(waiter.Timeouts[3], "after a ring the step asks for what remains");
+        var timeouts = waiter.Timeouts;
+        timeouts.Should().HaveCountGreaterThanOrEqualTo(5);
+        timeouts.Take(3).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(20), "the first failures retry at the base interval, whatever a live doorbell lets a quiet loop wait");
+        timeouts[3].Should().BeCloseTo(StreamConstants.MaxErrorBackoff, TimeSpan.FromSeconds(1), "the first step asks for the whole back-off, not the poll");
+        timeouts[4].Should().BeLessThanOrEqualTo(timeouts[3], "after a ring the step asks for what remains");
     }
 
     [Fact]
@@ -1258,11 +1259,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             _cancellationTokenSource.Token,
             clock: _clock);
 
-        (await WaitUntil(() => { lock (waiter.Timeouts) { return waiter.Timeouts.Count >= 2; } })).Should().BeTrue();
-        lock (waiter.Timeouts)
-        {
-            waiter.Timeouts.Take(2).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(20), "with no connection a doorbell cannot be live, and the loop must not wait out the long interval");
-        }
+        (await WaitUntil(() => waiter.TimedWaits >= 2)).Should().BeTrue();
+        waiter.Timeouts.Take(2).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(20), "with no connection a doorbell cannot be live, and the loop must not wait out the long interval");
 
         waiter.PlainWaits.Should().Be(0);
     }
@@ -2874,13 +2872,17 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     /// <summary>Records what each timed step asks for; the fourth failure's first step returns as a ring would, the next raises a recovery and returns.</summary>
     private sealed class RecordingWaiter(IRedisConnector redis) : IFetchWaiter
     {
+        private readonly ConcurrentQueue<TimeSpan> _timeouts = new();
         private int _plainWaits;
+        private int _timedWaits;
 
         public bool ObservesReads => false;
 
-        public List<TimeSpan> Timeouts { get; } = [];
+        public TimeSpan[] Timeouts => [.. _timeouts];
 
         public int PlainWaits => Volatile.Read(ref _plainWaits);
+
+        public int TimedWaits => Volatile.Read(ref _timedWaits);
 
         public Task WaitAsync(CancellationToken cancellationToken)
         {
@@ -2890,13 +2892,11 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
-            lock (Timeouts)
+            // No lock is held here: the recovery signals the loop, and a signal runs the conditions of the test's waits.
+            _timeouts.Enqueue(timeout);
+            if (Interlocked.Increment(ref _timedWaits) == 5)
             {
-                Timeouts.Add(timeout);
-                if (Timeouts.Count == 5)
-                {
-                    redis.OnConnectionRestored += Raise.Event<EventHandler>(redis, EventArgs.Empty);
-                }
+                redis.OnConnectionRestored += Raise.Event<EventHandler>(redis, EventArgs.Empty);
             }
 
             return Task.CompletedTask;
