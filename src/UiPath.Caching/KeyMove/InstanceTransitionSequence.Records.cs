@@ -396,7 +396,7 @@ internal sealed partial class InstanceTransitionSequence
             group.Writer.RunControlSyncAsync(
                 [.. group.Keys.Select(key => phase.Op(side, key))],
                 episode.WayBack,
-                side == RecordSide.Src ? views.SourcePrefix : string.Empty,
+                views.Prefix(side),
                 (endpoint, ct) => conns.WatchControlAsync(side, endpoint, ct),
                 cancellationToken);
 

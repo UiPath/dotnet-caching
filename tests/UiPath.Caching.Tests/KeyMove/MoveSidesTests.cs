@@ -594,17 +594,25 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task The_views_refuse_a_destination_that_prepends_a_connection_prefix()
+    public async Task The_views_keep_the_connection_prefix_of_a_destination_and_refuse_one_that_differs_from_its_configured_prefix()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         using var src = Substitute.For<IRedisConnector>();
         using var dst = Substitute.For<IRedisConnector>();
+        using var other = Substitute.For<IRedisConnector>();
         src.Database.Returns(mux.GetDatabase().WithKeyPrefix("{old}:"));
         dst.Database.Returns(mux.GetDatabase().WithKeyPrefix("{new}:"));
+        other.Database.Returns(mux.GetDatabase().WithKeyPrefix("{new}:"));
 
-        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, dst, "{old}:", NullLogger.Instance, TestContext.Current.CancellationToken))
-            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*destination*prefix*");
+        using var views = await MoveViews.CreateAsync(src, dst, new("{old}:", string.Empty), NullLogger.Instance, TestContext.Current.CancellationToken);
+
+        views.DestinationPrefix.Should().Be("{new}:");
+        views.Prefix(RecordSide.Dst).Should().Be("{new}:");
+        views.ScanPattern(RecordSide.Dst, "app:*").Should().Be("{new}:app:*");
+        views.Raw(RecordSide.Dst).Should().NotBeSameAs(views.Destination);
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, other, new("{old}:", "{app}:"), NullLogger.Instance, TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*destination*could not be verified*");
     }
 
     [Fact]
@@ -615,7 +623,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         src.Database.Returns(new FakeSide(new FakePrimary(A, Replica: true)).Database);
         dst.Database.Returns(new FakeSide(new FakePrimary(B)).Database);
 
-        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, dst, "{old}:", NullLogger.Instance, TestContext.Current.CancellationToken))
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(src, dst, new("{old}:", string.Empty), NullLogger.Instance, TestContext.Current.CancellationToken))
             .Should().ThrowAsync<InvalidOperationException>().WithMessage("*source*replica endpoint*");
     }
 
@@ -656,7 +664,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         await src.ConnectAsync(ct);
         await dst.ConnectAsync(ct);
         await using var killer = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
-        using var views = await MoveViews.CreateAsync(src, dst, string.Empty, NullLogger.Instance, ct);
+        using var views = await MoveViews.CreateAsync(src, dst, new(string.Empty, string.Empty), NullLogger.Instance, ct);
 
         foreach (var (connector, current) in new (IRedisConnector, Func<IConnectionMultiplexer>)[] { (dst, () => views.Destination.Multiplexer), (src, () => views.SourcePrefixed.Multiplexer) })
         {

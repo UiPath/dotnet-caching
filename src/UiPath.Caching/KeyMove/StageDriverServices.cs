@@ -24,7 +24,7 @@ internal sealed record StageDriverServices(
     string? OwnScope = null,
     Action<KeyMoveAlert>? Alert = null,
     Func<string, LeaseFence?>? Fence = null,
-    ControlUpkeep? Upkeep = null,
+    IControlUpkeep? Upkeep = null,
     RetireGate? Retire = null,
     MarkerSweeper? Sweeper = null,
     Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? DryRun = null,

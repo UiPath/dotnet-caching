@@ -168,7 +168,10 @@ public static class RouterServiceCollectionExtensions
         app,
         root.GetRequiredKeyedService<ITopicFactory>(StackName).Get(),
         root.GetRequiredKeyedService<ITopicFactory>(SourceStackName).Get(),
-        root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance);
+        root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance)
+    {
+        DestinationPrefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty,
+    };
 
     /// <summary>Removes this node's topic and consumer group on the router's connection and, with an instance move, on its source too.</summary>
     internal static Func<TopicKey, CancellationToken, Task> LibraryTopicRelease(IServiceProvider root, InstanceMoveOptions? move, IRedisConnector connector)
@@ -616,7 +619,7 @@ public static class RouterServiceCollectionExtensions
         var topics = root.GetRequiredKeyedService<ITopicFactory>(StackName).Get();
         var libraryCache = root.GetRequiredKeyedService<ICacheFactory>(StackName).CreateCache(KnownCacheProviderNames.Redis);
         var hash = builder.HashNames.Count > 0 ? LibraryHashCacheOf(root, builder.HashNames) : default;
-        var binder = builder.KeyMove is { Caches.Count: > 0 } registered && plane is not null ? KeyMoveBinderFor(root, libraryCache, registered, timings, builder.InPlaceKeepsSystemFields, InPlacePolicy(core)) : null;
+        var binder = builder.KeyMove is { Caches.Count: > 0 } registered && (plane is not null || builder.InstanceMove is not null) ? KeyMoveBinderFor(root, libraryCache, registered, timings, builder.InPlaceKeepsSystemFields, InPlacePolicy(core)) : null;
         return new LibraryParts(
             libraryCache.AsMigrationCache(),
             connector,
@@ -722,6 +725,7 @@ public static class RouterServiceCollectionExtensions
         var app = root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace ?? string.Empty;
         var host = await InstanceMoveHost.OpenAsync(InstanceHostOptionsOf(root, move, connector, app), node, listening, root.GetRequiredService<TimeProvider>(), cancellationToken).ConfigureAwait(false);
         started.Add(host);
+        node.InstanceParts = host.NodeParts;
         return host;
     }
 
@@ -733,6 +737,43 @@ public static class RouterServiceCollectionExtensions
         {
             await keyMove.Monitor.StepAsync(group, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static async Task<StartedMove> StartKeyMoveAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, KeyMoveNode keyMove, AdvertisementSetup? setup, IRedisConnector connector, KeyMoveOptions? timings, List<IHostedService> started, CancellationToken cancellationToken)
+    {
+        var instances = await OpenInstanceMoveAsync(root, builder, keyMove, move, connector, started, cancellationToken).ConfigureAwait(false);
+        var moveSetup = keyMove.Setup;
+        var moverOptions = timings?.ApplyTo(builder.MoverOptions) ?? builder.MoverOptions;
+
+        // An instance group moves its keys through the instance client, so it gets no in-place plane, mover or dry run.
+        var inPlace = instances is null ? InPlaceMoveOf(root, builder, keyMove, moverOptions) : null;
+
+        // Without adverts the node still acknowledges and polls, and leads nothing.
+        var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
+        var hosted = new KeyMoveHostedService(keyMove, connector, prefix, setup is null ? null : new RouterAdvertSource(setup.Store), setup?.Scope);
+        await hosted.StartAsync(cancellationToken).ConfigureAwait(false);
+        started.Add(hosted);
+
+        if (inPlace is not null)
+        {
+            // After the node, so the router stops the movers first.
+            var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, inPlace.Plane, inPlace.Movers, builder.MoverClock, moverOptions));
+            await mover.StartAsync(cancellationToken).ConfigureAwait(false);
+            started.Add(mover);
+        }
+
+        await ReadSourcelessGroupsAsync(builder, keyMove, cancellationToken).ConfigureAwait(false);
+        return new StartedMove(inPlace?.Plane, inPlace?.Movers, inPlace?.DryRuns, instances);
+    }
+
+    private static InPlaceMove InPlaceMoveOf(IServiceProvider root, RouterBuilder builder, KeyMoveNode keyMove, MoverOptions? moverOptions)
+    {
+        var moveSetup = keyMove.Setup;
+        var plane = new NodePlane(keyMove, root.GetRequiredService<TimeProvider>(), moveSetup.Alert);
+        var movers = new MoveTargets { Schedule = builder.MoverSchedule };
+        var dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, moverOptions);
+        keyMove.StartDryRun = dryRuns.RunBeforeStartAsync;
+        return new InPlaceMove(plane, movers, dryRuns);
     }
 
     private static async Task<LibraryParts> StartLibraryAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, AdvertisementSetup? setup, RouterCore core, KeyMoveOptions? timings, CancellationToken cancellationToken)
@@ -748,39 +789,16 @@ public static class RouterServiceCollectionExtensions
             }
 
             var connector = root.GetRequiredService<IRedisConnector>();
-            IKeyMovePlane? plane = null;
-            MoveTargets? movers = null;
-            DryRunService? dryRuns = null;
-            InstanceMoveHost? instances = null;
-            if (keyMove is { HasGroups: true })
-            {
-                instances = await OpenInstanceMoveAsync(root, builder, keyMove, move, connector, started, cancellationToken).ConfigureAwait(false);
-                var moveSetup = keyMove.Setup;
-                plane = new NodePlane(keyMove, root.GetRequiredService<TimeProvider>(), moveSetup.Alert);
-                movers = new MoveTargets { Schedule = builder.MoverSchedule };
-                var moverOptions = timings?.ApplyTo(builder.MoverOptions) ?? builder.MoverOptions;
-                dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, moverOptions);
-                keyMove.StartDryRun = dryRuns.RunBeforeStartAsync;
-
-                // Without adverts the node still acknowledges and polls, and leads nothing.
-                var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
-                var hosted = new KeyMoveHostedService(keyMove, connector, prefix, setup is null ? null : new RouterAdvertSource(setup.Store), setup?.Scope);
-                await hosted.StartAsync(cancellationToken).ConfigureAwait(false);
-                started.Add(hosted);
-
-                // After the node, so the router stops the movers first.
-                var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, plane, movers, builder.MoverClock, moverOptions));
-                await mover.StartAsync(cancellationToken).ConfigureAwait(false);
-                started.Add(mover);
-                await ReadSourcelessGroupsAsync(builder, keyMove, cancellationToken).ConfigureAwait(false);
-            }
+            var moved = keyMove is { HasGroups: true }
+                ? await StartKeyMoveAsync(root, builder, move, keyMove, setup, connector, timings, started, cancellationToken).ConfigureAwait(false)
+                : null;
 
             // Only a versioned cache with a key format sweeps other versions on Clear, so only then is the prefix resolved.
             var sweep = builder.Routed.Values.Any(r => r.Version is not null && r.Format is not null)
                 ? await VersionKeySweep.CreateAsync(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock, cancellationToken).ConfigureAwait(false)
                 : null;
-            var parts = CollectLibraryParts(root, builder, connector, started, plane, movers, dryRuns, core, sweep, timings);
-            return instances is null ? parts : parts with { InstanceMoves = instances.For, InstanceTransports = instances.Transport };
+            var parts = CollectLibraryParts(root, builder, connector, started, moved?.Plane, moved?.Movers, moved?.DryRuns, core, sweep, timings);
+            return moved?.Instances is not { } instances ? parts : parts with { InstanceMoves = instances.For, InstanceTransports = instances.Transport };
         }
         catch
         {
@@ -803,4 +821,8 @@ public static class RouterServiceCollectionExtensions
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
     private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening);
+
+    private sealed record StartedMove(IKeyMovePlane? Plane, MoveTargets? Movers, DryRunService? DryRuns, InstanceMoveHost? Instances);
+
+    private sealed record InPlaceMove(IKeyMovePlane Plane, MoveTargets Movers, DryRunService DryRuns);
 }

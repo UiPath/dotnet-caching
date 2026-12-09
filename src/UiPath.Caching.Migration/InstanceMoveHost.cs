@@ -1,21 +1,20 @@
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
-using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
 /// <summary>The data plane of an instance move on this node: the witness, writer and breaker of its caches, each instance on connections of their own, and each group's transport.</summary>
-internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, IAsyncDisposable
+internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan, IHostedService, IAsyncDisposable
 {
     private static readonly TimeSpan FenceLife = TimeSpan.FromHours(1);
 
     private readonly KeyMoveNode _node;
-    private readonly ConnectionChanges _effectChanges;
     private readonly KeyMoveData _srcData;
     private readonly KeyMoveData _dstData;
     private readonly IReadOnlyDictionary<string, InstanceTransport> _transports;
+    private readonly InstanceKeyScan _scan;
     private readonly Owned _owned;
 
     private InstanceMoveHost(InstanceHostOptions options, KeyMoveNode node, MovePlacement placement, Parts parts, Connections effects, IReadOnlyDictionary<string, InstanceTransport> transports, Owned owned)
@@ -24,14 +23,14 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
         _node = node;
         _transports = transports;
         _owned = owned;
-        _effectChanges = owned.Add(new ConnectionChanges(Array.Empty<IConnectionMultiplexer>()));
-        _effectChanges.Watch(effects.Src, RecordSide.Src);
-        _effectChanges.Watch(effects.Dst, RecordSide.Dst);
-        _srcData = new KeyMoveData(effects.Database(RecordSide.Src), parts.EffectScripts.Src, placement.Names(RecordSide.Src), () => _effectChanges.SourceCurrent, () => effects.Src.IsConnected);
-        _dstData = new KeyMoveData(effects.Database(RecordSide.Dst), parts.EffectScripts.Dst, placement.Names(RecordSide.Dst), () => _effectChanges.DestinationCurrent, () => effects.Dst.IsConnected);
+        _scan = parts.Scan;
+        var changes = parts.EffectChanges;
+        _srcData = new KeyMoveData(effects.Database(RecordSide.Src), parts.EffectScripts.Src, placement.Names(RecordSide.Src), () => changes.SourceCurrent, () => effects.Src.IsConnected);
+        _dstData = new KeyMoveData(effects.Database(RecordSide.Dst), parts.EffectScripts.Dst, placement.Names(RecordSide.Dst), () => changes.DestinationCurrent, () => effects.Dst.IsConnected);
         Witness = parts.Reads;
         Breaker = parts.Breaker;
-        Writer = new InstanceWriter(parts.Effects, parts.Breaker, FenceLife);
+        Writer = new InstanceWriter(parts.Effects, parts.Breaker, FenceLife, parts.Wait);
+        NodeParts = parts.Node;
     }
 
     public InstanceWitness Witness { get; }
@@ -41,6 +40,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
     public InstanceSourceBreaker Breaker { get; }
 
     public InstanceHostOptions Options { get; }
+
+    /// <summary>What the node of this move runs on: the placement, views, connections and capabilities this host opened.</summary>
+    public InstanceNodeParts NodeParts { get; }
 
     /// <summary>Opens the connections of both instances, probes them, and builds the parts; the router's own connector is the destination.</summary>
     public static async Task<InstanceMoveHost> OpenAsync(InstanceHostOptions options, KeyMoveNode node, IReadOnlyDictionary<string, InstanceListening> listening, TimeProvider time, CancellationToken cancellationToken)
@@ -52,22 +54,42 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
         var owned = new Owned();
         try
         {
-            var views = owned.Add(await MoveViews.CreateAsync(options.Move, dst, string.Empty, RedisReadFrom.Master, options.DestinationReadFrom, keyMoveConfigured: false, options.Logger, cancellationToken).ConfigureAwait(false));
+            var configured = new MoveViews.ConfiguredPrefixes(string.Empty, options.DestinationPrefix);
+            var views = owned.Add(await MoveViews.CreateAsync(options.Move, dst, configured, RedisReadFrom.Master, options.DestinationReadFrom, keyMoveConfigured: false, options.Logger, cancellationToken).ConfigureAwait(false));
+
+            // Before the probes, so a refused configuration costs no round trip.
+            RefuseUntaggedCluster(src, views.SourcePrefix, RecordSide.Src);
+            RefuseUntaggedCluster(dst, views.DestinationPrefix, RecordSide.Dst);
             var prefix = node.Setup.LibraryPrefix;
             var srcCaps = await SideProbe.ProbeConnectorAsync(src, prefix, prefix + "*", cancellationToken).ConfigureAwait(false);
             var dstCaps = await SideProbe.ProbeConnectorAsync(dst, prefix, prefix + "*", cancellationToken).ConfigureAwait(false);
             var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src));
-            var barriers = owned.Add(await SideConnections.OpenAsync(src, dst, node.Setup.State, views.SourcePrefix, cancellationToken).ConfigureAwait(false));
+            var barriers = owned.Add(await SideConnections.OpenAsync(src, dst, node.Setup.State, views.SourcePrefix, views.DestinationPrefix, cancellationToken).ConfigureAwait(false));
             barriers.Attach(views.Changes);
             var generations = barriers.Generations();
-            var reads = owned.Add(await Connections.OpenPairAsync(src, dst, views.SourcePrefix, null, cancellationToken).ConfigureAwait(false));
-            var effects = owned.Add(await Connections.OpenPairAsync(src, dst, views.SourcePrefix, node.Setup.State, cancellationToken).ConfigureAwait(false));
+            var reads = owned.Add(await Connections.OpenPairAsync(src, dst, views, null, cancellationToken).ConfigureAwait(false));
+            var effects = owned.Add(await Connections.OpenPairAsync(src, dst, views, node.Setup.State, cancellationToken).ConfigureAwait(false));
             var readScripts = SideScripts.On(reads, srcCaps, dstCaps);
             var effectScripts = SideScripts.On(effects, srcCaps, dstCaps);
-            InstanceWitness WitnessOn(SideScripts scripts) => new(placement, scripts.Of, generations, time, logger: options.Logger);
+            var effectChanges = owned.Add(new ConnectionChanges(Array.Empty<IConnectionMultiplexer>()));
+            effectChanges.Watch(effects.Src, RecordSide.Src);
+            effectChanges.Watch(effects.Dst, RecordSide.Dst);
+            var rolls = new InstanceRollWatch();
+            InstanceWitness WitnessOn(SideScripts scripts) => new(placement, scripts.Of, generations, time, rolls.Report, logger: options.Logger);
             var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions(), time, token => reads.Database(RecordSide.Src).PingAsync().WaitAsync(token), () => reads.Src.IsConnected);
             var transports = listening.ToDictionary(pair => pair.Key, pair => new InstanceTransport(options.DestinationTopics, pair.Value, options.SourceTopics), StringComparer.Ordinal);
-            return new InstanceMoveHost(options, node, placement, new Parts(WitnessOn(readScripts), WitnessOn(effectScripts), breaker, effectScripts), effects, transports, owned);
+
+            // The replica wait of a durable write goes on the connection that sent its effect.
+            var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
+            var sides = new InstanceMoverSides(
+                new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix]),
+                new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix]),
+                (side, _) => Task.FromResult(Primaries(side == RecordSide.Src ? views.SourcePrefixed : views.Destination)),
+                generations,
+                views.Changes,
+                rolls);
+            var parts = new Parts(WitnessOn(readScripts), WitnessOn(effectScripts), breaker, effectScripts, effectChanges, wait, new InstanceKeyScan(sides, node.Setup.KeySpace), new InstanceNodeParts(placement, views, barriers, generations, srcCaps, dstCaps));
+            return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned);
         }
         catch
         {
@@ -91,6 +113,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
 
     public KeyMoveData DataOf(RecordSide side) => side == RecordSide.Src ? _srcData : _dstData;
 
+    public IAsyncEnumerable<string> KeysAsync(string group, string cacheId, RecordSide side, CancellationToken cancellationToken) => _scan.KeysAsync(group, cacheId, side, cancellationToken);
+
     // Open once built; the router stops it with the library stack.
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -98,10 +122,30 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
 
     public ValueTask DisposeAsync() => _owned.DisposeAsync();
 
+    // A group's records sit on one master only under a hash-tagged prefix, so a clustered side without one is refused.
+    internal static void RefuseUntaggedCluster(IRedisConnector connector, string prefix, RecordSide side)
+    {
+        if (IsCluster(connector) && !RedisHashTag.HasValidTag(prefix))
+        {
+            var name = side == RecordSide.Src ? "source" : "destination";
+            throw new InvalidOperationException($"The {name} of an instance move is a cluster, and its key prefix '{prefix}' has no hash tag: every record of a group must sit on one master.");
+        }
+    }
+
     private static bool IsCluster(IRedisConnector connector) =>
         connector.Database.Multiplexer.GetServers().Any(server => server.ServerType == ServerType.Cluster);
 
-    private sealed record Parts(InstanceWitness Reads, InstanceWitness Effects, InstanceSourceBreaker Breaker, SideScripts EffectScripts);
+    private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. view.Multiplexer.GetServers().Where(server => !server.IsReplica)];
+
+    private sealed record Parts(
+        InstanceWitness Reads,
+        InstanceWitness Effects,
+        InstanceSourceBreaker Breaker,
+        SideScripts EffectScripts,
+        ConnectionChanges EffectChanges,
+        InstanceDurableWait Wait,
+        InstanceKeyScan Scan,
+        InstanceNodeParts Node);
 
     // The scripts of one connection pair, built once per side.
     private sealed record SideScripts(MoveScripts Src, MoveScripts Dst)
@@ -113,24 +157,24 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IHostedService, I
         public MoveScripts Of(RecordSide side) => side == RecordSide.Src ? Src : Dst;
     }
 
-    // A multiplexer per instance, apart from the cache's own; the source database carries the connector prefix.
-    private sealed class Connections(IConnectionMultiplexer src, IConnectionMultiplexer dst, int srcDatabase, int dstDatabase, string sourcePrefix) : IAsyncDisposable
+    // A multiplexer per instance, apart from the cache's own; each database carries its connector's prefix.
+    private sealed class Connections(IConnectionMultiplexer src, IConnectionMultiplexer dst, int srcDatabase, int dstDatabase, MoveViews views) : IAsyncDisposable
     {
-        private readonly IDatabase _srcDatabase = sourcePrefix.Length == 0 ? src.GetDatabase(srcDatabase) : src.GetDatabase(srcDatabase).WithKeyPrefix(sourcePrefix);
-        private readonly IDatabase _dstDatabase = dst.GetDatabase(dstDatabase);
+        private readonly IDatabase _srcDatabase = SideConnections.Prefixed(src.GetDatabase(srcDatabase), views.SourcePrefix);
+        private readonly IDatabase _dstDatabase = SideConnections.Prefixed(dst.GetDatabase(dstDatabase), views.DestinationPrefix);
 
         public IConnectionMultiplexer Src => src;
 
         public IConnectionMultiplexer Dst => dst;
 
         /// <param name="barrier">The state options of the effects, whose replica WAIT needs a command timeout above the barrier wait; null for the reads, which keep the connector's timeouts.</param>
-        public static async Task<Connections> OpenPairAsync(IRedisConnector source, IRedisConnector destination, string sourcePrefix, KeyMoveStateOptions? barrier, CancellationToken cancellationToken)
+        public static async Task<Connections> OpenPairAsync(IRedisConnector source, IRedisConnector destination, MoveViews views, KeyMoveStateOptions? barrier, CancellationToken cancellationToken)
         {
             var srcMux = await ConnectAsync(source, barrier, cancellationToken).ConfigureAwait(false);
             try
             {
                 var dstMux = await ConnectAsync(destination, barrier, cancellationToken).ConfigureAwait(false);
-                return new Connections(srcMux, dstMux, source.Database.Database, destination.Database.Database, sourcePrefix);
+                return new Connections(srcMux, dstMux, source.Database.Database, destination.Database.Database, views);
             }
             catch
             {

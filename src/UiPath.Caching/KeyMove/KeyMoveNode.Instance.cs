@@ -1,0 +1,105 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class KeyMoveNode
+{
+    private const CommandFlags Master = CommandFlags.DemandMaster;
+
+    /// <summary>The parts of an instance move, set by its host before the node starts; null runs the node on the router's own connection only.</summary>
+    internal InstanceNodeParts? InstanceParts { get; set; }
+
+    private static async Task<bool> HoldsFenceAsync(IDatabase database, LeaseFence fence) =>
+        await database.StringGetAsync(fence.Key, Master).ConfigureAwait(false) == fence.Token;
+
+    // The state lives on the Dst, the router's own connection, and the claim is the instance move's on both instances: im on the Src and its imd mirror on the Dst.
+    // Every Dst key and record is named through the Dst view, which carries the connection prefix.
+    private ModeWiring WireInstance(InstanceNodeParts parts, ControlSampler sampler, Action<string, string> report)
+    {
+        var (placement, views, connections, generations, srcCaps, dstCaps) = parts;
+        var database = views.Destination;
+        var state = _setup.State;
+        var app = placement.App;
+        var srcNames = placement.Names(RecordSide.Src);
+        var dstNames = placement.Names(RecordSide.Dst);
+        var dst = connections.Barrier(RecordSide.Dst);
+        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, null);
+        var sequence = new InstanceTransitionSequence(
+            placement,
+            connections,
+            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, fence => HoldsFenceAsync(dst, fence)),
+            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, null),
+
+            // The host refuses a clustered destination whose prefix has no hash tag, so the master of the prefix's slot takes every record.
+            _ => dstControl,
+            views,
+            generations,
+            state,
+            _time,
+            report,
+            _setup.ContractJournal,
+            _setup.Groups);
+        var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
+        var store = new StateStore(database, dstNames, stateScripts, sampler, _time, _setup.ContractJournal, sequence);
+        var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);
+        var dstClaim = connections.Claim(RecordSide.Dst, placement, dstCaps);
+        var tokens = new StateAcquisitionTokens(stateScripts, database, group => dstNames.State(group));
+        var claim = new InstanceMoveClaim(srcClaim, dstClaim, generations, _time, state, HoldsLease, Alert, tokens);
+        var baselines = new RedisAdmissionBaselines(database, dstNames, stateScripts);
+        var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens);
+        var reader = new InstanceClaimReader(srcClaim, dstClaim);
+        var records = new InstanceRecordReader(
+            new ControlRecordReader(() => views.SourcePrefixed, srcNames),
+            new ControlRecordReader(() => views.Destination, dstNames),
+            views.Changes);
+        var recovery = new InstanceClaimRecovery(
+            steps,
+            new InstanceMirrorRepair(dstClaim, HoldsLease, Alert),
+            reader,
+            new ClaimReleaseEvidence(records, store.ReadAsync),
+            state,
+            _time,
+            Alert,
+            baselines,
+            app,
+            tokens,
+            generations,
+            tokens,
+            group => _leases.TryGetValue(group, out var lease) ? lease.Fence : null);
+        var samples = new TwoServerStateReader(store, sampler, new SrcRecordReader(() => views.SourcePrefixed, srcNames));
+        return new ModeWiring(
+            store,
+            stateScripts,
+            sequence,
+            new InstanceControlUpkeep(records, sequence, store, recovery, state, _time, report),
+            new StateRecovery(store, samples, records, sequence, _time, reader, recovery),
+            steps,
+            new InstanceMonitorReader(store, samples));
+    }
+
+    private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, Action<string, string> report)
+    {
+        var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
+        var sequence = new TransitionSequence(topology, names, _setup.State, _time, report);
+        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, _setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store);
+    }
+
+    // Limit: one ExpectedReplicasPerMaster sets replicaFree for both writers, so a pair with replicas on one side only keeps the other side's barrier stuck, which fails closed.
+    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, Func<LeaseFence, Task<bool>>? holdsFence)
+    {
+        var state = _setup.State;
+        var barrier = new ServerBarrier(database, owner, _time, replicaFree: state.ExpectedReplicasPerMaster == 0)
+        {
+            Retries = state.BarrierRetries,
+            Timeout = state.BarrierWait,
+        };
+        return new ServerRecordWriter(barrier, caps, SideCapabilities.Label(side), key => database.HashGetAllAsync(key, Master), holdsFence);
+    }
+
+    private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
+
+    private void Alert(string group, string code, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
+
+    // The parts that differ between a key move on the router's connection and an instance move over two instances.
+    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored);
+}

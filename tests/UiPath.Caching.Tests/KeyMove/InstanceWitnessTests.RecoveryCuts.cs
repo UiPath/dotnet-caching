@@ -106,9 +106,11 @@ public sealed partial class InstanceWitnessTests
     [InlineData(false, false, false)]
     [InlineData(true, false, true)]
     [InlineData(false, false, true)]
-    public async Task Reassert_resumes_after_commit_begin_only_across_an_admitted_predecessor(bool scripts, bool source, bool withMarker)
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, true)]
+    public async Task Reassert_resumes_after_commit_begin_only_across_an_admitted_predecessor(bool scripts, bool source, bool withMarker, bool dstPrefixed = false)
     {
-        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts, DstPrefixed: dstPrefixed));
         var kit = recovery.Kit;
         var prepared = await PrepareAsync(kit);
         (await kit.RunAsync(prepared, TwoServerKit.Target(prepared, KeyMoveStates.Copying) with { NPop = 1 }))

@@ -7,7 +7,7 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>The key move parts of one node: snapshot loop, flag poller, acknowledgements, leases, leader driver and control upkeep.</summary>
 /// <remarks>The advert tokens exist from construction; everything that needs Redis starts with <c>StartAsync</c> and is rebuilt when the connection is replaced, which also restarts the driver, so its view and stability waits begin again and a <c>Runtime</c> an app kept goes stale. A setup with no group runs nothing.</remarks>
-internal sealed class KeyMoveNode
+internal sealed partial class KeyMoveNode
 {
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
@@ -80,6 +80,11 @@ internal sealed class KeyMoveNode
     public bool HasGroups => _setup.Groups.Count > 0;
 
     internal IConnectionMultiplexer? ClaimConnection => _wiring?.ClaimConnection;
+
+    /// <summary>The move claim the driver takes; null before the node is started.</summary>
+    internal IMoveClaim? Claim => _wiring?.Claim;
+
+    internal ITransitionSequence? Sequence => _wiring?.Sequence;
 
     internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? StartDryRun { get; set; }
 
@@ -227,6 +232,8 @@ internal sealed class KeyMoveNode
 
     internal Task<bool> HoldLeaseAsync(string group) => _leases[group].TryHoldAsync();
 
+    internal LeaseFence FenceOf(string group) => _leases[group].Fence;
+
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
 
     /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
@@ -320,7 +327,7 @@ internal sealed class KeyMoveNode
         {
             _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
             _wiring = wiring;
-            _reader.Attach(wiring.Store);
+            _reader.Attach(wiring.Monitored);
             await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
             return wiring;
         }
@@ -336,7 +343,7 @@ internal sealed class KeyMoveNode
     {
         var connector = _connector!;
         var database = connector.Database;
-        var connection = _setup.RouterClaimKey is null ? null : await SideConnections.ConnectAsync(connector, _setup.State, cancellationToken).ConfigureAwait(false);
+        var connection = _setup.RouterClaimKey is null || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, _setup.State, cancellationToken).ConfigureAwait(false);
         try
         {
             return Wire(database, connector.Version, connection);
@@ -351,11 +358,15 @@ internal sealed class KeyMoveNode
     private Wiring Wire(IDatabase database, Version? version, IConnectionMultiplexer? claimConnection)
     {
         var connector = _connector!;
-        var prefix = _connectorPrefix;
+        var instance = InstanceParts;
+
+        // An instance move's views already carry the destination prefix, so the scanners and the inventory take the raw database and that prefix, and the versions the Dst view.
+        var prefix = instance?.Views.DestinationPrefix ?? _connectorPrefix;
+        database = instance is null ? database : database.Multiplexer.GetDatabase(database.Database);
         var control = prefix.Length == 0 ? database : database.WithKeyPrefix(prefix);
         var cluster = database.Multiplexer.GetServers().Any(s => s.ServerType == ServerType.Cluster);
         var state = _setup.State;
-        var names = new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);
+        var names = instance?.Placement.Names(RecordSide.Dst) ?? new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);
         var stateScripts = new MoveScripts(database, true, version);
         var controlScripts = new MoveScripts(control, true, version);
         MultiplexerTopology TopologyFor(IConnectionMultiplexer mux) => new(
@@ -369,10 +380,12 @@ internal sealed class KeyMoveNode
             configurationFactory: connector is RedisConnector redis ? redis.CreateConfigurationAsync : null);
         var topology = TopologyFor(database.Multiplexer);
         var sampler = new ControlSampler(control, names, topology);
-        var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
         void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
-        var sequence = new TransitionSequence(topology, names, state, _time, Report);
         var records = new ControlRecordReader(control, names);
+        var claim = instance is null ? WireClaim(database, names, stateScripts, version, claimConnection, prefix) : null;
+        var mode = instance is null ? InPlace(database, names, stateScripts, sampler, topology, records, claim, Report) : WireInstance(instance, sampler, Report);
+        var store = mode.Store;
+        stateScripts = mode.StateScripts;
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
         // The claim connection permits INFO and CLIENT ID for generation checks even when the application connection does not.
         var sweepUnits = claimConnection is null ? units : new MultiplexerScanUnits(() => claimConnection);
@@ -381,7 +394,6 @@ internal sealed class KeyMoveNode
         var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
             ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay)
             : scanner;
-        var claim = WireClaim(database, names, stateScripts, version, claimConnection, prefix);
         return new Wiring(
             database.Multiplexer,
             store,
@@ -389,27 +401,28 @@ internal sealed class KeyMoveNode
             controlScripts,
             names,
             topology,
-            sequence,
+            mode.Sequence,
             records,
-            new ControlUpkeep(records, sequence, store, state, _time, Report),
+            mode.Upkeep,
             new GroupDataOps(scanner, _setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise),
             new KeyInventory(inventoryScanner, _setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, _setup.Values),
             new StuckGateReopener(records, controlScripts, database, names, state, _time),
             new MarkerSweeper(control, controlScripts, names, state, _time),
             new RetireGate(control, names, state, _time),
-            new StateRecovery(store, store, records, sequence, _time),
+            mode.Recovery,
             new ClearCoordinator(store, stateScripts, controlScripts, records, names, state, _time),
             new KeyMoveSweep(scanner, _setup.KeySpace, control, names),
             new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync, new SetCacheCheck(_setup.Caches, AdvertsAsync, _setup.Driver.AdvertFresh, _setup.Alert, OnInstances)),
             control,
             units,
             new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
-            database,
+            instance?.Views.Destination ?? database,
             scanner,
-            claim ?? _setup.Claim,
+            mode.Claim ?? _setup.Claim,
             claimConnection,
             new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
-            new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time));
+            new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
+            mode.Monitored);
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
@@ -465,7 +478,7 @@ internal sealed class KeyMoveNode
                 g => _leases[g].Fence,
                 wiring.Upkeep,
                 wiring.Retire,
-                wiring.Sweeper,
+                wiring.Instance ? null : wiring.Sweeper,
                 StartDryRun,
                 wiring.DoneSweep.CompleteAsync,
                 group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
@@ -525,7 +538,7 @@ internal sealed class KeyMoveNode
                 await _driver.StopAsync().ConfigureAwait(false);
             }
 
-            _reader.Attach(wiring.Store);
+            _reader.Attach(wiring.Monitored);
             foreach (var lease in _leases.Values)
             {
                 lease.Rebind(wiring.StateScripts);
@@ -734,7 +747,9 @@ internal sealed class KeyMoveNode
     {
         var wiring = _wiring!;
         await wiring.Upkeep.CheckOnceAsync(group, cancellationToken, _leases[group]).ConfigureAwait(false);
-        if (await wiring.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is { } state)
+
+        // The stuck gates and the marker sweep are the in-place records of a key move.
+        if (!wiring.Instance && await wiring.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is { } state)
         {
             var (reopened, stillClosed) = await wiring.Stuck.CheckAsync(group, state, cancellationToken).ConfigureAwait(false);
             foreach (var cache in stillClosed)
@@ -762,9 +777,9 @@ internal sealed class KeyMoveNode
         MoveScripts ControlScripts,
         MoveKeyNames Names,
         MultiplexerTopology Topology,
-        TransitionSequence Sequence,
+        ITransitionSequence Sequence,
         ControlRecordReader Records,
-        ControlUpkeep Upkeep,
+        IControlUpkeep Upkeep,
         GroupDataOps Data,
         KeyInventory Inventory,
         StuckGateReopener Stuck,
@@ -782,5 +797,10 @@ internal sealed class KeyMoveNode
         IMoveClaim? Claim,
         IConnectionMultiplexer? ClaimConnection,
         DoneSweep DoneSweep,
-        SetDrainGate Sets);
+        SetDrainGate Sets,
+        IStateReader Monitored)
+    {
+        /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
+        public bool Instance => Sequence is InstanceTransitionSequence;
+    }
 }

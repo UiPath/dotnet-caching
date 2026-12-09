@@ -54,6 +54,9 @@ internal sealed class InstanceWriter
         Write,
     }
 
+    /// <summary>The replica wait after each effect of a durable cache; null when none is wired.</summary>
+    internal IReplicaWait? ReplicaWait => _replicaWait;
+
     /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
 

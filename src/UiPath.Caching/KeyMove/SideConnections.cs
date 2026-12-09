@@ -29,7 +29,7 @@ internal sealed class SideConnections : IAsyncDisposable
         _openRecoveryWatch = openRecoveryWatch;
     }
 
-    public static async Task<SideConnections> OpenAsync(IRedisConnector src, IRedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
+    public static async Task<SideConnections> OpenAsync(IRedisConnector src, IRedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, string destinationPrefix, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(src);
         ArgumentNullException.ThrowIfNull(dst);
@@ -38,10 +38,9 @@ internal sealed class SideConnections : IAsyncDisposable
         try
         {
             var dstMux = await ConnectAsync(dst, options, cancellationToken).ConfigureAwait(false);
-            var srcDatabase = srcMux.GetDatabase(src.Database.Database);
             return new SideConnections(
-                sourcePrefix.Length == 0 ? srcDatabase : srcDatabase.WithKeyPrefix(sourcePrefix),
-                dstMux.GetDatabase(dst.Database.Database),
+                Prefixed(srcMux.GetDatabase(src.Database.Database), sourcePrefix),
+                Prefixed(dstMux.GetDatabase(dst.Database.Database), destinationPrefix),
                 options,
                 new Owned(srcMux, dstMux),
                 OpenRecoveryWatchAsync);
@@ -136,6 +135,9 @@ internal sealed class SideConnections : IAsyncDisposable
     internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => connector is RedisConnector redis
         ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
         : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+
+    /// <summary>A database of a connection the move opened, with the connection prefix of its side; a prefix of its own is not added twice.</summary>
+    internal static IDatabase Prefixed(IDatabase database, string prefix) => prefix.Length == 0 ? database : database.WithKeyPrefix(prefix);
 
     private sealed class Owned(IConnectionMultiplexer first, IConnectionMultiplexer second) : IAsyncDisposable
     {

@@ -139,6 +139,11 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             host.Transport(Group)!.Source.Should().BeSameAs(options.SourceTopics);
             host.For("other").Should().BeNull();
             host.Transport("other").Should().BeNull();
+            await _src!.GetDatabase().StringSetAsync(tag + "lib:n:items:a" + _id, "s");
+            await _dst!.GetDatabase().StringSetAsync("lib:n:items:b" + _id, "d");
+            (await ScanAsync(host, RecordSide.Src)).Should().ContainSingle().Which.Should().EndWith("a" + _id);
+            (await ScanAsync(host, RecordSide.Dst)).Should().ContainSingle().Which.Should().EndWith("b" + _id);
+            host.Writer.ReplicaWait.Should().BeOfType<InstanceDurableWait>();
         }
         finally
         {
@@ -149,14 +154,83 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
-    public async Task A_node_with_an_instance_move_fails_closed_and_the_router_stays_on_the_source()
+    public async Task The_host_keeps_the_destination_prefix_on_the_data_scans_and_records_of_the_destination()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var tag = $"{{d{_id}}}:";
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), new PrefixingConnector(_dst!, tag), "imr" + _id);
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+        try
+        {
+            host.NodeParts.Placement.Names(RecordSide.Dst).ConnectorPrefix.Should().Be(tag);
+            await host.DataOf(RecordSide.Dst).Db.StringSetAsync("k" + _id, "data");
+            await host.NodeParts.Connections.Barrier(RecordSide.Dst).StringSetAsync("r" + _id, "record");
+            await _dst!.GetDatabase().StringSetAsync(tag + "lib:n:items:b" + _id, "d");
+            await _dst.GetDatabase().StringSetAsync("lib:n:items:c" + _id, "d");
+
+            (await _dst.GetDatabase().StringGetAsync(tag + "k" + _id)).ToString().Should().Be("data");
+            (await _dst.GetDatabase().StringGetAsync(tag + "r" + _id)).ToString().Should().Be("record");
+            (await ScanAsync(host, RecordSide.Dst)).Should().ContainSingle().Which.Should().EndWith("b" + _id);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_host_refuses_a_router_key_prefix_that_differs_from_the_prefix_of_its_connection()
+    {
+        var provider = Router(redis: options => options.KeyPrefix = $"{{x{_id}}}:");
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+
+        var open = () => InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+
+        await open.Should().ThrowAsync<InvalidOperationException>().WithMessage("*destination*could not be verified*");
+    }
+
+    [Fact]
+    public async Task The_host_refuses_a_clustered_destination_whose_prefix_has_no_hash_tag_before_it_probes()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var real = new PrefixingConnector(_dst!, $"d{_id}:");
+        var configurationReads = 0;
+        var server = Support.InterceptingProxy.Wrap(_dst!.GetServer(_dst.GetEndPoints()[0]), (method, _) => method.Name == "get_ServerType" ? ServerType.Cluster : Support.InterceptingProxy.Proceed);
+        var mux = Support.InterceptingProxy.Wrap<IConnectionMultiplexer>(_dst, (method, _) =>
+        {
+            if (method.Name == "get_Configuration")
+            {
+                configurationReads++;
+            }
+
+            return method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : Support.InterceptingProxy.Proceed;
+        });
+        var database = Support.InterceptingProxy.Wrap(real.Database, (method, _) => method.Name == "get_Multiplexer" ? mux : Support.InterceptingProxy.Proceed);
+        var destination = Support.InterceptingProxy.Wrap<IRedisConnector>(real, (method, _) => method.Name == "get_Database" ? database : Support.InterceptingProxy.Proceed);
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), destination, "imr" + _id);
+
+        var open = () => InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+
+        await open.Should().ThrowAsync<InvalidOperationException>().WithMessage("*destination*is a cluster*no hash tag*");
+        configurationReads.Should().Be(0, "the refusal comes before the probe, which reads the connection's configuration");
+    }
+
+    [Fact]
+    public async Task A_node_with_an_instance_move_starts_on_the_host_parts_with_the_instance_claim()
     {
         var router = (Router)Router(new PrefixingConnector(_src!, $"{{s{_id}}}:")).GetRequiredService<IRouter>();
 
-        var start = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
 
-        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*claim topology*");
-        router.Mode.Should().Be(RouterMode.BypassLibrary);
+        router.Mode.Should().Be(RouterMode.Library);
+        router.KeyMove!.InstanceParts.Should().NotBeNull();
+        router.KeyMove.Claim.Should().BeOfType<AdmissionRecordingClaim>();
+        router.KeyMove.ClaimConnection.Should().BeNull();
+        var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
+        await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*no dry run*");
     }
 
     [Fact]
@@ -181,6 +255,17 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
         (await GroupsAsync(_src!, source.Stream)).Should().NotContain(source.Group);
         (await GroupsAsync(_dst!, destination.Stream)).Should().NotContain(destination.Group);
+    }
+
+    private static async Task<List<string>> ScanAsync(InstanceMoveHost host, RecordSide side)
+    {
+        var keys = new List<string>();
+        await foreach (var key in ((IInstanceKeyScan)host).KeysAsync(Group, "items", side, Ct))
+        {
+            keys.Add(key);
+        }
+
+        return keys;
     }
 
     private static int Port(IConnectionMultiplexer mux) => mux.GetEndPoints()[0] switch
@@ -225,6 +310,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         ["Caching:Broadcast:RedisStreams:Enabled"] = "true",
         ["Caching:Broadcast:RedisPubSub:Enabled"] = "false",
     };
+
+    private InstanceMoveOptions TaggedSource() => _move! with { Source = new PrefixingConnector(_src!, $"{{s{_id}}}:") };
 
     private async Task<string> PublishedStreamAsync(IServiceProvider provider, string eventName)
     {
