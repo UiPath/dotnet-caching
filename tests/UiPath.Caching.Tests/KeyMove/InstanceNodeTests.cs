@@ -1,4 +1,5 @@
 using StackExchange.Redis;
+using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
 
@@ -449,6 +450,39 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         finally
         {
             await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_leader_builds_the_sides_again_when_the_source_view_moves_to_another_connection()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var first = await ConnectionMultiplexer.ConnectAsync(kit.SrcMux.Configuration);
+        var source = first.GetDatabase().WithKeyPrefix(kit.Views.SourcePrefix);
+        var views = MoveViews.Create(() => source, () => kit.Views.Destination, kit.Views.SourcePrefix, kit.Views.Changes);
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], views, stepped: stepped, gates: Gates(kit, Adverts(() => []), await SnapshotAsync(kit, Ct), TimeSpan.Zero));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var input = PlannerKit.Input((await kit.ReadStateAsync())!, fresh: []) with { Group = kit.Group };
+            await node.GateInputs!.ForAsync(input, Ct);
+
+            // A reconnect moves the view to a new connection and closes the old one.
+            source = kit.Views.SourcePrefixed;
+            await first.DisposeAsync();
+            var gate = await node.GateInputs.ForAsync(input, Ct);
+
+            await gate.Source.Invoking(side => side.ReadRawPeerState!(kit.Group, Ct)).Should().NotThrowAsync();
+        }
+        finally
+        {
+            await node.StopAsync();
+            await first.DisposeAsync();
         }
     }
 
