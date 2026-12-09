@@ -16,4 +16,7 @@ internal sealed record InstanceHostOptions(InstanceMoveOptions Move, IRedisConne
 
     /// <summary>The destination stream maintainer's configured search pattern; null derives it from the stream keys.</summary>
     public string? DestinationStreamPattern { get; init; }
+
+    /// <summary>True when the destination's layered caches clear their local entries after a broadcast reconnect.</summary>
+    public bool DestinationClearsOnGap { get; init; }
 }

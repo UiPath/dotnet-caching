@@ -8,6 +8,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="Sets">The drained side of the set caches, for C9, the receiving-side checks and the approved discard.</param>
 /// <param name="Streams">Retires the streams of an instance group on their drained side before the close.</param>
 /// <param name="Pause">The durability probe and automatic hold of an instance move, run every leader pass before the step decides.</param>
+/// <param name="Gates">The gate input of an instance move; without it an instance group takes no claim and no gated transition.</param>
 /// <param name="Alert">Told of every alert the first time it appears and again after <c>RepeatAlertAfter</c>.</param>
 internal sealed record StageDriverServices(
     StateStore Store,
@@ -35,4 +36,5 @@ internal sealed record StageDriverServices(
     Func<string, bool>? HoldsDrainCaches = null,
     ISetDrain? Sets = null,
     InstanceMovePass? Pause = null,
-    InstanceStreamDrain? Streams = null);
+    InstanceStreamDrain? Streams = null,
+    InstanceGateInputs? Gates = null);

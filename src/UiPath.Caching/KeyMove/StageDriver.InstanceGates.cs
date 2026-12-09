@@ -1,0 +1,72 @@
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class StageDriver
+{
+    private const string InstanceGateRefusedAlert = "instance_gate_refused";
+    private const string InstanceGatesUnavailable = "instance.gates:unavailable";
+
+    /// <summary>Whether a gate decision lets the step go on: a bound transition also needs the approval.</summary>
+    internal static bool Accepts(InstanceGateDecision decision, bool bound) => decision.Failures.Count == 0 && (!bound || decision.Approval is not null);
+
+    // An instance group checks its start before the claim, so no claim is taken while the start is refused, and no node whose claim scripts refuse the instance fields sees one.
+    private async Task<bool> InstanceStartAllowedAsync(string group, StateRecord state, StepInput input, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
+    {
+        var missing = string.Join(',', input.Fresh.Where(advert => !advert.HasInstanceClaim).Select(advert => advert.Node));
+        if (missing.Length > 0)
+        {
+            await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.StartInstanceClaim}:{missing}").ConfigureAwait(false);
+            return false;
+        }
+
+        if (gate is null)
+        {
+            await RecordGateAsync(group, state, InstanceGateRefusedAlert, InstanceGatesUnavailable).ConfigureAwait(false);
+            return false;
+        }
+
+        var decision = await InstanceMoveGates.BeforeStartAsync(gate, options, cancellationToken).ConfigureAwait(false);
+        return await AcceptedAsync(group, state, decision, bound: false).ConfigureAwait(false);
+    }
+
+    // The approval binds the gated transition to the evidence the gate read; any other transition keeps only the recovery gate.
+    private async Task<SequenceOptions?> ApproveInstanceAsync(string group, StateRecord state, InstanceMoveGateInput gate, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    {
+        var recovering = InstanceMoveGates.WithRecovery(sequence, gate, options);
+        var check = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name switch
+        {
+            "X1" => InstanceMoveGates.BeforeStartAsync(gate, options, cancellationToken, target),
+            "X2" => InstanceMoveGates.BeforeSwitchAsync(gate, options, target, cancellationToken),
+            "X3" or "X3o" => InstanceMoveGates.BeforeCopyAsync(gate, options, cancellationToken, target),
+            "X5" => InstanceMoveGates.BeforeCloseAsync(gate, options, target, cancellationToken),
+            _ => null,
+        };
+        if (check is null)
+        {
+            return recovering;
+        }
+
+        var decision = await check.ConfigureAwait(false);
+        return await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false) ? decision.Bind(recovering) : null;
+    }
+
+    private bool IsInstanceGroup(string group) => services.Facts is IInstanceMoveGroups groups && groups.InstanceMove(group);
+
+    // Only an instance group reads gate inputs, so an in-place group's pass reads nothing more.
+    private async Task<InstanceMoveGateInput?> GateInputAsync(string group, StepInput input, CancellationToken cancellationToken) =>
+        IsInstanceGroup(group) && services.Gates is { } gates ? await gates.ForAsync(input, cancellationToken).ConfigureAwait(false) : null;
+
+    private async Task<SequenceOptions> RecoveringAsync(string group, SequenceOptions sequence, StepInput input, CancellationToken cancellationToken) =>
+        await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false) is { } gate ? InstanceMoveGates.WithRecovery(sequence, gate, options) : sequence;
+
+    private async Task<bool> AcceptedAsync(string group, StateRecord state, InstanceGateDecision decision, bool bound)
+    {
+        if (Accepts(decision, bound))
+        {
+            return true;
+        }
+
+        var detail = decision.Failures.Count == 0 ? InstanceGatesUnavailable : string.Join(',', decision.Failures);
+        await RecordGateAsync(group, state, InstanceGateRefusedAlert, detail).ConfigureAwait(false);
+        return false;
+    }
+}

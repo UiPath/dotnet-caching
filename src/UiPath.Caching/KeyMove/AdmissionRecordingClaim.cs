@@ -87,6 +87,8 @@ internal sealed class AdmissionRecordingClaim(
     public Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         inner.ReconcileAbandonAsync(group, token, fence, cancellationToken);
 
+    public Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken) => inner.ReleasePendAsync(group, token, cancellationToken);
+
     // The move has ended: nothing is left for a gate to wait for. A baseline that cannot be removed is removed by the claim recovery of a settled field.
     private async Task<ClaimOutcome> EndedAsync(string group, string token, Task<ClaimOutcome> step, CancellationToken cancellationToken)
     {

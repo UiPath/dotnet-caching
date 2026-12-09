@@ -26,6 +26,8 @@ internal sealed class FleetNode(string name)
 
     public bool Byp { get; set; }
 
+    public bool InstanceClaim { get; set; } = true;
+
     public bool Recycles { get; set; }
 
     public TimeSpan Age { get; set; }

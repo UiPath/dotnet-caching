@@ -270,6 +270,25 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
         }
     }
 
+    // Each drop compares the field with this token's exact pend, so a claim written since stays; the Src goes first, as in every mirror cleanup.
+    public async Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        if (!holdsLease(group))
+        {
+            return false;
+        }
+
+        var pend = new ClaimValue(ClaimGrammar.Pending, token, Descriptor, string.Empty).Text;
+        try
+        {
+            return await DropPendAsync(src, AuthorityKind + group, pend).ConfigureAwait(false) && await DropPendAsync(dstMirror, MirrorKind + group, pend).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     public async Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken)
     {
         if (await _evidence.ReadGenerationsAsync(cancellationToken).ConfigureAwait(false) is not { } generation ||
@@ -363,6 +382,9 @@ internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IG
             return false;
         }
     }
+
+    private static async Task<bool> DropPendAsync(ClaimStore store, string field, string pend) =>
+        await store.DropAsync(field, pend, MoveScripts.NewNonce()).ConfigureAwait(false) is ClaimCodes.Done or ClaimCodes.AlreadyDone or ClaimCodes.Refused;
 
     private async Task<ClaimOutcome> OpenMirrorAsync(string group, string token, GenerationPair generation, bool restore, bool repair, CancellationToken cancellationToken)
     {

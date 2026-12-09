@@ -24,6 +24,9 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     private const string Section = "RouterCaching";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
 
+    // The routers of these rows advertise in the shared node list, which a later row on the same servers would read as other nodes.
+    private static readonly RedisKey NodeList = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance });
+
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
     private readonly List<ServiceProvider> _providers = [];
     private ConnectionMultiplexer? _src;
@@ -309,6 +312,27 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         InstanceMoveHost.BroadcastOf(options.SourceTopics).Should().Be(kind);
     }
 
+    [Theory]
+    [InlineData("redis_only", false)]
+    [InlineData("layered", true)]
+    [InlineData("layered_without_clear", false)]
+    [InlineData("layered_and_memory_only", false)]
+    public void The_host_reads_whether_the_destination_clears_on_a_reconnect_gap_from_its_caches(string caches, bool clears)
+    {
+        Action<ICachingBuilder>? caching = caches switch
+        {
+            "layered" => builder => builder.AddInMemoryRedis(_ => { }),
+            "layered_without_clear" => builder => builder.AddInMemoryRedis(options => options.ClearLocalOnReconnect = false),
+            "layered_and_memory_only" => builder => builder.AddInMemoryRedis(_ => { }).AddMemory(_ => { }),
+            _ => null,
+        };
+        var provider = Router(caching: caching);
+
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+
+        options.DestinationClearsOnGap.Should().Be(clears);
+    }
+
     [Fact]
     public void The_router_reads_the_gate_settings_and_the_destination_opt_in_from_its_section()
     {
@@ -410,6 +434,43 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await departed.Should().NotThrowAsync();
         var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
         await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*no dry run*");
+    }
+
+    [Fact]
+    public async Task The_start_gate_counts_the_routers_own_records_on_a_destination_with_broadcast_streams_as_the_groups_own()
+    {
+        var router = (Router)Router(new PrefixingConnector(_src!, $"{{s{_id}}}:")).GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var node = router.KeyMove!.InstanceParts!;
+        var gates = node.Gates!;
+        var acks = RedisCutoverStore.RecordNames(ScopeTokens.For("imrr" + _id), Group).Last();
+        var names = node.Placement.Names(RecordSide.Dst);
+        await node.Views.Destination.HashSetAsync(acks, "node", "1");
+
+        // The router writes these before any pend: its slot control and the state's enrollment. Their names carry no test id, so the row removes them.
+        RedisKey[] records = [names.Control(Group, 0), names.InstanceEnrollment(Group, RecordSide.Dst)];
+        await node.Views.Destination.HashSetAsync(records[0], StateFields.State, KeyMoveStates.Off);
+        await node.Views.Destination.HashSetAsync(records[1], MoveScripts.EnrollmentField, "e1");
+        try
+        {
+            var raw = node.Views.Raw(RecordSide.Dst);
+            var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+            var scanner = new MasterScanner(raw.Multiplexer.GetServers, node.DestinationTopology, raw.Database, string.Empty, clock, TimeSpan.FromSeconds(1));
+            var reader = new InstanceInventoryReader(scanner, gates.Destination, raw, gates.Registration, clock)
+                .ForDestinationGate(node.Placement.Claim(RecordSide.Dst).Key.ToString(), gates.ReceivingStreams(Group));
+
+            var inventory = await reader.ReadAsync(0, Ct);
+
+            inventory.Classes.Should().Contain(new KeyValuePair<InstanceKeyClass, long>(InstanceKeyClass.RouterRecord, 1));
+            inventory.ReceivingStreams.Should().Be(inventory.Streams).And.BePositive("the router created the group's broadcast stream at start");
+            inventory.SlotControlsByGroup.Should().Contain(Group, 1);
+            inventory.AdmissionControlsByGroup.Should().Contain(Group, 2, "the state and its enrollment");
+            InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: true).Should().BeNull();
+        }
+        finally
+        {
+            await node.Views.Destination.KeyDeleteAsync(records);
+        }
     }
 
     [Fact]
@@ -525,6 +586,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             await mux.GetDatabase().KeyDeleteAsync(key);
         }
 
+        await mux.GetDatabase().KeyDeleteAsync(NodeList);
         await mux.DisposeAsync();
     }
 
@@ -536,7 +598,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         return provider.GetRequiredService<IRedisConnector>();
     }
 
-    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null, Action<Dictionary<string, string?>>? configure = null)
+    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null, Action<Dictionary<string, string?>>? configure = null, Action<ICachingBuilder>? caching = null)
     {
         var app = "imr" + _id;
         var settings = Connection(TwoServerFixture.Dst!, app);
@@ -550,11 +612,15 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var move = _move = new InstanceMoveOptions(Group, [Group], source ?? SourceConnector(app), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = Bound };
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
-        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
+        services.AddCaching(configuration, builder =>
         {
-            options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
-            redis?.Invoke(options);
-        }).AddBroadcast());
+            builder.AddRedisConnection().AddRedis(options =>
+            {
+                options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+                redis?.Invoke(options);
+            }).AddBroadcast();
+            caching?.Invoke(builder);
+        });
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,

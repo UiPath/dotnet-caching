@@ -9,6 +9,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public const string Binding = "kmb";
     public const string Bypass = "byp";
     public const string CtlQuestion = "ctlq";
+
+    /// <summary>The node's claim scripts accept the fields of an instance move claim.</summary>
+    public const string InstanceClaim = "im_claim";
     public const int SnapshotBucket = 5;
 
     private const string ReadersPrefix = "km_readers=";
@@ -19,6 +22,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public bool HasKm => Has(Km);
 
     public bool MeetsReleaseFloor => Has(ReleaseFloor);
+
+    public bool HasInstanceClaim => Has(InstanceClaim);
 
     /// <summary>The node runs a build that keeps the marker binding: the forward generation.</summary>
     public bool HasBinding => Has(Binding);

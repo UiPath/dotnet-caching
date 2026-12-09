@@ -171,20 +171,19 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var token = state.Claim;
-        if (spec.TakeClaim)
+        var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
+        if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
-            if (await AcquireClaimAsync(group, state, cancellationToken).ConfigureAwait(false) is not { } acquired)
-            {
-                return null;
-            }
-
-            token = acquired;
+            return null;
         }
 
         var ep = state.Ep + 1;
         var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
-        var sequence = SequenceFor(group, spec, token, ep, state);
+        if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
+        {
+            return null;
+        }
+
         var result = await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
@@ -202,6 +201,42 @@ internal sealed partial class StageDriver
         }
 
         return result;
+    }
+
+    private async Task<string?> ClaimForTransitAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
+    {
+        if (!spec.TakeClaim)
+        {
+            return state.Claim;
+        }
+
+        if (IsInstanceGroup(group) && !await InstanceStartAllowedAsync(group, state, input, gate, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return await AcquireClaimAsync(group, state, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<SequenceOptions?> ApproveTransitAsync(string group, StateRecord state, InstanceMoveGateInput? gate, StateTarget target, SequenceOptions sequence, TransitionSpec spec, string token, CancellationToken cancellationToken)
+    {
+        if (gate is null)
+        {
+            return sequence;
+        }
+
+        if (await ApproveInstanceAsync(group, state, gate, target, sequence, cancellationToken).ConfigureAwait(false) is { } approved)
+        {
+            return approved;
+        }
+
+        // A start refused after its PEND drops that pend on both instances; the admission baselines of its token stay.
+        if (spec.TakeClaim)
+        {
+            await services.Claim.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
     }
 
     private async Task<string?> AcquireClaimAsync(string group, StateRecord state, CancellationToken cancellationToken)
@@ -441,7 +476,9 @@ internal sealed partial class StageDriver
         }
 
         var spec = new TransitionSpec("X12", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: status == ClaimStatus.Open);
-        var result = await services.Sequence.AbandonAsync(group, acknowledged, time.GetUtcNow().ToUnixTimeMilliseconds(), SequenceFor(group, spec, token, ep, state), cancellationToken).ConfigureAwait(false);
+        var abandonedAt = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var recovering = await RecoveringAsync(group, SequenceFor(group, spec, token, ep, state), input, cancellationToken).ConfigureAwait(false);
+        var result = await services.Sequence.AbandonAsync(group, acknowledged, abandonedAt, recovering, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.AbandonRefused)
         {
             // The commit began or a node acknowledged: the transition is completed, and the flag is read again from the new state.
@@ -486,7 +523,7 @@ internal sealed partial class StageDriver
         }
 
         var spec = SpecForResume(state, kind, status, recheck);
-        var sequence = SequenceFor(group, spec, state.Claim, state.Ep, state);
+        var sequence = await RecoveringAsync(group, SequenceFor(group, spec, state.Claim, state.Ep, state), input, cancellationToken).ConfigureAwait(false);
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);
         if (recheck && result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {

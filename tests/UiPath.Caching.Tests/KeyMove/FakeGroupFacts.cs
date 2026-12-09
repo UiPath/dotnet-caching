@@ -2,7 +2,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideSetGroups
+internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideSetGroups, IInstanceMoveGroups
 {
     public IReadOnlyList<string> Sourceless { get; set; } = [];
 
@@ -16,6 +16,8 @@ internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideS
 
     public bool Claims { get; set; }
 
+    public bool Instance { get; set; }
+
     public bool AcceptRefill { get; set; }
 
     public TimeSpan? SourceTtl { get; set; }
@@ -27,6 +29,8 @@ internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideS
     public bool SidesOnInstances(string group) => OnInstances;
 
     public bool TakesClaim(string group) => Claims;
+
+    public bool InstanceMove(string group) => Instance;
 
     public string ClaimDescriptor(string group) => "rt";
 

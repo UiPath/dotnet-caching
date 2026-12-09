@@ -15,6 +15,7 @@ internal static class KeyMoveGateIds
     public const string StartNodeList = "start.node_list";
     public const string StartForeignNode = "start.foreign_node";
     public const string StartReleaseFloor = "start.release_floor";
+    public const string StartInstanceClaim = "start.instance_claim";
     public const string StartSnapshotFreshness = "start.snapshot_freshness";
     public const string StartDryRun = "start.dry_run";
     public const string StartUnsettledKeys = "start.unsettled_keys";

@@ -37,4 +37,7 @@ internal interface IMoveClaim
 
     /// <summary>Restores the surviving claim before abandoning an unpublished X1.</summary>
     Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(false);
+
+    /// <summary>Deletes this move's own pend of <paramref name="token"/> after a gate refused the start it was taken for.</summary>
+    Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken) => Task.FromResult(true);
 }

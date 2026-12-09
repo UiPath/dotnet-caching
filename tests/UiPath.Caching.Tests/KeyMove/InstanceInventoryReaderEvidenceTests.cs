@@ -123,6 +123,50 @@ public sealed class InstanceInventoryReaderEvidenceTests
     }
 
     [Fact]
+    public async Task The_enrollment_of_a_groups_state_is_its_own_admission_control()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [$"{Library}mg:{{a}}:state"] = "hash",
+            [$"{Library}mg:{{a}}:state:enrollment"] = "hash",
+            [$"{Library}mg:{{b}}:state:enrollment"] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.AdmissionControlsByGroup.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 2, ["b"] = 1 });
+        inventory.StateGroups.Should().BeEquivalentTo("a");
+    }
+
+    [Fact]
+    public async Task A_control_record_written_before_any_pend_is_its_groups_slot_control()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"{Library}mg:ctl:a"] = "hash" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.SlotControlsByGroup.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 1 });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cutover_record_of_the_router_is_its_own_record_and_not_a_foreign_key(bool registered)
+    {
+        const string acks = "mg:{ns:a}:ack";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [acks] = "hash" };
+        var registration = new InstanceKeyRegistration((_, _) => null, RouterRecords: registered ? new HashSet<string>(StringComparer.Ordinal) { acks } : null);
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(registered ? 1 : 0);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(registered ? 0 : 1);
+    }
+
+    [Fact]
     public async Task Only_a_same_slot_library_write_deadline_string_is_ignored()
     {
         var names = new MoveKeyNames(string.Empty, Library, cluster: true);

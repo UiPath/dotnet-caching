@@ -174,6 +174,7 @@ public static class RouterServiceCollectionExtensions
     {
         DestinationPrefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty,
         DestinationStreamPattern = root.GetRequiredKeyedService<StackServices>(StackName).MaintainerSearchPattern,
+        DestinationClearsOnGap = ClearsOnGap(root),
     };
 
     /// <summary>Removes this node's topic and consumer group on the router's connection and, with an instance move, on its source too.</summary>
@@ -265,6 +266,16 @@ public static class RouterServiceCollectionExtensions
             MoverPollInterval = ReadMoverDuration(section, nameof(KeyMoveOptions.MoverPollInterval)),
             PromotionTimeout = ReadDuration(section, nameof(KeyMoveOptions.PromotionTimeout), tick) ?? KeyMoveOptions.DefaultPromotionTimeout,
         };
+    }
+
+    private static bool ClearsOnGap(IServiceProvider root)
+    {
+        var enabled = root.GetServices<ICacheProvider>().Where(provider => provider.Enabled).ToList();
+        return InstanceMoveHost.ClearsOnGap(
+            enabled.Exists(provider => provider is InMemoryRedisCacheProvider),
+            enabled.Exists(provider => provider is InMemoryCacheProvider),
+            root.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value,
+            root.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions());
     }
 
     // The topic and consumer group of a stack's node: the group is the stack's source identity.
@@ -469,6 +480,9 @@ public static class RouterServiceCollectionExtensions
     private static InstanceHostGates? GatesOf(RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams) =>
         builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
             ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
+            {
+                RouterRecords = builder.InstanceMove.Groups.SelectMany(group => RedisCutoverStore.RecordNames(setup.Scope, group)).ToHashSet(StringComparer.Ordinal),
+            }
             : null;
 
     private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveOptions move)

@@ -78,7 +78,7 @@ public class NodeAdvertTests
         var list = new List<string>();
         tokens.AddTo(list);
 
-        list.Should().Equal("km", "kmb", "km_floor", "kmg=g1", "km_readers=g1", "ca=g1:a,b", "fl=g1:4", "g1@6:ab:S3f", "pi=g1:1", "rc=g1:6", "snap=0");
+        list.Should().Equal("km", "kmb", "km_floor", "im_claim", "kmg=g1", "km_readers=g1", "ca=g1:a,b", "fl=g1:4", "g1@6:ab:S3f", "pi=g1:1", "rc=g1:6", "snap=0");
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public class NodeAdvertTests
         var list = new List<string>();
         tokens.AddTo(list);
 
-        list.Should().Equal("km", "kmb", "km_floor", "kmg=g1", "km_readers=g1", "ca=g1:a", "g1@0", "pi=g1:0");
+        list.Should().Equal("km", "kmb", "km_floor", "im_claim", "kmg=g1", "km_readers=g1", "ca=g1:a", "g1@0", "pi=g1:0");
     }
 
     [Fact]
