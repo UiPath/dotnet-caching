@@ -99,6 +99,7 @@ public sealed class KeyMoveBuilder
 
         var groups = ValidateGroups();
         RefuseMixedMoves(groups, instanceGroups);
+        RefuseInstanceHashes(routed, hashNames, instanceGroups);
         var caches = new List<KeyMoveCache>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cache in _caches)
@@ -544,6 +545,20 @@ public sealed class KeyMoveBuilder
         if (instanceGroups.FirstOrDefault(group => !groups.Contains(group)) is { } missing)
         {
             throw new InvalidOperationException($"The instance move group '{missing}' has no AddGroup.");
+        }
+    }
+
+    // The instance client covers string and set caches: a hash cache would read and write the destination while its data is still on the source.
+    private static void RefuseInstanceHashes(IReadOnlyDictionary<string, RoutedEntry> routed, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? instanceGroups)
+    {
+        if (instanceGroups is null || hashNames is null)
+        {
+            return;
+        }
+
+        if (routed.FirstOrDefault(entry => hashNames.Contains(entry.Key) && instanceGroups.Contains(entry.Value.Group)).Key is { } hash)
+        {
+            throw new InvalidOperationException($"Hash cache '{hash}' is in an instance move group, and an instance move cannot move a hash cache.");
         }
     }
 

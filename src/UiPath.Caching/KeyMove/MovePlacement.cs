@@ -6,7 +6,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class MovePlacement(MoveViews views, string app, string libraryPrefix, SideCapabilities src, SideCapabilities dst, bool dstCluster, bool srcCluster = false)
 {
     private readonly MoveKeyNames _src = new(views.SourcePrefix, libraryPrefix, srcCluster || src.SlotEnforced);
-    private readonly MoveKeyNames _dst = new(string.Empty, libraryPrefix, dstCluster || dst.SlotEnforced);
+    private readonly MoveKeyNames _dst = new(views.DestinationPrefix, libraryPrefix, dstCluster || dst.SlotEnforced);
 
     public string App { get; } = app;
 
@@ -72,12 +72,15 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
     }
 
     /// <summary>The replica wait of a durable write: a side whose probe did not prove WAIT never confirms.</summary>
-    public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time)
+    public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time) => DurableWait(options, time, WitnessScripts, views.Changes);
+
+    /// <summary>The replica wait of a durable write, sent with <paramref name="scripts"/>: the connection of the effect, whose reconnects <paramref name="changes"/> counts.</summary>
+    public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time, Func<RecordSide, MoveScripts> scripts, ConnectionChanges changes)
     {
         options.Validate();
-        Func<RedisKey, long, Task<bool>>? srcWait = src.Wait ? (key, milliseconds) => WitnessScripts(RecordSide.Src).ReplicaWaitAsync(key, milliseconds) : null;
-        Func<RedisKey, long, Task<bool>>? dstWait = dst.Wait ? (key, milliseconds) => WitnessScripts(RecordSide.Dst).ReplicaWaitAsync(key, milliseconds) : null;
-        return new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, views.Changes, options, time);
+        Func<RedisKey, long, Task<bool>>? srcWait = src.Wait ? (key, milliseconds) => scripts(RecordSide.Src).ReplicaWaitAsync(key, milliseconds) : null;
+        Func<RedisKey, long, Task<bool>>? dstWait = dst.Wait ? (key, milliseconds) => scripts(RecordSide.Dst).ReplicaWaitAsync(key, milliseconds) : null;
+        return new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, changes, options, time);
     }
 
     internal MoveScripts WitnessScripts(RecordSide side) =>

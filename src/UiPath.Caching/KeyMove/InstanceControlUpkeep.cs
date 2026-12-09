@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null)
+internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : IControlUpkeep
 {
     public async Task<(UpkeepVerdict Verdict, bool SrcMissing)> CheckAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
@@ -35,9 +35,18 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
     }
 
     public Task<TransitionResult> RebuildAsync(string group, StateRecord state, SequenceOptions? sequenceOptions, CancellationToken cancellationToken) =>
-        !state.Durable
-            ? Task.FromResult(new TransitionResult(TransitionOutcome.StateChanged, Detail: "a transition is in flight; it is resumed, not rebuilt"))
-            : sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), ControlUpkeep.SameState(state, null, time), sequenceOptions, cancellationToken);
+        RebuildAsync(group, state, null, sequenceOptions, cancellationToken);
+
+    public Task<TransitionResult> RebuildAsync(string group, StateRecord state, string? newCaches, SequenceOptions? sequenceOptions, CancellationToken cancellationToken)
+    {
+        if (!state.Durable)
+        {
+            return Task.FromResult(new TransitionResult(TransitionOutcome.StateChanged, Detail: "a transition is in flight; it is resumed, not rebuilt"));
+        }
+
+        ControlUpkeep.RequireOpenSet(state, newCaches);
+        return sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), ControlUpkeep.SameState(state, newCaches, time), sequenceOptions, cancellationToken);
+    }
 
     public async Task RunAsync(string group, LeaderLease lease, CancellationToken cancellationToken)
     {
@@ -58,7 +67,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         }
     }
 
-    internal async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
+    public async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
     {
         try
         {

@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
@@ -75,6 +76,49 @@ public sealed class InstanceMoveRegistrationTests
         var act = () => builder.UseInstanceMove(new InstanceMoveOptions(Group, [Group, Group], Connector(), Stages()), moves => Groups(moves, Group));
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*'{Group}' is listed twice*");
+    }
+
+    [Fact]
+    public void A_hash_cache_in_an_instance_move_group_is_refused()
+    {
+        var builder = new RouterBuilder().Add(Cache("items", Group)).AddHash(new RouterHashCacheRegistration<Item>
+        {
+            Name = "fields",
+            Group = Group,
+            Source = new FakeHashBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)),
+            RedisKey = key => "l:fields:" + key,
+            PendingWindow = TimeSpan.FromSeconds(30),
+        });
+
+        var act = () => builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*'fields'*cannot move a hash cache*");
+    }
+
+    [Theory]
+    [InlineData(true, "{app}:", false)]
+    [InlineData(true, "app:", true)]
+    [InlineData(false, "{app}:", false)]
+    [InlineData(false, "app:", true)]
+    [InlineData(false, "", true)]
+    public void A_clustered_side_needs_a_hash_tagged_prefix(bool source, string prefix, bool refused)
+    {
+        var side = source ? RecordSide.Src : RecordSide.Dst;
+        var server = InterceptingProxy.Wrap<IServer>(null!, (method, _) => method.Name == "get_ServerType" ? ServerType.Cluster : null);
+        var multiplexer = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : null);
+        var database = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) => method.Name == "get_Multiplexer" ? multiplexer : null);
+        var connector = InterceptingProxy.Wrap<IRedisConnector>(null!, (method, _) => method.Name == "get_Database" ? database : null);
+
+        var act = () => InstanceMoveHost.RefuseUntaggedCluster(connector, prefix, side);
+
+        if (refused)
+        {
+            act.Should().Throw<InvalidOperationException>().WithMessage("*is a cluster*no hash tag*");
+        }
+        else
+        {
+            act.Should().NotThrow();
+        }
     }
 
     private static void Groups(KeyMoveBuilder moves, params string[] groups)

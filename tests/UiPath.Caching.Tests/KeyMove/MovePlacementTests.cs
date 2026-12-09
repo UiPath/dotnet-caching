@@ -85,6 +85,21 @@ public sealed class MovePlacementTests
         kit.Placement.Names(RecordSide.Src).SlotSet().Should().Equal(HashSlot.Of("{tag}:"));
     }
 
+    [Fact]
+    public void A_clustered_dst_with_a_tagged_prefix_names_every_record_of_a_group_in_the_prefix_slot()
+    {
+        var kit = new Kit("{tag}:", srcCluster: true, dstCluster: true, dstPrefix: "{dst}:");
+        var slot = HashSlot.Of("{dst}:");
+
+        kit.Placement.Names(RecordSide.Dst).ConnectorPrefix.Should().Be("{dst}:");
+        kit.Placement.Control(RecordSide.Dst, "g1").Should().ContainSingle().Which.Slot.Should().Be(slot);
+        kit.Placement.Names(RecordSide.Dst).SlotSet().Should().Equal(slot);
+        foreach (var key in new[] { kit.Placement.State("g1").Key, kit.Placement.Lead("g1").Key, kit.Placement.Claim(RecordSide.Dst).Key })
+        {
+            HashSlot.Of("{dst}:", key.ToString()).Should().Be(slot, "the connection puts the prefix in front of every key");
+        }
+    }
+
     [Theory]
     [InlineData(true, "data:{k1}:x")]
     [InlineData(true, "plain-key")]
@@ -157,11 +172,11 @@ public sealed class MovePlacementTests
 
     private sealed class Kit
     {
-        public Kit(string prefix, bool srcCluster, bool dstCluster, SideCapabilities? srcCapabilities = null, SideCapabilities? dstCapabilities = null)
+        public Kit(string prefix, bool srcCluster, bool dstCluster, SideCapabilities? srcCapabilities = null, SideCapabilities? dstCapabilities = null, string dstPrefix = "")
         {
             Src = Database();
             Dst = Database();
-            Views = MoveViews.Create(Src, Dst, prefix);
+            Views = MoveViews.Create(Src, Dst, prefix, dstPrefix);
             Placement = new MovePlacement(Views, App, Library, srcCapabilities ?? CreateCapabilities(), dstCapabilities ?? CreateCapabilities(), dstCluster, srcCluster);
         }
 

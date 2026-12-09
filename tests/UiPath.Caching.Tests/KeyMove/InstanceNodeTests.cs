@@ -1,0 +1,282 @@
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+// A node given the parts of an instance move runs on both instances: its upkeep reads the records of each, and its claim is the instance move's.
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed class InstanceNodeTests(TwoServerFixture fixture)
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task The_upkeep_of_an_instance_node_finds_the_records_missing_on_the_source_and_rebuilds_them()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        var alerts = new List<KeyMoveAlert>();
+        var node = Node(kit, alerts);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await node.StepUpkeepAsync(kit.Group, Ct);
+
+            alerts.Should().Contain(alert => alert.Code == "src_records_missing" && alert.Detail == kit.Group);
+            (await kit.ReadStateAsync())!.Ep.Should().Be(moved.Ep + 1);
+            (await kit.RecordAsync(RecordSide.Src)).Should().ContainKey("ep");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_instance_node_takes_the_instance_claim_on_both_instances_and_never_a_router_claim()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var node = Node(kit, []);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            var fence = node.FenceOf(kit.Group);
+            var claim = node.Claim!;
+            var token = await claim.AcquireTokenAsync(kit.Group, fence, Ct);
+
+            (await claim.PendAsync(kit.Group, token!, InstanceMoveClaim.Descriptor, fence, Ct)).Should().Be(ClaimOutcome.Done);
+
+            node.ClaimConnection.Should().BeNull();
+            (await kit.RawSrc.HashGetAsync(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group)).ToString().Should().StartWith("pend|" + token);
+            (await kit.RawDst.HashGetAsync(kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + kit.Group)).ToString().Should().StartWith("pend|" + token);
+            (await kit.RawDst.HashExistsAsync(kit.Placement.Claim(RecordSide.Dst).Key, "rt:" + kit.Group)).Should().BeFalse();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_monitor_of_an_instance_node_holds_the_source_record_against_the_state()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, [new("ep", moved.Ep + 1), new("id", "newer")]);
+        var replaced = false;
+        var source = InterceptingProxy.Wrap(kit.Views.SourcePrefixed, (_, _) => replaced ? throw new ObjectDisposedException("the replaced connection") : InterceptingProxy.Proceed);
+        var views = MoveViews.Create(() => source, () => kit.Views.Destination, kit.Views.SourcePrefix, kit.Views.Changes);
+        var node = Node(kit, [], views);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            // The sample of the source follows a replaced view, as a reconnect replaces it.
+            replaced = true;
+            source = kit.Views.SourcePrefixed;
+
+            await node.Monitor.StepAsync(kit.Group, Ct);
+
+            // Another identity on the source at a later epoch than the state is a conflict only a sample of the source can see.
+            node.Monitor.RulesFor(kit.Group).Should().Match<GroupRules>(rules => rules.Writes == WriteRule.FailClosed && rules.Alerts.Contains("identity_conflict"));
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_upkeep_of_an_instance_node_reads_the_source_through_the_view_of_each_pass()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        var replaced = false;
+        var old = InterceptingProxy.Wrap(kit.Views.SourcePrefixed, (_, _) => replaced ? throw new ObjectDisposedException("the replaced connection") : InterceptingProxy.Proceed);
+        var source = old;
+        var views = MoveViews.Create(() => source, () => kit.Views.Destination, kit.Views.SourcePrefix, kit.Views.Changes);
+        var alerts = new List<KeyMoveAlert>();
+        var node = Node(kit, alerts, views);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            replaced = true;
+            source = kit.Views.SourcePrefixed;
+
+            await node.StepUpkeepAsync(kit.Group, Ct);
+
+            alerts.Should().Contain(alert => alert.Code == "src_records_missing");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_state_recovery_of_an_instance_node_reasserts_a_flushed_destination_and_rewrites_the_mirror()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        await rk.FlushStateAsync();
+        var node = Node(kit, []);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var result = await node.Runtime!.Recovery.ReassertAsync(kit.Group, "confirm", null, null, null, Ct);
+
+            result.Outcome.Should().Be(RecoveryOutcome.Done);
+            (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Ep > moved.Ep && state.Claim == InstanceRecoveryKit.Token);
+            (await rk.MirrorFieldAsync()).Should().Be($"open|{InstanceRecoveryKit.Token}|inst|");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_instance_node_refuses_a_gated_start_with_no_approval()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var seeded = await kit.SeedAsync();
+        var node = Node(kit, []);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var target = TwoServerKit.Target(seeded) with { Claim = InstanceRecoveryKit.Token, Move = InstanceMoveClaim.Descriptor };
+
+            var result = await node.Sequence!.RunAsync(kit.Group, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, new SequenceOptions(), Ct);
+
+            result.Detail.Should().Contain("requires gate approval");
+            (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Ep == seeded.Ep && state.State == seeded.State);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_instance_rebuild_changes_the_managed_set_in_preparing_and_refuses_it_after()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var moved = await rk.MoveToS1Async();
+        var caches = StateRecord.EncodeCaches(["c2", "c1"]);
+
+        var result = await rk.Upkeep.RebuildAsync(rk.Kit.Group, moved, caches, null, Ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await rk.Kit.ReadStateAsync())!.Caches.Should().Be(StateRecord.EncodeCaches(["c1", "c2"]));
+        var frozen = moved with { State = KeyMoveStates.Copying, NPop = 1 };
+        var act = () => rk.Upkeep.RebuildAsync(rk.Kit.Group, frozen, StateRecord.EncodeCaches(["c3"]), null, Ct);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*frozen*");
+    }
+
+    [Fact]
+    public async Task The_replica_wait_goes_on_the_connection_of_the_scripts_it_is_given()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var waits = kit.DstCapabilities with { Masters = [.. kit.DstCapabilities.Masters.Select(master => master with { Wait = true })] };
+        var placement = new MovePlacement(kit.Views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, waits, dstCluster: false);
+        await using var effects = await ConnectionMultiplexer.ConnectAsync(kit.RawDst.Multiplexer.Configuration);
+        var scripts = new MoveScripts(effects.GetDatabase(), true, waits.Version);
+        var wait = placement.DurableWait(new InstanceDurableWaitOptions { Retries = 0, Timeout = TimeSpan.FromMilliseconds(1) }, kit.Time, _ => scripts, new ConnectionChanges(effects));
+        var id = (long)await effects.GetServer(effects.GetEndPoints()[0]).ExecuteAsync("CLIENT", "ID");
+
+        await wait.ConfirmAsync(RecordSide.Dst, "w:" + kit.Group, wait.Mark(RecordSide.Dst), Ct);
+
+        var clients = (string)(await kit.RawDst.Multiplexer.GetServer(kit.RawDst.Multiplexer.GetEndPoints()[0]).ExecuteAsync("CLIENT", "LIST"))!;
+        clients.Split('\n').Should().Contain(line => line.StartsWith($"id={id} ", StringComparison.Ordinal) && line.Contains(" cmd=wait", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_instance_node_keeps_the_destination_prefix_on_every_key_and_record()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstPrefixed: true));
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+        var alerts = new List<KeyMoveAlert>();
+        var versioned = new KeyMoveCache("c1", kit.Group, false, false, false, null, "l:c1:*", k => "l:c1:" + k, k => k, "n:c1:*", k => "n:c1:" + k, k => k) { Version = "v1" };
+        var node = Node(kit, alerts, caches: [versioned]);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, kit.DstPrefix, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await node.StepUpkeepAsync(kit.Group, Ct);
+
+            alerts.Should().Contain(alert => alert.Code == "src_records_missing");
+            (await kit.ReadStateAsync())!.Ep.Should().Be(moved.Ep + 1, "the node writes the state under the destination prefix");
+            await node.DataAccess!.Db.StringSetAsync(kit.LibraryPrefix + "data", "d");
+            await node.StepVersionsAsync(kit.Group, Ct);
+            var keys = new List<string>();
+            await foreach (var key in kit.DstMux.GetServer(kit.DstMux.GetEndPoints()[0]).KeysAsync(pattern: "*" + kit.LibraryPrefix + "*"))
+            {
+                keys.Add(key.ToString());
+            }
+
+            keys.Should().Contain(kit.DstPrefix + kit.Placement.Names(RecordSide.Dst).Versions(kit.Group, "c1").ToString()).And.Contain(kit.DstPrefix + kit.LibraryPrefix + "data").And.Contain(kit.DstPrefix + kit.Placement.Lead(kit.Group).Key.ToString()).And.Contain(kit.DstPrefix + kit.Placement.Control(RecordSide.Dst, kit.Group)[0].Key.ToString());
+            keys.Should().OnlyContain(key => key.StartsWith(kit.DstPrefix, StringComparison.Ordinal) && !key.StartsWith(kit.DstPrefix + kit.DstPrefix, StringComparison.Ordinal));
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    private static IRedisConnector Connector(TwoServerKit kit)
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(kit.RawDst);
+        connector.Version.Returns(kit.DstCapabilities.Version);
+        return connector;
+    }
+
+    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, IReadOnlyList<KeyMoveCache>? caches = null) =>
+        new(
+            new KeyMoveSetup(
+                [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
+                new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
+                new FakeGroupFacts(),
+                new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix),
+                new FakeMoveClaim(),
+                kit.LibraryPrefix)
+            {
+                RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
+                Caches = caches ?? [],
+                // The test servers run without replicas, as the kit's own writers are told.
+                State = kit.Options with { ExpectedReplicasPerMaster = 0 },
+                Alert = alert =>
+                {
+                    lock (alerts)
+                    {
+                        alerts.Add(alert);
+                    }
+                },
+            },
+            kit.Time)
+        {
+            InstanceParts = new InstanceNodeParts(kit.Placement, views ?? kit.Views, kit.Conns, kit.Generations, kit.SrcCapabilities, kit.DstCapabilities),
+        };
+}

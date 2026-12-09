@@ -38,7 +38,7 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
             ((string?)await destination.Database.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
 
             var options = new KeyMoveStateOptions();
-            await using var opened = await SideConnections.OpenAsync(source, destination, options, string.Empty, ct);
+            await using var opened = await SideConnections.OpenAsync(source, destination, options, string.Empty, string.Empty, ct);
             var sourceBarrier = opened.Barrier(RecordSide.Src);
             var destinationBarrier = opened.Barrier(RecordSide.Dst);
             sourceBarrier.Multiplexer.Should().NotBeSameAs(source.Database.Multiplexer);

@@ -12,13 +12,14 @@ internal sealed class InstanceSide
     private readonly RecordSide _side;
     private readonly MoveKeyNames _names;
     private readonly SideCapabilities _capabilities;
+    private readonly string _prefix;
     private readonly byte[] _connectionPrefix;
     private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
 
     public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes)
     {
-        var prefix = side == RecordSide.Src ? views.SourcePrefix : string.Empty;
+        var prefix = views.Prefix(side);
         if (!string.Equals(names.ConnectorPrefix, prefix, StringComparison.Ordinal))
         {
             throw new ArgumentException("The key names must use the side's connection prefix.", nameof(names));
@@ -40,17 +41,18 @@ internal sealed class InstanceSide
         _side = side;
         _names = names;
         _capabilities = capabilities;
+        _prefix = prefix;
         _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
         _rawStatePrefix = Encoding.UTF8.GetBytes(names.LibraryPrefix + MoveKeyNames.Keyspace + ":{");
     }
 
-    /// <summary>The data view of this side. It takes logical keys, and on the source it adds the connection prefix itself.</summary>
-    public IDatabase Database => _side == RecordSide.Src ? _views.SourcePrefixed : _views.Destination;
+    /// <summary>The data view of this side. It takes logical keys and adds the connection prefix itself.</summary>
+    public IDatabase Database => _views.Prefixed(_side);
 
     public string LibraryPrefix => _names.LibraryPrefix;
 
-    /// <summary>The physical key of a logical key, with the connection prefix on the source. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
-    public RedisKey ToPhysical(string logical) => _side == RecordSide.Src ? _views.ToRaw(logical) : logical;
+    /// <summary>The physical key of a logical key, with the side's connection prefix. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
+    public RedisKey ToPhysical(string logical) => _prefix.Length == 0 ? logical : _prefix + logical;
 
     /// <summary>Returns an owned data key whose physical name round trips exactly.</summary>
     public bool TryGetOwnedLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
@@ -113,9 +115,7 @@ internal sealed class InstanceSide
 
     /// <summary>Scans a logical pattern and returns physical keys for ownership classification.</summary>
     public Task<SideScanPage> ScanPageAsync(IServer primary, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
-        _side == RecordSide.Src
-            ? _capabilities.ScanPageAsync(primary, _views.SourceRaw, scan with { Pattern = _views.SourceScanPattern(scan.Pattern) }, cursor, count, cancellationToken)
-            : _capabilities.ScanPageAsync(primary, _views.Destination, scan, cursor, count, cancellationToken);
+        _capabilities.ScanPageAsync(primary, _views.Raw(_side), scan with { Pattern = _views.ScanPattern(_side, scan.Pattern) }, cursor, count, cancellationToken);
 
     /// <summary>The record names of a data key, as logical names for <see cref="Database"/>.</summary>
     public InstanceKeyRecords Records(string group, string logical) => _names.InstanceRecords(_side, group, logical);

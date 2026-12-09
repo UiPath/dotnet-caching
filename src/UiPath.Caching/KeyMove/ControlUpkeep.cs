@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSequence sequence, StateStore store, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null)
+internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSequence sequence, StateStore store, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : IControlUpkeep
 {
     /// <summary>preparing to copied, and done until <c>lswept</c> names the current id, own control records that scripts still check.</summary>
     public static bool Applies(StateRecord state) =>
@@ -18,6 +18,15 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
         StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, state.Id),
         time.GetUtcNow().ToUnixTimeMilliseconds(),
         Caches: newCaches is null ? null : (newCaches, StateRecord.HashOfCaches(newCaches)));
+
+    /// <summary>Refuses a change of the managed set outside forward preparing and switching.</summary>
+    public static void RequireOpenSet(StateRecord state, string? newCaches)
+    {
+        if (newCaches is not null && newCaches != state.Caches && !(state.State is KeyMoveStates.Preparing or KeyMoveStates.Switching && state.Direction == "fwd"))
+        {
+            throw new InvalidOperationException($"The managed set is frozen outside preparing and switching: the group is in {KeyMoveStates.NameOf(state.State, state.Direction)} {state.Direction}.");
+        }
+    }
 
     public async Task<UpkeepVerdict> CheckAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
@@ -56,11 +65,7 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "a transition is in flight; it is resumed, not rebuilt");
         }
 
-        if (newCaches is not null && newCaches != state.Caches && !(state.State is KeyMoveStates.Preparing or KeyMoveStates.Switching && state.Direction == "fwd"))
-        {
-            throw new InvalidOperationException($"The managed set is frozen outside preparing and switching: the group is in {KeyMoveStates.NameOf(state.State, state.Direction)} {state.Direction}.");
-        }
-
+        RequireOpenSet(state, newCaches);
         var target = SameState(state, newCaches, time);
         return await sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequenceOptions, cancellationToken).ConfigureAwait(false);
     }
@@ -84,7 +89,7 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
         }
     }
 
-    internal async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
+    public async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
     {
         try
         {

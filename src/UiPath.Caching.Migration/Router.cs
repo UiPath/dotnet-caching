@@ -159,7 +159,13 @@ internal sealed class Router : IRouter, IAsyncDisposable
     /// <summary>Runs the dry run of a key move group (<c>fwd</c> or <c>rev</c>) and stores its report.</summary>
     internal async Task<DryRunReport> DryRunAsync(string group, string direction = "fwd", CancellationToken cancellationToken = default)
     {
-        var service = _core.StartedParts?.DryRuns ?? throw new InvalidOperationException("The library is not started or no key move group is set.");
+        var parts = _core.StartedParts;
+        if (parts?.InstanceMoves?.Invoke(group) is not null)
+        {
+            throw new InvalidOperationException($"Group '{group}' is in an instance move, which has no dry run.");
+        }
+
+        var service = parts?.DryRuns ?? throw new InvalidOperationException("The library is not started or no key move group is set.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _core.StopToken);
         return await service.RunAsync(group, direction, linked.Token).ConfigureAwait(false);
     }

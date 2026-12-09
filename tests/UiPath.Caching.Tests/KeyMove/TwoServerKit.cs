@@ -27,12 +27,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
         Group = "g" + _id;
         Options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = kit.ExpectedReplicas };
         RawSrc = srcMux.GetDatabase().WithKeyPrefix(SrcPrefix);
-        RawDst = dstMux.GetDatabase();
+        DstPrefix = kit.DstPrefixed ? $"{{d{_id}}}:" : string.Empty;
+        RawDst = kit.DstPrefixed ? dstMux.GetDatabase().WithKeyPrefix(DstPrefix) : dstMux.GetDatabase();
         SrcDb = Intercepted(RawSrc, RecordSide.Src);
         DstDb = Intercepted(RawDst, RecordSide.Dst);
         SrcCapabilities = CapabilitiesOf(srcMux, kit.SrcScripts);
         DstCapabilities = CapabilitiesOf(dstMux, kit.DstScripts);
-        Views = MoveViews.Create(RawSrc, RawDst, SrcPrefix);
+        Views = MoveViews.Create(RawSrc, RawDst, SrcPrefix, DstPrefix);
         Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false);
         Conns = new SideConnections(SrcDb, DstDb, Options, openRecoveryWatch: OpenRecoveryWatchAsync);
         Generations = new ScriptedGenerations(Conns.Generations());
@@ -75,6 +76,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     public string LibraryPrefix { get; }
 
     public string SrcPrefix { get; }
+
+    /// <summary>The tagged prefix the Dst connection puts in front of every key; empty unless <see cref="KitOptions.DstPrefixed"/>.</summary>
+    public string DstPrefix { get; }
 
     public string Group { get; }
 
@@ -704,7 +708,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool RegisteredForInstanceMove = true,
         int? SrcEnrollmentReplicas = null,
         int? DstEnrollmentReplicas = null,
-        bool DstPrimaryRegistered = false);
+        bool DstPrimaryRegistered = false,
+        bool DstPrefixed = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap)
