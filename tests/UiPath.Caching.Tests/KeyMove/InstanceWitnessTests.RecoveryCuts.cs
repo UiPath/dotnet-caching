@@ -240,6 +240,41 @@ public sealed partial class InstanceWitnessTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_copying_checkpoint_refreshes_a_gate_that_expires_between_the_final_checks_and_the_write(bool claimGuard)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await PrepareAsync(kit);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
+        var advanced = false;
+        Func<ConnectionProof?, CancellationToken, Task<TransitionResult?>>? guard = claimGuard ? static (_, _) => Task.FromResult<TransitionResult?>(null) : null;
+        var options = kit.WithGateRecovery(new SequenceOptions(AfterMarker: guard, BeforeDurable: _ =>
+        {
+            if (!advanced)
+            {
+                advanced = true;
+                kit.Time.Advance(TimeSpan.FromSeconds(59));
+            }
+
+            return Task.FromResult<TransitionResult?>(null);
+        }));
+        var checks = new List<string>();
+        var original = options.RecheckInstanceGate!;
+        var result = await kit.RunAsync(prior, target, options with { RecheckInstanceGate = RecheckAsync });
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed, result.Detail ?? string.Empty);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && state.Durable);
+        checks.Should().Equal(target.Id);
+
+        Task<InstanceGateDecision> RecheckAsync(string group, StateRecord pending, CancellationToken cancellationToken)
+        {
+            checks.Add(pending.Id);
+            return original(group, pending, cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task Checkpoint_verification_limits_source_index_callbacks_to_the_requested_destination_slots()
     {

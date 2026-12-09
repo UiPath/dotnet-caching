@@ -96,7 +96,7 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         episode.Admission = admission;
-        var failed = await WriteBootstrapAsync(group, state, episode, cancellationToken, requireUsed: true).ConfigureAwait(false)
+        var failed = await WriteBootstrapAsync(group, state, episode, cancellationToken, readmit: true).ConfigureAwait(false)
             ?? await VerifyBootstrapSpendAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         if (failed is not null)
         {
@@ -184,7 +184,7 @@ internal sealed partial class InstanceTransitionSequence
     }
 
     private async Task<TransitionResult?> WriteBootstrapAsync(
-        string group, StateRecord state, Episode episode, CancellationToken cancellationToken, bool requireUsed = false)
+        string group, StateRecord state, Episode episode, CancellationToken cancellationToken, bool readmit = false)
     {
         if (episode.Sequence.Fence is not { } fence || InstanceRegistration(group) is not { } registration)
         {
@@ -195,7 +195,8 @@ internal sealed partial class InstanceTransitionSequence
         var fresh = $"fresh:{state.Id}:{state.CacheSet}";
         var used = $"used:{state.Id}:{state.CacheSet}";
         var forced = state.Field(StateFields.ForceInitIdentity) == state.Id;
-        var canSpend = requireUsed ? dst.Value == used && source.Value == used
+        // A promotion before the spend can roll either record back to this identity's fresh value.
+        var canSpend = readmit ? MatchesBootstrap(dst, fresh, used) && MatchesBootstrap(source, fresh, used)
             : await CanSpendEnrollmentAsync(group, state, forced, dst, source, fresh, used, cancellationToken).ConfigureAwait(false);
         if (!canSpend)
         {

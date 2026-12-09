@@ -138,6 +138,14 @@ public sealed partial class InstanceWitnessTests
     [InlineData(false, "fresh-spend")]
     [InlineData(true, "foreign-control")]
     [InlineData(false, "foreign-control")]
+    [InlineData(true, "other-id")]
+    [InlineData(false, "other-id")]
+    [InlineData(true, "other-cache-set")]
+    [InlineData(false, "other-cache-set")]
+    [InlineData(true, "absent")]
+    [InlineData(false, "absent")]
+    [InlineData(true, "dst-fresh")]
+    [InlineData(false, "dst-fresh")]
     public async Task Bootstrap_readmits_its_pending_identity_after_promotion_only_with_exact_evidence(bool scripts, string evidence)
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
@@ -166,25 +174,19 @@ public sealed partial class InstanceWitnessTests
         kit.Trace.Should().NotContain("dst:durable");
         pending.Field(StateFields.BootstrapGenerations).Should().NotBeEmpty();
         kit.Trace.Clear();
-        if (evidence == "fresh-spend")
-        {
-            var enrollment = kit.Placement.Names(RecordSide.Src).InstanceEnrollment(kit.Group, RecordSide.Src);
-            await kit.RawSrc.HashSetAsync(enrollment, MoveScripts.EnrollmentField, $"fresh:{pending.Id}:{pending.CacheSet}");
-        }
-
-        if (evidence == "foreign-control")
-        {
-            await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Id, "foreign-bootstrap");
-        }
+        await PlantReadmissionEvidenceAsync(kit, pending, evidence);
+        var sourceEnrollment = await ReadEnrollmentAsync(kit, RecordSide.Src);
+        var destinationEnrollment = await ReadEnrollmentAsync(kit, RecordSide.Dst);
 
         var resumed = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
 
-        if (evidence != "intact")
+        if (evidence is not ("intact" or "fresh-spend" or "dst-fresh"))
         {
             resumed.Code.Should().Be(MoveScripts.StateNotInitial);
             (await kit.RecordAsync(RecordSide.Src)).Should().BeEmpty();
             (await kit.ReadStateAsync())!.Field(StateFields.BootstrapGenerations).Should().Be(pending.Field(StateFields.BootstrapGenerations));
-            kit.Trace.Should().BeEmpty();
+            (await ReadEnrollmentAsync(kit, RecordSide.Src)).Should().Be(sourceEnrollment);
+            (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be(destinationEnrollment);
             return;
         }
 
@@ -193,6 +195,32 @@ public sealed partial class InstanceWitnessTests
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == pending.Id && state.Durable);
         (await kit.RecordAsync(RecordSide.Src))[StateFields.Durable].Should().Be("1");
         (await kit.RecordAsync(RecordSide.Dst))[StateFields.Durable].Should().Be("1");
+    }
+
+    [Fact]
+    public async Task Bootstrap_readmission_finishes_the_same_enrollment_spend_after_a_source_promotion_before_it()
+    {
+        // The cut matches the enrollment script, so the scripted path is the one under test.
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var cut = new TwoServerKit.Cut(RecordSide.Src, "ENROLLMENT", TwoServerKit.CutMode.Down, skip: 1);
+        kit.Cuts.Add(cut);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        kit.Cuts.Clear();
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Durable.Should().BeFalse();
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Should().Be($"used:{pending.Id}:{pending.CacheSet}");
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().Be($"fresh:{pending.Id}:{pending.CacheSet}");
+        kit.Generations.Change(RecordSide.Src);
+        await kit.RawSrc.HashDeleteAsync(EnrollmentKey(kit, RecordSide.Src), "bootstrap");
+
+        var resumed = await recovery.Store.InitAsync(kit.Group, ["c1"], Ct);
+
+        resumed.Code.Should().Be(MoveScripts.StateCreated);
+        resumed.Id.Should().Be(pending.Id);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == pending.Id && state.Durable);
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().Be($"used:{pending.Id}:{pending.CacheSet}");
     }
 
     [Theory]
@@ -236,6 +264,35 @@ public sealed partial class InstanceWitnessTests
 
         result.Code.Should().Be(MoveScripts.StateCreated);
         (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().StartWith($"used:{result.Id}:");
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Should().StartWith($"used:{result.Id}:");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Bootstrap_confirms_on_a_destination_primary_promoted_from_its_registered_nodes(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(
+            fixture, new(SrcScripts: scripts, DstScripts: scripts, SrcEnrollmentReplicas: 1, DstEnrollmentReplicas: 1, DstPrimaryRegistered: true));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        var committed = false;
+
+        // ROLE on the promoted primary lists only the other node, with new offsets from the commit marker on.
+        kit.ReplicaRole = side =>
+        {
+            if (side != RecordSide.Dst || !kit.RawDst.HashExists(kit.StateKey, StateFields.CommitBegun))
+            {
+                return FakeRoles.Master(100, (6380, 100));
+            }
+
+            committed = true;
+            return FakeRoles.Master(200, (6380, 200));
+        };
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        committed.Should().BeTrue("a confirmation ran after the commit marker");
+        result.Code.Should().Be(MoveScripts.StateCreated);
         (await ReadEnrollmentAsync(kit, RecordSide.Dst)).ToString().Should().StartWith($"used:{result.Id}:");
     }
 
@@ -583,6 +640,33 @@ public sealed partial class InstanceWitnessTests
         await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
         (await recovery.Store.InitAsync(kit.Group, ["c1"], Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+    }
+
+    // A promotion can leave the spend unrun, a foreign value, or no value at all.
+    private static async Task PlantReadmissionEvidenceAsync(TwoServerKit kit, StateRecord pending, string evidence)
+    {
+        var source = EnrollmentKey(kit, RecordSide.Src);
+        switch (evidence)
+        {
+            case "fresh-spend":
+                await kit.RawSrc.HashSetAsync(source, MoveScripts.EnrollmentField, $"fresh:{pending.Id}:{pending.CacheSet}");
+                break;
+            case "other-id":
+                await kit.RawSrc.HashSetAsync(source, MoveScripts.EnrollmentField, $"fresh:other-{pending.Id}:{pending.CacheSet}");
+                break;
+            case "other-cache-set":
+                await kit.RawSrc.HashSetAsync(source, MoveScripts.EnrollmentField, $"fresh:{pending.Id}:other-{pending.CacheSet}");
+                break;
+            case "absent":
+                await kit.RawSrc.HashDeleteAsync(source, MoveScripts.EnrollmentField);
+                break;
+            case "dst-fresh":
+                await kit.RawDst.HashSetAsync(EnrollmentKey(kit, RecordSide.Dst), MoveScripts.EnrollmentField, $"fresh:{pending.Id}:{pending.CacheSet}");
+                break;
+            case "foreign-control":
+                await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Id, "foreign-bootstrap");
+                break;
+        }
     }
 
     private static RedisKey EnrollmentKey(TwoServerKit kit, RecordSide side) =>

@@ -27,7 +27,7 @@ public sealed class ServerBarrierTests
 
         await fake.Barrier().WriteAndWaitAsync(Fake.Write, wayBack: false);
 
-        fake.Transactions.Should().Equal(["CLIENT", "INFO", "SET", "EXEC"]);
+        fake.Transactions.Should().Equal("CLIENT", "INFO", "SET", "EXEC");
         fake.InfoArguments.Should().Equal(0);
         fake.ExecFlags.Should().OnlyContain(flags => flags.HasFlag(CommandFlags.NoRedirect) && flags.HasFlag(CommandFlags.DemandMaster));
     }
@@ -42,6 +42,48 @@ public sealed class ServerBarrierTests
         (await fake.Barrier(retries: 2, replicaFree).WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
         fake.Waits.Should().Be(0);
         fake.Writes.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(100L, nameof(BarrierOutcome.Confirmed))]
+    [InlineData(99L, nameof(BarrierOutcome.NotConfirmed))]
+    public async Task A_promoted_registered_replica_is_not_expected_among_its_own_replicas(long replicaOffset, string expected)
+    {
+        var roster = new PromotionRoster([new DnsEndPoint("r", 6380), new DnsEndPoint("a", 6379)]);
+        var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(100, (6380, replicaOffset))) };
+
+        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, roster)).ToString().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(true, nameof(BarrierOutcome.NoReplica))]
+    [InlineData(false, nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    public async Task A_promoted_sole_registered_replica_confirms_only_under_the_replica_free_rule(bool replicaFree, string expected)
+    {
+        var roster = new PromotionRoster([new DnsEndPoint("a", 6379)]);
+        var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(0)) };
+
+        (await fake.Barrier(retries: 1, replicaFree).WriteAndWaitAsync(Fake.Write, wayBack: false, roster)).ToString().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("host-name-primary", nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    [InlineData("same-port-target", nameof(BarrierOutcome.Confirmed))]
+    [InlineData("same-host-target", nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    [InlineData("ip-primary", nameof(BarrierOutcome.Confirmed))]
+    public async Task Only_the_exact_address_of_the_primary_written_to_leaves_the_expected_replicas(string shape, string expected)
+    {
+        EndPoint ip = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 6379);
+        var (primary, targets, replica) = shape switch
+        {
+            "host-name-primary" => (A, new[] { new DnsEndPoint("10.0.0.1", 6379), new DnsEndPoint("r", 6380) }, 6380),
+            "same-port-target" => (A, [new DnsEndPoint("r", 6379), new DnsEndPoint("a", 6379)], 6379),
+            "same-host-target" => (A, [new DnsEndPoint("r", 6380), new DnsEndPoint("a", 6379), new DnsEndPoint("a", 6381)], 6380),
+            _ => (ip, [new DnsEndPoint("r", 6380), new DnsEndPoint("10.0.0.1", 6379)], 6380),
+        };
+        var fake = new Fake { Identify = _ => primary, Role = _ => Task.FromResult(FakeRoles.Master(100, (replica, 100L))) };
+
+        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, new PromotionRoster(targets))).ToString().Should().Be(expected);
     }
 
     [Fact]
@@ -307,7 +349,7 @@ public sealed class ServerBarrierTests
         (await fake.Barrier().WriteAndWaitAsync(
             transaction => _ = transaction.StringSetAsync("barriertest:{fake}", "v", flags: CommandFlags.FireAndForget | CommandFlags.DemandMaster),
             wayBack: false)).Should().Be(BarrierOutcome.Confirmed);
-        fake.QueuedFlags.Should().Equal([CommandFlags.DemandMaster]);
+        fake.QueuedFlags.Should().Equal(CommandFlags.DemandMaster);
     }
 
     [Fact]
@@ -416,7 +458,7 @@ public sealed class ServerBarrierTests
         var fake = new Fake();
 
         (await fake.Barrier().WriteAndWaitAsync(Fake.WriteWithFailure, wayBack: false)).Should().NotBe(BarrierOutcome.Confirmed);
-        fake.Transactions.Should().Equal(["CLIENT", "INFO", "RENAME", "SET", "EXEC"]);
+        fake.Transactions.Should().Equal("CLIENT", "INFO", "RENAME", "SET", "EXEC");
     }
 
     [Theory]

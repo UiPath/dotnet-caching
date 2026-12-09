@@ -254,6 +254,24 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return targets.Distinct().Count() == targets.Count && targets.All(acknowledged.Contains);
     }
 
+    // A registered replica that was promoted is the primary itself, so it is not among its own replicas.
+    private static PromotionRoster Eligible(PromotionRoster roster, EndPoint primary)
+    {
+        if (roster.Targets is not { Count: > 0 } targets || !targets.Any(target => SameAddress(target, primary)))
+        {
+            return roster;
+        }
+
+        return new PromotionRoster([.. targets.Where(target => !SameAddress(target, primary))]);
+    }
+
+    private static bool SameAddress(System.Net.DnsEndPoint target, EndPoint endpoint) => endpoint switch
+    {
+        System.Net.DnsEndPoint dns => dns.Port == target.Port && string.Equals(dns.Host, target.Host, StringComparison.OrdinalIgnoreCase),
+        System.Net.IPEndPoint ip => ip.Port == target.Port && System.Net.IPAddress.TryParse(target.Host, out var address) && address.Equals(ip.Address),
+        _ => false,
+    };
+
     private static async Task<Proven?> ReadWriteProofAsync(List<Sent> sent)
     {
         Proven? first = null;
@@ -451,7 +469,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 return BarrierOutcome.OwnerChanged;
             }
 
-            if (roster is { } registered && !MatchesRoster(target.MasterRole, registered))
+            if (roster is { } registered && !MatchesRoster(target.MasterRole, Eligible(registered, target.Server.EndPoint)))
             {
                 return BarrierOutcome.ReplicaRosterMismatch;
             }
@@ -626,7 +644,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     {
         if (roster is { } fixedRoster)
         {
-            return await ConfirmRosterAsync(target, sent, fixedRoster).ConfigureAwait(false);
+            return await ConfirmRosterAsync(target, sent, Eligible(fixedRoster, target.Server.EndPoint)).ConfigureAwait(false);
         }
 
         var replicas = target.MasterRole?.Replicas.Count;
