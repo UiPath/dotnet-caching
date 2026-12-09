@@ -25,6 +25,24 @@ public class MoveKeyNamesTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_marker_record_name_matches_the_marker_scan_and_gives_back_its_data_key_and_no_other_record_does(bool cluster)
+    {
+        var names = new MoveKeyNames("app:", "lib?*", cluster);
+        const string data = "lib?*c1:key1";
+        var records = names.InstanceRecords(RecordSide.Dst, Group, data);
+        var marker = records.Effect.Marker.ToString();
+        var pattern = names.InstanceMarkerPattern();
+
+        GlobPatterns.Matches(pattern, marker).Should().BeTrue();
+        GlobPatterns.Matches(pattern, "libXY" + marker["lib?*".Length..]).Should().BeFalse("the library prefix is matched as written");
+        names.InstanceMarkedKey(marker).Should().Be(data);
+        names.InstanceMarkedKey(records.Effect.Tokens.ToString()).Should().BeNull();
+        names.InstanceMarkedKey(marker.Replace(":key:", ":key:x", StringComparison.Ordinal)).Should().Be(cluster ? null : "x" + data, "a name of another slot does not round trip");
+    }
+
+    [Theory]
     [MemberData(nameof(Prefixes))]
     public void Contract_journal_and_token_inventory_share_the_data_slot(string prefix)
     {

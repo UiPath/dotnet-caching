@@ -61,4 +61,6 @@ internal sealed record KeyMoveSetup(
     internal Action<Task>? VersionPollScheduled { get; init; }
 
     internal Action<StepOutcome?>? DriverStepped { get; init; }
+
+    internal Action<Task>? MarkerSweepScheduled { get; init; }
 }

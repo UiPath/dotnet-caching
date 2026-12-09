@@ -37,12 +37,17 @@ internal sealed partial class KeyMoveNode
         }
 
         var movers = new Dictionary<string, InstanceGroupMover>(StringComparer.Ordinal);
+        var markers = new Dictionary<string, InstanceMarkerSweeper>(StringComparer.Ordinal);
         if (parts.Movers is { } moving)
         {
             // A group with no string cache walks an empty plan, so its certificate and sweep still come.
             foreach (var group in _setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name))
             {
                 movers[group] = new InstanceGroupMover(group, () => BuildMover(group, parts, moving), (kind, detail) => Alert(group, kind, detail));
+                if (ScansOf(group).Count > 0)
+                {
+                    markers[group] = BuildMarkerSweeper(group, moving);
+                }
             }
         }
 
@@ -50,26 +55,47 @@ internal sealed partial class KeyMoveNode
             ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
-        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, ReadStateAsync, _time, _setup.Driver.AdvertFresh / 2);
-        return new InstanceRun(movers, status, streams, canary);
+        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, ReadStateAsync, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
+        return new InstanceRun(movers, markers, status, streams, canary);
     }
+
+    private InstanceMarkerSweeper BuildMarkerSweeper(string group, InstanceMoverParts moving) => new(
+        group,
+        moving.Witness,
+        moving.Sides,
+        OwnershipOf(group),
+        cancellationToken => ReadStateAsync(group, cancellationToken),
+        moving.EffectChanges,
+        _setup.State.MarkerOrphanAfter,
+        _time,
+        (kind, detail) => Alert(group, kind, detail),
+        _setup.MarkerSweepScheduled);
 
     private (InstanceMover Mover, InstanceSweeper Sweeper) BuildMover(string group, InstanceNodeParts parts, InstanceMoverParts moving)
     {
         void Report(string kind, string detail) => Alert(group, kind, detail);
         Task<StateRecord?> ReadAsync(CancellationToken cancellationToken) => ReadStateAsync(group, cancellationToken);
-        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges)) { Report = Report };
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges))
+        {
+            Report = Report,
+            Ownership = OwnershipOf(group),
+        };
         var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time);
         var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options);
         var store = new InstanceSweepStore(parts.Placement.WitnessScripts(RecordSide.Dst), parts.Placement.State(group).Key, FenceOf(group), () => HoldsLease(group), Report);
         return (mover, new InstanceSweeper(group, mover, moving.Witness, parts.Generations, ReadAsync, store));
     }
 
+    private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(_setup.KeySpace, group);
+
     private IReadOnlyList<MoveScan> ScansOf(string group) => MoveScan.For(_setup.KeySpace, group, MoveSide.Standard);
 
+    // A marker sweep pass runs once per upkeep interval, so an orphan marker can stand up to one interval past the orphan time.
     private IEnumerable<Task> MoverLoops(CancellationToken cancellationToken) =>
         _instanceRun is { } run
             ? run.Movers.Select(pair => Task.Run(() => pair.Value.LoopAsync(() => HoldsLease(pair.Key), _setup.State.PollInterval, _time, cancellationToken), CancellationToken.None))
+                .Concat(run.Markers.Select(pair => Task.Run(
+                    () => pair.Value.LoopAsync(() => HoldsLease(pair.Key), _setup.State.PollInterval, _setup.State.UpkeepInterval, cancellationToken), CancellationToken.None)))
             : [];
 
     private void StopInstanceRun()
@@ -88,5 +114,6 @@ internal sealed partial class KeyMoveNode
 
     /// <param name="Status">The drain the driver reads, from each group's certificate; null when the node runs no mover.</param>
     /// <param name="Canary">The close canary over the source; null when the node runs no mover.</param>
-    private sealed record InstanceRun(Dictionary<string, InstanceGroupMover> Movers, InstanceMoverStatus? Status, InstanceStreamDrain? Streams, InstanceCanary? Canary);
+    /// <param name="Markers">The marker sweeper of each instance group with data scans.</param>
+    private sealed record InstanceRun(Dictionary<string, InstanceGroupMover> Movers, Dictionary<string, InstanceMarkerSweeper> Markers, InstanceMoverStatus? Status, InstanceStreamDrain? Streams, InstanceCanary? Canary);
 }

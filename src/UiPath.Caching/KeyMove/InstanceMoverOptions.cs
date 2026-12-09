@@ -22,6 +22,9 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     /// <summary>Receives the mover's alerts as a kind and a detail.</summary>
     public Action<string, string>? Report { get; init; }
 
+    /// <summary>The ownership of a scanned key for the group; null moves every key of the scans.</summary>
+    public Func<string, InstanceKeyOwnership>? Ownership { get; init; }
+
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(Promotion);

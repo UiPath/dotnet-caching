@@ -5,7 +5,6 @@ namespace UiPath.Caching.Tests.KeyMove;
 public class RegisteredKeySpaceTests
 {
     private const string Library = RegisteredTraitsTests.Library;
-    private static readonly string[] Both = ["a", "b"];
 
     [Fact]
     public void Patterns_are_the_distinct_patterns_of_the_group_s_caches_on_the_side()
@@ -27,6 +26,21 @@ public class RegisteredKeySpaceTests
         space.OwnersOf("g1", MoveSide.Standard, $"{Library}n:c:k1").Should().Equal("c");
         space.OwnersOf("g1", MoveSide.Standard, "l:a:k1").Should().BeEmpty("a key of the other side is not standard");
         space.OwnersOf("g2", MoveSide.Standard, $"{Library}n:a:k1").Should().Equal(["a"], "ownership is judged across every registration, whatever the group asks");
+    }
+
+    [Fact]
+    public void An_instance_move_takes_a_key_no_other_group_owns_leaves_a_key_only_other_groups_own_and_stops_on_a_shared_key()
+    {
+        static KeyMoveCache Wide(string name, string group) => RegisteredTraitsTests.Cache(name, group) with { OwnsStandard = k => k.StartsWith(Library + "n:", StringComparison.Ordinal) };
+        var apart = InstanceKeyOwners.Of(Space(RegisteredTraitsTests.Cache("a"), RegisteredTraitsTests.Cache("c", group: "g2")), "g1");
+        var inside = InstanceKeyOwners.Of(Space(Wide("a", "g1"), Wide("b", "g1")), "g1");
+        var shared = InstanceKeyOwners.Of(Space(Wide("a", "g1"), Wide("s", "g2")), "g1");
+
+        apart($"{Library}n:a:k1").Should().Be(InstanceKeyOwnership.Group);
+        apart($"{Library}n:x:k1").Should().Be(InstanceKeyOwnership.Group, "a key no cache owns is moved, as before");
+        apart($"{Library}n:c:k1").Should().Be(InstanceKeyOwnership.Foreign);
+        inside($"{Library}n:a:k1").Should().Be(InstanceKeyOwnership.Group, "both owners are caches of the group");
+        shared($"{Library}n:a:k1").Should().Be(InstanceKeyOwnership.Shared);
     }
 
     [Fact]

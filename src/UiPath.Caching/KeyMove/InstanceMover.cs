@@ -31,6 +31,7 @@ internal sealed class InstanceMover
     internal const string RolledRestart = "rolled";
     internal const string GenerationRestart = "generation";
     internal const string UnavailableAlert = "instance_mover_unavailable";
+    internal const string TargetDiffersAlert = "instance_target_differs";
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -41,6 +42,7 @@ internal sealed class InstanceMover
     private readonly InstanceMoverOptions _options;
     private Pass? _pass;
     private int _unavailable;
+    private bool _differing;
 
     public InstanceMover(
         string group,
@@ -176,6 +178,7 @@ internal sealed class InstanceMover
     {
         _pass = null;
         Certificate = null;
+        _differing = false;
     }
 
     // The marks come first, so a change during the reads below restarts the pass at once.
@@ -240,7 +243,7 @@ internal sealed class InstanceMover
         var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, _options.ScanCount, cancellationToken).ConfigureAwait(false);
         foreach (var key in page.Keys)
         {
-            if (!view.TryGetOwnedLogicalKey(key, out var logical))
+            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))
             {
                 continue;
             }
@@ -260,6 +263,18 @@ internal sealed class InstanceMover
 
         pass.Advance(page.Cursor, _scans.Length);
         return pass.Ended ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : InstanceMoverStep.Moving;
+    }
+
+    // A key only other groups own is theirs to move. A key shared across groups is moved by none, so it fails the pass.
+    private bool Skips(Pass pass, string logical)
+    {
+        var ownership = _options.Ownership?.Invoke(logical) ?? InstanceKeyOwnership.Group;
+        if (ownership == InstanceKeyOwnership.Shared)
+        {
+            Fail(pass);
+        }
+
+        return ownership != InstanceKeyOwnership.Group;
     }
 
     // Null goes on with the page. The instance promotion moves strings only, so a key of another kind in the plan stays and fails the pass.
@@ -289,11 +304,28 @@ internal sealed class InstanceMover
                 Fail(pass);
                 break;
             default:
+                pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
                 Fail(pass);
                 break;
         }
 
         return RestartReason(pass) is { } why ? await RestartAsync(pass, state, why, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    // A destination that holds another value keeps both copies, so the drain waits until an operator acts; the alert is raised once per run of such passes.
+    private void ReportDiffers(InstanceMoverPass ended)
+    {
+        if (ended.Differs == 0)
+        {
+            _differing = false;
+            return;
+        }
+
+        if (!_differing)
+        {
+            _options.Report?.Invoke(TargetDiffersAlert, $"{_group}:{ended.Differs}");
+            _differing = true;
+        }
     }
 
     // A pass that fails a key withdraws the certificate at once, not only at its end.
@@ -316,6 +348,7 @@ internal sealed class InstanceMover
         }
 
         var ended = pass.Summary();
+        ReportDiffers(ended);
         var clean = ended.Counted && ended.Failed == 0;
         var drained = clean && ended.Confirming && ended.Moved == 0;
         Certificate = drained ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, now, ended.Restarts) : null;
@@ -368,6 +401,8 @@ internal sealed class InstanceMover
 
         public long Failed { get; set; }
 
+        public long Differs { get; set; }
+
         public void Advance(string cursor, int scans)
         {
             if (cursor != "0")
@@ -386,6 +421,6 @@ internal sealed class InstanceMover
             Ended = ++Unit >= Units.Length;
         }
 
-        public InstanceMoverPass Summary() => new(Confirming, Counted, Restarts, Moved, Failed);
+        public InstanceMoverPass Summary() => new(Confirming, Counted, Restarts, Moved, Failed, Differs);
     }
 }

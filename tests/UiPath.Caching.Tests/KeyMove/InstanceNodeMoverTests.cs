@@ -1,3 +1,4 @@
+using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
@@ -12,6 +13,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private const int MaxSteps = 200;
     private const string Stream = "orders";
     private const string SetCache = "queue";
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReuseFor = new StageDriverOptions().AdvertFresh / 2;
     private static readonly PrimaryMemory Roomy = new(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1), 0, 1L << 30);
 
@@ -312,6 +314,110 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_leader_of_an_instance_node_sweeps_an_orphan_marker_of_its_group_on_its_own_loop_and_leaves_another_groups()
+    {
+        // The cleanup reads the control records, so the copied state comes from a transition, not from fields set by hand.
+        await using var kit = await CopyingAsync();
+        var copying = (await kit.ReadStateAsync())!;
+        (await kit.RunAsync(copying, TwoServerKit.Target(copying, KeyMoveStates.Copied) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var (own, foreign) = (kit.LibraryPrefix + "c1:marked", kit.LibraryPrefix + "c2:marked");
+        foreach (var key in new[] { own, foreign })
+        {
+            await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "old");
+            await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, key), "written");
+            await kit.RawDst.StringSetAsync(Marker(kit, key), "m1");
+        }
+
+        // The copied state stops the mover, so only the sweeper cleans. A pass runs every upkeep interval, set to the orphan time, well inside the lease.
+        using var scheduled = new SemaphoreSlim(0);
+        var upkeep = kit.Options.MarkerOrphanAfter;
+        var node = Node(
+            kit,
+            stages: new IntFlagStageSource((_, _, _) => ValueTask.FromResult(4)),
+            markerScheduled: _ => scheduled.Release(),
+            options: options => options with { UpkeepInterval = upkeep });
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, AdvertsOf(kit, state, 4), "s1", Ct);
+        try
+        {
+            // Each signal comes once the sweeper's wait is armed on the test's clock. The first pass as leader dates the marker, and the next one cleans it.
+            (await scheduled.WaitAsync(WaitBound, Ct)).Should().BeTrue("the node starts the sweeper's loop");
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            for (var pass = 0; pass < 2; pass++)
+            {
+                kit.Time.Advance(upkeep);
+                (await scheduled.WaitAsync(WaitBound, Ct)).Should().BeTrue();
+            }
+
+            using var scope = new AssertionScope();
+            (await kit.RawDst.KeyExistsAsync(Marker(kit, own))).Should().BeFalse();
+            (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, own))).Should().BeFalse();
+            (await kit.RawDst.StringGetAsync(Marker(kit, foreign))).Should().Be((RedisValue)"m1", "the key belongs to a cache of another group");
+            (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, foreign))).Should().BeTrue();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_mover_of_an_instance_node_leaves_a_key_only_other_groups_own_on_the_source()
+    {
+        await using var kit = await CopyingAsync();
+        await AcknowledgeAsync(kit);
+        var (own, foreign) = (kit.LibraryPrefix + "c1:k1", kit.LibraryPrefix + "c2:k1");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, own), "v1");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, foreign), "v2");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, own))).Should().Be((RedisValue)"v1");
+            (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, foreign))).Should().Be((RedisValue)"v2");
+            (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, foreign))).Should().BeFalse();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_close_canary_of_an_instance_node_counts_no_key_only_other_groups_own_but_counts_a_shared_one()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await CopiedAsync(kit);
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        var shared = kit.LibraryPrefix + "c1:shared";
+        space.OwnersByKey[shared] = ["c1", "c2"];
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c2:late"), "v1");
+        var node = Node(kit, space: space);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var foreignOnly = (await node.ReadCanary!(kit.Group, Ct))!;
+            await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, shared), "v2");
+            kit.Time.Advance(ReuseFor);
+            var withShared = (await node.ReadCanary(kit.Group, Ct))!;
+
+            foreignOnly.Report.Passed.Should().BeTrue("another group's move takes the key");
+            withShared.Report.Passed.Should().BeFalse("no move takes a shared key, so the close waits");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task A_mover_that_keeps_failing_raises_its_alert_once_per_run_of_failed_steps()
     {
         await using var kit = await CopyingAsync();
@@ -347,6 +453,8 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     private static RedisKey Data(TwoServerKit kit, RecordSide side, string logical) => kit.Placement.Names(side).WitnessRecords(side, kit.Group, logical).Effect.Data;
+
+    private static RedisKey Marker(TwoServerKit kit, string logical) => kit.Placement.Names(RecordSide.Dst).WitnessRecords(RecordSide.Dst, kit.Group, logical).Effect.Marker;
 
     private static KeyMoveCache[] SetOnly(TwoServerKit kit)
     {
@@ -418,7 +526,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
         new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
 
-    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null)
+    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null)
     {
         var rolls = watch ?? new InstanceRollWatch();
         var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
@@ -428,7 +536,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
             (side, _) =>
             {
                 var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
-                return Task.FromResult<IReadOnlyList<IServer>>([mux.GetServer(mux.GetEndPoints()[0])]);
+                return Task.FromResult(primaries?.Invoke(side) ?? [mux.GetServer(mux.GetEndPoints()[0])]);
             },
             kit.Generations,
             kit.Views.Changes,
@@ -436,32 +544,48 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         return (witness, sides);
     }
 
-    private static KeyMoveNode Node(TwoServerKit kit, IReadOnlyList<KeyMoveCache>? caches = null, FakeKeySpace? space = null, IMigrationStageSource? stages = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, bool movers = true)
+    private static KeyMoveNode Node(
+        TwoServerKit kit,
+        IReadOnlyList<KeyMoveCache>? caches = null,
+        FakeKeySpace? space = null,
+        IMigrationStageSource? stages = null,
+        SemaphoreSlim? stepped = null,
+        InstanceGateParts? gates = null,
+        bool movers = true,
+        Func<RecordSide, IReadOnlyList<IServer>>? primaries = null,
+        Action<KeyMoveAlert>? alert = null,
+        Action<Task>? markerScheduled = null,
+        Func<KeyMoveStateOptions, KeyMoveStateOptions>? options = null)
     {
         var rolls = new InstanceRollWatch();
-        var (witness, sides) = MoverParts(kit, rolls);
+        var (witness, sides) = MoverParts(kit, rolls, primaries);
+        space ??= new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
         return new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
                 stages ?? new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
                 new FakeGroupFacts(),
-                space ?? new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix),
+                space,
                 new FakeMoveClaim(),
                 kit.LibraryPrefix)
             {
                 RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
-                State = kit.Options with { ExpectedReplicasPerMaster = 0 },
+                State = (options ?? (state => state))(kit.Options with { ExpectedReplicasPerMaster = 0 }),
                 Caches = caches ?? [],
                 Driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
                 DriverStepped = _ => stepped?.Release(),
-                Alert = alert =>
+                Alert = raised =>
                 {
                     // A loop step that failed ends with this alert and no step.
-                    if (alert.Code == "step_failed")
+                    if (raised.Code == "step_failed")
                     {
                         stepped?.Release();
                     }
+
+                    alert?.Invoke(raised);
                 },
+                MarkerSweepScheduled = markerScheduled,
             },
             kit.Time)
         {

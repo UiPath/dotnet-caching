@@ -1,4 +1,5 @@
 using System.Net;
+using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
@@ -125,6 +126,86 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_key_only_other_groups_own_stays_on_the_source_and_every_other_key_moves_before_the_drain_is_certified()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var foreign = kit.LibraryPrefix + "c2:k";
+        string[] moved = [kit.LibraryPrefix + "c1:k", kit.LibraryPrefix + "plain", kit.LibraryPrefix + "c3:k"];
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup[kit.Group] = ["c1", "c3"];
+        space.OwnersByKey[moved[2]] = ["c1", "c3"];
+        foreach (var key in moved.Append(foreign))
+        {
+            await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "v-" + key);
+        }
+
+        var run = Run(kit, ownership: InstanceKeyOwners.Of(space, kit.Group));
+
+        await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        using var scope = new AssertionScope();
+        foreach (var key in moved)
+        {
+            (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, key))).Should().Be((RedisValue)("v-" + key), "no cache outside the group owns " + key);
+        }
+
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, foreign))).Should().Be((RedisValue)("v-" + foreign));
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, foreign))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_key_that_caches_inside_and_outside_the_group_own_fails_every_pass_and_stays()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var shared = kit.LibraryPrefix + "c1:shared";
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup[kit.Group] = ["c1"];
+        space.OwnersByKey[shared] = ["c1", "c2"];
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, shared), "v1");
+        var run = Run(kit, ownership: InstanceKeyOwners.Of(space, kit.Group));
+
+        var passes = await run.PassesAsync(2);
+
+        passes.Select(step => step.Ended!.Failed).Should().Equal(1, 1);
+        run.Mover.Certificate.Should().BeNull();
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, shared))).Should().Be((RedisValue)"v1");
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, shared))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_destination_that_holds_another_value_fails_the_pass_and_raises_its_alert_once_per_run_of_such_passes_and_after_a_reset()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var (first, second) = (kit.LibraryPrefix + "differs-1", kit.LibraryPrefix + "differs-2");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, first), "v2");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, first), "v1");
+        var run = Run(kit);
+
+        var differing = await run.PassesAsync(2);
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, first), "v2");
+        var settled = await run.PassesAsync(1);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, second), "v2");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, second), "v1");
+        var again = await run.PassesAsync(1);
+        run.Mover.Reset();
+        var afterReset = await run.PassesAsync(1);
+
+        using var scope = new AssertionScope();
+        differing.Select(step => (step.Ended!.Differs, step.Ended.Failed)).Should().Equal((1L, 1L), (1L, 1L));
+        settled[0].Ended!.Differs.Should().Be(0);
+        again[0].Ended!.Differs.Should().Be(1);
+        afterReset[0].Ended!.Differs.Should().Be(1);
+        run.Mover.Certificate.Should().BeNull();
+        run.Reports.Where(report => report.Kind == InstanceMover.TargetDiffersAlert).Should().HaveCount(3, "a run of differing passes alerts once, and a lost lease starts a new run")
+            .And.AllBeEquivalentTo((InstanceMover.TargetDiffersAlert, kit.Group + ":1"));
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, second))).Should().Be((RedisValue)"v2", "both copies stay");
+        (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, second))).Should().Be((RedisValue)"v1");
+    }
+
+    [Fact]
     public async Task A_new_state_identity_drops_the_pass_and_its_certificate()
     {
         await using var kit = await OpenAsync(scripts: true);
@@ -242,7 +323,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         Func<RecordSide, IReadOnlyList<PrimaryMemory>>? headroom = null,
         string? owned = null,
         Func<int>? units = null,
-        int scanCount = 1)
+        int scanCount = 1,
+        Func<string, InstanceKeyOwnership>? ownership = null)
     {
         var run = new MoverRun();
         var rolls = run.Rolls;
@@ -256,6 +338,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
             ScanCount = scanCount,
             UnavailableAlertSteps = 3,
             Report = (kind, detail) => run.Reports.Add((kind, detail)),
+            Ownership = ownership,
         };
         var guard = new InstanceHeadroomGuard(
             (side, _) =>
