@@ -448,12 +448,17 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task An_interrupted_release_reinstalls_only_the_authorized_destination_quarantine(bool scripts, bool authorized)
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    public async Task An_interrupted_release_reinstalls_only_the_authorized_quarantine(bool scripts, bool authorized, bool source)
     {
+        var side = source ? RecordSide.Src : RecordSide.Dst;
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
         var kit = recovery.Kit;
         var off = await kit.SeedAsync();
@@ -461,8 +466,8 @@ public sealed partial class InstanceWitnessTests
         var logical = kit.LibraryPrefix + "release-predecessor";
         (await kit.RunAsync(off, TwoServerKit.Target(off, KeyMoveStates.Off, "none"))).Outcome.Should().Be(TransitionOutcome.Completed);
         off = (await kit.ReadStateAsync())!;
-        (await EffectAsync(witness, kit, off.Id, logical, RecordSide.Dst, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
-        var repair = witness.CreateRepairTarget(off, logical, RecordSide.Dst);
+        (await EffectAsync(witness, kit, off.Id, logical, side, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        var repair = witness.CreateRepairTarget(off, logical, side);
         await CommitWithoutAdoptingAsync(kit, off, repair);
         await kit.RawDst.KeyDeleteAsync(kit.StateKey);
         var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
@@ -472,16 +477,18 @@ public sealed partial class InstanceWitnessTests
         (await recovery.StateRecovery.ReassertAsync(kit.Group, "quarantine witness repair " + repair.Id, null, null, null, Ct, options))
             .Outcome.Should().Be(RecoveryOutcome.Quarantined);
         var quarantine = (await kit.ReadStateAsync())!;
-        var predecessor = await kit.RawDst.HashGetAllAsync(kit.DstRecord);
+        var raw = side == RecordSide.Src ? kit.RawSrc : kit.RawDst;
+        var record = side == RecordSide.Src ? kit.SrcRecord : kit.DstRecord;
+        var predecessor = await raw.HashGetAllAsync(record);
         kit.AfterCommitBeginAsync = async () =>
         {
             promoted = true;
-            kit.Generations.Change(RecordSide.Dst);
-            await kit.RawDst.KeyDeleteAsync(kit.DstRecord);
-            await kit.RawDst.HashSetAsync(kit.DstRecord, predecessor);
+            kit.Generations.Change(side);
+            await raw.KeyDeleteAsync(record);
+            await raw.HashSetAsync(record, predecessor);
             if (!authorized)
             {
-                await kit.RawDst.HashSetAsync(kit.DstRecord, InstanceWitness.RepairIdentity, "foreign-quarantine");
+                await raw.HashSetAsync(record, InstanceWitness.RepairIdentity, "foreign-quarantine");
             }
         };
 
@@ -493,7 +500,7 @@ public sealed partial class InstanceWitnessTests
         var pending = (await kit.ReadStateAsync())!;
         pending.Durable.Should().BeFalse();
         pending.Field(StateFields.CommitBegun).Should().Be(pending.Id);
-        (await kit.RecordAsync(RecordSide.Dst))[StateFields.Id].Should().Be(quarantine.Id);
+        (await kit.RecordAsync(side))[StateFields.Id].Should().Be(quarantine.Id);
         kit.AfterCommitBeginAsync = null;
         promoted = false;
 
@@ -503,14 +510,14 @@ public sealed partial class InstanceWitnessTests
         {
             resumed.Outcome.Should().Be(TransitionOutcome.Completed, resumed.Detail ?? string.Empty);
             (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == pending.Id && state.Durable);
-            (await kit.RecordAsync(RecordSide.Dst))[StateFields.Durable].Should().Be("1");
+            (await kit.RecordAsync(side))[StateFields.Durable].Should().Be("1");
             await AssertCheckpointAsync(kit, pending.Id);
         }
         else
         {
             resumed.Outcome.Should().Be(TransitionOutcome.StateChanged);
             (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
-            (await kit.RecordAsync(RecordSide.Dst))[InstanceWitness.RepairIdentity].Should().Be("foreign-quarantine");
+            (await kit.RecordAsync(side))[InstanceWitness.RepairIdentity].Should().Be("foreign-quarantine");
         }
     }
 

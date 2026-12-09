@@ -494,12 +494,19 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         // The witness scan can outlast the approval that authorized the control writes.
-        if (!episode.AlreadyDurable && InstanceWitness.NeedsCheckpoint(state) && RequiresGate(state) &&
-            episode.Approval?.Remaining() <= TimeSpan.Zero && episode.Sequence.RecheckInstanceGate is { } recheck)
+        if (episode.AlreadyDurable || !InstanceWitness.NeedsCheckpoint(state) || !RequiresGate(state) || episode.Sequence.RecheckInstanceGate is not { } recheck)
         {
-            await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
+            return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
+        if (episode.Approval?.Remaining() > TimeSpan.Zero &&
+            await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is var result && result != GateBlocked())
+        {
+            return result;
+        }
+
+        // The final checks or the Redis deadline can use up the little lifetime the approval had left.
+        await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
         return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
     }
 
@@ -704,6 +711,11 @@ internal sealed partial class InstanceTransitionSequence(
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return (DestinationLeaseLost(), null);
+        }
+
+        if (write.Code == MoveScripts.GateExpired)
+        {
+            return (GateBlocked(), null);
         }
 
         if (write.Code != MoveScripts.Written || write.Proof is not { } proof || episode.Final is not { } final ||

@@ -133,11 +133,12 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         var checkpoint = InstanceWitness.NeedsCheckpoint(state);
-        var sourceProven = admission.Src.Count == 1 && admission.Src.Values.Single().CanReinstall &&
+        var quarantine = state.Field(InstanceWitness.QuarantineRelease) == state.Id ? InstanceGateApproval.PreviousState(state) : null;
+        var sourceProven = admission.Src.Count == 1 && admission.Src.Values.Single() is var source &&
+            (source.CanReinstall || IsReleasedQuarantinePredecessor(source, quarantine)) &&
             admission.SourceDigest == state.Field(StateFields.RecoverySourceAdmission) &&
             live.Any(control => control.Side == RecordSide.Dst && IsRecoveryTarget(state, control.Fields));
         var destinationProofs = RecoveryAdmission.ReadDestinationProofs(state.Field(StateFields.RecoveryDestinationAdmission));
-        var quarantine = state.Field(InstanceWitness.QuarantineRelease) == state.Id ? InstanceGateApproval.PreviousState(state) : null;
         return live.All(control => RecoveryTargetOrAbsent(state, control.Fields) || CanReinstall(control.Side, control.Slot));
 
         bool CanReinstall(RecordSide side, int slot)

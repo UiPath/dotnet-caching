@@ -52,7 +52,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
             Options,
             Time,
             (kind, detail) => Reports.Add((kind, detail)),
-            registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group)] : [],
+            registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group, dstMux)] : [],
             readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor));
     }
 
@@ -276,14 +276,31 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return new SideCapabilities([master], ScanMode.PerShard, false, [], []);
     }
 
-    private static GroupRegistration TestRegistration(KitOptions kit, string group) => new(
+    private static GroupRegistration TestRegistration(KitOptions kit, string group, ConnectionMultiplexer dst) => new(
         group,
         true,
         true,
         ["c1"],
         InstanceMove: true,
         SrcPromotionTargets: TestRoster(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas),
-        DstPromotionTargets: TestRoster(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas));
+        DstPromotionTargets: DstTargets(kit, dst));
+
+    // A primary promoted from the registered nodes is still listed among them.
+    private static System.Net.DnsEndPoint[]? DstTargets(KitOptions kit, ConnectionMultiplexer dst)
+    {
+        var targets = TestRoster(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas);
+        if (!kit.DstPrimaryRegistered)
+        {
+            return targets;
+        }
+
+        var primary = dst.GetEndPoints()[0] switch
+        {
+            System.Net.IPEndPoint ip => new System.Net.DnsEndPoint(ip.Address.ToString(), ip.Port),
+            var endpoint => (System.Net.DnsEndPoint)endpoint,
+        };
+        return [.. targets ?? [], primary];
+    }
 
     private static System.Net.DnsEndPoint[]? TestRoster(int? count) => count is { } replicas
         ? Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port)).ToArray()
@@ -681,7 +698,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool DstAllowsAdmin = true,
         bool RegisteredForInstanceMove = true,
         int? SrcEnrollmentReplicas = null,
-        int? DstEnrollmentReplicas = null);
+        int? DstEnrollmentReplicas = null,
+        bool DstPrimaryRegistered = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap)
