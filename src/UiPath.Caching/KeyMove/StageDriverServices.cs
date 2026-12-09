@@ -6,6 +6,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="Retire">The retire gate; without it the reverse stays in returning.</param>
 /// <param name="Sweeper">Runs the retire sweep of the markers of the retiring generation in returning.</param>
 /// <param name="Sets">The drained side of the set caches, for C9, the receiving-side checks and the approved discard.</param>
+/// <param name="Pause">The durability probe and automatic hold of an instance move, run every leader pass before the step decides.</param>
 /// <param name="Alert">Told of every alert the first time it appears and again after <c>RepeatAlertAfter</c>.</param>
 internal sealed record StageDriverServices(
     StateStore Store,
@@ -31,4 +32,5 @@ internal sealed record StageDriverServices(
     Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? CompleteSweep = null,
     Func<string, IReadOnlyList<string>>? SourceLayoutScripts = null,
     Func<string, bool>? HoldsDrainCaches = null,
-    SetDrainGate? Sets = null);
+    SetDrainGate? Sets = null,
+    InstanceMovePass? Pause = null);

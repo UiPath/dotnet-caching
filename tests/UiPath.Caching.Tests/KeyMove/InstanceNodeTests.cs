@@ -245,6 +245,235 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task A_rolled_side_holds_the_move_at_once_and_the_step_reads_the_hold_back()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var rolls = new InstanceRollWatch();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], rolls: rolls, stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepDriverAsync(kit.Group, Ct);
+            rolls.Report(kit.Group, "k1", RecordSide.Src);
+
+            var outcome = await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().Be("failure:src:rolled");
+            outcome!.Plan.AlertList.Should().Contain(alert => alert.Code == "held" && alert.Detail == "auto:failure:src:rolled", "the step decides on the state it read back after the hold");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_new_leader_counts_a_failover_since_the_admission_baseline()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await rk.SeedBaselineAsync("src", new AdmissionBaseline(new ServerGeneration("gone", "gone"), "t1"));
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().Be("failure:src:generation");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_leader_lifts_its_own_hold_after_the_quiet_time_of_the_live_settings()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepDriverAsync(kit.Group, Ct);
+            (await kit.ReadStateAsync())!.HoldAuto.Should().Be("failure:src:rolled");
+            kit.Time.Advance(TimeSpan.FromSeconds(6));
+
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().BeEmpty();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_durable_group_is_held_when_a_side_has_no_replica_to_confirm_its_writes()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], durable: true, stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().StartWith("durable:");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_new_leader_counts_a_destination_failover_whose_baseline_already_moved()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await MoveAsync(rk);
+        using var connector = Connector(kit);
+        using var stepped = new SemaphoreSlim(0);
+        var first = Node(kit, [], stepped: stepped);
+        await StartLeaderAsync(first, connector, stepped);
+        try
+        {
+            (await first.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await first.StepDriverAsync(kit.Group, Ct);
+            (await kit.ReadStateAsync())!.HoldAuto.Should().BeEmpty();
+            await first.ReleaseLeaseAsync(kit.Group);
+        }
+        finally
+        {
+            await first.StopAsync();
+        }
+
+        kit.Generations.Change(RecordSide.Dst);
+        var next = Node(kit, [], stepped: stepped);
+        await StartLeaderAsync(next, connector, stepped);
+        try
+        {
+            (await next.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await next.StepUpkeepAsync(kit.Group, Ct);
+            var now = (await kit.Generations.ReadAsync(RecordSide.Dst, Ct))!.Value;
+            (await rk.Baselines.ReadDstAsync(TwoServerKit.App, Ct))!.Generation.Should().Be(now, "the upkeep moved the baseline before the pause ran");
+
+            await next.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().Be("failure:dst:generation");
+        }
+        finally
+        {
+            await next.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_leader_that_lost_its_lease_counts_the_quiet_time_of_its_own_hold_again()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await MoveAsync(rk);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepDriverAsync(kit.Group, Ct);
+            await node.ReleaseLeaseAsync(kit.Group);
+            (await node.StepDriverAsync(kit.Group, Ct)).Should().BeNull();
+            kit.Time.Advance(TimeSpan.FromSeconds(6));
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().Be("failure:src:rolled", "the quiet time ran while another node could lead");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_rewire_keeps_the_quiet_time_the_leader_counted()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await MoveAsync(rk);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        using var connector = Connector(kit);
+        await StartLeaderAsync(node, connector, stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepDriverAsync(kit.Group, Ct);
+            kit.Time.Advance(TimeSpan.FromSeconds(3));
+            await node.RewireNowAsync();
+            await stepped.WaitAsync(Ct);
+            kit.Time.Advance(TimeSpan.FromSeconds(3));
+
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            (await kit.ReadStateAsync())!.HoldAuto.Should().BeEmpty();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    // A move started by its first transition carries a move id, which the pause stores its generations under.
+    private static async Task MoveAsync(InstanceRecoveryKit rk)
+    {
+        var moved = await rk.MoveToS1Async();
+        await rk.Kit.RawDst.HashSetAsync(rk.Kit.StateKey, StateFields.MoveId, moved.Ep);
+    }
+
+    // The driver's own loop steps once when it starts. The row steps only after that step ended, and the long interval keeps the loop from stepping again.
+    private static async Task StartLeaderAsync(KeyMoveNode node, IRedisConnector connector, SemaphoreSlim stepped)
+    {
+        await node.StartAsync(connector, string.Empty, NoAdverts(), "s1", Ct);
+        await stepped.WaitAsync(Ct);
+    }
+
+    // The driver runs only on a node with an advert source; a fleet of one reads no other node.
+    private static IAdvertSource NoAdverts()
+    {
+        var adverts = Substitute.For<IAdvertSource>();
+        adverts.ReadAsync(default).ReturnsForAnyArgs(Array.Empty<NodeAdvert>());
+        return adverts;
+    }
+
     private static IRedisConnector Connector(TwoServerKit kit)
     {
         var connector = Substitute.For<IRedisConnector>();
@@ -253,30 +482,57 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return connector;
     }
 
-    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, IReadOnlyList<KeyMoveCache>? caches = null) =>
+    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null) =>
         new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
-                new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
+                stages ?? new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
                 new FakeGroupFacts(),
                 new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix),
                 new FakeMoveClaim(),
                 kit.LibraryPrefix)
             {
                 RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
-                Caches = caches ?? [],
                 // The test servers run without replicas, as the kit's own writers are told.
                 State = kit.Options with { ExpectedReplicasPerMaster = 0 },
+                Caches = caches ?? (durable ? [new KeyMoveCache("c1", kit.Group, false, false, false, null, "*", key => key, key => key, "*", key => key, key => key) { Durable = true }] : []),
+                Driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
+                DriverStepped = _ => stepped?.Release(),
                 Alert = alert =>
                 {
                     lock (alerts)
                     {
                         alerts.Add(alert);
                     }
+
+                    // A loop step that failed ends with this alert and no step.
+                    if (alert.Code == "step_failed")
+                    {
+                        stepped?.Release();
+                    }
                 },
             },
             kit.Time)
         {
-            InstanceParts = new InstanceNodeParts(kit.Placement, views ?? kit.Views, kit.Conns, kit.Generations, kit.SrcCapabilities, kit.DstCapabilities),
+            InstanceParts = new InstanceNodeParts(
+                kit.Placement,
+                views ?? kit.Views,
+                kit.Conns,
+                kit.Generations,
+                kit.SrcCapabilities,
+                kit.DstCapabilities,
+                rolls ?? new InstanceRollWatch(),
+                Topology(kit, RecordSide.Src),
+                Topology(kit, RecordSide.Dst)),
         };
+
+    private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
+        new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
+
+    private sealed class SettingsStages(InstanceMovePauseSettings settings) : IMigrationStageSource, IInstanceMoveSettingsSource
+    {
+        public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(0);
+
+        public InstanceMovePauseSettings PauseSettings(string group) => settings;
+    }
 }
