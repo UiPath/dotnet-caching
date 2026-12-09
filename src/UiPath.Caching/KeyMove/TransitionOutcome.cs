@@ -26,4 +26,7 @@ internal enum TransitionOutcome
 
     /// <summary>Both controls were fenced and the quarantine state stays unpublished.</summary>
     WitnessRepairQuarantined,
+
+    /// <summary>The exit is published over both fences and its settle is open; only a confirmed settle lets it enter, commit or become durable.</summary>
+    ExitSettling,
 }

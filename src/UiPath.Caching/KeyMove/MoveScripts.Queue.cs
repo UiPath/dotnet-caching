@@ -67,7 +67,7 @@ internal sealed partial class MoveScripts
         new(
             state,
             t => QueueCommitBegin(t, state, id, fence, guarded, gate, refreshMarkerProof),
-            held => GuardStateWrite(PlanCommitBegin(state, held, id, fence, guarded, allowRepeat: gate is not null && !refreshMarkerProof), state, held, gate),
+            held => GuardStateWrite(RefuseWhileSettling(PlanCommitBegin(state, held, id, fence, guarded, allowRepeat: gate is not null && !refreshMarkerProof), state, held, id), state, held, gate),
             held => Field(held, StateFields.CommitBegun) == id,
             fence,
             Deadline: gate?.Deadline ?? 0);
@@ -76,7 +76,7 @@ internal sealed partial class MoveScripts
         new(
             state,
             t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation, gate, stage ? null : control),
-            held => GuardStateWrite(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation, control), state, held, gate),
+            held => GuardStateWrite(RefuseWhileSettling(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation, control), state, held, id), state, held, gate),
             held => Field(held, StateFields.Id) == id && (stage ? Field(held, StateFields.CommitBegun) == id :
                 Field(held, StateFields.Durable) == "1" && (release.Length == 0 || Field(held, StateFields.Release) == release)),
             fence,

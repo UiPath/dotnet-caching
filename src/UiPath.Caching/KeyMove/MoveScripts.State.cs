@@ -53,7 +53,7 @@ internal sealed partial class MoveScripts
 
     private const string TransitScript = TransitLease + TransitMutation;
 
-    private const string BoundTransitScript = TransitLease + BoundPredecessor + TransitMutation;
+    private const string BoundTransitScript = TransitLease + BoundPredecessor + ExitPublicationCheck + TransitMutation;
 
     private const string ReadGeneration = """
         local function generation()
@@ -91,6 +91,7 @@ internal sealed partial class MoveScripts
     private const string DurableMutation = """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'wr:quarantine') == ARGV[1] then return 0 end
+        if redis.call('HGET', KEYS[1], 'xs') == ARGV[1] then return 0 end
         if ARGV[4] == '1' then
           redis.call('HSET', KEYS[1], 'cmt', ARGV[1])
           return 1
@@ -110,6 +111,7 @@ internal sealed partial class MoveScripts
     private const string CommitBeginExpectation = """
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+        if redis.call('HGET', KEYS[1], 'xs') == ARGV[1] then return 0 end
         """ + "\n";
 
     private const string CommitBeginScript = CommitBeginExpectation + CommitBeginMutation;
@@ -172,8 +174,8 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(DurableGenerationUnverified, null);
             }
 
-            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity], Master).ConfigureAwait(false);
-            if (held[0] != id || held[5] == id || held.Skip(1).Take(4).Any(v => v.IsNull))
+            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity, StateFields.ExitSettle], Master).ConfigureAwait(false);
+            if (held[0] != id || held[5] == id || held[6] == id || held.Skip(1).Take(4).Any(v => v.IsNull))
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
@@ -184,6 +186,7 @@ internal sealed partial class MoveScripts
             {
                 AddFence(transaction, fence);
                 transaction.AddCondition(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
+                transaction.AddCondition(Condition.HashNotEqual(state, StateFields.ExitSettle, id));
                 foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
                 {
                     transaction.AddCondition(Condition.HashEqual(state, field, value));
@@ -234,7 +237,8 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(LeaseNotHeld, null);
             }
 
-            if (await _db.HashGetAsync(state, StateFields.Id, Master).ConfigureAwait(false) != id)
+            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.ExitSettle], Master).ConfigureAwait(false);
+            if (held[0] != id || held[1] == id)
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
@@ -243,6 +247,7 @@ internal sealed partial class MoveScripts
             {
                 AddFence(transaction, fence);
                 transaction.AddCondition(Condition.HashEqual(state, StateFields.Id, id));
+                transaction.AddCondition(Condition.HashNotEqual(state, StateFields.ExitSettle, id));
                 queued.Add(transaction.HashSetAsync(state, StateFields.CommitBegun, id, When.Always, Master));
             });
         });
