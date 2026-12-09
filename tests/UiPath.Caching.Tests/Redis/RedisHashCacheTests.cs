@@ -2135,8 +2135,9 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     [Fact]
     public async Task Set_returns_the_buffers_when_the_clock_throws_before_the_command()
     {
-        // Over the writer's 16 KB copy limit, so the payload keeps its rented array.
-        IDictionary<string, string?> values = new Dictionary<string, string?> { ["f"] = new string('v', 20_000) };
+        // The thread's writer keeps a buffer of up to 64 KB between calls, and here it starts with one; a payload over that still rents inside the call.
+        PooledJsonWriter.Serialize(new string('p', 12_000), options: null).Dispose();
+        IDictionary<string, string?> values = new Dictionary<string, string?> { ["f"] = new string('v', 100_000) };
         using var pool = new RecordingPool();
         // The first read resolves the expiration before serializing; the second is the write's own, after the buffers are rented.
         _clock.UtcNow.Returns(_ => Now, _ => throw new InvalidOperationException("clock"));
