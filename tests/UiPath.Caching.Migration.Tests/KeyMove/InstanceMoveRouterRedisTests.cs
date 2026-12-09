@@ -104,6 +104,29 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public void The_source_stack_runs_no_stream_maintainer_since_the_retire_and_the_stream_cap_bound_its_streams()
+    {
+        var provider = Router();
+        _ = provider.GetRequiredService<IRouter>();
+
+        provider.GetRequiredKeyedService<StackServices>(RouterServiceCollectionExtensions.SourceStackName).HostedServices.OfType<RedisStreamHealthMaintainer>().Should().BeEmpty();
+        new RedisStreamsTopicOptions().MaxLength.Should().BePositive("every entry a source stream takes is capped while its retire waits");
+    }
+
+    [Fact]
+    public void A_version_stream_is_not_retired_so_it_stays_on_the_source_and_holds_the_source_retired_report()
+    {
+        var streams = ((Router)Router().GetRequiredService<IRouter>()).InstanceStreams!;
+        var released = new StateRecord(KeyMoveStates.Done, MoverPasses.Forward, 5, "id-1", true, 1, string.Empty, 7, string.Empty, string.Empty, "id-1", Swept: "id-1", Claim: string.Empty, Release: "released");
+        var census = new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { Streams = 1 };
+        NodeAdvert[] retired = [new("a", TimeSpan.Zero, ["km", NodeAdvert.SourceRetired(Group)])];
+
+        streams.KeysOf(Group).Should().NotBeEmpty().And.NotContain(key => key.Contains('@'), "the retire takes each cache's own topic, not the topics of its versions");
+        new InstanceDecommission(Group, InstanceDecommission.DefaultRetireSoak, new ManualTimeProvider(DateTimeOffset.UnixEpoch)).Observe(released, retired, census, [])
+            .Waiting.Should().Contain(InstanceDecommission.StreamsLeft, "a version stream left on the source keeps the census from being clean");
+    }
+
+    [Fact]
     public async Task The_host_opens_each_instance_on_its_own_server_with_separate_reads_and_effects()
     {
         var provider = Router();
@@ -144,6 +167,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             (await ScanAsync(host, RecordSide.Src)).Should().ContainSingle().Which.Should().EndWith("a" + _id);
             (await ScanAsync(host, RecordSide.Dst)).Should().ContainSingle().Which.Should().EndWith("b" + _id);
             host.Writer.ReplicaWait.Should().BeOfType<InstanceDurableWait>();
+            host.NodeParts.Movers!.Witness.ConnectionOf(RecordSide.Src).Should().BeSameAs(host.Writer.ScriptsOf(RecordSide.Src).Multiplexer, "the mover writes through the effect connections");
+            host.NodeParts.Movers.EffectChanges.Should().NotBeSameAs(host.NodeParts.Views.Changes, "a promotion unit watches the connections its effects go on");
         }
         finally
         {
@@ -229,6 +254,12 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         router.KeyMove!.InstanceParts.Should().NotBeNull();
         router.KeyMove.Claim.Should().BeOfType<AdmissionRecordingClaim>();
         router.KeyMove.ClaimConnection.Should().BeNull();
+        router.KeyMove.MoverDrain.Should().BeOfType<InstanceMoverStatus>();
+        var streams = router.KeyMove.InstanceParts!.Streams!;
+        streams.StreamsOf(Group).Should().NotBeEmpty();
+        streams.Hold.Should().NotBeNull();
+        var departed = () => streams.DepartedNodes!(Ct);
+        await departed.Should().NotThrowAsync();
         var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
         await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*no dry run*");
     }

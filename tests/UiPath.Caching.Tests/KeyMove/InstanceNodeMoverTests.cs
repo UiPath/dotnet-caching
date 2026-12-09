@@ -1,0 +1,458 @@
+using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
+
+namespace UiPath.Caching.Tests.KeyMove;
+
+// The leader of an instance group copies, sweeps and drains: the node runs the mover over the host's parts, and the driver reads its certificate.
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
+{
+    private const int MaxSteps = 200;
+    private const string Stream = "orders";
+    private const string SetCache = "queue";
+    private static readonly TimeSpan ReuseFor = new StageDriverOptions().AdvertFresh / 2;
+    private static readonly PrimaryMemory Roomy = new(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1), 0, 1L << 30);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task The_mover_of_an_instance_node_copies_the_group_and_its_certificate_is_the_drain_until_an_instance_fails_over()
+    {
+        await using var kit = await CopyingAsync();
+        var state = await AcknowledgeAsync(kit);
+        var key = kit.LibraryPrefix + "c1:k1";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "v1");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, key))).Should().Be((RedisValue)"v1");
+            var drain = await node.MoverDrain!.DrainAsync(kit.Group, state, Ct);
+            drain!.Passed.Should().BeTrue();
+            drain.Residue.Should().Equal(new Dictionary<string, long> { ["c1"] = 0 });
+
+            kit.Generations.Change(RecordSide.Src);
+            (await node.MoverDrain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("a failover since the confirming pass voids the certificate");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_mover_of_an_instance_node_sweeps_the_source_once_done_and_stores_the_sweep()
+    {
+        await using var kit = await CopyingAsync();
+        await SetAllAsync(kit, StateFields.State, KeyMoveStates.Done);
+        var state = await AcknowledgeAsync(kit);
+        var key = kit.LibraryPrefix + "c1:k1";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "old");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Swept);
+
+            (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, key))).Should().BeFalse();
+            (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_node_that_loses_the_lease_drops_the_pass_and_a_later_lease_starts_a_full_one()
+    {
+        await using var kit = await CopyingAsync();
+        var state = await AcknowledgeAsync(kit);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k1"), "v1");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+            await node.ReleaseLeaseAsync(kit.Group);
+
+            (await node.StepMoverAsync(kit.Group, Ct)).Should().BeNull("a node that does not lead runs no step");
+            (await node.MoverDrain!.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the certificate went with the pass");
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            var steps = await StepUntilAsync(node, kit, InstanceMoverStepKind.PassEnded);
+
+            steps[^1].Ended!.Confirming.Should().BeFalse("the pass after a new lease is a full one");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_set_left_on_the_source_is_the_drained_side_an_instance_node_approves_a_discard_of()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await CopiedAsync(kit);
+        await kit.RawSrc.SetAddAsync(kit.LibraryPrefix + SetCache, ["a", "b"]);
+        var node = Node(kit, SetOnly(kit));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var approved = await node.Runtime!.Commands.ApproveAsync(kit.Group, ApprovalKinds.DrainDiscard, ApprovalKinds.ConfirmTexts[ApprovalKinds.DrainDiscard], "op", Ct);
+
+            approved.Should().Be(ApproveResult.Stored, "the source holds the set the old side leaves behind");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_stream_left_on_the_drained_side_holds_the_close_until_it_is_retired_and_marked()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await CopiedAsync(kit);
+        var drain = new InstanceStreamDrain(new StreamDrainGate(kit.Placement, kit.Time), _ => [Stream]);
+        var entry = await kit.RawSrc.StreamAddAsync(Stream, "f", "1");
+
+        (await drain.LeftAsync(kit.Group, state, Ct)).Should().Be($"{Stream}={StreamRetireOutcome.NotDrained}");
+        await kit.RawSrc.StreamDeleteAsync(Stream, [entry]);
+        (await drain.LeftAsync(kit.Group, state, Ct)).Should().BeNull();
+
+        var marked = (await kit.ReadStateAsync())!;
+        StreamDrainGate.IsDrained(marked, Stream).Should().BeTrue();
+        (await drain.LeftAsync(kit.Group, marked, Ct)).Should().BeNull("a marked stream is not retired again");
+    }
+
+    [Fact]
+    public async Task The_close_canary_of_an_instance_node_finds_a_key_written_to_the_source_after_the_copy()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await CopiedAsync(kit);
+        var key = Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:late");
+        await kit.RawSrc.StringSetAsync(key, "v1");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var late = (await node.ReadCanary!(kit.Group, Ct))!;
+            await kit.RawSrc.KeyDeleteAsync(key);
+            kit.Time.Advance(ReuseFor - TimeSpan.FromTicks(1));
+            var reused = (await node.ReadCanary(kit.Group, Ct))!;
+            kit.Time.Advance(TimeSpan.FromTicks(1));
+            var clean = (await node.ReadCanary(kit.Group, Ct))!;
+            var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
+            kit.Generations.Change(RecordSide.Src);
+            var failedOver = (await node.ReadCanary(kit.Group, Ct))!;
+
+            late.Report.Should().Match<DrainReport>(report => !report.Passed && report.Canary == 1);
+            reused.Should().BeSameAs(late, "a pass is reused within the window");
+            ReuseFor.Should().BeLessThan(new StageDriverOptions().AdvertFresh, "the gate never reads reused evidence it calls expired");
+            clean.Report.Passed.Should().BeTrue();
+            clean.StateIdentity.Should().Be(state.Identity);
+            clean.Generations.Should().Be(generations);
+            failedOver.Generations.Should().NotBe(generations, "a pass of other generations is never reused");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(MoverPasses.Forward)]
+    [InlineData(MoverPasses.Reverse)]
+    public async Task A_group_of_set_caches_only_walks_an_empty_plan_and_its_certificate_is_the_drain_both_ways(string direction)
+    {
+        await using var kit = await CopyingAsync();
+        await SetAllAsync(kit, StateFields.Direction, direction);
+        var state = await AcknowledgeAsync(kit);
+        var node = Node(kit, SetOnly(kit), new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix) { SetsOnly = true });
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            (await node.MoverDrain!.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("an empty plan certifies, so X4 and X9 are not held for ever");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_group_of_set_caches_only_stores_its_sweep_once_done()
+    {
+        await using var kit = await CopyingAsync();
+        await SetAllAsync(kit, StateFields.State, KeyMoveStates.Done);
+        var state = await AcknowledgeAsync(kit);
+        var node = Node(kit, SetOnly(kit), new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix) { SetsOnly = true });
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Swept);
+
+            (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_driver_waits_for_the_confirming_pass_then_takes_x4_on_the_mover_certificate()
+    {
+        await using var kit = await CopyingAsync();
+        var state = await AcknowledgeAsync(kit);
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, stages: new IntFlagStageSource((_, _, _) => ValueTask.FromResult(4)), stepped: stepped);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, AdvertsOf(kit, state, 4), "s1", Ct);
+        await stepped.WaitAsync(Ct);
+        try
+        {
+            // With nothing to move, the node's own loop waits a poll after its first pass, which the test's clock never gives: only the test's steps confirm.
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            var waiting = (await node.StepDriverAsync(kit.Group, Ct))!;
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            var copied = (await node.StepDriverAsync(kit.Group, Ct))!;
+
+            waiting.Plan.AlertList.Should().Contain(alert => alert.Detail.Contains(KeyMoveGateIds.DrainConfirmingPass));
+            copied.Plan.Spec!.Code.Should().Be("X4");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_mover_loop_waits_one_poll_after_a_pass_that_moved_nothing_before_the_confirming_pass()
+    {
+        await using var kit = await CopyingAsync();
+        await AcknowledgeAsync(kit);
+        var poll = kit.Options.PollInterval;
+        var clock = new ManualTimeProvider();
+        using var group = GroupMover(kit, _ => kit.ReadStateAsync());
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = group.LoopAsync(() => true, poll, clock, stop.Token);
+
+        await clock.WaitForTimersAsync(1);
+        var afterFirst = group.Certificate;
+        clock.Advance(poll - TimeSpan.FromTicks(1));
+        var beforePoll = group.Certificate;
+        clock.Advance(TimeSpan.FromTicks(1));
+        await clock.WaitForTimersAsync(2);
+
+        afterFirst.Should().BeNull("the full pass moved nothing, so the loop waits before the confirming pass");
+        beforePoll.Should().BeNull();
+        group.Certificate.Should().NotBeNull("one poll later the confirming pass ran");
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    [Fact]
+    public async Task A_mover_that_keeps_failing_raises_its_alert_once_per_run_of_failed_steps()
+    {
+        await using var kit = await CopyingAsync();
+        var alerts = new List<string>();
+        var failing = true;
+        Task<StateRecord?> ReadAsync(CancellationToken cancellationToken) =>
+            failing ? throw new InvalidOperationException("disposed") : Task.FromResult<StateRecord?>(null);
+        using var group = GroupMover(kit, ReadAsync, (kind, _) => alerts.Add(kind));
+
+        await group.StepAsync(true, Ct);
+        await group.StepAsync(true, Ct);
+        failing = false;
+        await group.StepAsync(true, Ct);
+        failing = true;
+        await group.StepAsync(true, Ct);
+
+        alerts.Should().Equal(InstanceGroupMover.FailedAlert, InstanceGroupMover.FailedAlert);
+    }
+
+    // A leader's group mover over the kit, as the node builds it, reading the state through readState.
+    private static InstanceGroupMover GroupMover(TwoServerKit kit, Func<CancellationToken, Task<StateRecord?>> readState, Action<string, string>? report = null)
+    {
+        var (witness, sides) = MoverParts(kit);
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, TimeSpan.FromMilliseconds(500)));
+        (InstanceMover, InstanceSweeper) Build()
+        {
+            var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([Roomy]), options, kit.Time);
+            var mover = new InstanceMover(kit.Group, witness, sides, MoveScan.For(new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), kit.Group, MoveSide.Standard), readState, guard, options);
+            return (mover, new InstanceSweeper(kit.Group, mover, witness, kit.Generations, readState, new InstanceSweepStore(kit.Placement.WitnessScripts(RecordSide.Dst), kit.StateKey, null, () => true)));
+        }
+
+        return new InstanceGroupMover(kit.Group, Build, report);
+    }
+
+    private static RedisKey Data(TwoServerKit kit, RecordSide side, string logical) => kit.Placement.Names(side).WitnessRecords(side, kit.Group, logical).Effect.Data;
+
+    private static KeyMoveCache[] SetOnly(TwoServerKit kit)
+    {
+        var prefix = kit.LibraryPrefix;
+        return [new(SetCache, kit.Group, true, false, false, null, prefix + SetCache + "*", key => prefix + key, key => key[prefix.Length..], prefix + SetCache + "*", key => prefix + key, key => key[prefix.Length..], Kind: KeyMoveKind.Set)];
+    }
+
+    private static async Task SetAllAsync(TwoServerKit kit, string field, string value)
+    {
+        foreach (var (database, record) in new[] { (kit.RawDst, kit.StateKey), (kit.RawSrc, kit.SrcRecord), (kit.RawDst, kit.DstRecord) })
+        {
+            await database.HashSetAsync(record, field, value);
+        }
+    }
+
+    // A fleet of one fresh node at the flag that acknowledged the state, with no promotion running.
+    private static IAdvertSource AdvertsOf(TwoServerKit kit, StateRecord state, int flag)
+    {
+        var adverts = Substitute.For<IAdvertSource>();
+        var group = kit.Group;
+        string[] tokens = ["km", $"kmg={group}", $"ca={group}:{string.Join(',', state.CacheIds)}", $"pi={group}:0", NodeAdvert.Flag(group, flag), NodeAdvert.Identity(group, new AckedIdentity(state.Ep, state.Id, state.State, state.Direction))];
+        NodeAdvert[] fleet = [new("s1", TimeSpan.Zero, tokens)];
+        adverts.ReadAsync(default).ReturnsForAnyArgs(fleet);
+        return adverts;
+    }
+
+    private static async Task<StateRecord> AcknowledgeAsync(TwoServerKit kit)
+    {
+        var state = (await kit.ReadStateAsync())!;
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllAck, state.Id);
+        return (await kit.ReadStateAsync())!;
+    }
+
+    // Copied forward, acknowledged by every node, with the source's control record of the same identity.
+    private static async Task<StateRecord> CopiedAsync(TwoServerKit kit)
+    {
+        var seeded = await kit.SeedAsync();
+        HashEntry[] fields = [new(StateFields.State, KeyMoveStates.Copied), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.NPop, 1), new(StateFields.MoveId, "7"), new(StateFields.AllAck, seeded.Id)];
+        await kit.RawDst.HashSetAsync(kit.StateKey, fields);
+        HashEntry[] control = [new(StateFields.Id, seeded.Id), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, "1"), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.State, KeyMoveStates.Copied)];
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, control);
+        return (await kit.ReadStateAsync())!;
+    }
+
+    private static async Task<List<InstanceMoverStep>> StepUntilAsync(KeyMoveNode node, TwoServerKit kit, InstanceMoverStepKind kind)
+    {
+        var steps = new List<InstanceMoverStep>();
+        for (var i = 0; i < MaxSteps; i++)
+        {
+            var step = (await node.StepMoverAsync(kit.Group, Ct))!;
+            steps.Add(step);
+            if (step.Kind == kind)
+            {
+                return steps;
+            }
+        }
+
+        throw new InvalidOperationException($"No {kind} step in {MaxSteps}: {string.Join(", ", steps.TakeLast(5))}");
+    }
+
+    private static IRedisConnector Connector(TwoServerKit kit)
+    {
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(kit.RawDst);
+        connector.Version.Returns(kit.DstCapabilities.Version);
+        return connector;
+    }
+
+    private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
+        new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
+
+    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null)
+    {
+        var rolls = watch ?? new InstanceRollWatch();
+        var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
+        var sides = new InstanceMoverSides(
+            new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]),
+            new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities, [kit.LibraryPrefix]),
+            (side, _) =>
+            {
+                var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
+                return Task.FromResult<IReadOnlyList<IServer>>([mux.GetServer(mux.GetEndPoints()[0])]);
+            },
+            kit.Generations,
+            kit.Views.Changes,
+            rolls);
+        return (witness, sides);
+    }
+
+    private static KeyMoveNode Node(TwoServerKit kit, IReadOnlyList<KeyMoveCache>? caches = null, FakeKeySpace? space = null, IMigrationStageSource? stages = null, SemaphoreSlim? stepped = null)
+    {
+        var rolls = new InstanceRollWatch();
+        var (witness, sides) = MoverParts(kit, rolls);
+        return new(
+            new KeyMoveSetup(
+                [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
+                stages ?? new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
+                new FakeGroupFacts(),
+                space ?? new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix),
+                new FakeMoveClaim(),
+                kit.LibraryPrefix)
+            {
+                RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
+                State = kit.Options with { ExpectedReplicasPerMaster = 0 },
+                Caches = caches ?? [],
+                Driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
+                DriverStepped = _ => stepped?.Release(),
+            },
+            kit.Time)
+        {
+            InstanceParts = new InstanceNodeParts(
+                kit.Placement,
+                kit.Views,
+                kit.Conns,
+                kit.Generations,
+                kit.SrcCapabilities,
+                kit.DstCapabilities,
+                rolls,
+                Topology(kit, RecordSide.Src),
+                Topology(kit, RecordSide.Dst))
+            {
+                Movers = new InstanceMoverParts(witness, sides, kit.Views.Changes),
+            },
+        };
+    }
+
+    private async Task<TwoServerKit> CopyingAsync()
+    {
+        var kit = await TwoServerKit.CreateAsync(fixture);
+        try
+        {
+            var state = await kit.SeedAsync();
+            (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+            var copying = (await kit.ReadStateAsync())!;
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.MoveId, copying.Ep);
+            return kit;
+        }
+        catch
+        {
+            await kit.DisposeAsync();
+            throw;
+        }
+    }
+}

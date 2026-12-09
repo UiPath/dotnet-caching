@@ -12,6 +12,7 @@ using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
@@ -21,6 +22,7 @@ public static class RouterServiceCollectionExtensions
     internal const string StackName = "UiPath.Caching.Migration";
     internal const string SourceStackName = "UiPath.Caching.Migration.Source";
     private const string KeyMoveSection = "KeyMove";
+    private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
     public static IServiceCollection AddCachingRouter(
@@ -349,7 +351,7 @@ public static class RouterServiceCollectionExtensions
             // With a write format setting, the stack's negotiation takes the timings the cutover was validated against, so the hold the cutover checks is the hold the stack applies; a router without one keeps the stack's own defaults.
             if (builder.WriteFormatPredicate is not null)
             {
-                configuration.GetSection(sectionName).GetSection("Redis:FormatNegotiation").Bind(options.FormatNegotiation);
+                configuration.GetSection(sectionName).GetSection(FormatNegotiationSection).Bind(options.FormatNegotiation);
             }
         });
         builder.ValueSerializers?.Invoke(chain);
@@ -425,7 +427,8 @@ public static class RouterServiceCollectionExtensions
             core.KeyMoveVersions = keyMove?.Versions;
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
-            core.UseLibrary(token => StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening), setup, core, timings, token));
+            var instanceStreams = streams is null ? null : InstanceStreamPartsOf(root, builder, section, streams);
+            core.UseLibrary(token => StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening, instanceStreams), setup, core, timings, token));
             if (builder.Bridge is { } bridge)
             {
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
@@ -725,8 +728,28 @@ public static class RouterServiceCollectionExtensions
         var app = root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace ?? string.Empty;
         var host = await InstanceMoveHost.OpenAsync(InstanceHostOptionsOf(root, move, connector, app), node, listening, root.GetRequiredService<TimeProvider>(), cancellationToken).ConfigureAwait(false);
         started.Add(host);
-        node.InstanceParts = host.NodeParts;
+        node.InstanceParts = host.NodeParts with { Streams = instance.Streams };
         return host;
+    }
+
+    // The retire destroys the groups of nodes that left the stack's node list, read on the router's own connection with the stack's options, as the stack binds them.
+    private static InstanceStreamParts InstanceStreamPartsOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, InstanceStreams streams)
+    {
+        var cache = new CacheOptions();
+        section.Bind(cache);
+        var redis = new RedisCacheOptions();
+        ConfigureStackRedis(redis);
+        if (builder.WriteFormatPredicate is not null)
+        {
+            section.GetSection(FormatNegotiationSection).Bind(redis.FormatNegotiation);
+        }
+
+        var nodes = new NodeListStore(root.GetRequiredService<IRedisConnector>(), NodeListStore.KeyFor(cache, redis));
+        var quarantine = new RedisStreamsTopicOptions().MaintainerQuarantineInterval;
+        return new InstanceStreamParts(
+            streams.KeysOf,
+            async cancellationToken => (await DepartedOwners.ReadAsync(nodes, redis.FormatNegotiation, quarantine, cancellationToken).ConfigureAwait(false))?.DepartedNodes(),
+            streams.Hold);
     }
 
     /// <summary>A cache with no source attaches only to a group that is Done and swept, so the node reads the stored state of such a group before the caches attach.</summary>
@@ -820,7 +843,7 @@ public static class RouterServiceCollectionExtensions
     }
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
-    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening);
+    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceStreamParts? Streams = null);
 
     private sealed record StartedMove(IKeyMovePlane? Plane, MoveTargets? Movers, DryRunService? DryRuns, InstanceMoveHost? Instances);
 

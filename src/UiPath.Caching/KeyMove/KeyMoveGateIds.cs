@@ -28,6 +28,8 @@ internal static class KeyMoveGateIds
     public const string StartReceivingSets = "start.receiving_sets";
     public const string CloseSetsDrained = "close.sets_drained";
     public const string WayBackSetsDrained = "way_back.sets_drained";
+    public const string CloseStreamsDrained = "close.streams_drained";
+    public const string WayBackStreamsDrained = "way_back.streams_drained";
     public const string SetsNewSideBeforeDone = "sets.new_side_before_done";
     public const string StartClaimAvailable = "start.claim_available";
     public const string StartHashKeys = "start.hash_keys";

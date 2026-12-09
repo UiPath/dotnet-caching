@@ -19,9 +19,12 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
     // Runs on every ownership question, which a scan asks once per key it finds.
     public Action<string>? OnOwnerOf { get; set; }
 
+    // A group of set caches only: the key space lists no data pattern for it.
+    public bool SetsOnly { get; set; }
+
     public string PrefixOf(MoveSide side) => side == MoveSide.Standard ? standardPrefix : inPlacePrefix;
 
-    public IReadOnlyList<string> Patterns(string group, MoveSide side) => [PrefixOf(side) + "*"];
+    public IReadOnlyList<string> Patterns(string group, MoveSide side) => SetsOnly ? [] : [PrefixOf(side) + "*"];
 
     public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) => [$"{PrefixOf(side)}{cacheId}:*"];
 

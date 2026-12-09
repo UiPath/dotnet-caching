@@ -140,6 +140,7 @@ internal sealed partial class KeyMoveNode
         _recycle = _setup.RecycleConnections ?? connector.ForceReconnect;
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
         var wiring = await StartWiringAsync(cancellationToken).ConfigureAwait(false);
+        _instanceRun = InstanceRunOf();
         if (_versions.Any && adverts is null)
         {
             _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "version_adverts_unavailable", "Version evidence uses the durable sets and anchors because no advert source is configured."));
@@ -171,6 +172,7 @@ internal sealed partial class KeyMoveNode
         {
             StartDriver(wiring, names, token);
             loops.Add(Task.Run(() => RunUpkeepAsync(names, token), CancellationToken.None));
+            loops.AddRange(MoverLoops(token));
         }
 
         _loops = [.. loops];
@@ -214,6 +216,7 @@ internal sealed partial class KeyMoveNode
                     _driver = null;
                     _loops = [];
                     Runtime = null;
+                    StopInstanceRun();
                     var wiring = _wiring;
                     _wiring = null;
                     await CloseClaimConnectionAsync(wiring?.ClaimConnection).ConfigureAwait(false);
@@ -433,7 +436,7 @@ internal sealed partial class KeyMoveNode
             mode.Claim ?? _setup.Claim,
             claimConnection,
             new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
-            new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
+            mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
             mode.Monitored,
             mode.Pause);
     }
@@ -483,7 +486,7 @@ internal sealed partial class KeyMoveNode
                 _setup.Facts,
                 wiring.Claim ?? throw new InvalidOperationException("The key move claim has no connection."),
                 wiring.Data,
-                new InventoryMoverStatus(wiring.Inventory, _time, _setup.MoverFinishedPass ?? wiring.Passes.FinishedAfterAckAsync, _setup.State.ReplicaLagMax, _setup.MoverFinishedPass is null ? wiring.Passes.EvidenceAsync : null),
+                MoverDrain ?? new InventoryMoverStatus(wiring.Inventory, _time, _setup.MoverFinishedPass ?? wiring.Passes.FinishedAfterAckAsync, _setup.State.ReplicaLagMax, _setup.MoverFinishedPass is null ? wiring.Passes.EvidenceAsync : null),
                 g => _leases[g].HoldsLease,
                 _monitor,
                 _ownScope,
@@ -497,7 +500,8 @@ internal sealed partial class KeyMoveNode
                 group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
                 group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),
                 wiring.Sets,
-                wiring.Pause),
+                wiring.Pause,
+                _instanceRun?.Streams),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),
@@ -822,7 +826,7 @@ internal sealed partial class KeyMoveNode
         IMoveClaim? Claim,
         IConnectionMultiplexer? ClaimConnection,
         DoneSweep DoneSweep,
-        SetDrainGate Sets,
+        ISetDrain Sets,
         IStateReader Monitored,
         InstanceMovePass? Pause)
     {

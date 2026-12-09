@@ -55,11 +55,6 @@ internal sealed class InstanceMover
         ArgumentNullException.ThrowIfNull(scans);
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
-        if (scans.Count == 0)
-        {
-            throw new ArgumentException("The mover needs at least one scan.", nameof(scans));
-        }
-
         _group = group;
         _witness = witness ?? throw new ArgumentNullException(nameof(witness));
         _sides = sides ?? throw new ArgumentNullException(nameof(sides));
@@ -169,7 +164,8 @@ internal sealed class InstanceMover
             return await RestartAsync(pass, state, why, cancellationToken).ConfigureAwait(false);
         }
 
-        return pass.Ended ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : await PageAsync(pass, state, cancellationToken).ConfigureAwait(false);
+        // An empty plan, a group with no string cache, ends each pass at once.
+        return pass.Ended || _scans.Length == 0 ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : await PageAsync(pass, state, cancellationToken).ConfigureAwait(false);
     }
 
     // The sweep only deletes, so it never waits for room.

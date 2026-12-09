@@ -12,4 +12,11 @@ internal sealed record InstanceNodeParts(
     SideCapabilities Destination,
     InstanceRollWatch Rolls,
     IStateTopology SourceTopology,
-    IStateTopology DestinationTopology);
+    IStateTopology DestinationTopology)
+{
+    /// <summary>The parts of the leader's mover; null runs no mover.</summary>
+    public InstanceMoverParts? Movers { get; init; }
+
+    /// <summary>The streams of each group; null retires none.</summary>
+    public InstanceStreamParts? Streams { get; init; }
+}

@@ -49,6 +49,9 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
         }
     }
 
+    /// <summary>The stream keys of a group's caches; empty for any other group.</summary>
+    public IReadOnlyList<string> KeysOf(string group) => streams.TryGetValue(group, out var held) ? held.Keys : [];
+
     /// <summary>The stream keys of a group's caches, and the key starts of their versions.</summary>
     internal sealed record Streams(string[] Keys, string[] Prefixes);
 }

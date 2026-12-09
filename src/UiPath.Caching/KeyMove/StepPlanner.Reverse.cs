@@ -99,6 +99,11 @@ internal static partial class StepPlanner
             return sets;
         }
 
+        if (await StreamsLeftAsync(i, ReceivingNotEmpty, KeyMoveGateIds.WayBackStreamsDrained).ConfigureAwait(false) is { } streams)
+        {
+            return streams;
+        }
+
         return new StepPlan(StepKind.Transit, new TransitionSpec("X10", KeyMoveStates.Off, "none", 0, WayBack: true, ReleaseClaim: i.State.Claim.Length > 0, Pre: PreStep.SweepStandard, Binding: BindingChange.ClearAll));
     }
 

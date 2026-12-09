@@ -1,7 +1,7 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <param name="sets">The set caches' drained side, which a discard approval is bound to; null when the node has no set cache.</param>
-internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, SetDrainGate? sets = null)
+internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null)
 {
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
 
