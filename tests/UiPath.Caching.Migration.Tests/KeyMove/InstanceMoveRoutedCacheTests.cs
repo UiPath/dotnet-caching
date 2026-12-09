@@ -88,6 +88,20 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
     }
 
     [Fact]
+    public async Task A_transport_with_the_source_topics_announces_on_them_in_place_of_the_library_topics()
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(KeyMoveStates.Off);
+        var source = new FakeBus();
+        var routed = Routed(rig, destination: new FakeBus(), source: source);
+
+        (await routed.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.Committed);
+
+        source.Events.Count(e => e.Data?.Key == "k").Should().Be(1);
+        Bus.Events.Should().NotContain(e => e.Data != null && e.Data.Key == "k");
+    }
+
+    [Fact]
     public async Task After_a_forward_move_the_direct_topic_still_takes_each_change_on_the_source()
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture);
@@ -208,7 +222,7 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
     private static KeyMoveBinding<Item> Binding(InstanceMoveRig rig, bool noOrigin) =>
         new(ItemCodec.Instance, ItemCodec.Instance, key => key, key => rig.Kit.LibraryPrefix + key, noOrigin);
 
-    private RoutedCache<Item> Routed(InstanceMoveRig rig, KeyMoveBinding<Item>? binding = null, FakeBus? destination = null, bool direct = false)
+    private RoutedCache<Item> Routed(InstanceMoveRig rig, KeyMoveBinding<Item>? binding = null, FakeBus? destination = null, bool direct = false, FakeBus? source = null)
     {
         var registration = new RouterCacheRegistration<Item>
         {
@@ -224,7 +238,7 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         var parts = Parts(new FakeMigrationCache()) with
         {
             InstanceMoves = _ => rig.Runtime,
-            InstanceTransports = destination is null ? null : _ => new InstanceTransport(destination.For(new Uri("urn:self")), new InstanceListening()),
+            InstanceTransports = destination is null ? null : _ => new InstanceTransport(destination.For(new Uri("urn:self")), new InstanceListening(), source?.For(new Uri("urn:self"))),
             DirectTopics = direct ? new ItemTopic() : null,
         };
         core.UseLibrary(_ => Task.FromResult(parts));

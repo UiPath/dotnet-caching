@@ -59,9 +59,9 @@ internal static partial class SideProbe
     private const int DefaultScanCount = 1000;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
-    public static async Task<SideCapabilities> ProbeConnectorAsync(RedisConnector connector, string probePrefix, string scanPattern, CancellationToken cancellationToken)
+    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, CancellationToken cancellationToken)
     {
-        var options = await connector.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false);
+        var options = await SideConnections.ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
         return await ProbeAsync(connector.Database, probePrefix, scanPattern, peerOptions: options, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 

@@ -65,6 +65,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         _telemetryProvider = telemetryProvider;
         _logger = logger;
         _streamOptions = streamOptionsAccessor.Value;
+        GroupHold = _streamOptions.GroupHold;
         _redisOptions = redisOptionsAccessor.Value;
         _cacheOptions = cacheOptionsAccessor.Value;
         _cancellationToken = _cancellationTokenSource.Token;

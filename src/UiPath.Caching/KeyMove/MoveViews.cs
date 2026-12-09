@@ -57,13 +57,28 @@ internal sealed class MoveViews : IDisposable
         ArgumentNullException.ThrowIfNull(sourceCacheOptions);
         ArgumentNullException.ThrowIfNull(destinationCacheOptions);
         var options = destinationCacheOptions.InstanceMove ?? throw new InvalidOperationException("An instance move is not configured.");
-        options.Validate(sourceCacheOptions.ReadFrom, destinationCacheOptions.ReadFrom, keyMoveConfigured);
+        return await CreateAsync(options, destination, sourceCacheOptions.KeyPrefix, sourceCacheOptions.ReadFrom, destinationCacheOptions.ReadFrom, keyMoveConfigured, logger, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The views of an instance move from <see cref="InstanceMoveOptions.Source"/> to <paramref name="destination"/>, with the options validated and the source prefix tagged.</summary>
+    public static async Task<MoveViews> CreateAsync(
+        InstanceMoveOptions options,
+        IRedisConnector destination,
+        string configuredSourcePrefix,
+        RedisReadFrom sourceReadFrom,
+        RedisReadFrom destinationReadFrom,
+        bool keyMoveConfigured,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate(sourceReadFrom, destinationReadFrom, keyMoveConfigured);
         if (ReferenceEquals(options.Source, destination))
         {
             throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
         }
 
-        var views = await CreateAsync(options.Source, destination, sourceCacheOptions.KeyPrefix, logger, cancellationToken).ConfigureAwait(false);
+        var views = await CreateAsync(options.Source, destination, configuredSourcePrefix, logger, cancellationToken).ConfigureAwait(false);
         if (views.SourcePrefix.StartsWith('{') && views.SourcePrefix.EndsWith("}:", StringComparison.Ordinal) &&
             views.SourcePrefix.IndexOf('}') == views.SourcePrefix.Length - 2 && RedisHashTag.HasValidTag(views.SourcePrefix))
         {
