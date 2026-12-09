@@ -49,6 +49,7 @@ internal static class StateFields
     public const string ExitSettleGeneration = "xs:g";
     public const string ExitSettleSource = "xs:sr";
     public const string ExitSettleDestination = "xs:dr";
+    public const string ExitSettleConfirmed = "xs:c";
     public const string GatedTransit = "gatedTransit";
     public const string HoldOp = "hold:op";
     public const string HoldAuto = "hold:auto";

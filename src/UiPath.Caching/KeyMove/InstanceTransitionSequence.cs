@@ -393,7 +393,12 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (ExitSettleRecord.Of(state) is { } settle)
         {
-            return await SettleExitAsync(group, settle, null, episode, cancellationToken).ConfigureAwait(false);
+            return await ResumeOpenExitAsync(group, state, settle, episode, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (ExitSettleRecord.Released(state) is { } released)
+        {
+            return await EnterExitAsync(group, state, released, ExitSettleRecord.ConfirmedGeneration(state)!, episode, cancellationToken).ConfigureAwait(false);
         }
 
         // A surviving commit record proves the transition crossed the no-abandon boundary even if the state lost its marker.
