@@ -25,6 +25,72 @@ public class StepPlannerStartTests
     }
 
     [Fact]
+    public async Task A_peer_with_a_cache_registered_with_no_source_blocks_the_start_and_names_the_cache_and_the_node()
+    {
+        var plan = await DecideAsync(Advertising(Input(ReadyOff()), "n2", NodeAdvert.Sourceless(Group, ["items"])));
+
+        Blocked(plan, KeyMoveGateIds.StartSourcelessCache);
+        plan.AlertList.Single().Detail.Should().Contain("items on n2");
+    }
+
+    [Fact]
+    public async Task A_node_keying_a_set_cache_on_the_new_side_blocks_the_start_and_is_named()
+    {
+        var plan = await DecideAsync(Advertising(Input(ReadyOff()), "n1", NodeAdvert.NewSideSets(Group, ["q"])));
+
+        Blocked(plan, KeyMoveGateIds.SetsNewSideBeforeDone);
+        plan.AlertList.Single().Detail.Should().Contain($"{KeyMoveGateIds.SetsNewSideBeforeDone}:q on n1");
+    }
+
+    [Fact]
+    public async Task The_leader_keying_a_set_cache_on_the_new_side_blocks_the_start_with_no_advert_of_its_own()
+    {
+        var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { NewSideSets = ["q"] }));
+
+        Blocked(plan, KeyMoveGateIds.SetsNewSideBeforeDone);
+        plan.AlertList.Single().Detail.Should().Contain($"{KeyMoveGateIds.SetsNewSideBeforeDone}:q");
+    }
+
+    [Fact]
+    public async Task The_registered_facts_block_the_start_on_a_set_cache_keyed_on_the_new_side_only_for_a_group_on_one_server()
+    {
+        KeyMoveCache[] caches = [new("q", Group, true, false, false, null, "l:q:*", k => "n:q:" + k, k => k, "n:q:*", k => "n:q:" + k, k => k, Kind: KeyMoveKind.Set)];
+
+        var plain = await DecideAsync(Input(ReadyOff(), facts: new RegisteredGroupFacts(caches, claimWired: true)));
+        var instances = await DecideAsync(Input(ReadyOff(), facts: new RegisteredGroupFacts(caches, claimWired: true, instanceGroups: [Group])));
+
+        Blocked(plain, KeyMoveGateIds.SetsNewSideBeforeDone);
+        plain.AlertList.Single().Detail.Should().Contain($"{KeyMoveGateIds.SetsNewSideBeforeDone}:q");
+        instances.AlertList.Should().NotContain(a => a.Detail.Contains(KeyMoveGateIds.SetsNewSideBeforeDone, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_group_over_two_instances_starts_though_its_set_cache_keys_the_same_on_both_sides()
+    {
+        var plan = await DecideAsync(Advertising(Input(ReadyOff(), facts: new FakeGroupFacts { NewSideSets = ["q"], OnInstances = true }), "n1", NodeAdvert.NewSideSets(Group, ["q"])));
+
+        plan.AlertList.Should().NotContain(a => a.Detail.Contains(KeyMoveGateIds.SetsNewSideBeforeDone, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Over_two_instances_a_set_cache_keyed_the_same_on_both_sides_passes_readiness()
+    {
+        var input = Advertising(Input(ReadyOff(), facts: new FakeGroupFacts { NewSideSets = ["q"] }), "n1", NodeAdvert.NewSideSets(Group, ["q"]));
+
+        StartGates.Readiness(input, Defaults, sidesOnInstances: true).Should().NotContain(f => f.Gate == KeyMoveGateIds.SetsNewSideBeforeDone);
+        StartGates.Readiness(input, Defaults).Should().Contain(new GateFailure(KeyMoveGateIds.SetsNewSideBeforeDone, "q; q on n1"));
+    }
+
+    [Fact]
+    public async Task This_node_and_a_peer_with_caches_that_have_no_source_are_named_apart()
+    {
+        var plan = await DecideAsync(Advertising(Input(ReadyOff(), facts: new FakeGroupFacts { Sourceless = ["own"] }), "n2", NodeAdvert.Sourceless(Group, ["items"])));
+
+        Blocked(plan, KeyMoveGateIds.StartSourcelessCache);
+        plan.AlertList.Single().Detail.Should().Contain("own; items on n2");
+    }
+
+    [Fact]
     public async Task A_router_group_takes_the_move_claim_at_X1()
     {
         var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { Claims = true }));

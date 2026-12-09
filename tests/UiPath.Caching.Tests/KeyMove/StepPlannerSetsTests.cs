@@ -73,6 +73,41 @@ public class StepPlannerSetsTests
         (await DecideAsync(Input(ReadyOff(), sets: Sets([], SetResidue.None)))).Spec!.Code.Should().Be("X1");
     }
 
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task A_node_keying_a_set_on_the_new_side_holds_the_step_though_the_leader_holds_no_set(string step)
+    {
+        var (state, _, code, _, input) = Case(step);
+
+        var plan = await DecideAsync(Advertising(input(state, null), "n2", NodeAdvert.NewSideSets(Group, ["q"])));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().Contain(new StageAlert(code, $"{KeyMoveGateIds.SetsNewSideBeforeDone}:q on n2"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task Over_two_instances_a_set_keyed_the_same_on_both_sides_holds_no_step(string step)
+    {
+        var (state, _, _, _, input) = Case(step);
+
+        var plan = await DecideAsync(Advertising(input(state, null), "n2", NodeAdvert.NewSideSets(Group, ["q"])) with { Facts = new FakeGroupFacts { NewSideSets = ["q"], OnInstances = true } });
+
+        plan.AlertList.Should().NotContain(a => a.Detail.Contains(KeyMoveGateIds.SetsNewSideBeforeDone, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task The_leader_keying_a_set_on_the_new_side_holds_the_step_with_no_advert_of_its_own(string step)
+    {
+        var (state, _, code, _, input) = Case(step);
+
+        var plan = await DecideAsync(input(state, null) with { Facts = new FakeGroupFacts { NewSideSets = ["q"] } });
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().Contain(new StageAlert(code, $"{KeyMoveGateIds.SetsNewSideBeforeDone}:q"));
+    }
+
     [Fact]
     public async Task A_group_with_no_set_cache_reads_no_side()
     {

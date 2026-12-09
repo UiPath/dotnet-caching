@@ -5,7 +5,8 @@ internal static class StartGates
 {
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
-    public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options)
+    /// <param name="sidesOnInstances">The two sides are two instances, where a set cache keys the same on both, so the new-side check does not apply.</param>
+    public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options, bool sidesOnInstances = false)
     {
         var failures = new List<GateFailure>();
         AddNodeListFailures(i, options, failures);
@@ -22,14 +23,33 @@ internal static class StartGates
         }
 
         AddCacheRegistrationFailures(i, failures);
-        if (i.Facts is ISourcelessGroups { } registered && registered.SourcelessCaches(i.Group) is { Count: > 0 } sourceless)
+        if (Sourceless(i) is { Length: > 0 } sourceless)
         {
             // A node that restarts during the move cannot attach a cache that has no source until the group is Done and swept.
-            failures.Add(new GateFailure(KeyMoveGateIds.StartSourcelessCache, string.Join(',', sourceless)));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSourcelessCache, sourceless));
+        }
+
+        if (!sidesOnInstances && NewSideSets(i) is { Length: > 0 } newSide)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.SetsNewSideBeforeDone, newSide));
         }
 
         return failures;
     }
+
+    /// <summary>The caches of the group registered with no source, here or on any fresh node; empty for none.</summary>
+    public static string Sourceless(StepInput i) =>
+        Holders(i, i.Facts is ISourcelessGroups registered ? registered.SourcelessCaches(i.Group) : [], a => a.SourcelessOf(i.Group));
+
+    /// <summary>The set caches of the group keyed on the new side, here or on any fresh node, which only a done group allows; empty for none.</summary>
+    public static string NewSideSets(StepInput i) =>
+        Holders(i, i.Facts is INewSideSetGroups registered ? registered.NewSideSetCaches(i.Group) : [], a => a.NewSideSetsOf(i.Group));
+
+    /// <summary>The group's sides are two instances, where a set keys the same on both.</summary>
+    public static bool SidesOnInstances(StepInput i) => i.Facts is INewSideSetGroups registered && registered.SidesOnInstances(i.Group);
+
+    /// <summary>The advertised nodes whose advert is not fresh.</summary>
+    public static string StaleNodes(StepInput i) => string.Join(',', i.Advertised.Where(a => !i.Fresh.Contains(a)).Select(a => a.Node));
 
     public static List<GateFailure> DryRun(StepInput i, string unsettled)
     {
@@ -178,6 +198,19 @@ internal static class StartGates
         {
             failures.Add(new GateFailure(KeyMoveGateIds.StartCacheSet, drift));
         }
+    }
+
+    // This node's caches come first and bare; each fresh node's follow as "caches on node".
+    private static string Holders(StepInput i, IReadOnlyList<string> own, Func<NodeAdvert, IReadOnlyList<string>> of)
+    {
+        var parts = new List<string>();
+        if (own.Count > 0)
+        {
+            parts.Add(string.Join(',', own));
+        }
+
+        parts.AddRange(i.Fresh.Select(a => (a.Node, Caches: of(a))).Where(a => a.Caches.Count > 0).Select(a => $"{string.Join(',', a.Caches)} on {a.Node}"));
+        return string.Join("; ", parts);
     }
 
     private static string Nodes(StepInput i, Func<NodeAdvert, bool> predicate) => string.Join(',', i.Fresh.Where(predicate).Select(a => a.Node));

@@ -454,6 +454,15 @@ public sealed partial class InstanceMoveGateTests
         }
     }
 
+    [Fact]
+    public async Task An_instance_start_passes_with_a_set_cache_keyed_the_same_on_both_sides()
+    {
+        var input = Ready();
+        var keyed = input.Start.Advertised.Select(a => a with { Tokens = [.. a.Tokens, NodeAdvert.NewSideSets(Group, ["q"])] }).ToArray();
+
+        (await CheckAsync(input with { Start = input.Start with { Advertised = keyed, Fresh = keyed, Facts = new FakeGroupFacts { NewSideSets = ["q"] } } })).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

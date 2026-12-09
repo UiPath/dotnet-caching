@@ -111,6 +111,13 @@ internal static class PlannerKit
     public static IReadOnlyList<NodeAdvert> Fleet(StateRecord? acks = null, int? fl = 3, int count = 2) =>
         [.. Enumerable.Range(1, count).Select(n => Advert("n" + n, fl: fl, ca: acks is null ? "a" : string.Join(',', acks.CacheIds), acks: acks))];
 
+    /// <summary>The input with <paramref name="token"/> added to the advert of <paramref name="node"/>.</summary>
+    public static StepInput Advertising(StepInput input, string node, string token)
+    {
+        IReadOnlyList<NodeAdvert> nodes = [.. input.Fresh.Select(a => a.Node == node ? a with { Tokens = [.. a.Tokens, token] } : a)];
+        return input with { Fresh = nodes, Advertised = nodes };
+    }
+
     public static FlagVerdict Verdict(int? min = 3, int? lowered = null, int fresh = 2, bool missing = false, TimeSpan? confirmed = null) =>
         new(fresh, missing, min, lowered, confirmed ?? TimeSpan.Zero);
 

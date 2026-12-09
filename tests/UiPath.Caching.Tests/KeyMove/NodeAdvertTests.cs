@@ -97,6 +97,30 @@ public class NodeAdvertTests
     }
 
     [Fact]
+    public void A_node_advertises_its_caches_with_no_source_and_its_sets_on_the_new_side_only_when_it_has_some()
+    {
+        var gate = new EpochGate();
+        var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        var poller = new StageFlagPoller(new Flags(null), _ => true, new KeyMoveStateOptions(), _time);
+        KeyMoveAdvertTokens Tokens(IReadOnlyList<string> sourceless, IReadOnlyList<string> sets) =>
+            new([new GroupRegistration(Group, false, true)], _ => ["a", "b", "q"], poller, monitor, gate, monitor, sourceless: _ => sourceless, newSideSets: _ => sets);
+
+        var list = new List<string>();
+        Tokens(["b", "a"], ["q"]).AddTo(list);
+        var plain = new List<string>();
+        Tokens([], []).AddTo(plain);
+
+        list.Should().Contain(["ns=g1:a,b", "sn=g1:q"]);
+        var advert = new NodeAdvert("n", TimeSpan.Zero, list);
+        advert.SourcelessOf(Group).Should().Equal("a", "b");
+        advert.NewSideSetsOf(Group).Should().Equal("q");
+        advert.SourcelessOf("g").Should().BeEmpty("a group whose name prefixes another is not confused");
+        plain.Should().NotContain(t => t.StartsWith("ns=", StringComparison.Ordinal) || t.StartsWith("sn=", StringComparison.Ordinal));
+        new NodeAdvert("old", TimeSpan.Zero, plain).NewSideSetsOf(Group).Should().BeEmpty("an older build keys the old side");
+    }
+
+    [Fact]
     public void A_view_above_5_reads_as_5()
     {
         new NodeAdvert("n", TimeSpan.Zero, ["fl=g1:9"]).FlagOf(Group).Should().Be(5);

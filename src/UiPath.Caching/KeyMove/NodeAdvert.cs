@@ -12,6 +12,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public const int SnapshotBucket = 5;
 
     private const string ReadersPrefix = "km_readers=";
+    private const string CachesPrefix = "ca=";
+    private const string SourcelessPrefix = "ns=";
+    private const string NewSideSetsPrefix = "sn=";
 
     public bool HasKm => Has(Km);
 
@@ -53,6 +56,12 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     public static string InPlaceReaders(string group) => ReadersPrefix + group;
 
+    /// <summary>The token of the caches of the group this node registers with no source.</summary>
+    public static string Sourceless(string group, IEnumerable<string> cacheIds) => Ids(SourcelessPrefix, group, cacheIds);
+
+    /// <summary>The token of the set caches of the group this node keys on the new side.</summary>
+    public static string NewSideSets(string group, IEnumerable<string> cacheIds) => Ids(NewSideSetsPrefix, group, cacheIds);
+
     public static string FormatSettled(string group) => $"km_format_settled={group}";
 
     public bool HasInPlaceReaders(string group) => Has(InPlaceReaders(group));
@@ -75,15 +84,13 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public long? Recycled(string group) => long.TryParse(Value("rc=", group), NumberStyles.None, CultureInfo.InvariantCulture, out var ep) ? ep : null;
 
     /// <summary>The registered cache ids the node advertised for the group, sorted; null when it advertised none.</summary>
-    public IReadOnlyList<string>? CachesOf(string group)
-    {
-        if (Value("ca=", group) is not { } ids)
-        {
-            return null;
-        }
+    public IReadOnlyList<string>? CachesOf(string group) => IdsOf(CachesPrefix, group);
 
-        return ids.Length == 0 ? [] : [.. ids.Split(',').Order(StringComparer.Ordinal)];
-    }
+    /// <summary>The caches of the group the node registers with no source; empty for none or an older build.</summary>
+    public IReadOnlyList<string> SourcelessOf(string group) => IdsOf(SourcelessPrefix, group) ?? [];
+
+    /// <summary>The set caches of the group the node keys on the new side; empty for none or an older build, which keys the old side.</summary>
+    public IReadOnlyList<string> NewSideSetsOf(string group) => IdsOf(NewSideSetsPrefix, group) ?? [];
 
     /// <summary>The version the node advertised for <paramref name="cacheId"/>; null when it advertised none.</summary>
     public string? VersionOf(string cacheId)
@@ -123,7 +130,19 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     public bool Acknowledges(string group, StateRecord state) => IdentityOf(group) is { } identity && identity.Matches(state);
 
+    private static string Ids(string prefix, string group, IEnumerable<string> cacheIds) => $"{prefix}{group}:{string.Join(',', cacheIds.Order(StringComparer.Ordinal))}";
+
     private static int? Int(string? text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    private IReadOnlyList<string>? IdsOf(string prefix, string group)
+    {
+        if (Value(prefix, group) is not { } ids)
+        {
+            return null;
+        }
+
+        return ids.Length == 0 ? [] : [.. ids.Split(',').Order(StringComparer.Ordinal)];
+    }
 
     private string? Value(string key, string group)
     {

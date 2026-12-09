@@ -159,6 +159,32 @@ public class StepPlannerReverseTests
     }
 
     [Fact]
+    public async Task The_abandon_is_refused_while_this_node_or_a_peer_registers_a_cache_with_no_source()
+    {
+        var done = State("S5", ep: 20, nPop: 1, prev: "S4:fwd:1:19:id19").Approved(ApprovalKinds.Abandon);
+        var abandon = Input(done, flag: Verdict(min: 5), facts: new FakeGroupFacts { AcceptRefill = true });
+
+        var peer = await DecideAsync(Advertising(abandon, "n2", NodeAdvert.Sourceless(Group, ["items"])));
+        var own = await DecideAsync(Input(done, flag: Verdict(min: 5), facts: new FakeGroupFacts { AcceptRefill = true, Sourceless = ["own"] }));
+
+        peer.Kind.Should().Be(StepKind.None);
+        peer.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("abandon_refused", "a cache has no source: items on n2"));
+        own.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("abandon_refused", "a cache has no source: own"));
+    }
+
+    [Fact]
+    public async Task The_abandon_waits_while_a_node_advert_is_stale()
+    {
+        var done = State("S5", ep: 20, nPop: 1, prev: "S4:fwd:1:19:id19").Approved(ApprovalKinds.Abandon);
+        var abandon = Input(done, flag: Verdict(min: 5), facts: new FakeGroupFacts { AcceptRefill = true });
+
+        var plan = await DecideAsync(abandon with { Fresh = [.. abandon.Fresh.Where(a => a.Node != "n2")] });
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("abandon_refused", "a node advert is stale: n2"));
+    }
+
+    [Fact]
     public async Task A_cold_start_in_progress_is_continued_from_its_marker()
     {
         var flipped = State("S0", "none", ep: 21, prev: "S5:fwd:1:20:id20").With((StateFields.ColdStart, "tok"));

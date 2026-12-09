@@ -116,7 +116,7 @@ public sealed class KeyMoveBuilder
         var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)])).ToArray();
         var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key)).GroupBy(r => r.Value.Group, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
-        var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless);
+        var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
         var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl));
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
