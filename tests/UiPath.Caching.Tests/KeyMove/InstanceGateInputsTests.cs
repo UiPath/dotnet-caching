@@ -41,6 +41,15 @@ public sealed class InstanceGateInputsTests
         InstanceGateInputs.Acknowledged([PlannerKit.Advert("n1", acks: prior), PlannerKit.Advert("n2", acks: stored)], PlannerKit.Group, stored, Fresh).Should().Be(drained);
     }
 
+    [Fact]
+    public void A_pending_state_is_not_drained_while_a_node_acknowledges_an_older_identity()
+    {
+        var stored = PlannerKit.State("S1", ep: 10, durable: false, prev: "S0:none:0:9:id9");
+
+        InstanceGateInputs.Acknowledged([PlannerKit.Advert("n1", acks: PlannerKit.State("S0", ep: 8)), PlannerKit.Advert("n2", acks: stored)], PlannerKit.Group, stored, Fresh)
+            .Should().BeFalse("an older identity is neither the stored state nor its committed predecessor");
+    }
+
     [Theory]
     [InlineData("127.0.0.1:1,allowAdmin=true", true)]
     [InlineData("127.0.0.1:1", false)]

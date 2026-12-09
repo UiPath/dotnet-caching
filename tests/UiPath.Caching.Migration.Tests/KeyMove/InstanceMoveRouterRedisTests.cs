@@ -257,6 +257,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var key = new RedisKey("nodes" + _id);
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var capped = false;
+        var hanging = new TaskCompletionSource<IDatabase>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var advertiser = new RouterAdvertiser(
             new RouterAdvertisementStore(_ => ValueTask.FromResult<IDatabase>(_dst!.GetDatabase()), key),
             "n" + _id,
@@ -268,21 +270,31 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             NullLogger.Instance)
         {
             Mirror = new RouterAdvertisementStore(
-                _ =>
+                token =>
                 {
+                    token.Register(() => capped = true);
                     reached.TrySetResult();
-                    return new ValueTask<IDatabase>(new TaskCompletionSource<IDatabase>().Task);
+                    return new ValueTask<IDatabase>(hanging.Task);
                 },
                 key),
         };
 
-        var write = advertiser.WriteAsync(Ct);
-        await reached.Task.WaitAsync(Ct);
-        write.IsCompleted.Should().BeFalse("the mirror has not answered");
-        clock.Advance(TimeSpan.FromSeconds(1));
+        try
+        {
+            var write = advertiser.WriteAsync(Ct);
+            await reached.Task.WaitAsync(Ct);
+            write.IsCompleted.Should().BeFalse("the mirror has not answered");
+            clock.Advance(TimeSpan.FromSeconds(1));
 
-        (await write.WaitAsync(Ct)).Should().BeTrue();
-        (await _dst!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+            // The cap's timer runs inside Advance, so an uncapped write fails here and never waits.
+            capped.Should().BeTrue("the mirror write is given up after one interval");
+            (await write.WaitAsync(Ct)).Should().BeTrue();
+            (await _dst!.GetDatabase().HashExistsAsync(key, advertiser.Field)).Should().BeTrue();
+        }
+        finally
+        {
+            hanging.TrySetCanceled(Ct);
+        }
     }
 
     [Theory]
