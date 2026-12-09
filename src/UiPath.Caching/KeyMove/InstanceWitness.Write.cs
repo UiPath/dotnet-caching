@@ -4,6 +4,15 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceWitness
 {
+    /// <summary>The checkpoint records of a side that has one control slot, under the destination's slot as every write names them; null when a side needs a slot index.</summary>
+    internal CheckpointKeys? ExitCheckpointRecords(string group, RecordSide side)
+    {
+        var dst = placement.Names(RecordSide.Dst);
+        return dst.NeedsContractSlotIndex || placement.Names(RecordSide.Src).NeedsContractSlotIndex
+            ? null
+            : CheckpointRecords(group, dst.FixedContractSlot, side);
+    }
+
     /// <summary>One step of a writer program in a two-copy state: the effect under the control identity alone, WIT on the peer, then CHK on this side.</summary>
     /// <param name="step">Names the step, operation id included; the token is the identity's prefix and the step. Only a call that repeats the whole step resumes it: the writer gives each call a fresh operation id, so its retry adds new tokens.</param>
     /// <param name="bump">Replaces the fence and, when marking, sets the marker to the token, in the effect's own atomic step.</param>
@@ -27,10 +36,10 @@ internal sealed partial class InstanceWitness
 
     /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>
     /// <remarks>Read before the write's first step, so every proven token returned was applied on the side before the write's own effect there.</remarks>
-    internal Task<WitnessRoom> WitnessRoomAsync(string group, string logical, RecordSide side)
+    internal Task<WitnessRoom> WitnessRoomAsync(string group, string logical, RecordSide side, string id)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
-        return scripts(side).WitnessRoomAsync(records.Effect.Tokens, records.PeerWitnesses, records.Proven);
+        return scripts(side).WitnessRoomAsync(records.Effect.Control, records.Effect.Tokens, records.PeerWitnesses, records.Proven, id);
     }
 
     /// <summary>Adds the tokens of a write that did not end applied back to the proven set of a side, so a later write retires them.</summary>

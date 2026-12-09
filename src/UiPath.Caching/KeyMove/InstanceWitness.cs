@@ -17,6 +17,14 @@ internal sealed partial class InstanceWitness(
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 
+    /// <summary>A WIT or CHK reply other than success: a fence or a watched abort leaves the write unknown with its contract intact; any other reply loses the contract.</summary>
+    internal static CheckedMoveResult Unverified(long code, string reason) => code switch
+    {
+        MoveScripts.ExitFenced => new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.ExitFenced),
+        MoveScripts.WatchAborted => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason),
+        _ => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason) { LostContract = true },
+    };
+
     // A transaction the server discarded hides its cause, so a write sent alone to the same primary tells a refusal to serve from a client error.
     internal static async Task<bool> LeavesSideUnansweredAsync(Exception exception, MoveScripts at, RedisKey near, CancellationToken cancellationToken, bool memoryBound = true)
     {
@@ -218,24 +226,26 @@ internal sealed partial class InstanceWitness(
         var asked = other;
         try
         {
-            if (!await scripts(other).WriteWitnessAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest)).WaitAsync(cancellationToken).ConfigureAwait(false))
+            var witness = await scripts(other).WriteWitnessResultAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest))
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (witness != MoveScripts.Written)
             {
-                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, PeerWitnessUnverified) { LostContract = true };
+                return Unverified(witness, PeerWitnessUnverified);
             }
 
             asked = side;
-            var present = await local.CheckWitnessTokenAsync(effect.Control, effect.Tokens, id, token, records.Proven).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (present == true)
+            var present = await local.CheckWitnessTokenResultAsync(effect.Control, effect.Tokens, id, token, records.Proven).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (present == MoveScripts.Written)
             {
                 return applied;
             }
 
-            if (present == false)
+            if (present == MoveScripts.ExpectationFailed)
             {
                 reportRolled?.Invoke(group, logical, side);
             }
 
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, LocalTokenUnverified) { LostContract = true };
+            return Unverified(present, LocalTokenUnverified);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException or OperationCanceledException)
         {

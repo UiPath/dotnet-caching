@@ -76,8 +76,8 @@ internal sealed partial class KeyMoveSetClient : ISetCache
 
     private static long Milliseconds(TimeSpan life) => Math.Max(1, (long)Math.Ceiling(life.TotalMilliseconds));
 
-    // A refusal under the identity or side the client planned with: the state moved on, so the call is planned again.
-    private static bool Replans(long code) => code is MoveScripts.IdentityMismatch or MoveScripts.DrainSideMismatch or MoveScripts.DrainNotDurable;
+    // A refusal under the identity or side the client planned with, or a side fenced for an exit: the state moved on, so the call is planned again.
+    private static bool Replans(long code) => code is MoveScripts.IdentityMismatch or MoveScripts.DrainSideMismatch or MoveScripts.DrainNotDurable or MoveScripts.ExitFenced;
 
     private static long Checked(long code) => code == MoveScripts.DrainBadArgument ? throw new InvalidOperationException(BadArgument) : code;
 

@@ -397,7 +397,7 @@ internal sealed partial class InstanceWitness
         return cleared switch
         {
             MoveScripts.Written => InstancePromotionOutcome.MarkerCleaned,
-            MoveScripts.IdentityMismatch => InstancePromotionOutcome.Refused,
+            MoveScripts.IdentityMismatch or MoveScripts.ExitFenced => InstancePromotionOutcome.Refused,
             _ => InstancePromotionOutcome.MarkerReplaced,
         };
     }

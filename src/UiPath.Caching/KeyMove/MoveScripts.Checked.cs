@@ -13,7 +13,7 @@ internal sealed partial class MoveScripts
     // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
     private const string WriterOption = "1";
 
-    private const string CheckedEffectScript = WitnessDigestLua + """
+    private const string CheckedEffectScript = ControlLiveLua + WitnessDigestLua + """
         local function check(command, ...)
           local reply = redis.pcall(command, ...)
           if type(reply) == 'table' and reply.err then
@@ -28,7 +28,9 @@ internal sealed partial class MoveScripts
         local indexed = ARGV[15] ~= ''
         local journaled = #KEYS > 5 and not indexed
         local function preconditions()
-          if check('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
+          local control = live(KEYS[1], ARGV[1])
+          if control == 'fenced' then return exit_fenced end
+          if control == 'changed' then return 0 end
           if journaled and check('HEXISTS', KEYS[6], ARGV[13]) ~= 0 then return 3 end
           if check('SISMEMBER', KEYS[5], ARGV[11]) ~= 0 then return 2 end
           if ARGV[18] ~= '1' and (check('GET', KEYS[2]) ~= value(2)
@@ -296,6 +298,7 @@ internal sealed partial class MoveScripts
             2 => new CheckedMoveResult(CheckedMoveOutcome.AlreadyApplied),
             3 => new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.JournalPending),
             4 => new CheckedMoveResult(CheckedMoveOutcome.Busy, BusyReason: CheckedMoveResult.TokenCapacity),
+            ExitFenced => new CheckedMoveResult(CheckedMoveOutcome.Refused, InstanceWriteResult.ExitFenced),
             _ => new CheckedMoveResult(CheckedMoveOutcome.Refused),
         };
     }
@@ -501,6 +504,7 @@ internal sealed partial class MoveScripts
     {
         var transaction = _db.CreateTransaction();
         var checks = CheckedConditions(transaction, keys, expected, token);
+        var unfenced = RequireUnfenced(transaction, keys.Control);
         var journalClear = journal is { } entry ? transaction.AddCondition(Condition.HashNotExists(entry.Key, entry.Field)) : null;
         var hasRoom = index.HasValue ? transaction.AddCondition(Condition.SetLengthLessThan(keys.Tokens, WitnessTokenLimit)) : null;
         var metadata = QueueCheckedMetadata(transaction, journal, index);
@@ -528,6 +532,11 @@ internal sealed partial class MoveScripts
 
         if (!executed)
         {
+            if (!unfenced.WasSatisfied)
+            {
+                return new CheckedMoveResult(CheckedMoveOutcome.Refused, InstanceWriteResult.ExitFenced);
+            }
+
             return await RefusedCheckedEffectAsync(keys, expected.Id, token, checks, journal, journalClear, hasRoom).ConfigureAwait(false);
         }
 

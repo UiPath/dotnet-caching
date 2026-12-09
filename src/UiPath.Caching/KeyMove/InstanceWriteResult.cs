@@ -12,6 +12,7 @@ internal readonly record struct InstanceWriteResult(InstanceWriteOutcome Outcome
     internal const string ReplicaUnconfirmed = InstanceWitness.ReplicaUnconfirmed;
     internal const string ReplicaUnavailable = "replica_unavailable";
     internal const string IdentityChanged = "identity_changed";
+    internal const string ExitFenced = "exit_fenced";
     internal const string Existed = "existed";
     internal const string ContractBroken = "contract_broken";
 
