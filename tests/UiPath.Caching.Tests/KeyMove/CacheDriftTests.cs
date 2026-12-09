@@ -27,17 +27,19 @@ public class CacheDriftTests(RedisContainerFixture fixture)
     }
 
     [Theory]
-    [InlineData(KeyMoveStates.Preparing, "origin", true)]
-    [InlineData(KeyMoveStates.Switching, "origin", false)]
-    [InlineData(KeyMoveStates.Switching, "other,refill", true)]
-    public async Task Switching_only_rebuilds_to_a_cache_set_that_keeps_a_NoOrigin_cache(string stage, string proposed, bool rebuild)
+    [InlineData(KeyMoveStates.Preparing, "origin", true, true)]
+    [InlineData(KeyMoveStates.Switching, "origin", true, false)]
+    [InlineData(KeyMoveStates.Switching, "other,refill", true, true)]
+    [InlineData(KeyMoveStates.Switching, "origin", false, true)]
+    public async Task Switching_only_rebuilds_an_instance_move_to_a_cache_set_that_keeps_a_NoOrigin_cache(string stage, string proposed, bool instance, bool rebuild)
     {
         var state = State(stage, caches: "origin+refill");
         var fleet = new[] { Advert("n1", ca: proposed, acks: state) };
         var facts = new RegisteredGroupFacts(
-        [
-            new KeyMoveCache("refill", Group, true, false, false, null, "*", key => key, key => key, "*", key => key, key => key),
-        ]);
+            [
+                new KeyMoveCache("refill", Group, true, false, false, null, "*", key => key, key => key, "*", key => key, key => key),
+            ],
+            instanceGroups: instance ? new HashSet<string>([Group], StringComparer.Ordinal) : null);
 
         var plan = await StepPlanner.DecideAsync(Input(state, fleet, facts: facts), Defaults);
 

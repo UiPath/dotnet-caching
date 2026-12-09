@@ -77,8 +77,9 @@ internal static partial class InstanceMoveGates
         {
             var read = side.ReadView ?? throw new InstanceEvidenceException("fleet_reader_unavailable");
             var sampled = input.Time.GetUtcNow();
+            var timestamp = input.Time.GetTimestamp();
             var view = await read(input.Start.Group, cancellationToken).ConfigureAwait(false);
-            return new ViewReading(view, sampled);
+            return new ViewReading(view, sampled, timestamp);
         }
     }
 
@@ -97,7 +98,7 @@ internal static partial class InstanceMoveGates
             return null;
         }
 
-        var elapsed = now - sample.At;
+        var elapsed = GateWindow.Age(sample.At, sample.Timestamp, input.Time);
         if (elapsed < TimeSpan.Zero || sample.View.Adverts.Any(node => node.Age < TimeSpan.Zero || node.Age > options.AdvertFresh - elapsed))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, $"{label}:stale_evidence"));
@@ -106,7 +107,7 @@ internal static partial class InstanceMoveGates
 
         foreach (var advert in sample.View.Adverts)
         {
-            window.Include(sample.At + (options.AdvertFresh - advert.Age));
+            window.Include(window.Captured(sample.At, sample.Timestamp, input.Time) + (options.AdvertFresh - advert.Age));
         }
 
         var nodes = sample.View.Adverts.Select(node => node with { Age = node.Age + elapsed }).ToArray();
@@ -241,7 +242,7 @@ internal static partial class InstanceMoveGates
 
     private readonly record struct CopyReadiness(bool Drain, bool Streams);
 
-    private sealed record ViewReading(InstanceSideView View, DateTimeOffset At);
+    private sealed record ViewReading(InstanceSideView View, DateTimeOffset At, long Timestamp);
 
     private sealed record StartSideReading(InstanceMovePreflight? Preflight, InstanceWaitProof? Wait);
 

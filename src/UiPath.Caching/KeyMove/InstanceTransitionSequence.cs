@@ -656,11 +656,12 @@ internal sealed partial class InstanceTransitionSequence(
     {
         var key = placement.State(group).Key;
         // A claim hook needs a write receipt from this connection even when the marker survived.
+        // A gated resend writes the marker again too, so it checks the holds placed since a lost reply.
         var refreshMarkerProof = episode.Sequence.AfterMarker is not null;
         var guarded = refreshMarkerProof && !episode.PastMarker;
         var write = await WriteStateAsync(
             episode,
-            gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof),
+            gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof || gate is not null),
             cancellationToken).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {

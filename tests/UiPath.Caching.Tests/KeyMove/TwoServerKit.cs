@@ -134,6 +134,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public Func<RecordSide, int, long>? WaitAcknowledgments { get; set; }
 
+    /// <summary>Fails the TIME read of a side while it returns true.</summary>
+    public Func<RecordSide, bool>? FailTime { get; set; }
+
     public Func<RecordSide, Role>? ReplicaRole { get; set; }
 
     /// <summary>Adjusts script TIME at a selected test transaction without adjusting the shared Redis server clock.</summary>
@@ -381,7 +384,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 return ReadAfterAsync(real, key, flags, before());
             }
 
-            if (method.Name == "get_Multiplexer" && WaitAcknowledgments is not null)
+            if (method.Name == "get_Multiplexer" && (WaitAcknowledgments is not null || FailTime is not null))
             {
                 return WithReplicaProof(real.Multiplexer, side, Kit.ExpectedReplicas ?? 0);
             }
@@ -402,7 +405,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private IConnectionMultiplexer WithReplicaProof(IConnectionMultiplexer real, RecordSide side, int replicas) =>
         InterceptingProxy.Wrap(real, (method, args) =>
-            WaitAcknowledgments is null ? InterceptingProxy.Proceed : method.Name switch
+            WaitAcknowledgments is null && FailTime is null ? InterceptingProxy.Proceed : method.Name switch
             {
                 nameof(IConnectionMultiplexer.GetServer) when args[0] is System.Net.EndPoint endpoint => WithServerProof(real.GetServer(endpoint), side, replicas),
                 nameof(IConnectionMultiplexer.GetServers) => real.GetServers().Select(server => WithServerProof(server, side, replicas)).ToArray(),
@@ -412,7 +415,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private IServer WithServerProof(IServer real, RecordSide side, int replicas) =>
         InterceptingProxy.Wrap(real, (method, args) => method.Name switch
         {
-            nameof(IServer.RoleAsync) => Task.FromResult(ReplicaRole?.Invoke(side) ?? FakeRoles.Master(replicas)),
+            nameof(IServer.TimeAsync) when FailTime?.Invoke(side) == true =>
+                Task.FromException<DateTime>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "TIME failed", null, CommandStatus.Sent)),
+            nameof(IServer.RoleAsync) when WaitAcknowledgments is not null => Task.FromResult(ReplicaRole?.Invoke(side) ?? FakeRoles.Master(replicas)),
             nameof(IServer.ExecuteAsync) when args is ["WAIT", object[] wait] && WaitAcknowledgments is { } acknowledge =>
                 Task.FromResult(RedisResult.Create(acknowledge(side, (int)wait[0]))),
             _ => InterceptingProxy.Proceed,

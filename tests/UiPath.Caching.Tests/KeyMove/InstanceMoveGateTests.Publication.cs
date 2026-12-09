@@ -334,6 +334,7 @@ public sealed partial class InstanceMoveGateTests
         var time = (ManualTimeProvider)input.Time;
         var options = CloseOptions with { CloseConfirm = TimeSpan.FromSeconds(8) };
         var samples = Channel.CreateUnbounded<bool>();
+        var stalled = false;
         input = input with
         {
             Source = Side(input.Source, null) with { Inventory = SlowInventoryAsync },
@@ -342,6 +343,7 @@ public sealed partial class InstanceMoveGateTests
 
         var verdict = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
 
+        stalled.Should().BeFalse("both fleet samplers kept their timers through the scan");
         verdict.Failures.Should().BeEmpty();
         verdict.Approval.Should().NotBeNull();
         time.TimerCount.Should().Be(0);
@@ -367,8 +369,15 @@ public sealed partial class InstanceMoveGateTests
         {
             for (var tick = 0; tick <= 4; tick++)
             {
-                await samples.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
-                await samples.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+                // Each sampler waits on a fake timer, so a missing timer fails here instead of waiting for a sample that never comes.
+                if (time.TimerCount < 2)
+                {
+                    stalled = true;
+                    break;
+                }
+
+                await samples.Reader.ReadAsync(ct);
+                await samples.Reader.ReadAsync(ct);
                 if (tick < 4)
                 {
                     time.Advance(options.AdvertFresh / 3);
@@ -403,13 +412,74 @@ public sealed partial class InstanceMoveGateTests
         var retiredAt = now.AddSeconds(-1);
         var soak = TimeSpan.FromSeconds(2);
         var options = CloseOptions with { CloseDelay = soak };
-        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, retiredAt)) };
+        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, retiredAt, input.Time)) };
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
 
         var verdict = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
 
         verdict.Failures.Should().BeEmpty();
         verdict.Approval!.ExpiresAt.Should().Be(retiredAt + soak);
+    }
+
+    [Fact]
+    public async Task A_leader_clock_step_back_after_a_flag_sample_cannot_keep_an_aged_advert_fresh()
+    {
+        var input = CloseInput(out var copied);
+        var time = (ManualTimeProvider)input.Time;
+        var aged = input.Start.Advertised.Select(node => node with { Age = CloseOptions.AdvertFresh - TimeSpan.FromSeconds(2) }).ToArray();
+        var stepped = false;
+        input = input with
+        {
+            Source = input.Source with
+            {
+                ReadView = (_, _) =>
+                {
+                    if (!stepped)
+                    {
+                        // The sample time is taken before this read. Five seconds pass on both clocks, then the wall clock steps back five seconds.
+                        stepped = true;
+                        time.Advance(TimeSpan.FromSeconds(5));
+                        time.JumpWall(TimeSpan.FromSeconds(-5));
+                    }
+
+                    return Task.FromResult(new InstanceSideView(copied, aged, input.Start.ViewStable));
+                },
+            },
+        };
+        var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
+
+        var verdict = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
+
+        stepped.Should().BeTrue();
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartNodeList && failure.Reason.EndsWith(":stale_evidence", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_leader_clock_step_back_after_the_canary_cannot_lengthen_the_approval(bool beforeTheGate)
+    {
+        var input = CloseInput(out var copied);
+        var time = (ManualTimeProvider)input.Time;
+        var early = beforeTheGate ? StepBackAfterCanary() : null;
+        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(early ?? StepBackAfterCanary()) };
+        var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
+
+        var verdict = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
+
+        verdict.Approval.Should().NotBeNull();
+        verdict.Approval!.Remaining().Should().BeLessThanOrEqualTo(CloseOptions.AdvertFresh - TimeSpan.FromSeconds(5));
+
+        InstanceCanaryEvidence StepBackAfterCanary()
+        {
+            var canary = Canary(copied, time.GetUtcNow(), time);
+
+            // Five seconds pass on both clocks, then the wall clock steps back five seconds.
+            time.Advance(TimeSpan.FromSeconds(5));
+            time.JumpWall(TimeSpan.FromSeconds(-5));
+            return canary;
+        }
     }
 
     [Fact]

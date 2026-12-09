@@ -128,6 +128,9 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return queues;
     }
 
+    // A gated rewrite of a record that already showed it, such as a marker resend, counts only by its own reply, as only that checked the gate.
+    private static bool Landed(RecordOp op, HashEntry[] held, HashEntry[] after) => op.Applied(after) && (op.Deadline == 0 || !op.Applied(held));
+
     private static RecordWrite? ReadBack(
         IReadOnlyList<RecordOp> ops,
         ConditionPlan[] plans,
@@ -141,7 +144,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         var unchanged = true;
         for (var i = 0; i < ops.Count; i++)
         {
-            applied &= plans[i].Writes is null || ops[i].Applied(after[i]);
+            applied &= plans[i].Writes is null || Landed(ops[i], held[i], after[i]);
             unchanged &= SameRecord(held[i], after[i]);
         }
 
@@ -153,7 +156,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
 
         for (var i = 0; i < codes.Length; i++)
         {
-            if (plans[i].Writes is not null && !ops[i].Applied(after[i]))
+            if (plans[i].Writes is not null && !Landed(ops[i], held[i], after[i]))
             {
                 codes[i] = RecordWrite.NoCode;
             }

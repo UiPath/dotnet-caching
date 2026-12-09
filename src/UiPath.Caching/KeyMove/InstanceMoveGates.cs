@@ -23,25 +23,25 @@ internal static partial class InstanceMoveGates
 
     public static Task<InstanceGateDecision> BeforeStartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
-        StartAsync(input, options, new GateWindow(Target: target), cancellationToken);
+        StartAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
     /// <summary>Only a group with a NoOrigin cache enters the separate switching stage.</summary>
     public static Task<InstanceGateDecision> BeforeSwitchAsync(
         InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
-        SwitchAsync(input, options, new GateWindow(Target: target), cancellationToken);
+        SwitchAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
     /// <summary>Receiving-group adverts are checked before the producers switch, after the receiving streams can be created.</summary>
     public static Task<InstanceGateDecision> BeforeCopyAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
-        CopyAsync(input, options, new GateWindow(Target: target), cancellationToken);
+        CopyAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
     public static Task<InstanceGateDecision> BeforeCloseAsync(
         InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
-        CloseAsync(input, options, new GateWindow(Target: target), cancellationToken);
+        CloseAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
     /// <summary>The close gate's primary inventory, in addition to the fleet, soak and stored-residue checks.</summary>
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
-        (await CloseAsync(input, new StageDriverOptions(), new GateWindow(), cancellationToken).ConfigureAwait(false)).Failures;
+        (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;
 
     private static async Task<InstanceGateDecision> StartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)

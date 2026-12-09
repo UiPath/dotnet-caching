@@ -24,7 +24,7 @@ internal static partial class InstanceMoveGates
 
         // Adverts may still refer to the committed predecessor while TRANSIT is pending.
         var evidence = input with { Start = input.Start with { State = prior } };
-        var window = new GateWindow(Pending: pending);
+        var window = new GateWindow(Pending: pending, Clock: input.Time);
         return InstanceGateApproval.Transition(pending.Prev, pending.State, pending.Direction, pending.NPop) switch
         {
             "X1" => StartAsync(evidence, options, window, cancellationToken),
@@ -48,11 +48,14 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision(failures);
         }
 
-        var now = input.Time.GetUtcNow();
+        var wall = input.Time.GetUtcNow();
+        var now = window.Now(input.Time);
         window.Include(now + options.AdvertFresh);
-        var expiresAt = window.ExpiresAt;
+
+        // The approval derives its lifetime from the wall clock, so the expiry moves by the wall clock's lag.
+        var expiresAt = window.ExpiresAt - (now - wall);
         var clockRegressionBound = input.DestinationClockRegressionBound!.Value;
-        if (expiresAt - now <= clockRegressionBound)
+        if (expiresAt - wall <= clockRegressionBound)
         {
             return new InstanceGateDecision([new GateFailure(GenerationGate, EvidenceExpired)]);
         }
@@ -141,11 +144,12 @@ internal static partial class InstanceMoveGates
         }
 
         input = input with { Start = input.Start with { State = prior } };
-        window.Include(canary.CompletedAt + options.AdvertFresh);
+        var completed = window.Captured(canary.CompletedAt, canary.CompletedTimestamp, input.Time);
+        window.Include(completed + options.AdvertFresh);
         var soak = CloseGates.Soak(input.Start, options);
         if (soak > TimeSpan.Zero)
         {
-            window.Include(canary.CompletedAt + soak);
+            window.Include(completed + soak);
         }
 
         var now = input.Time.GetUtcNow();
@@ -174,7 +178,8 @@ internal static partial class InstanceMoveGates
         }
 
         var now = input.Time.GetUtcNow();
-        if (canary.CompletedAt > now || now - canary.CompletedAt >= options.AdvertFresh)
+        var age = input.Time.GetElapsedTime(canary.CompletedTimestamp);
+        if (canary.CompletedAt > now || age < TimeSpan.Zero || now - canary.CompletedAt >= options.AdvertFresh || age >= options.AdvertFresh)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseCanary, CanaryExpired));
             return null;
@@ -206,11 +211,43 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private sealed record GateWindow(StateTarget? Target = null, StateRecord? Pending = null)
+    private sealed record GateWindow(StateTarget? Target = null, StateRecord? Pending = null, TimeProvider? Clock = null)
     {
         public bool AuthorizesTransition => Target is not null || Pending is not null;
 
+        public DateTimeOffset StartedAt { get; } = Clock?.GetUtcNow() ?? default;
+
+        public long StartedTimestamp { get; } = Clock?.GetTimestamp() ?? 0;
+
         public DateTimeOffset ExpiresAt { get; private set; } = DateTimeOffset.MaxValue;
+
+        /// <summary>A capture's age: the larger of its wall age and its monotonic age.</summary>
+        public static TimeSpan Age(DateTimeOffset at, long timestamp, TimeProvider time)
+        {
+            var wall = time.GetUtcNow() - at;
+            var monotonic = time.GetElapsedTime(timestamp);
+            return monotonic > wall ? monotonic : wall;
+        }
+
+        /// <summary>The later of the wall clock and the gate start plus monotonic elapsed time, so a wall clock step back cannot lengthen an approval.</summary>
+        public DateTimeOffset Now(TimeProvider time)
+        {
+            var wall = time.GetUtcNow();
+            if (Clock is null)
+            {
+                return wall;
+            }
+
+            var monotonic = StartedAt + time.GetElapsedTime(StartedTimestamp);
+            return monotonic > wall ? monotonic : wall;
+        }
+
+        /// <summary>A capture's moment on this gate's clock: the earlier of its wall stamp and the gate's now less its monotonic age.</summary>
+        public DateTimeOffset Captured(DateTimeOffset at, long timestamp, TimeProvider time)
+        {
+            var monotonic = Now(time) - time.GetElapsedTime(timestamp);
+            return monotonic < at ? monotonic : at;
+        }
 
         public void Reset() => ExpiresAt = DateTimeOffset.MaxValue;
 
