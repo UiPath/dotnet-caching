@@ -7,6 +7,12 @@ internal static partial class StepPlanner
     // C9 and the receiving-side checks: the side a step leaves behind holds no set, or an approved discard deletes exactly the sets it holds.
     private static async Task<StepPlan?> SetsLeftAsync(StepInput i, string side, string code, string gate)
     {
+        // A node keying a set on the new side hides its sets from a leader that drains only the old layout; over two instances both sides key the same.
+        if (!StartGates.SidesOnInstances(i) && StartGates.NewSideSets(i) is { Length: > 0 } newSide)
+        {
+            return StepPlan.Wait(code, $"{KeyMoveGateIds.SetsNewSideBeforeDone}:{newSide}");
+        }
+
         if (i.SetResidue is null)
         {
             return null;

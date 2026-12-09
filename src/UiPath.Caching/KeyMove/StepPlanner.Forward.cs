@@ -4,6 +4,7 @@ internal static partial class StepPlanner
 {
     private const string ReplicaUnhealthy = "replica_unhealthy";
     private const string ClosePending = "close_pending";
+    private const string AbandonRefused = "abandon_refused";
 
     private static async Task<StepPlan> StageStepAsync(StepInput i, StageDriverOptions options, StepSide side)
     {
@@ -35,7 +36,7 @@ internal static partial class StepPlanner
             return StepPlan.Nothing;
         }
 
-        var failures = StartGates.Readiness(i, options);
+        var failures = StartGates.Readiness(i, options, StartGates.SidesOnInstances(i));
         return failures.Count == 0
             ? await StartWithDryRunAsync(i, options).ConfigureAwait(false)
             : StartBlocked(failures);
@@ -271,9 +272,20 @@ internal static partial class StepPlanner
     {
         if (Approval.ValidFor(i.State, ApprovalKinds.Abandon) is not null)
         {
+            // A node that restarts after the abandon could not attach a cache that has no source, and a stale advert may hide one.
+            if (StartGates.StaleNodes(i) is { Length: > 0 } stale)
+            {
+                return StepPlan.Wait(AbandonRefused, $"a node advert is stale: {stale}");
+            }
+
+            if (StartGates.Sourceless(i) is { Length: > 0 } sourceless)
+            {
+                return StepPlan.Wait(AbandonRefused, $"a cache has no source: {sourceless}");
+            }
+
             return i.Facts.AllAcceptRefill(i.Group, i.State.CacheIds)
                 ? new StepPlan(StepKind.ColdStart)
-                : StepPlan.Wait("abandon_refused", "a cache does not accept a refill");
+                : StepPlan.Wait(AbandonRefused, "a cache does not accept a refill");
         }
 
         return i.Flag.Lowered is not null ? StepPlan.Wait("flag_below_closed", i.Group) : StepPlan.Nothing;

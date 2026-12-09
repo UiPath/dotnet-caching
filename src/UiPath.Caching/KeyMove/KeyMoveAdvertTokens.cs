@@ -4,6 +4,8 @@ namespace UiPath.Caching.KeyMove;
 
 /// <param name="recycled">The <c>ep</c> of the off identity after which the node recycled its data connections, or null.</param>
 /// <param name="versions">The version this node writes for each versioned cache, advertised whatever the state of its group.</param>
+/// <param name="sourceless">The caches of a group this node registers with no source.</param>
+/// <param name="newSideSets">The set caches of a group this node keys on the new side.</param>
 internal sealed class KeyMoveAdvertTokens(
     IReadOnlyList<GroupRegistration> groups,
     Func<string, IReadOnlyList<string>> caches,
@@ -12,7 +14,9 @@ internal sealed class KeyMoveAdvertTokens(
     EpochGate gate,
     GroupStateMonitor monitor,
     Func<string, long?>? recycled = null,
-    IReadOnlyList<(string CacheId, string Version)>? versions = null)
+    IReadOnlyList<(string CacheId, string Version)>? versions = null,
+    Func<string, IReadOnlyList<string>>? sourceless = null,
+    Func<string, IReadOnlyList<string>>? newSideSets = null)
 {
     private readonly ConcurrentDictionary<string, bool> _retired = new(StringComparer.Ordinal);
 
@@ -62,6 +66,16 @@ internal sealed class KeyMoveAdvertTokens(
         }
 
         tokens.Add($"ca={group.Name}:{string.Join(',', registered.Order(StringComparer.Ordinal))}");
+        if (sourceless?.Invoke(group.Name) is { Count: > 0 } withoutSource)
+        {
+            tokens.Add(NodeAdvert.Sourceless(group.Name, withoutSource));
+        }
+
+        if (newSideSets?.Invoke(group.Name) is { Count: > 0 } sets)
+        {
+            tokens.Add(NodeAdvert.NewSideSets(group.Name, sets));
+        }
+
         if (flags.ViewOf(group.Name) is { } view)
         {
             tokens.Add(NodeAdvert.Flag(group.Name, view));

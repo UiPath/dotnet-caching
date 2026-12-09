@@ -59,7 +59,9 @@ internal sealed class KeyMoveNode
             _gate,
             _monitor,
             group => _recycled.TryGetValue(group, out var ep) ? ep : null,
-            _versions.Own);
+            _versions.Own,
+            setup.Facts is ISourcelessGroups registered ? registered.SourcelessCaches : null,
+            NewSideSets(setup.Caches, setup.Groups));
     }
 
     public KeyMoveAdvertTokens Tokens { get; }
@@ -275,6 +277,15 @@ internal sealed class KeyMoveNode
         return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology, names.State);
     }
 
+    // Over two instances a set cache keys the same on both sides by design, so only a group on one server advertises it.
+    private static Func<string, IReadOnlyList<string>> NewSideSets(IReadOnlyList<KeyMoveCache> caches, IReadOnlyList<GroupRegistration> groups)
+    {
+        var instances = groups.Where(g => g.InstanceMove).Select(g => g.Name).ToHashSet(StringComparer.Ordinal);
+        var byGroup = caches.Where(c => c.Kind == KeyMoveKind.Set && c.KeysOnNewSide && !instances.Contains(c.Group)).GroupBy(c => c.Group, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, IReadOnlyList<string> (g) => [.. g.Select(c => c.Name)], StringComparer.Ordinal);
+        return group => byGroup.TryGetValue(group, out var names) ? names : [];
+    }
+
     private static Task<bool> HasKeysAsync(MasterScanner scanner, string pattern, CancellationToken cancellationToken) =>
         scanner.RunAsync([pattern], AnyAsync, cancellationToken);
 
@@ -389,7 +400,7 @@ internal sealed class KeyMoveNode
             new StateRecovery(store, store, records, sequence, _time),
             new ClearCoordinator(store, stateScripts, controlScripts, records, names, state, _time),
             new KeyMoveSweep(scanner, _setup.KeySpace, control, names),
-            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync, _setup.Caches),
+            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync, new SetCacheCheck(_setup.Caches, AdvertsAsync, _setup.Driver.AdvertFresh, _setup.Alert, OnInstances)),
             control,
             units,
             new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
@@ -575,6 +586,11 @@ internal sealed class KeyMoveNode
         var stage = rules.Acting?.State;
         return stage is KeyMoveStates.Preparing or KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied || (stage is null or KeyMoveStates.Off && _setup.Groups.Any(g => g.Name == group && g.Listed));
     }
+
+    private bool OnInstances(string group) => _setup.Groups.Any(g => g.InstanceMove && g.Name == group);
+
+    private async Task<IReadOnlyList<NodeAdvert>?> AdvertsAsync(CancellationToken cancellationToken) =>
+        _adverts is { } adverts ? await adverts.ReadAsync(cancellationToken).ConfigureAwait(false) : null;
 
     // Before acknowledging off from X11, a node recycles its data connections once for that identity and advertises rc.
     private bool BeforeAck(string group, ActedState acting)

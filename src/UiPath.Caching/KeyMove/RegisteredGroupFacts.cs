@@ -3,10 +3,12 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The cache traits and claim registration for a key move group.</summary>
 /// <param name="claimWired">A real move claim is wired, which a router group needs before it may start.</param>
 /// <param name="sourceless">The caches registered with no source, by group.</param>
+/// <param name="instanceGroups">The groups whose sides are two instances.</param>
 internal sealed class RegisteredGroupFacts(
     IReadOnlyList<KeyMoveCache> caches,
     bool claimWired = false,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? sourceless = null) : IGroupFacts, ISourcelessGroups
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? sourceless = null,
+    IReadOnlyCollection<string>? instanceGroups = null) : IGroupFacts, ISourcelessGroups, INewSideSetGroups
 {
     /// <summary>A NoOrigin cache among the managed ones makes the group enter switching.</summary>
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => Managed(group, cacheIds).Any(c => c.NoOrigin);
@@ -19,6 +21,12 @@ internal sealed class RegisteredGroupFacts(
 
     public IReadOnlyList<string> SourcelessCaches(string group) =>
         sourceless is not null && sourceless.TryGetValue(group, out var names) ? names : [];
+
+    public IReadOnlyList<string> NewSideSetCaches(string group) => SidesOnInstances(group)
+        ? []
+        : [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && c.KeysOnNewSide).Select(c => c.Name).Order(StringComparer.Ordinal)];
+
+    public bool SidesOnInstances(string group) => instanceGroups?.Contains(group, StringComparer.Ordinal) == true;
 
     public TimeSpan? LongestSourceTtl(string group)
     {

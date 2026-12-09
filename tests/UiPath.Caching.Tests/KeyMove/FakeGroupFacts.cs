@@ -2,9 +2,13 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups
+internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideSetGroups
 {
     public IReadOnlyList<string> Sourceless { get; set; } = [];
+
+    public IReadOnlyList<string> NewSideSets { get; set; } = [];
+
+    public bool OnInstances { get; set; }
 
     public bool NoOrigin { get; set; }
 
@@ -17,6 +21,10 @@ internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups
     public TimeSpan? SourceTtl { get; set; }
 
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => NoOrigin;
+
+    public IReadOnlyList<string> NewSideSetCaches(string group) => NewSideSets;
+
+    public bool SidesOnInstances(string group) => OnInstances;
 
     public bool TakesClaim(string group) => Claims;
 

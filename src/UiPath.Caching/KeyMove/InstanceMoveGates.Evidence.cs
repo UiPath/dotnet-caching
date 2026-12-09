@@ -124,7 +124,7 @@ internal static partial class InstanceMoveGates
     {
         if (CurrentView(input, options, sample, authoritative, role, now, window, failures) is { } current)
         {
-            failures.AddRange(StartGates.Readiness(current, options));
+            failures.AddRange(StartGates.Readiness(current, options, sidesOnInstances: true));
             foreach (var advert in current.Advertised.Where(node => node.SnapshotSeconds.HasValue))
             {
                 window.Include(now + (current.StaleAfter - advert.Age - TimeSpan.FromSeconds(advert.SnapshotSeconds!.Value)));
