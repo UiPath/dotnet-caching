@@ -5,7 +5,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
-public sealed class InstanceExitPublicationTests(TwoServerFixture fixture)
+public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 

@@ -391,6 +391,11 @@ internal sealed partial class InstanceTransitionSequence(
             return await FenceWitnessQuarantineAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
+        if (ExitSettleRecord.Of(state) is { } settle)
+        {
+            return await SettleExitAsync(group, settle, null, episode, cancellationToken).ConfigureAwait(false);
+        }
+
         // A surviving commit record proves the transition crossed the no-abandon boundary even if the state lost its marker.
         if (state.Field(StateFields.CommitBegun) == state.Id ||
             (readCommitEvidence && !state.Durable && await AnyCommittedAsync(group, state.Ep, cancellationToken, state.Id).ConfigureAwait(false) == true))
