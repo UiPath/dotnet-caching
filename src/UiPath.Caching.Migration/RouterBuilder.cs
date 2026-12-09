@@ -82,6 +82,9 @@ public sealed class RouterBuilder
 
     internal KeyMoveSetup? KeyMove { get; private set; }
 
+    /// <summary>The instance move: its source connector and stage source; null when the router runs none.</summary>
+    internal InstanceMoveOptions? InstanceMove { get; private set; }
+
     /// <summary>The groups that have an instance move; a set cache of one starts closed, as a cache the key move setup names does.</summary>
     internal HashSet<string> InstanceMoveGroups { get; } = new(StringComparer.Ordinal);
 
@@ -417,14 +420,27 @@ public sealed class RouterBuilder
     {
         ArgumentNullException.ThrowIfNull(stageSource);
         ArgumentNullException.ThrowIfNull(configure);
-        if (_keyMove is not null)
-        {
-            throw new InvalidOperationException("UseKeyMove was already called; register every key move group and cache in one call.");
-        }
-
+        RefuseSecondMove();
         var builder = new KeyMoveBuilder();
         configure(builder);
         _keyMove = (stageSource, builder);
+        return this;
+    }
+
+    /// <summary>Registers the groups and caches of an instance move from <see cref="InstanceMoveOptions.Source"/> to this router's connection, as <see cref="UseKeyMove"/> registers a key move; a router runs one of them.</summary>
+    internal RouterBuilder UseInstanceMove(InstanceMoveOptions options, Action<KeyMoveBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configure);
+        RefuseSecondMove();
+
+        // The shape only; the reads of both sides are checked once the router is built.
+        options.Validate(RedisReadFrom.Master, RedisReadFrom.Master, keyMoveConfigured: false);
+        var builder = new KeyMoveBuilder();
+        configure(builder);
+        _keyMove = (options.StageSource, builder);
+        InstanceMove = options;
+        InstanceMoveGroups.UnionWith(options.Groups);
         return this;
     }
 
@@ -442,7 +458,7 @@ public sealed class RouterBuilder
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups);
         }
 
         if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
@@ -532,6 +548,14 @@ public sealed class RouterBuilder
     }
 
     private static bool IsVersionText(string version) => !string.IsNullOrWhiteSpace(version) && version.AsSpan().IndexOfAny(ForbiddenVersionCharacters) < 0;
+
+    private void RefuseSecondMove()
+    {
+        if (_keyMove is not null)
+        {
+            throw new InvalidOperationException("UseKeyMove or UseInstanceMove was already called; a router runs one move, with every group and cache in one call.");
+        }
+    }
 
     // A versioned cache maps every version to its key through its format, which must give the router's own key for its own version.
     private (string? Version, string? Previous) ReadVersions(Func<string>? provider, string? previous, IStandardKeyFormat? format, StandardKeyParts parts, Func<string, string> redisKey, string name, string parameterName)

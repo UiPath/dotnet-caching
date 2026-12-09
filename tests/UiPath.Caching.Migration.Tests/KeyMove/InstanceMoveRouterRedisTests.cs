@@ -1,0 +1,304 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
+using UiPath.Caching.Broadcast;
+using UiPath.Caching.Broadcast.Redis;
+using UiPath.Caching.Config;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+// A router with an instance move: its own connection is the destination, the source stack runs on the move's connector, and an acknowledgement moves the group's listening.
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAsyncLifetime
+{
+    private const string Group = "g1";
+    private const string Section = "RouterCaching";
+
+    private readonly string _id = Guid.NewGuid().ToString("N")[..8];
+    private readonly List<ServiceProvider> _providers = [];
+    private ConnectionMultiplexer? _src;
+    private ConnectionMultiplexer? _dst;
+    private InstanceMoveOptions? _move;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
+        _src = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},allowAdmin=true");
+        _dst = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var provider in _providers)
+        {
+            await provider.DisposeAsync();
+        }
+
+        await DeleteAsync(_src);
+        await DeleteAsync(_dst);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_host_publishes_the_source_topics_on_the_source_and_the_destination_topics_on_the_router_connection(bool onSource)
+    {
+        var provider = Router();
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), "imr");
+        var topics = onSource ? options.SourceTopics : options.DestinationTopics;
+        var events = provider.GetRequiredKeyedService<ICacheEventFactory>(RouterServiceCollectionExtensions.StackName);
+        var topic = "t" + _id;
+
+        (await topics.Create(new TopicKey(topic)).PublishAsync(events.Create("items", KnownEventTypes.CacheRemoved, new CacheEventData("k")), Ct)).Should().BeTrue();
+
+        (await KeysAsync(_src!, topic)).Should().Be(onSource ? 1 : 0);
+        (await KeysAsync(_dst!, topic)).Should().Be(onSource ? 0 : 1);
+    }
+
+    [Fact]
+    public void An_acknowledgement_of_the_node_moves_the_listening_of_its_instance_move_group()
+    {
+        var router = (Router)Router().GetRequiredService<IRouter>();
+        var listening = router.InstanceListening![Group];
+
+        router.KeyMove!.Setup.BeforeAck!(Group, InstanceStates.Acted(KeyMoveStates.Preparing, 3)).Should().BeTrue();
+
+        listening.Takes(RecordSide.Src).Should().BeTrue();
+        listening.Takes(RecordSide.Dst).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task An_acknowledgement_holds_the_streams_of_the_group_and_of_any_version_until_its_move_is_closed()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var own = await PublishedStreamAsync(provider, "items");
+        var version = await PublishedStreamAsync(provider, "items@v7");
+        var other = await PublishedStreamAsync(provider, "itemsx");
+
+        router.KeyMove!.Setup.BeforeAck!(Group, InstanceStates.Acted(KeyMoveStates.Preparing, 3));
+        var held = new[] { own, version, other }.Select(router.InstanceStreams!.Hold.HoldsStream).ToArray();
+        router.KeyMove.Setup.BeforeAck(Group, InstanceStates.Acted(KeyMoveStates.Done, 9));
+
+        held.Should().Equal(true, true, false);
+        router.InstanceStreams.Hold.HoldsStream(own).Should().BeFalse();
+        router.InstanceStreams.Hold.HoldsStream(version).Should().BeFalse();
+    }
+
+    [Fact]
+    public void The_stream_maintainer_on_the_router_connection_takes_the_hold_at_registration()
+    {
+        var provider = Router();
+        var streams = ((Router)provider.GetRequiredService<IRouter>()).InstanceStreams!;
+
+        provider.GetServices<IHostedService>().OfType<RedisStreamHealthMaintainer>().Should().ContainSingle().Which.GroupHold.Should().BeSameAs(streams.Hold);
+    }
+
+    [Fact]
+    public async Task The_host_opens_each_instance_on_its_own_server_with_separate_reads_and_effects()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var tag = $"{{s{_id}}}:";
+        var connects = 0;
+        var source = Support.InterceptingProxy.Wrap<IRedisConnector>(new PrefixingConnector(_src!, tag), (method, _) =>
+        {
+            if (method.Name == nameof(IRedisConnector.ConnectAsync))
+            {
+                connects++;
+            }
+
+            return Support.InterceptingProxy.Proceed;
+        });
+        var move = _move! with { Source = source };
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, move, provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+        IConnectionMultiplexer[] opened;
+        try
+        {
+            connects.Should().Be(1, "the host connects a connector of any kind before it reads it");
+            await host.DataOf(RecordSide.Src).Db.StringSetAsync("k" + _id, "s");
+            await host.DataOf(RecordSide.Dst).Db.StringSetAsync("k" + _id, "d");
+
+            (await _src!.GetDatabase().StringGetAsync(tag + "k" + _id)).ToString().Should().Be("s");
+            (await _dst!.GetDatabase().StringGetAsync("k" + _id)).ToString().Should().Be("d");
+            Port(host.Witness.ConnectionOf(RecordSide.Src)).Should().Be(Port(_src));
+            Port(host.Witness.ConnectionOf(RecordSide.Dst)).Should().Be(Port(_dst!));
+            opened = [host.Witness.ConnectionOf(RecordSide.Src), host.Witness.ConnectionOf(RecordSide.Dst), host.Writer.ScriptsOf(RecordSide.Src).Multiplexer, host.Writer.ScriptsOf(RecordSide.Dst).Multiplexer];
+            opened.Distinct().Should().HaveCount(4);
+            host.For(Group).Should().BeSameAs(host);
+            host.Transport(Group)!.Source.Should().BeSameAs(options.SourceTopics);
+            host.For("other").Should().BeNull();
+            host.Transport("other").Should().BeNull();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+
+        opened.Should().OnlyContain(mux => !mux.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_node_with_an_instance_move_fails_closed_and_the_router_stays_on_the_source()
+    {
+        var router = (Router)Router(new PrefixingConnector(_src!, $"{{s{_id}}}:")).GetRequiredService<IRouter>();
+
+        var start = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*claim topology*");
+        router.Mode.Should().Be(RouterMode.BypassLibrary);
+    }
+
+    [Fact]
+    public void A_replica_read_on_the_router_connection_fails_the_host()
+    {
+        var provider = Router(redis: options => options.ReadFrom = RedisReadFrom.Replica);
+
+        var act = () => provider.GetRequiredService<IRouter>();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*primary-only reads*");
+    }
+
+    [Fact]
+    public async Task The_library_release_removes_the_topic_group_on_both_instances()
+    {
+        var provider = Router();
+        var dst = provider.GetRequiredService<IRedisConnector>();
+        var source = await StreamGroupAsync(provider, RouterServiceCollectionExtensions.SourceStackName, _src!);
+        var destination = await StreamGroupAsync(provider, RouterServiceCollectionExtensions.StackName, _dst!);
+
+        await RouterServiceCollectionExtensions.LibraryTopicRelease(provider, _move, dst)(RouterTopics.Of("items"), Ct);
+
+        (await GroupsAsync(_src!, source.Stream)).Should().NotContain(source.Group);
+        (await GroupsAsync(_dst!, destination.Stream)).Should().NotContain(destination.Group);
+    }
+
+    private static int Port(IConnectionMultiplexer mux) => mux.GetEndPoints()[0] switch
+    {
+        System.Net.IPEndPoint ip => ip.Port,
+        System.Net.DnsEndPoint dns => dns.Port,
+        var other => throw new InvalidOperationException($"Unexpected endpoint {other}."),
+    };
+
+    private static async Task<(RedisKey Stream, string Group)> StreamGroupAsync(IServiceProvider provider, string stack, ConnectionMultiplexer mux)
+    {
+        var options = provider.GetRequiredKeyedService<IOptions<CacheOptions>>(stack).Value;
+        var stream = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(RouterTopics.Of("items"));
+        var group = (options.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant();
+        await mux.GetDatabase().ExecuteAsync("XGROUP", "CREATE", stream, group, "$", "MKSTREAM");
+        (await GroupsAsync(mux, stream)).Should().Contain(group);
+        return (stream, group);
+    }
+
+    private static async Task<string[]> GroupsAsync(ConnectionMultiplexer mux, RedisKey stream) =>
+        [.. (await mux.GetDatabase().StreamGroupInfoAsync(stream)).Select(info => info.Name)];
+
+    private static async Task<int> KeysAsync(ConnectionMultiplexer mux, string topic)
+    {
+        var count = 0;
+        await foreach (var _ in mux.GetServer(mux.GetEndPoints()[0]).KeysAsync(pattern: $"*{topic}*"))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    private static Dictionary<string, string?> Connection(string endpoint, string app) => new()
+    {
+        ["Caching:KeyNamespace"] = app,
+        ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
+        ["Caching:Connections:Redis:ConnectionString"] = endpoint,
+        ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
+        ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
+        ["Caching:DefaultTopic"] = KnownTopicNames.RedisStreams,
+        ["Caching:Broadcast:RedisStreams:Enabled"] = "true",
+        ["Caching:Broadcast:RedisPubSub:Enabled"] = "false",
+    };
+
+    private async Task<string> PublishedStreamAsync(IServiceProvider provider, string eventName)
+    {
+        var topics = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), "imr").DestinationTopics;
+        var events = provider.GetRequiredKeyedService<ICacheEventFactory>(RouterServiceCollectionExtensions.StackName);
+        (await topics.Create(RouterTopics.Of(eventName)).PublishAsync(events.Create("items", KnownEventTypes.CacheRemoved, new CacheEventData("k")), Ct)).Should().BeTrue();
+        var keys = new List<string>();
+        await foreach (var key in _dst!.GetServer(_dst.GetEndPoints()[0]).KeysAsync(pattern: $"*{_id}*router:{eventName}"))
+        {
+            keys.Add(key.ToString());
+        }
+
+        return keys.Should().ContainSingle().Subject;
+    }
+
+    private async Task DeleteAsync(ConnectionMultiplexer? mux)
+    {
+        if (mux is null)
+        {
+            return;
+        }
+
+        await foreach (var key in mux.GetServer(mux.GetEndPoints()[0]).KeysAsync(pattern: $"*{_id}*"))
+        {
+            await mux.GetDatabase().KeyDeleteAsync(key);
+        }
+
+        await mux.DisposeAsync();
+    }
+
+    private IRedisConnector SourceConnector(string app)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(Connection(TwoServerFixture.Src!, app)).Build();
+        var provider = new ServiceCollection().AddLogging().AddCaching(configuration, builder => builder.AddRedisConnection()).BuildServiceProvider();
+        _providers.Add(provider);
+        return provider.GetRequiredService<IRedisConnector>();
+    }
+
+    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null)
+    {
+        var app = "imr" + _id;
+        var settings = Connection(TwoServerFixture.Dst!, app);
+        settings[$"{Section}:KeyNamespace"] = "imrr" + _id;
+        settings[$"{Section}:SourceUri"] = "urn:imr-" + _id;
+        settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
+        settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
+        settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var move = _move = new InstanceMoveOptions(Group, [Group], source ?? SourceConnector(app), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)));
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
+        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
+        {
+            options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+            redis?.Invoke(options);
+        }).AddBroadcast());
+        services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
+        services.AddCachingRouter(
+            configuration,
+            router => router
+                .UseLibraryWhen(_ => true)
+                .UseNodeIdentity("imr" + _id)
+                .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], clock), RedisKey = key => key })
+                .UseInstanceMove(move, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group).AddCache(new KeyMoveCacheRegistration
+                {
+                    Name = "items",
+                    Group = Group,
+                    InPlacePattern = "items:*",
+                    ParseInPlaceKey = key => key,
+                    StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "items"),
+                })),
+            Section);
+        var provider = services.BuildServiceProvider();
+        _providers.Add(provider);
+        return provider;
+    }
+}

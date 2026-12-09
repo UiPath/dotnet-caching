@@ -50,6 +50,12 @@ internal sealed class Router : IRouter, IAsyncDisposable
 
     internal KeyMoveNode? KeyMove { get; init; }
 
+    /// <summary>The listening of each instance move group, which the node's acknowledgements move; null without an instance move.</summary>
+    internal IReadOnlyDictionary<string, InstanceListening>? InstanceListening { get; init; }
+
+    /// <summary>The stream hold of the instance move groups; null without an instance move.</summary>
+    internal InstanceStreams? InstanceStreams { get; init; }
+
     internal LibraryParts? Library => _core.StartedParts;
 
     public async Task ClearAsync(string cacheName, CancellationToken cancellationToken = default)

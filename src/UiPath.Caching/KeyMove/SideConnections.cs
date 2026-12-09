@@ -29,7 +29,7 @@ internal sealed class SideConnections : IAsyncDisposable
         _openRecoveryWatch = openRecoveryWatch;
     }
 
-    public static async Task<SideConnections> OpenAsync(RedisConnector src, RedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
+    public static async Task<SideConnections> OpenAsync(IRedisConnector src, IRedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(src);
         ArgumentNullException.ThrowIfNull(dst);
@@ -55,7 +55,7 @@ internal sealed class SideConnections : IAsyncDisposable
         async Task<RecoveryWatchConnection> OpenRecoveryWatchAsync(RecordSide side, EndPoint endpoint, CancellationToken ct)
         {
             var connector = side == RecordSide.Src ? src : dst;
-            var configuration = (await connector.CreateConfigurationAsync(ct).ConfigureAwait(false)).Clone();
+            var configuration = await ConfigurationOfAsync(connector, ct).ConfigureAwait(false);
             return await RecoveryWatchConnection.OpenAsync(configuration, endpoint, ct).ConfigureAwait(false);
         }
     }
@@ -122,9 +122,7 @@ internal sealed class SideConnections : IAsyncDisposable
     // A connect can finish after cancellation, so dispose it when that happens.
     internal static async Task<IConnectionMultiplexer> ConnectAsync(IRedisConnector connector, KeyMoveStateOptions options, CancellationToken cancellationToken)
     {
-        var configuration = connector is RedisConnector redis
-            ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
-            : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+        var configuration = await ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
         configuration.AllowAdmin = true;
 
         // WAIT blocks its connection for the barrier time; a command timeout below that would fail every barrier on a slow replica.
@@ -133,6 +131,11 @@ internal sealed class SideConnections : IAsyncDisposable
         configuration.SyncTimeout = Math.Max(configuration.SyncTimeout, milliseconds);
         return await AwaitAsync(ConnectionMultiplexer.ConnectAsync(configuration), cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>A copy of the connector's configuration: the configured options of a <see cref="RedisConnector"/>, or those its connection was made with.</summary>
+    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => connector is RedisConnector redis
+        ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
+        : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
 
     private sealed class Owned(IConnectionMultiplexer first, IConnectionMultiplexer second) : IAsyncDisposable
     {

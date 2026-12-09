@@ -86,7 +86,8 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null)
+    /// <param name="instanceGroups">The groups of an instance move; then every group must be one, since a node runs one kind of move.</param>
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -97,6 +98,7 @@ public sealed class KeyMoveBuilder
         }
 
         var groups = ValidateGroups();
+        RefuseMixedMoves(groups, instanceGroups);
         var caches = new List<KeyMoveCache>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cache in _caches)
@@ -113,7 +115,7 @@ public sealed class KeyMoveBuilder
         ValidateRelationships(groups, caches, names, routed);
         RefuseExcludedOverlap(caches);
         RefuseSharedPatterns(caches);
-        var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)])).ToArray();
+        var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)], InstanceMove: instanceGroups is not null)).ToArray();
         var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key)).GroupBy(r => r.Value.Group, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
@@ -523,6 +525,25 @@ public sealed class KeyMoveBuilder
         if (!ClaimGrammar.ValidGroup(name))
         {
             throw new ArgumentException($"The key move group '{name}' is outside the claim name grammar.", nameof(name));
+        }
+    }
+
+    // The state, lease and claim of an instance move live on the destination, and those of a key move on the application's own Redis.
+    private static void RefuseMixedMoves(HashSet<string> groups, IReadOnlySet<string>? instanceGroups)
+    {
+        if (instanceGroups is null)
+        {
+            return;
+        }
+
+        if (groups.FirstOrDefault(group => !instanceGroups.Contains(group)) is { } keyMove)
+        {
+            throw new InvalidOperationException($"Group '{keyMove}' is not in the instance move; a router runs either key moves or an instance move.");
+        }
+
+        if (instanceGroups.FirstOrDefault(group => !groups.Contains(group)) is { } missing)
+        {
+            throw new InvalidOperationException($"The instance move group '{missing}' has no AddGroup.");
         }
     }
 

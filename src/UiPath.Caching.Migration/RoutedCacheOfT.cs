@@ -61,8 +61,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         _cutover = core.CutoverFor(registration.Group);
         _source = new SourcePathClient<T>(registration.Source ?? RetiredSource<T>.Instance, core.Clock, registration.CacheNulls, registration.SourcePolicy);
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
-        _eventName = version is null ? registration.Name : $"{registration.Name}@{version}";
-        _topic = new TopicKey($"router:{_eventName}");
+        _eventName = RouterTopics.EventName(registration.Name, version);
+        _topic = RouterTopics.Of(_eventName);
         _pending = new PendingMutations(core, registration.Name, key => AnnounceRemovalAsync(key, ClearRoute), DetachKey);
         _retrier = new InvalidationRetrier(core, registration.LocalCap, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
@@ -221,7 +221,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         // A strategy that names no topic for the value type leaves the cache on its own topic.
         var direct = library.DirectTopics?.GetTopicKey<T>() is { IsNull: false } key ? key : (TopicKey?)null;
         var transport = client is InstanceMoveClient<T> ? library.InstanceTransports?.Invoke(_registration.Group) : null;
-        return Prepare(client, library.Topics, library.Events, library.Source, versions, library.Sweep, direct, transport);
+        return Prepare(client, transport?.Source ?? library.Topics, library.Events, library.Source, versions, library.Sweep, direct, transport);
     }
 
     public Task WhenPendingSettledAsync() => _pending.WhenEmptyAsync();
@@ -1314,8 +1314,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
         public VersionTopic(RoutedCache<T> owner, string version)
         {
             _owner = owner;
-            _eventName = $"{owner._registration.Name}@{version}";
-            _topic = new TopicKey($"router:{_eventName}");
+            _eventName = RouterTopics.EventName(owner._registration.Name, version);
+            _topic = RouterTopics.Of(_eventName);
             Retrier = new InvalidationRetrier(owner._core, owner._registration.LocalCap, PublishRemovalAsync, PublishClearAsync, owner.CountPublishFailure);
         }
 

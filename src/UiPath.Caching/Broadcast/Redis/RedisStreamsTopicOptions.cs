@@ -101,6 +101,9 @@ public class RedisStreamsTopicOptions : IBindsFromConfiguration
 
     internal TimeSpan EffectiveNotifiedPollInterval => NotifiedPollInterval ?? (PollIntervalSet ? PollInterval : DefaultNotifiedPollInterval);
 
+    /// <summary>The streams and groups a move in progress needs, which the maintainer leaves alone; set at registration, never bound.</summary>
+    internal IStreamGroupHold? GroupHold { get; set; }
+
     // The reflection binder writes every value-type property back, so an absent PollInterval key would read as set.
     void IBindsFromConfiguration.Bind(IConfiguration section)
     {
@@ -145,5 +148,6 @@ public class RedisStreamsTopicOptions : IBindsFromConfiguration
         NotifySubscriberDueTime      = NotifySubscriberDueTime,
         StreamsUnsupported           = StreamsUnsupported,
         UseStreamsOnQuirkServers     = UseStreamsOnQuirkServers,
+        GroupHold                    = GroupHold,
     };
 }
