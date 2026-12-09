@@ -99,7 +99,8 @@ internal sealed partial class InstanceWitness
         return new CheckpointKeys(
             names.Control(group, slot),
             names.WitnessShardKey(group, slot, "checkpoint"),
-            names.WitnessShardKey(group, slot, "checkpoint-peer-" + CheckpointPeerScope(side, slot)));
+            names.WitnessShardKey(group, slot, "checkpoint-peer-" + CheckpointPeerScope(side, slot)),
+            names.WitnessShardKey(group, slot, "checkpoint-retired-" + CheckpointPeerScope(side, slot)));
     }
 
     private async Task<bool> VerifyCheckpointWindowAsync(

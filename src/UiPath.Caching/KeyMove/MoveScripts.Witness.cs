@@ -121,6 +121,16 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    private const string RetireCheckpointScript = ControlLiveLua + """
+        -- retire checkpoint
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' then return 0 end
+        if ARGV[2] == '1' then redis.call('SET', KEYS[3], ARGV[1]) end
+        redis.call('DEL', KEYS[2])
+        return 1
+        """;
+
     private const string ReplaceRepairWitnessesScript = ControlLiveLua + WitnessDigestLua + """
         -- replace repair witnesses
         local control = live(KEYS[1], ARGV[1])
@@ -363,6 +373,28 @@ internal sealed partial class MoveScripts
         RequireUnfenced(transaction, control);
         return await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(remove, Master), transaction.SetRemoveAsync(index.Key, index.Member, Master)]).ConfigureAwait(false);
     }
+
+    /// <summary>Deletes the peer-witness set and marks the checkpoint retired, or with <paramref name="tokens"/> deletes the token set.</summary>
+    internal async Task<bool> RetireCheckpointAsync(CheckpointKeys keys, string id, bool tokens)
+    {
+        var set = tokens ? keys.Tokens : keys.PeerWitnesses;
+        var reply = await EvaluateAsync(RetireCheckpointScript, [keys.Control, set, keys.Retired], [id, tokens ? "0" : "1"]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply == Written;
+        }
+
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(keys.Control, StateFields.Id, id));
+        RequireUnfenced(transaction, keys.Control);
+        List<Task> queued = tokens ? [] : [transaction.StringSetAsync(keys.Retired, id, flags: Master)];
+        queued.Add(transaction.KeyDeleteAsync(set, Master));
+        return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether retirement of this checkpoint began on this instance.</summary>
+    internal async Task<bool> CheckpointRetiredAsync(CheckpointKeys keys, string id) =>
+        await _db.StringGetAsync(keys.Retired, Master).ConfigureAwait(false) == id;
 
     private static RedisKey[] IndexKeys(WitnessIndex? index) => index switch
     {

@@ -11,13 +11,16 @@ public sealed partial class InstanceWitnessTests
     [InlineData(false)]
     public async Task Completing_a_pass_deletes_the_evidence_and_index_entries_and_keeps_the_data(bool scripts)
     {
-        await using var kit = await OpenAsync(scripts);
+        await using var kit = await OpenCheckpointedAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
         var keys = new[] { kit.LibraryPrefix + "completed-a", kit.LibraryPrefix + "completed-b" };
         var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
         (await EffectAsync(witness, kit, state.Id, keys[0], RecordSide.Dst, RedisValue.Null, "a")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
         (await EffectAsync(witness, kit, state.Id, keys[1], RecordSide.Src, RedisValue.Null, "b")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
         await SeedReceiptsAsync(kit, keys);
+        var src = witness.Keys(kit.Group, keys[0], RecordSide.Src).Checkpoints;
+        var dst = witness.Keys(kit.Group, keys[0], RecordSide.Dst).Checkpoints;
+        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(2, "the entry wrote a checkpoint");
 
         (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
 
@@ -27,8 +30,116 @@ public sealed partial class InstanceWitnessTests
             (await kit.RawDst.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Dst, key))).Should().Be(0);
         }
 
+        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(0);
+
         (await kit.RawDst.StringGetAsync(keys[0])).Should().Be((RedisValue)"a");
         (await kit.RawSrc.StringGetAsync(keys[1])).Should().Be((RedisValue)"b");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_checkpoint_retirement_stopped_between_the_instances_resumes_on_the_rerun(bool scripts)
+    {
+        await using var kit = await OpenCheckpointedAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "retired";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Dst, RedisValue.Null, "a")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        await SeedReceiptsAsync(kit, [logical]);
+        var src = witness.Keys(kit.Group, logical, RecordSide.Src).Checkpoints;
+        var dst = witness.Keys(kit.Group, logical, RecordSide.Dst).Checkpoints;
+        var stopped = false;
+
+        // The lease is lost right after the first retire on Src.
+        (await witness.CompleteAsync(kit.Group, state.Id, StopAfterSourceRetire, Ct)).Should().BeFalse();
+
+        stopped.Should().BeTrue();
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(2, "no Dst retire runs without the lease");
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(0);
+
+        bool StopAfterSourceRetire()
+        {
+            if (stopped || kit.RawSrc.KeyExists(src.PeerWitnesses))
+            {
+                return true;
+            }
+
+            stopped = true;
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_destination_peer_set_restored_after_the_source_tokens_are_gone_still_settles(bool scripts)
+    {
+        await using var kit = await OpenCheckpointedAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "restored";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Dst, RedisValue.Null, "a")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        await SeedReceiptsAsync(kit, [logical]);
+        var src = witness.Keys(kit.Group, logical, RecordSide.Src).Checkpoints;
+        var dst = witness.Keys(kit.Group, logical, RecordSide.Dst).Checkpoints;
+        var peers = (await kit.RawDst.KeyDumpAsync(dst.PeerWitnesses))!;
+        var restored = false;
+
+        // A failover brings back the Dst peer set once the Src tokens are gone, and the lease is lost.
+        (await witness.CompleteAsync(kit.Group, state.Id, RestoreAfterSourceTokens, Ct)).Should().BeFalse();
+
+        restored.Should().BeTrue();
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(0);
+
+        bool RestoreAfterSourceTokens()
+        {
+            if (restored || kit.RawSrc.KeyExists(src.Tokens))
+            {
+                return true;
+            }
+
+            restored = true;
+            kit.RawDst.KeyRestore(dst.PeerWitnesses, peers);
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_checkpoint_retirement_leaves_the_sets_of_a_foreign_destination_control(bool scripts)
+    {
+        await using var kit = await OpenCheckpointedAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "foreign";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Dst, RedisValue.Null, "a")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        await SeedReceiptsAsync(kit, [logical]);
+        var src = witness.Keys(kit.Group, logical, RecordSide.Src).Checkpoints;
+        var dst = witness.Keys(kit.Group, logical, RecordSide.Dst).Checkpoints;
+        var replaced = false;
+
+        (await witness.CompleteAsync(kit.Group, state.Id, ReplaceAfterSourceRetire, Ct)).Should().BeFalse();
+
+        replaced.Should().BeTrue();
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(2);
+
+        bool ReplaceAfterSourceRetire()
+        {
+            if (!replaced && !kit.RawSrc.KeyExists(src.PeerWitnesses))
+            {
+                replaced = true;
+                kit.RawDst.HashSet(kit.DstRecord, StateFields.Id, "foreign-control");
+            }
+
+            return true;
+        }
     }
 
     [Theory]

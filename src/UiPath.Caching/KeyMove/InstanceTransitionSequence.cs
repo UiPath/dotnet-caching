@@ -733,13 +733,13 @@ internal sealed partial class InstanceTransitionSequence(
         return !episode.AlreadyDurable && episode.Approval is { } approval && episode.Final?.Generations != approval.Generations ? GateBlocked() : null;
     }
 
-    private Task<RecordWrite> WriteDurableAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, CancellationToken cancellationToken)
+    private Task<RecordWrite> WriteDurableAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, BoundControl? control, CancellationToken cancellationToken)
     {
         var key = placement.State(group).Key;
         var owner = episode.Final?.DestinationOwner;
         return WriteStateAsync(
             episode,
-            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, generation: proof, gate: gate),
+            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, generation: proof, gate: gate, control: control),
             cancellationToken,
             owner is { } primary ? server => VerifyOwnerAsync(server, primary, episode, cancellationToken) : null);
     }
@@ -781,13 +781,25 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (IsPendingBootstrap(state))
         {
-            return await PublishBootstrapAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
+            return await PublishBoundAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
 
         var (stopped, proof) = await PrepareClaimActivationAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         if (stopped is not null)
         {
             return stopped;
+        }
+
+        // Every recovery publishes only over a committed Dst control, checked in the same operation as the write.
+        BoundControl? control = null;
+        if (RecoveryAdmission.Required(state))
+        {
+            if (BoundPublicationControl(group) is not { } key)
+            {
+                return ActivationStuck("the publication requires one Dst control that can be checked with the state");
+            }
+
+            control = new BoundControl(key, state.Ep, state.State, state.Direction, state.NPop);
         }
 
         // The script checks one primary generation, so the settled claim and the approved owner must name the same one.
@@ -797,11 +809,19 @@ internal sealed partial class InstanceTransitionSequence(
             return ActivationStuck("the approved destination owner is not the settled generation");
         }
 
-        var write = await WriteDurableAsync(group, state, episode, proof, cancellationToken).ConfigureAwait(false);
-        return await CompleteDurableWriteAsync(group, state, episode, proof, write, cancellationToken).ConfigureAwait(false);
+        var write = await WriteDurableAsync(group, state, episode, proof, control, cancellationToken).ConfigureAwait(false);
+        return control is not null && write.Code == MoveScripts.ExpectationFailed
+            ? await BoundRefusalAsync(group, state, cancellationToken).ConfigureAwait(false)
+            : await CompleteDurableWriteAsync(group, state, episode, proof, write, cancellationToken).ConfigureAwait(false);
     }
 
-    private RedisKey? BootstrapPublicationControl(string group)
+    // A changed id or a quarantine mark refuses the write as it does without a control, so only a state that still holds blames the control.
+    private async Task<TransitionResult> BoundRefusalAsync(string group, StateRecord state, CancellationToken cancellationToken) =>
+        await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { } stored && stored.Id == state.Id && !InstanceWitness.IsQuarantined(stored)
+            ? ActivationStuck("the publication must reverify the committed Dst control")
+            : new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored id changed before DURABLE");
+
+    private RedisKey? BoundPublicationControl(string group)
     {
         var names = placement.Names(RecordSide.Dst);
         if (!names.Cluster)
@@ -814,26 +834,27 @@ internal sealed partial class InstanceTransitionSequence(
         return !names.NeedsContractSlotIndex && names.FixedContractSlot == stateSlot ? names.Control(group, stateSlot) : (RedisKey?)null;
     }
 
-    private async Task<TransitionResult> PublishBootstrapAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    private async Task<TransitionResult> PublishBoundAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
-        if (episode.Sequence.Fence is not { } fence)
+        if (episode.Sequence.Fence is null)
         {
             return DestinationLeaseLost();
         }
 
-        if (BootstrapPublicationControl(group) is not { } control || episode.Final is not { } final)
+        if (BoundPublicationControl(group) is not { } control || episode.Final is not { } final)
         {
-            return ActivationStuck("bootstrap publication requires one Dst control that can be checked with the state");
+            return ActivationStuck("the publication requires one Dst control that can be checked with the state");
         }
 
-        var publication = new BootstrapPublication(placement.State(group).Key, control, fence, state.Ep, state.Id, final.Generations.Dst);
-        var write = await dstState.RunBootstrapPublicationAsync(
+        var publication = new BoundPublication(
+            placement.State(group).Key, control, episode.Sequence.Fence, state.Ep, state.Id, final.Generations.Dst, state.State, state.Direction, state.NPop, IsPendingBootstrap(state), episode.Sequence.Release);
+        var write = await dstState.RunBoundPublicationAsync(
             publication,
             _ => RecheckAsync(episode, cancellationToken),
             (endpoint, ct) => conns.WatchControlAsync(RecordSide.Dst, endpoint, ct),
             cancellationToken).ConfigureAwait(false);
         return await CompleteDurableWriteAsync(group, state, episode, null, write, cancellationToken).ConfigureAwait(false)
-            ?? ActivationStuck("bootstrap publication must reverify the committed Dst control after promotion");
+            ?? ActivationStuck("the publication must reverify the committed Dst control after promotion");
     }
 
     private async Task<TransitionResult?> CompleteDurableWriteAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, RecordWrite write, CancellationToken cancellationToken)

@@ -92,6 +92,7 @@ public sealed class MoveScriptsExitFenceTests(TwoServerFixture fixture)
         (await db.SetMembersAsync(local.Proven)).Should().BeEquivalentTo(ProvenTokens());
         (await db.SetMembersAsync(local.Effect.Tokens)).Should().Equal((RedisValue)"present");
         (await db.SetMembersAsync(local.PeerWitnesses)).Should().BeEmpty();
+        (await db.KeyExistsAsync(local.Effect.Data.Append(":retired"))).Should().BeFalse();
         (await db.StringGetAsync(local.Effect.Marker)).Should().Be((RedisValue)"present");
         (await db.StringGetAsync(local.Effect.Fence)).Should().Be((RedisValue)"old-fence");
         (await db.StringGetAsync(local.Effect.Data)).Should().Be((RedisValue)"value");
@@ -256,5 +257,8 @@ public sealed class MoveScriptsExitFenceTests(TwoServerFixture fixture)
         (await commands.ApplyKeyRepairBatchAsync(keys.Control, state, "repair-", "repair-token", [new(receipt, remove, local.TokenDigest)])).Should().BeFalse();
         (await commands.ReplaceRepairWitnessesAsync(keys.Control, local.PeerWitnesses, receipt, state, "repair-", "repair-token")).Should().BeFalse();
         (await commands.RetireWitnessAsync(keys.Control, new WitnessIndex(local.TokenDigest.Append(":index"), "fenced"), id, remove)).Should().BeFalse();
+        var checkpoint = new CheckpointKeys(keys.Control, keys.Tokens, local.PeerWitnesses, keys.Data.Append(":retired"));
+        (await commands.RetireCheckpointAsync(checkpoint, id, tokens: false)).Should().BeFalse();
+        (await commands.RetireCheckpointAsync(checkpoint, id, tokens: true)).Should().BeFalse();
     }
 }

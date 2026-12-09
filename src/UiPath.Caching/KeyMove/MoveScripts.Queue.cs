@@ -24,10 +24,19 @@ internal sealed partial class MoveScripts
             GateArguments([id, fence?.Token ?? string.Empty, guarded ? "1" : "0", refreshMarkerProof ? "1" : "0"], gate),
             Master);
 
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null)
+    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null)
     {
         var arguments = DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline);
-        return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, KeysOf(state, fence), GateArguments(arguments, gate), Master);
+        if (control is null)
+        {
+            return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, KeysOf(state, fence), GateArguments(arguments, gate), Master);
+        }
+
+        return transaction.ScriptEvaluateAsync(
+            gate is null ? BoundDurableControlScript : BoundGatedDurableControlScript,
+            [.. KeysOf(state, fence), control.Key],
+            GateArguments([.. arguments, .. BoundControlArguments(control)], gate),
+            Master);
     }
 
     internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
@@ -63,11 +72,11 @@ internal sealed partial class MoveScripts
             fence,
             Deadline: gate?.Deadline ?? 0);
 
-    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null) =>
+    internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation, gate),
-            held => GuardStateWrite(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation), state, held, gate),
+            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation, gate, stage ? null : control),
+            held => GuardStateWrite(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation, control), state, held, gate),
             held => Field(held, StateFields.Id) == id && (stage ? Field(held, StateFields.CommitBegun) == id :
                 Field(held, StateFields.Durable) == "1" && (release.Length == 0 || Field(held, StateFields.Release) == release)),
             fence,
@@ -225,7 +234,7 @@ internal sealed partial class MoveScripts
         };
     }
 
-    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence, ConnectionProof? settledGeneration)
+    private static ConditionPlan PlanDurable(RedisKey state, HashEntry[] held, string id, string release, LeaseFence? fence, ConnectionProof? settledGeneration, BoundControl? control = null)
     {
         // A watched key does not pin the generation that the claim guard settled.
         if (settledGeneration is not null)
@@ -251,6 +260,15 @@ internal sealed partial class MoveScripts
 
         var conditions = fields.Select(f => Condition.HashEqual(state, f, Field(held, f))).ToList();
         conditions.Add(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
+        if (control is not null)
+        {
+            if (BoundControlConditions(state, held, id, control) is not { } bound)
+            {
+                return new ConditionPlan(ExpectationFailed, [], null);
+            }
+
+            conditions.AddRange(bound);
+        }
         var clear = new List<RedisValue>(6) { StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission };
         foreach (var (field, previous) in new[] { (StateFields.Fg, StateFields.PrevFg), (StateFields.Rg, StateFields.PrevRg) })
         {
