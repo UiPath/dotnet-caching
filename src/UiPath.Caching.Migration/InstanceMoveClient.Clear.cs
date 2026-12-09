@@ -92,6 +92,8 @@ internal sealed partial class InstanceMoveClient<T>
         {
             if (outcome != InstanceWriteOutcome.Applied)
             {
+                // A step that saw the cancellation reports its delete unknown; the Clear ends cancelled, not unavailable.
+                cancellationToken.ThrowIfCancellationRequested();
                 throw Unavailable(DeleteFailed, outcome == InstanceWriteOutcome.Closed ? Refused : NotProven);
             }
         }

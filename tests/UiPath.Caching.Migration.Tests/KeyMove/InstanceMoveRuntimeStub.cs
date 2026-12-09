@@ -7,6 +7,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // The runtime a test hands the client: the state is whatever the test sets, the gate is the real one, and the parts are the real ones or, for a test that never sends a command, detached.
 internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 {
+    private static readonly SideCapabilities Offline = new([], ScanMode.PerShard, false, [], []);
+
     public EpochGate Gate { get; } = new();
 
     public StateRecord? Current { get; set; }
@@ -25,14 +27,15 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     // The database, scripts and names of each instance, for a set cache; a test that moves no set sets none.
     public Func<RecordSide, KeyMoveData> Data { get; set; } = _ => throw new InvalidOperationException("The stub has no data for a set cache.");
 
-    // Parts that reach no server, each side of the witness and of the writer on a connection of its own, or on one shared connection.
-    public static InstanceMoveRuntimeStub Detached(TimeProvider time, bool sharedConnection = false, InstanceSourceBreaker? source = null)
+    // Parts that reach no server, each side of the witness and of the writer on a connection of its own, or on one shared connection; a test may give the writer's database.
+    public static InstanceMoveRuntimeStub Detached(TimeProvider time, bool sharedConnection = false, InstanceSourceBreaker? source = null, IDatabase? writes = null)
     {
-        var reads = Database();
-        var effects = sharedConnection ? reads : Database();
+        var reads = Database<Inert>();
+        var effects = writes ?? (sharedConnection ? reads : Database<Inert>());
         var breaker = source ?? new InstanceSourceBreaker(new InstanceSourceBreakerOptions(), time, _ => Task.CompletedTask);
         var witness = new InstanceWitness(null!, _ => new MoveScripts(reads, true, null), null!, time);
-        var writer = new InstanceWriter(new InstanceWitness(null!, _ => new MoveScripts(effects, true, null), null!, time), breaker, TimeSpan.FromHours(1));
+        var placement = new MovePlacement(MoveViews.Create(effects, effects, string.Empty), "app", "lib:", Offline, Offline, dstCluster: false);
+        var writer = new InstanceWriter(new InstanceWitness(placement, _ => new MoveScripts(effects, true, null), null!, time), breaker, TimeSpan.FromHours(1));
         return new InstanceMoveRuntimeStub { Witness = witness, Writer = writer, Breaker = breaker };
     }
 
@@ -59,9 +62,10 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
         return InstanceAdmission.Enter(Gate, State, group);
     }
 
-    private static IDatabase Database()
+    internal static IDatabase Database<TProxy>()
+        where TProxy : Inert
     {
-        var database = DispatchProxy.Create<IDatabase, Inert>();
+        var database = DispatchProxy.Create<IDatabase, TProxy>();
         ((Inert)(object)database).Multiplexer = DispatchProxy.Create<IConnectionMultiplexer, Inert>();
         return database;
     }
