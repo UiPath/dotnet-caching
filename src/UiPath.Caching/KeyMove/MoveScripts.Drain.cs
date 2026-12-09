@@ -13,6 +13,7 @@ internal sealed partial class MoveScripts
     internal const long DrainCountChanged = -4;
     internal const long DrainBadArgument = -8;
     internal const long StreamNotDrained = 0;
+    internal const long StreamAbsent = 2;
 
     /// <summary>A refresh that keeps the key's expiration as it is.</summary>
     internal const long KeepExpiry = 0;
@@ -94,14 +95,15 @@ internal sealed partial class MoveScripts
         """;
 
     // STREAMRETIRE, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3 approved entry count ('-' none), 4 approved pending total ('-' none),
-    // 5.. abandoned group names. Checks in order: identity, durable, side, approval arguments, absence, discard counts, drain test, delete.
-    // Entries with no live group (none, or every one abandoned) are not drained: only a discard with both counts deletes them.
+    // 5.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order: identity, durable, side, approval arguments,
+    // absence, discard counts, drain test, delete. A group that moved off its approved id is live again. Entries with no live group (none, or every
+    // one abandoned) are not drained: only a discard with both counts deletes them.
     internal const string StreamRetireScript = DrainPrefix + $$"""
         if ARGV[2] == target(c) then return -2 end
         local disc = (ARGV[3] ~= '{{NoApproval}}')
         local alen, apend = whole(ARGV[3]), whole(ARGV[4])
         if disc and ((not alen) or alen < 0 or (not apend) or apend < 0) then return -8 end
-        if redis.call('EXISTS', KEYS[1]) == 0 then return 1 end
+        if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end
         local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
         local function idge(a, b)
           local am, as = string.match(a, '^(%d+)-(%d+)$')
@@ -115,11 +117,11 @@ internal sealed partial class MoveScripts
         local last = nil
         if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
         local approved = {}
-        for i = 5, #ARGV do approved[ARGV[i]] = true end
+        for i = 5, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
         local pend, ok, live = 0, true, 0
         for _, gr in ipairs(groups) do
           local g = flat(gr)
-          if not approved[g['name']] then
+          if approved[g['name']] ~= g['last-delivered-id'] then
             live = live + 1
             pend = pend + g['pending']
             if g['pending'] ~= 0 then ok = false end
@@ -136,6 +138,15 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3.. group names. Destroys the named groups and returns how many existed.
+    internal const string StreamGroupsDestroyScript = DrainPrefix + """
+        if ARGV[2] == target(c) then return -2 end
+        if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        local n = 0
+        for i = 3, #ARGV do n = n + redis.call('XGROUP', 'DESTROY', KEYS[1], ARGV[i]) end
+        return n
+        """;
+
     // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup.
     internal const string DrainMarkScript = $$"""
         if string.sub(ARGV[4], 1, 3) ~= '{{DrainMarkPrefix}}' or (ARGV[5] ~= '{{DrainSides.Old}}' and ARGV[5] ~= '{{DrainSides.New}}') or #ARGV[4] > {{MaxDrainMarkBytes}} then return -8 end
@@ -145,7 +156,9 @@ internal sealed partial class MoveScripts
         if s[2] ~= ARGV[2] or s[3] ~= ARGV[3] then return -2 end
         if s[5] ~= '1' and ARGV[7] ~= '1' then return -8 end
         local v = ARGV[2] .. ':' .. ARGV[3] .. ':' .. ARGV[5] .. ':' .. ARGV[6]
-        if redis.call('HGET', KEYS[1], ARGV[4]) == v then return 2 end
+        local old = redis.call('HGET', KEYS[1], ARGV[4])
+        local own = ARGV[2] .. ':' .. ARGV[3] .. ':'
+        if old and string.sub(old, 1, #own) == own then return 2 end
         redis.call('HSET', KEYS[1], ARGV[4], v)
         return 1
         """;
@@ -256,22 +269,39 @@ internal sealed partial class MoveScripts
 
     /// <summary>STREAMRETIRE: deletes the other side's stream once drained, or once an approved discard still matches.</summary>
     /// <param name="discard">The approved entry count (XLEN) and pending total, or null for the drain test.</param>
-    /// <param name="abandoned">Groups whose abandon is approved; they are skipped by the drain test and the pending total.</param>
-    /// <returns>1 retired or already absent, 0 not drained; -4 the approved counts changed; -1 identity, -3 not durable, -2 the side is the target.</returns>
-    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending)? discard, IReadOnlyList<string> abandoned)
+    /// <param name="abandoned">Groups whose abandon is approved, each with the last-delivered id it was approved at; they are skipped by the drain test and the pending total only while they stay there.</param>
+    /// <returns>1 deleted, 2 already absent, 0 not drained; -4 the approved counts changed; -1 identity, -3 not durable, -2 the side is the target.</returns>
+    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
     {
         ArgumentNullException.ThrowIfNull(abandoned);
         RedisValue[] arguments =
         [
-            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, .. abandoned.Select(group => (RedisValue)group),
+            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
         ];
         return DrainLongAsync(StreamRetireScript, stream, control, arguments);
     }
 
+    /// <summary>STREAMGRPDEL: destroys groups of the other side's stream, under the control record's identity.</summary>
+    /// <returns>The number of groups destroyed; -1 identity, -3 not durable, -2 the side is the target.</returns>
+    public Task<long> StreamGroupsDestroyAsync(RedisKey stream, RedisKey control, string id, string side, IReadOnlyList<string> groups)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        ArgumentOutOfRangeException.ThrowIfZero(groups.Count);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(groups.Count, MaxDrainMembers);
+        return DrainLongAsync(StreamGroupsDestroyScript, stream, control, [id, side, .. groups.Select(g => (RedisValue)g)]);
+    }
+
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>
     /// <param name="cleanup">A cleanup retire after a way back to off; only then may the state's <c>nPop</c> be 0.</param>
-    /// <returns>1 set, 2 already set; -1 identity changed or not durable, -2 move or direction changed, -8 a bad field or <c>nPop</c> 0 without cleanup.</returns>
+    /// <returns>1 set, 2 this move already has a mark and it is kept; -1 identity changed or not durable, -2 move or direction changed, -8 a bad field or <c>nPop</c> 0 without cleanup.</returns>
     public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup)
+    {
+        var field = CheckDrainMarkField(stream, side);
+        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], [id, moveId, direction, field, side, count, cleanup ? "1" : "0"]).ConfigureAwait(false);
+    }
+
+    /// <summary>Throws when the mark field of the stream is too long to write, so a retire can check it before it deletes anything.</summary>
+    internal static string CheckDrainMarkField(string stream, string side)
     {
         var field = DrainMarkField(stream, side);
         if (System.Text.Encoding.UTF8.GetByteCount(field) > MaxDrainMarkField)
@@ -279,7 +309,7 @@ internal sealed partial class MoveScripts
             throw new ArgumentOutOfRangeException(nameof(stream), DrainMarkTooLong);
         }
 
-        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], [id, moveId, direction, field, side, count, cleanup ? "1" : "0"]).ConfigureAwait(false);
+        return field;
     }
 
     /// <summary>The state field of the drain mark of one side of a stream.</summary>

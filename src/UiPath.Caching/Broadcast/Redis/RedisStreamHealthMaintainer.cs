@@ -82,6 +82,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     internal bool HoldsDepartedSnapshot => _departed is not null;
 
+    /// <summary>Groups a key move still needs; none by default, so a pass costs nothing extra.</summary>
+    internal IStreamGroupHold? GroupHold { get; set; }
+
     private IDatabase Database => _redis.Database;
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -333,7 +336,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             await CheckStreamGroupAsync(context, groupInfo, minOffset, streamInfo.LastGeneratedId, cancellationToken).ConfigureAwait(false);
         }
 
-        if (_supportsXtrimMinId.Value && TryParseDeliveredIdToDatetimeOffset(streamInfo.LastGeneratedId, out var dateTimeOffset) && dateTimeOffset > minOffset)
+        if (_supportsXtrimMinId.Value && GroupHold?.HoldsStream(context.StreamKey.ToString()) != true && TryParseDeliveredIdToDatetimeOffset(streamInfo.LastGeneratedId, out var dateTimeOffset) && dateTimeOffset > minOffset)
         {
             long minId = minOffset.ToUnixTimeMilliseconds();
             try
@@ -352,6 +355,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     private async Task CheckEmptyStreamAsync(StreamContext context, StreamInfo streamInfo)
     {
+        if (GroupHold?.HoldsStream(context.StreamKey.ToString()) == true)
+        {
+            return;
+        }
+
         var delete = true;
         if (TryParseDeliveredIdToDatetimeOffset(streamInfo.LastGeneratedId, out var offset) && offset >= _clock.GetUtcNow().Subtract(_streamOptions.MaintainerQuarantineInterval))
         {
@@ -376,6 +384,18 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         cancellationToken.ThrowIfCancellationRequested();
 
         TrackStreamGroup(context.StreamKey, groupInfo);
+
+        if (GroupHold?.Holds(context.StreamKey.ToString(), groupInfo.Name) == true)
+        {
+            // Only a group whose node has not left or gone stale holds the stream; one of a departed node is deleted as any departed group is.
+            var (departure, _) = await DepartureAsync(context, groupInfo, cancellationToken).ConfigureAwait(false);
+            if (departure is not null)
+            {
+                await DeleteDepartedAsync(context, groupInfo, departure, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
 
         if (groupInfo.ConsumerCount == 0)
         {

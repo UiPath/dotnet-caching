@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
+using UiPath.Caching.KeyMove;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
@@ -154,6 +155,50 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
 
         (await EntryIdsAsync()).Should().Equal(["2500-0", "4000-0"], "XTRIM MINID removes the entries below the cutoff and keeps the one at it");
         (await GroupsAsync()).Should().Contain(owner);
+    }
+
+    [Fact]
+    public async Task A_held_stream_is_not_trimmed()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        Assert.SkipUnless(fixture.ServerVersion >= new Version(6, 2), "XTRIM MINID needs Redis 6.2.");
+        const string owner = "urn:live-node";
+        await StreamAtAsync("1000-0", "2499-5", "2500-0", "4000-0");
+        await JoinAsync(owner);
+        await AdvertiseAsync(owner);
+        _clock.Advance(TrimInterval + TimeSpan.FromMilliseconds(2500));
+        var maintainer = Maintainer(_connector!);
+        var hold = new StreamMoveHold();
+        hold.Update("g1", MovingState(), [_stream.ToString()]);
+        maintainer.GroupHold = hold;
+
+        await SweepAsync(maintainer);
+
+        (await EntryIdsAsync()).Should().Equal("1000-0", "2499-5", "2500-0", "4000-0");
+    }
+
+    [Fact]
+    public async Task A_held_stream_keeps_the_group_of_a_live_node_and_deletes_the_group_of_a_departed_one()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        Assert.SkipUnless(fixture.ServerVersion >= new Version(7, 2), "Departed groups are judged from Redis 7.2.");
+        const string gone = "urn:gone-node";
+        const string alive = "urn:alive";
+        await JoinAsync(gone);
+        await JoinAsync(alive);
+        await AdvertiseAsync(alive);
+        await AdvertiseAsync(gone, left: true);
+        var hold = new StreamMoveHold();
+        hold.Update("g1", MovingState(), [_stream.ToString()]);
+        var maintainer = Maintainer(_connector!);
+        maintainer.GroupHold = hold;
+
+        await SweepAsync(maintainer);
+        await AdvanceAsync(Quarantine * 2);
+        await AdvertiseAsync(alive);
+        await SweepAsync(maintainer);
+
+        (await GroupsAsync()).Should().Contain(alive).And.NotContain(gone);
     }
 
     [Fact]
@@ -419,6 +464,9 @@ public sealed class DepartedGroupDeleteTests(RedisContainerFixture fixture) : IA
         (await GroupsAsync()).Should().Contain(owner);
         _telemetry.Metrics.Should().NotContain(m => m.Name == Metrics.DepartedGroupDeleted);
     }
+
+    private static StateRecord MovingState() =>
+        new(KeyMoveStates.Copied, MoverPasses.Forward, 1, "id", true, 1, string.Empty, 1, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
 
     private static (bool Handled, object? Result) RefuseScripts(System.Reflection.MethodInfo method, object?[] args) =>
         method.Name == nameof(IDatabaseAsync.ScriptEvaluateAsync)
