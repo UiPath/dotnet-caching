@@ -132,11 +132,7 @@ internal sealed partial class InstanceTransitionSequence
             return true;
         }
 
-        if (!InstanceWitness.NeedsCheckpoint(state))
-        {
-            return false;
-        }
-
+        var checkpoint = InstanceWitness.NeedsCheckpoint(state);
         var sourceProven = admission.Src.Count == 1 && admission.Src.Values.Single().CanReinstall &&
             admission.SourceDigest == state.Field(StateFields.RecoverySourceAdmission) &&
             live.Any(control => control.Side == RecordSide.Dst && IsRecoveryTarget(state, control.Fields));
@@ -152,7 +148,7 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var predecessor = admission.Dst[slot];
-            return (predecessor.CanReinstall || IsReleasedQuarantinePredecessor(predecessor, quarantine)) &&
+            return checkpoint && (predecessor.CanReinstall || IsReleasedQuarantinePredecessor(predecessor, quarantine)) &&
                 destinationProofs.Contains(RecoveryAdmission.DestinationProof(slot, predecessor));
         }
     }
@@ -164,7 +160,7 @@ internal sealed partial class InstanceTransitionSequence
     {
         try
         {
-            if (BootstrapPublicationControl(group) is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } before)
+            if (BoundPublicationControl(group) is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } before)
             {
                 return null;
             }

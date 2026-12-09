@@ -39,6 +39,63 @@ public sealed partial class InstanceWitnessTests
         result.Code.Should().Be(MoveScripts.StateNotInitial);
     }
 
+    [Fact]
+    public async Task Bootstrap_watch_publication_refuses_a_destination_control_that_is_uncommitted_before_the_watch()
+    {
+        // Without a promotion the generation still matches, so only the control check refuses.
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: false, DstScripts: false));
+        var kit = recovery.Kit;
+        var reset = false;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step == "dst:watch" && !reset)
+            {
+                reset = true;
+                await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Durable, "0");
+            }
+        };
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        reset.Should().BeTrue();
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_bound_publication_accepts_its_primary_among_several_destination_masters(bool listed)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var server = kit.DstMux.GetServer(kit.DstMux.GetEndPoints()[0]);
+        var actual = RedisGenerationInfo.Parse(await RedisGenerationInfo.ReadAsync(server, Ct))!.Value;
+        var id = MoveScripts.NewNonce();
+        HashEntry[] pending =
+        [
+            new(StateFields.Id, id), new(StateFields.Ep, 5), new(StateFields.State, KeyMoveStates.Off), new(StateFields.Direction, "none"),
+            new(StateFields.NPop, 0), new(StateFields.Durable, "0"), new(StateFields.CommitBegun, id), new(StateFields.FreshInstance, id),
+        ];
+        HashEntry[] control =
+        [
+            new(StateFields.Id, id), new(StateFields.Ep, 5), new(StateFields.Durable, "1"), new(StateFields.State, KeyMoveStates.Off),
+            new(StateFields.Direction, "none"), new(StateFields.RecordNPop, 0),
+        ];
+        await kit.RawDst.HashSetAsync(kit.StateKey, pending);
+        await kit.RawDst.HashSetAsync(kit.DstRecord, control);
+        var generation = listed
+            ? new ServerGeneration("other-run," + actual.RunId, "other-replication," + actual.ReplicationId)
+            : new ServerGeneration("other-run,another-run", "other-replication,another-replication");
+        var op = MoveScripts.BoundDurableOp(new BoundPublication(kit.StateKey, kit.DstRecord, null, 5, id, generation));
+
+        var transaction = kit.RawDst.CreateTransaction();
+        var reply = op.Script(transaction);
+        (await transaction.ExecuteAsync()).Should().BeTrue();
+
+        ((long)await reply).Should().Be(listed ? MoveScripts.Written : MoveScripts.DurableOwnerChanged);
+        (await kit.ReadStateAsync())!.Durable.Should().Be(listed);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]

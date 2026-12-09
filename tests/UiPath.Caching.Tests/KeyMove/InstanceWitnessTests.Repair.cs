@@ -340,32 +340,7 @@ public sealed partial class InstanceWitnessTests
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
         var kit = recovery.Kit;
-        var off = await kit.SeedAsync();
-        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
-        (await kit.RunAsync(off, TwoServerKit.Target(off, KeyMoveStates.Off, "none"))).Outcome.Should().Be(TransitionOutcome.Completed);
-        off = (await kit.ReadStateAsync())!;
-        var logical = kit.LibraryPrefix + "recovered-off-repair";
-        (await EffectAsync(witness, kit, off.Id, logical, RecordSide.Dst, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
-        if (!safeguardsIntact)
-        {
-            await kit.RawDst.KeyDeleteAsync(witness.Keys(kit.Group, logical, RecordSide.Dst).Key.Effect.Tokens);
-        }
-
-        var repair = witness.CreateRepairTarget(off, logical, RecordSide.Dst);
-        await CommitWithoutAdoptingAsync(kit, off, repair);
-        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
-        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
-        (await lease.TryHoldAsync()).Should().BeTrue();
-        var recreate = await recovery.StateRecovery.RecreateAsync(
-            kit.Group, [new PeerIdentity(off.State, off.Direction, repair.Ep, repair.Id)], ["c1"], null, Ct);
-        recreate.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
-        (await kit.ReadStateAsync()).Should().BeNull();
-        var options = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease);
-        (await recovery.StateRecovery.ReassertAsync(kit.Group, "quarantine witness repair " + repair.Id, null, null, null, Ct, options))
-            .Outcome.Should().Be(RecoveryOutcome.Quarantined);
-        var quarantined = (await kit.ReadStateAsync())!;
-        (await kit.Sequence.ResumeAsync(kit.Group, options, Ct)).Outcome.Should().Be(TransitionOutcome.WitnessRepairQuarantined);
-        kit.Reports.Should().ContainSingle(entry => entry.Kind == "witness_repair_quarantined");
+        var (logical, lease, options, quarantined) = await QuarantineWitnessRepairAsync(recovery, safeguardsIntact);
         var durableSent = false;
         if (loseDurableReply)
         {
@@ -407,6 +382,69 @@ public sealed partial class InstanceWitnessTests
         await AssertCheckpointAsync(kit, durable.Id);
         kit.Reports.Should().Contain(entry => entry.Kind == "witness_quarantine_released");
         (await kit.RawDst.StringGetAsync(logical)).Should().Be(safeguardsIntact ? (RedisValue)"value" : RedisValue.Null);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task A_quarantine_release_cannot_publish_over_a_destination_control_that_is_not_committed(bool scripts, bool promotion)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var (_, _, options, quarantined) = await QuarantineWitnessRepairAsync(recovery, safeguardsIntact: true);
+        var promoted = false;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step == "dst:durable" && !promoted)
+            {
+                // A promotion to a replica that holds the control at dur=0, or the same primary whose control is back at dur=0.
+                promoted = true;
+                if (promotion)
+                {
+                    kit.Generations.Change(RecordSide.Dst);
+                }
+
+                await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Durable, "0");
+            }
+        };
+
+        var result = await recovery.StateRecovery.ReassertAsync(kit.Group, "release witness quarantine " + quarantined.Id, null, null, null, Ct, options);
+
+        promoted.Should().BeTrue("the release reached its DURABLE write");
+        result.Transition!.Outcome.Should().NotBe(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        (await kit.RecordAsync(RecordSide.Dst))[StateFields.Durable].Should().Be("0");
+        kit.Reports.Should().NotContain(entry => entry.Kind == "witness_quarantine_released");
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task A_quarantine_release_reports_a_state_change_at_its_bound_durable_write(bool scripts, bool quarantine)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var (_, _, options, quarantined) = await QuarantineWitnessRepairAsync(recovery, safeguardsIntact: true);
+        var changed = false;
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step == "dst:durable" && !changed)
+            {
+                changed = true;
+                var pending = (await kit.ReadStateAsync())!;
+                await kit.RawDst.HashSetAsync(kit.StateKey, quarantine ? InstanceWitness.QuarantineIdentity : StateFields.Id, quarantine ? pending.Id : "changed-" + pending.Id);
+            }
+        };
+
+        var result = await recovery.StateRecovery.ReassertAsync(kit.Group, "release witness quarantine " + quarantined.Id, null, null, null, Ct, options);
+
+        changed.Should().BeTrue("the release reached its DURABLE write");
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
     }
 
     [Theory]
@@ -1265,6 +1303,39 @@ public sealed partial class InstanceWitnessTests
     {
         yield return await Task.FromException<RedisValue>(
             new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'SSCAN'"));
+    }
+
+    private static async Task<(string Logical, LeaderLease Lease, SequenceOptions Options, StateRecord Quarantined)> QuarantineWitnessRepairAsync(
+        InstanceRecoveryKit recovery, bool safeguardsIntact)
+    {
+        var kit = recovery.Kit;
+        var off = await kit.SeedAsync();
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await kit.RunAsync(off, TwoServerKit.Target(off, KeyMoveStates.Off, "none"))).Outcome.Should().Be(TransitionOutcome.Completed);
+        off = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "recovered-off-repair";
+        (await EffectAsync(witness, kit, off.Id, logical, RecordSide.Dst, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        if (!safeguardsIntact)
+        {
+            await kit.RawDst.KeyDeleteAsync(witness.Keys(kit.Group, logical, RecordSide.Dst).Key.Effect.Tokens);
+        }
+
+        var repair = witness.CreateRepairTarget(off, logical, RecordSide.Dst);
+        await CommitWithoutAdoptingAsync(kit, off, repair);
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
+        (await lease.TryHoldAsync()).Should().BeTrue();
+        var recreate = await recovery.StateRecovery.RecreateAsync(
+            kit.Group, [new PeerIdentity(off.State, off.Direction, repair.Ep, repair.Id)], ["c1"], null, Ct);
+        recreate.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        var options = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease);
+        (await recovery.StateRecovery.ReassertAsync(kit.Group, "quarantine witness repair " + repair.Id, null, null, null, Ct, options))
+            .Outcome.Should().Be(RecoveryOutcome.Quarantined);
+        var quarantined = (await kit.ReadStateAsync())!;
+        (await kit.Sequence.ResumeAsync(kit.Group, options, Ct)).Outcome.Should().Be(TransitionOutcome.WitnessRepairQuarantined);
+        kit.Reports.Should().ContainSingle(entry => entry.Kind == "witness_repair_quarantined");
+        return (logical, lease, options, quarantined);
     }
 
     private sealed class RepairProbeSequence(Func<StateTarget, Task<TransitionResult>> run) : ITransitionSequence

@@ -58,10 +58,10 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return _useScripts ? ScriptAsync(ops, wayBack, many: true) : ConditionAsync(ops, wayBack, many: true);
     }
 
-    internal Task<RecordWrite> RunBootstrapPublicationAsync(
-        BootstrapPublication publication, Func<IServer, Task<bool>> verifyOwner, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken) =>
-        _useScripts ? RunFencedAsync(MoveScripts.BootstrapDurableOp(publication), verifyOwner) :
-            barrier.WriteBootstrapPublicationAsync(publication, openWatch, cancellationToken);
+    internal Task<RecordWrite> RunBoundPublicationAsync(
+        BoundPublication publication, Func<IServer, Task<bool>> verifyOwner, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken) =>
+        _useScripts ? RunFencedAsync(MoveScripts.BoundDurableOp(publication), verifyOwner) :
+            barrier.WriteBoundPublicationAsync(publication, openWatch, cancellationToken);
 
     internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _useScripts
         ? barrier.CanGuardActivationAsync(cancellationToken)

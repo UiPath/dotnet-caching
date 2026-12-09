@@ -147,6 +147,33 @@ public sealed partial class InstanceWitnessTests
         await AssertCheckpointAsync(kit, pending.Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reassert_without_an_entry_checkpoint_resumes_across_the_admitted_source_predecessor(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var prepared = await PrepareAsync(kit);
+        var predecessor = await kit.RawSrc.HashGetAllAsync(kit.SrcRecord);
+        var (stop, unpause) = await PauseAfterCommitBeginAsync(kit, async () =>
+        {
+            kit.Generations.Change(RecordSide.Src);
+            await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+            await kit.RawSrc.HashSetAsync(kit.SrcRecord, predecessor);
+        });
+
+        var result = await recovery.StateRecovery.ReassertAsync(kit.Group, "confirm", (prepared.State, prepared.Direction), ["c1"], null, Ct, stop);
+
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.LeaseLost);
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Field(StateFields.CommitBegun).Should().Be(pending.Id);
+        InstanceWitness.NeedsCheckpoint(pending).Should().BeFalse("a single-copy stage takes no entry checkpoint");
+        unpause();
+        (await kit.ResumeAsync(kit.Group, stop, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == pending.Id && state.Durable);
+    }
+
     [Fact]
     public void Destination_admission_proofs_bind_the_control_to_its_slot()
     {

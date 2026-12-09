@@ -395,6 +395,54 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_guarded_or_gated_durable_write_refuses_a_destination_control_that_is_not_committed(bool scripts, bool gated)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value).Approval!;
+        var transit = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
+        (await transit.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.CommitBegun, target.Id);
+        var pending = (await kit.ReadStateAsync())!;
+        HashEntry[] uncommitted =
+        [
+            new(StateFields.Id, target.Id),
+            new(StateFields.Ep, pending.Ep),
+            new(StateFields.Durable, "0"),
+            new(StateFields.State, pending.State),
+            new(StateFields.Direction, pending.Direction),
+            new(StateFields.RecordNPop, pending.NPop),
+        ];
+        await kit.RawDst.HashSetAsync(kit.DstRecord, uncommitted);
+        var control = new BoundControl(kit.DstRecord, pending.Ep, pending.State, pending.Direction, pending.NPop);
+        var generation = (await kit.Generations.ReadAsync(RecordSide.Dst, ct))!.Value;
+
+        // Without scripts a claim-guarded write refuses before any write, because WATCH cannot pin a generation.
+        var refused = await kit.DstState.RunAsync(await OperationAsync(), wayBack: false);
+        var pendingAfterRefusal = !(await kit.ReadStateAsync())!.Durable;
+        await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Durable, "1");
+        _ = await kit.DstState.RunAsync(await OperationAsync(), wayBack: false);
+
+        refused.Code.Should().NotBe(MoveScripts.Written);
+        if (scripts)
+        {
+            refused.Code.Should().Be(MoveScripts.ExpectationFailed);
+        }
+
+        pendingAfterRefusal.Should().BeTrue();
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue("the same write lands once the control is committed");
+
+        async Task<RecordOp> OperationAsync() => gated
+            ? MoveScripts.DurableOp(kit.StateKey, target.Id, string.Empty, null, gate: approval.ForWrite((await kit.DstState.ReadOwnerTimeAsync(ct))!.Value)!, control: control)
+            : MoveScripts.DurableOp(kit.StateKey, target.Id, string.Empty, null, generation: new ConnectionProof(1, generation.RunId, generation.ReplicationId), control: control);
+    }
+
     [Fact]
     public async Task The_durable_script_refuses_a_replica_that_reports_the_approved_run_and_replication_ids()
     {

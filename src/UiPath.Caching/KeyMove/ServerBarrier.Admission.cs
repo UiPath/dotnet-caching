@@ -28,8 +28,8 @@ internal sealed partial class ServerBarrier
         return confirmed;
     }
 
-    internal async Task<RecordWrite> WriteBootstrapPublicationAsync(
-        BootstrapPublication publication, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
+    internal async Task<RecordWrite> WriteBoundPublicationAsync(
+        BoundPublication publication, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
         try
         {
@@ -40,7 +40,7 @@ internal sealed partial class ServerBarrier
 
             await using var connection = await openWatch(target.Server.EndPoint, cancellationToken).ConfigureAwait(false);
             var server = connection.Server;
-            var (code, proof) = await PublishWatchedBootstrapAsync(server, publication, cancellationToken).ConfigureAwait(false);
+            var (code, proof) = await PublishWatchedBoundAsync(server, publication, cancellationToken).ConfigureAwait(false);
             if (proof is not { } written)
             {
                 return Refused(code);
@@ -131,20 +131,20 @@ internal sealed partial class ServerBarrier
         return Refused(RecordWrite.NoCode);
     }
 
-    private async Task<(long Code, Proven? Proof)> PublishWatchedBootstrapAsync(IServer server, BootstrapPublication publication, CancellationToken cancellationToken)
+    private async Task<(long Code, Proven? Proof)> PublishWatchedBoundAsync(IServer server, BoundPublication publication, CancellationToken cancellationToken)
     {
         var state = publication.State.ToString();
         var control = publication.Control.ToString();
-        var lease = publication.Fence.Key.ToString();
-        await SendAsync("WATCH", state, control, lease).ConfigureAwait(false);
-        if ((string?)await SendAsync("GET", lease).ConfigureAwait(false) != publication.Fence.Token)
+        object[] watched = publication.Fence is { } fence ? [state, control, fence.Key.ToString()] : [state, control];
+        await SendAsync("WATCH", watched).ConfigureAwait(false);
+        if (publication.Fence is { } lease && (string?)await SendAsync("GET", lease.Key.ToString()).ConfigureAwait(false) != lease.Token)
         {
             return (MoveScripts.LeaseNotHeld, null);
         }
 
         var held = ControlEntries(await SendAsync("HGETALL", state).ConfigureAwait(false));
         var heldControl = ControlEntries(await SendAsync("HGETALL", control).ConfigureAwait(false));
-        if (!MoveScripts.MatchesBootstrapState(publication, held) || !MoveScripts.MatchesBootstrapControl(publication, heldControl))
+        if (!MoveScripts.MatchesBoundState(publication, held) || !MoveScripts.MatchesBoundControl(publication, heldControl))
         {
             return (MoveScripts.ExpectationFailed, null);
         }
@@ -156,7 +156,7 @@ internal sealed partial class ServerBarrier
             return (MoveScripts.DurableOwnerChanged, null);
         }
 
-        var (set, clear) = MoveScripts.BootstrapDurableChanges(publication, held);
+        var (set, clear) = MoveScripts.BoundDurableChanges(publication, held);
         await SendAsync("MULTI").ConfigureAwait(false);
         await SendAsync("HSET", HashSetArguments(state, set)).ConfigureAwait(false);
         await SendAsync("HDEL", [state, .. clear.Cast<object>()]).ConfigureAwait(false);

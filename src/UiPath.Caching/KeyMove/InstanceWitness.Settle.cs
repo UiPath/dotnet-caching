@@ -28,7 +28,7 @@ internal sealed partial class InstanceWitness
     internal Task<bool> SettleAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
         PassAsync(group, id, holdsLease, retire: false, cancellationToken);
 
-    /// <summary>Settles every witnessed key, then deletes its evidence and index entries; a rerun resumes with the keys left. Call it once effects are fenced.</summary>
+    /// <summary>Settles every witnessed key, then deletes its evidence, index entries and checkpoint sets; a rerun resumes with what is left. Call it once effects are fenced and no two-copy stage still writes checkpoints.</summary>
     internal Task<bool> CompleteAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken) =>
         PassAsync(group, id, holdsLease, retire: true, cancellationToken);
 
@@ -82,6 +82,8 @@ internal sealed partial class InstanceWitness
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
                 await SettleCheckpointsAsync(group, id, holdsLease, cancellationToken).ConfigureAwait(false) &&
                 await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false) &&
+                (!retire || (await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before &&
+                    await RetireCheckpointsAsync(group, id, holdsLease, cancellationToken).ConfigureAwait(false))) &&
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } after && after == before &&
                 holdsLease();
         }
@@ -116,6 +118,28 @@ internal sealed partial class InstanceWitness
         return true;
     }
 
+    private Task<bool> RetireCheckpointsAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        if (placement.Names(RecordSide.Src).NeedsContractSlotIndex)
+        {
+            return Task.FromResult(true);
+        }
+
+        // Peer-witness sets go first on every slot, so each cut leaves sets that still cover each other and a rerun resumes.
+        var source = scripts(RecordSide.Src);
+        var destination = scripts(RecordSide.Dst);
+        var slots = placement.Names(RecordSide.Dst).SlotSet();
+        return RetireAllAsync();
+
+        async Task<bool> RetireAllAsync() =>
+            await EveryShardAsync(slots, slot => RetireAsync(slot, tokens: false), cancellationToken).ConfigureAwait(false) &&
+            await EveryShardAsync(slots, slot => RetireAsync(slot, tokens: true), cancellationToken).ConfigureAwait(false);
+
+        async Task<bool> RetireAsync(int slot, bool tokens) =>
+            holdsLease() && await source.RetireCheckpointAsync(CheckpointRecords(group, slot, RecordSide.Src), id, tokens).ConfigureAwait(false) &&
+            holdsLease() && await destination.RetireCheckpointAsync(CheckpointRecords(group, slot, RecordSide.Dst), id, tokens).ConfigureAwait(false);
+    }
+
     private Task<bool> SettleCheckpointsAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
     {
         if (placement.Names(RecordSide.Src).NeedsContractSlotIndex)
@@ -135,10 +159,15 @@ internal sealed partial class InstanceWitness
         var dst = CheckpointRecords(group, slot, RecordSide.Dst);
         if (!holdsLease() ||
             await source.ReadCheckpointAsync(src, id).ConfigureAwait(false) is not { } l ||
-            await destination.ReadCheckpointAsync(dst, id).ConfigureAwait(false) is not { } n ||
-            !l.Covers(n) || !n.Covers(l))
+            await destination.ReadCheckpointAsync(dst, id).ConfigureAwait(false) is not { } n)
         {
             return false;
+        }
+
+        if (!l.Covers(n) || !n.Covers(l))
+        {
+            // A failover can restore one side's sets after a retirement began. The mark on either side says this checkpoint was settled.
+            return await source.CheckpointRetiredAsync(src, id).ConfigureAwait(false) || await destination.CheckpointRetiredAsync(dst, id).ConfigureAwait(false);
         }
 
         return await SettleCheckpointDirectionAsync(destination, dst, id, l.Tokens, holdsLease).ConfigureAwait(false) &&

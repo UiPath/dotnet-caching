@@ -263,7 +263,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
             return null;
         }
 
-        var bootstrap = script.StartsWith("-- bootstrap publication", StringComparison.Ordinal);
+        var bootstrap = script.StartsWith("-- bound publication", StringComparison.Ordinal);
         var admitted = values.Length > MoveScripts.ControlGenerationArgument && script.Contains("wr:admitted-control", StringComparison.Ordinal) &&
             values[MoveScripts.ControlGenerationArgument].ToString().Length != 0;
         return bootstrap || admitted ? new DeferredControlScript(script, keys, values, flags, bootstrap) : null;
@@ -472,6 +472,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         var publishing = false;
         connection.Server = InterceptingProxy.Wrap(server, (method, args) => (method.Name, args) switch
         {
+            (nameof(IServer.ExecuteAsync), [int db, "WATCH", ICollection<object> keys, CommandFlags flags]) when keys.Count == 3 && BeforeExecAsync is { } before =>
+                WatchPublicationAsync(db, keys, flags, before("dst:watch")),
             (nameof(IServer.ExecuteAsync), [_, "WATCH", ICollection<object> keys, _]) => ObserveWatch(keys),
             (nameof(IServer.ExecuteAsync), [int db, "EXEC", ICollection<object> arguments, CommandFlags flags]) when publishing && BeforeExecAsync is { } before =>
                 ExecutePublicationAsync(db, arguments, flags, before("dst:durable")),
@@ -487,6 +489,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
         {
             publishing = keys.Count == 3;
             return InterceptingProxy.Proceed;
+        }
+
+        async Task<RedisResult> WatchPublicationAsync(int db, ICollection<object> keys, CommandFlags flags, Task ready)
+        {
+            publishing = true;
+            await ready;
+            return await server.ExecuteAsync(db, "WATCH", keys, flags);
         }
 
         async Task<RedisResult> ExecutePublicationAsync(int db, ICollection<object> arguments, CommandFlags flags, Task ready)
@@ -682,16 +691,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         public void Queue(ITransaction real, ScriptedGenerations generations, RecordSide side)
         {
             var values = (RedisValue[])Values.Clone();
-            if (Bootstrap)
-            {
-                values[MoveScripts.DurableGenerationArgument] = generations.ScriptRunId(
-                    side, values[MoveScripts.DurableGenerationArgument].ToString(), values[MoveScripts.DurableGenerationArgument + 1].ToString());
-            }
-            else
-            {
-                var index = MoveScripts.ControlGenerationArgument;
-                values[index] = generations.ScriptControlProof(side, values[index].ToString());
-            }
+            var index = Bootstrap ? MoveScripts.DurableGenerationArgument : MoveScripts.ControlGenerationArgument;
+            values[index] = generations.ScriptControlProof(side, values[index].ToString());
             _ = ObserveAsync(real.ScriptEvaluateAsync(Script, Keys, values, Flags));
         }
 
