@@ -502,7 +502,7 @@ internal sealed partial class KeyMoveNode
                 wiring.Upkeep,
                 wiring.Retire,
                 wiring.Instance ? null : wiring.Sweeper,
-                StartDryRun,
+                LeaderDryRun,
                 wiring.DoneSweep.CompleteAsync,
                 group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
                 group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),

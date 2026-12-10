@@ -654,6 +654,32 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task An_instance_leader_with_no_dry_run_runs_its_own_over_the_source_and_then_starts()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var alerts = new List<KeyMoveAlert>();
+        using var stepped = new SemaphoreSlim(0);
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => 1L << 30, movers: true);
+        using var _ = connector;
+        try
+        {
+            var seeded = (await kit.ReadStateAsync())!;
+            var stamp = DryRunStamp.TryParse((await kit.RawDst.HashGetAsync(kit.StateKey, StateFields.DryRun)).ToString());
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            stamp.Should().NotBeNull("the leader ran the dry run itself, with no router dry run wired");
+            stamp!.LeaderStateId.Should().Be(seeded.Id);
+            stamp.Summary.Should().BeEmpty("the source holds no key of the group");
+            alerts.Should().NotContain(alert => alert.Code == "instance_gate_refused", "the stored report is the group's own record, not a key on the destination");
+            (await kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing, "the stamp let the next step pass the start and X1");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task An_instance_leader_after_a_closed_router_move_passes_the_start_and_X1_takes_its_claim()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -845,11 +871,16 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     }
 
     // The row reads the one pass it steps itself: the loop's own first step ran without the lease, and the long interval keeps the loop from stepping again.
-    private static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, Func<RecordSide, long?> maxMemory)
+    // With movers the node runs its own dry run on the first step, so no stamp is seeded.
+    private static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, Func<RecordSide, long?> maxMemory, bool movers = false)
     {
         await kit.SeedAsync();
         var seeded = (await kit.ReadStateAsync())!;
-        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
+        if (!movers)
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
+        }
+
         await kit.RawSrc.HashSetAsync(kit.Placement.Claim(RecordSide.Src).Key, "rt:" + kit.Group, "closed|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|1:S5");
         kit.MaxMemory = maxMemory;
         var state = (await kit.ReadStateAsync())!;
@@ -860,7 +891,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
 
         // The server clocks run on while the test clock stands, so the rows do not check the skew.
-        var node = Node(kit, alerts, gates: Gates(kit, Adverts(() => fleet), probed, TimeSpan.FromSeconds(3)), facts: new FakeGroupFacts { Claims = true, Instance = true }, driver: driver, caches: caches, stepped: stepped, clockSkew: Timeout.InfiniteTimeSpan);
+        var node = Node(kit, alerts, gates: Gates(kit, Adverts(() => fleet), probed, TimeSpan.FromSeconds(3)), facts: new FakeGroupFacts { Claims = true, Instance = true }, driver: driver, caches: caches, stepped: stepped, clockSkew: Timeout.InfiniteTimeSpan, movers: movers);
         var connector = Connector(kit);
         connector.GetPrimaries().Returns(kit.DstMux.GetServers().Where(server => !server.IsReplica));
         await StartWithoutLeaseAsync(kit, node, connector, Adverts(() => fleet), stepped);
@@ -879,13 +910,13 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         PubSub = true,
     };
 
-    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null, InstanceMovePauseSettings? pause = null) =>
+    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null, InstanceMovePauseSettings? pause = null, bool movers = false) =>
         new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
                 stages ?? new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
                 facts ?? new FakeGroupFacts(),
-                new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix),
+                SpaceOf(kit, movers),
                 new FakeMoveClaim(),
                 kit.LibraryPrefix)
             {
@@ -912,6 +943,8 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             },
             kit.Time)
         {
+            // The rows advance the fake clock only where they test it, so the dry run does not wait between pages.
+            DryRunPace = TimeSpan.Zero,
             InstanceParts = new InstanceNodeParts(
                 kit.Placement,
                 views ?? kit.Views,
@@ -924,8 +957,38 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 Topology(kit, RecordSide.Dst))
             {
                 Gates = gates,
+                Movers = movers ? MoverParts(kit) : null,
             },
         };
+
+    private static FakeKeySpace SpaceOf(TwoServerKit kit, bool movers)
+    {
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        if (movers)
+        {
+            space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
+        }
+
+        return space;
+    }
+
+    private static InstanceMoverParts MoverParts(TwoServerKit kit)
+    {
+        var rolls = new InstanceRollWatch();
+        var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
+        var sides = new InstanceMoverSides(
+            new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]),
+            new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities, [kit.LibraryPrefix]),
+            (side, _) =>
+            {
+                var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
+                return Task.FromResult<IReadOnlyList<IServer>>([mux.GetServer(mux.GetEndPoints()[0])]);
+            },
+            kit.Generations,
+            kit.Views.Changes,
+            rolls);
+        return new InstanceMoverParts(witness, sides, kit.Views.Changes);
+    }
 
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
         new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);

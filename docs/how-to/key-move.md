@@ -73,7 +73,7 @@ A flag below `done` on a done group only raises the `flag_below_closed` alert.
 | `Copied` | The mover has accounted for the keys. Reads still fall back to the in-place keys for the residue. | Close requires a soak with no recent canary writes, confirmed node views, in-place readers on every fresh node, and an inventory covering every cache. A cache without an origin must accept refill to close with residue. |
 | `Done` | The group uses standard keys, and the leftover in-place keys are swept. | The sweep waits for replication before it records completion. |
 
-The dry run records counts by class, size buckets, estimated memory growth and estimated duration. The leader waits if the report contains ambiguous, blocked or unavailable keys, or keys without a mover target. Use `RunDryRunAsync` when you need an on-demand report or a reverse inventory. The start gate also refuses a server policy that permits eviction of control records.
+The dry run records counts by class, size buckets, estimated memory growth and estimated duration. The leader waits if the report contains ambiguous, blocked or unavailable keys, or keys without a mover target. Use `RunDryRunAsync` when you need an on-demand report or a reverse inventory. For an instance move group the leader scans the source with the mover's own patterns: it counts the keys the mover moves and their size, and waits on a key shared across groups, a key of another type than string, or a scan that an instance failover or restart voided. `RunDryRunAsync` refuses an instance move group. The start gate also refuses a server policy that permits eviction of control records.
 
 ### Start evidence
 

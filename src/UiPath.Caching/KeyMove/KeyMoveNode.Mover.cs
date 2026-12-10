@@ -7,11 +7,20 @@ internal sealed partial class KeyMoveNode
 
     private InstanceRun? _instanceRun;
 
+    /// <summary>The wait between two scan pages of an instance dry run, as the in-place dry run waits; read when the node starts.</summary>
+    internal TimeSpan DryRunPace { get; init; } = TimeSpan.FromMilliseconds(50);
+
     /// <summary>The drain the driver reads for an instance group, from its mover's certificate; null when the node runs no mover.</summary>
     internal IMoverStatus? MoverDrain => _instanceRun?.Status;
 
     /// <summary>The close canary of an instance group, for the close gate's input; null when the node runs no mover.</summary>
     internal Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary => _instanceRun?.Canary is { } canary ? canary.ReadAsync : null;
+
+    /// <summary>The leader's dry run before a start: an instance group's own pass over its source, the router's for any other group.</summary>
+    internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? LeaderDryRun =>
+        _instanceRun is not { DryRun: { } instance } run ? StartDryRun : (store, group, id, fence, cancellationToken) =>
+            run.Movers.ContainsKey(group) ? instance.RunBeforeStartAsync(store, group, id, fence, cancellationToken)
+            : StartDryRun?.Invoke(store, group, id, fence, cancellationToken) ?? Task.FromResult(false);
 
     /// <summary>One mover step of an instance group: null when the node runs no mover for it or does not lead it.</summary>
     internal Task<InstanceMoverStep?> StepMoverAsync(string group, CancellationToken cancellationToken) =>
@@ -56,7 +65,8 @@ internal sealed partial class KeyMoveNode
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, ReadStateAsync, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
-        return new InstanceRun(movers, markers, status, streams, canary);
+        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace);
+        return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
     private InstanceMarkerSweeper BuildMarkerSweeper(string group, InstanceMoverParts moving) => new(
@@ -115,5 +125,6 @@ internal sealed partial class KeyMoveNode
     /// <param name="Status">The drain the driver reads, from each group's certificate; null when the node runs no mover.</param>
     /// <param name="Canary">The close canary over the source; null when the node runs no mover.</param>
     /// <param name="Markers">The marker sweeper of each instance group with data scans.</param>
-    private sealed record InstanceRun(Dictionary<string, InstanceGroupMover> Movers, Dictionary<string, InstanceMarkerSweeper> Markers, InstanceMoverStatus? Status, InstanceStreamDrain? Streams, InstanceCanary? Canary);
+    /// <param name="DryRun">The dry run of an instance group before its start; null when the node runs no mover.</param>
+    private sealed record InstanceRun(Dictionary<string, InstanceGroupMover> Movers, Dictionary<string, InstanceMarkerSweeper> Markers, InstanceMoverStatus? Status, InstanceStreamDrain? Streams, InstanceCanary? Canary, InstanceDryRun? DryRun);
 }

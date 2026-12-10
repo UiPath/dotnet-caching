@@ -15,6 +15,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private const string SetCache = "queue";
     private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReuseFor = new StageDriverOptions().AdvertFresh / 2;
+    private static readonly TimeSpan DryRunPace = TimeSpan.FromMilliseconds(50);
     private static readonly PrimaryMemory Roomy = new(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1), 0, 1L << 30);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -498,6 +499,144 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_instance_dry_run_counts_the_keys_its_mover_moves_and_the_shared_ones_it_would_fail_on()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
+        var shared = kit.LibraryPrefix + "c1:shared";
+        space.OwnersByKey[shared] = ["c1", "c2"];
+        var owned = new[] { kit.LibraryPrefix + "c1:a", kit.LibraryPrefix + "c1:bb" };
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, owned[0]), "12345");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, owned[1]), "123");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c2:other"), "foreign");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, shared), "both");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "c1:dst"), "destination");
+
+        var tally = await DryRun(kit, space).ScanAsync(kit.Group, Ct);
+
+        tally.Movable.Should().Be(2, "only the source is scanned, and a key only another group owns is that group's");
+        tally.Ambiguous.Should().Be(1, "the mover fails its pass on a key shared across groups");
+        tally.Bytes.Should().Be(5 + 3 + owned.Sum(key => kit.Views.SourcePrefix.Length + key.Length));
+        tally.Summary().Should().Be("movable=2,ambiguous=1");
+        new DryRunStamp(kit.Time.GetUtcNow(), tally.Bytes, tally.Summary()).Unsettled.Should().Be("ambiguous=1", "the start waits on a key the mover cannot move");
+    }
+
+    [Fact]
+    public async Task An_instance_dry_run_that_meets_an_instance_change_counts_nothing_and_is_unsettled()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:a"), "v");
+        var (_, sides) = MoverParts(kit, primaries: side =>
+        {
+            kit.Generations.Change(RecordSide.Src);
+            return [kit.SrcMux.GetServer(kit.SrcMux.GetEndPoints()[0])];
+        });
+
+        var tally = await DryRun(kit, space, sides).ScanAsync(kit.Group, Ct);
+
+        tally.Movable.Should().Be(0);
+        tally.Summary().Should().Be("unavailable=1");
+        new DryRunStamp(kit.Time.GetUtcNow(), tally.Bytes, tally.Summary()).Unsettled.Should().Be("unavailable=1", "a scan with no coverage on the new server is run again");
+    }
+
+    [Fact]
+    public async Task The_instance_dry_run_counts_a_key_of_a_hash_cache_as_one_its_mover_fails_on()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = Space(kit);
+        space.Kinds["c1"] = KeyMoveKind.Hash;
+        await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:h"), "f", "v");
+
+        var tally = await DryRun(kit, space).ScanAsync(kit.Group, Ct);
+
+        tally.Movable.Should().Be(0);
+        tally.NotString.Should().Be(1, "the instance promotion moves strings only");
+        new DryRunStamp(kit.Time.GetUtcNow(), tally.Bytes, tally.Summary()).Unsettled.Should().Be("hash=1");
+    }
+
+    [Fact]
+    public async Task An_instance_dry_run_that_meets_a_connection_change_after_a_page_stops_and_is_unsettled()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = Space(kit);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:a"), "v");
+
+        // The lease is read after each page, so the change lands between the page and its check.
+        var tally = await DryRun(kit, space, holdsLease: _ =>
+        {
+            kit.Views.Changes.Observe(RecordSide.Src);
+            return true;
+        }).ScanAsync(kit.Group, Ct);
+
+        tally.Movable.Should().Be(0);
+        tally.Summary().Should().Be("unavailable=1", "a scan over a connection that changed has no coverage");
+    }
+
+    [Fact]
+    public async Task An_instance_dry_run_with_an_unreadable_generation_counts_nothing_and_is_unsettled()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = Space(kit);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:a"), "v");
+        kit.Generations.Unknown(RecordSide.Src, true);
+
+        var tally = await DryRun(kit, space).ScanAsync(kit.Group, Ct);
+
+        tally.Movable.Should().Be(0);
+        tally.Summary().Should().Be("unavailable=1");
+    }
+
+    [Fact]
+    public async Task An_instance_dry_run_waits_its_pace_between_pages_and_stops_at_the_page_after_a_lost_lease()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var space = Space(kit);
+        for (var i = 0; i < 40; i++)
+        {
+            await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k" + i), "v");
+        }
+
+        var leads = true;
+        var run = DryRun(kit, space, holdsLease: _ => Volatile.Read(ref leads), count: 1, pace: DryRunPace).ScanAsync(kit.Group, Ct);
+        await kit.Time.WaitForTimerAsync(Ct);
+        var waited = run.IsCompleted;
+        Volatile.Write(ref leads, false);
+        kit.Time.Advance(DryRunPace);
+        var tally = await run.WaitAsync(WaitBound, Ct);
+
+        waited.Should().BeFalse("the next page waits the pace on the node's clock");
+        tally.LeaseLost.Should().BeTrue("the lease is checked after each page");
+        tally.Scanned.Should().BeLessThan(40);
+    }
+
+    [Fact]
+    public async Task An_instance_dry_run_whose_lease_fence_moved_stores_no_stamp()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await kit.SeedAsync();
+        var node = Node(kit, space: Space(kit));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            var stale = new LeaseFence(kit.Placement.Lead(kit.Group).Key, "a-token-another-node-replaced");
+
+            var stored = await node.LeaderDryRun!(node.Runtime!.Store, kit.Group, state.Id, stale, Ct);
+
+            stored.Should().BeFalse();
+            (await kit.RawDst.HashGetAsync(kit.StateKey, StateFields.DryRun)).IsNull.Should().BeTrue("the store is fenced by the lease the pass ran under");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task A_mover_that_keeps_failing_raises_its_alert_once_per_run_of_failed_steps()
     {
         await using var kit = await CopyingAsync();
@@ -530,6 +669,17 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
 
         return new InstanceGroupMover(kit.Group, Build, report);
+    }
+
+    // Unpaced unless a row asks, so a source with many pages never waits on the fake clock.
+    private static InstanceDryRun DryRun(TwoServerKit kit, FakeKeySpace space, InstanceMoverSides? sides = null, Func<string, bool>? holdsLease = null, int count = 500, TimeSpan? pace = null) =>
+        new(sides ?? MoverParts(kit).Sides, group => MoveScan.For(space, group, MoveSide.Standard), group => InstanceKeyOwners.Of(space, group), holdsLease ?? (_ => true), kit.Time, TimeSpan.FromDays(1), pace ?? TimeSpan.Zero, count);
+
+    private static FakeKeySpace Space(TwoServerKit kit)
+    {
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
+        return space;
     }
 
     private static RedisKey Data(TwoServerKit kit, RecordSide side, string logical) => kit.Placement.Names(side).WitnessRecords(side, kit.Group, logical).Effect.Data;
@@ -670,6 +820,8 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
             },
             kit.Time)
         {
+            // The rows advance the fake clock only where they test it, so the dry run does not wait between pages.
+            DryRunPace = TimeSpan.Zero,
             InstanceParts = new InstanceNodeParts(
                 kit.Placement,
                 kit.Views,

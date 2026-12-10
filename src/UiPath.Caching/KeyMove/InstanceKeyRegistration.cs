@@ -50,6 +50,8 @@ internal sealed record InstanceKeyRegistration(
 
     public static string? EnrollmentGroup(string library, string logical) => TaggedGroup(library, logical, "}:state:enrollment");
 
+    public static string? DryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry");
+
     public static string? SlotControlGroup(string library, string logical)
     {
         var suffix = MoveRecordSuffix(library, logical);
