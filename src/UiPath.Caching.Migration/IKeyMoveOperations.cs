@@ -33,6 +33,24 @@ public interface IKeyMoveOperations
     /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
     Task<KeyMoveEnableResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken = default);
 
+    /// <summary>Starts an instance move group over in <see cref="KeyMoveStage.Off"/> after both instances lost every record of it, and records the operator and the reason.</summary>
+    /// <remarks>
+    /// Data written during the move may be lost. The new state takes an epoch above the highest one this node acts on or any node of the node list acknowledges for the group, and never below the server clock, so no old writer passes its checks.
+    /// A node that has never known a state of the group adds no epoch; when every node that lists the group is such a node, the epoch is the server clock's, as for a first enable.
+    /// The command answers <see cref="KeyMoveEnableResult.Refused"/>, with the reason in a <c>force_init_refused</c> alert, while the node list is unreadable, empty, stale or has changed within <c>KeyMove:NodeListStableWindow</c>, while a node that lists the group knew a state and acknowledges no identity, while no node acts on an epoch of the group, or while a control record of the group survives.
+    /// This node samples the node list at each lease renewal while the group has no state and at each send, so a send on a node list it has not watched for the window yet is refused and a resend after the window goes on.
+    /// A durable state answers <see cref="KeyMoveEnableResult.AlreadyEnabled"/>, another node than the group's leader answers <see cref="KeyMoveEnableResult.LeaseBusy"/>, and a surviving enrollment pair is replaced.
+    /// A resend must repeat the same operator and reason: it finishes a pending forced Off, and one with other texts is refused.
+    /// </remarks>
+    /// <param name="group">An instance move group.</param>
+    /// <param name="confirm">The exact text <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/> returns for <see cref="KeyMoveApprovalKinds.ForceInitialize"/>.</param>
+    /// <param name="operatorId">Who sends the command.</param>
+    /// <param name="reason">Why the group starts over.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <exception cref="ArgumentException">The group is not an instance move group of this application, the confirm text is not the one the command needs, or the operator or reason is empty.</exception>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<KeyMoveEnableResult> ForceInitializeAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default);
+
     /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>
     /// <param name="group">The group.</param>
     /// <param name="reason">Why, as it appears in the status and the alerts.</param>

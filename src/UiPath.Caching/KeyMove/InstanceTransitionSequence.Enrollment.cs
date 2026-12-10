@@ -6,6 +6,13 @@ internal sealed partial class InstanceTransitionSequence
 {
     private static bool MatchesBootstrap(EnrollmentRecord record, RedisValue fresh, RedisValue used) => record.Value == fresh || record.Value == used;
 
+    // A forced bootstrap spends only under the floor its own force init read; a recovery outside that command has none and leaves it to a resend.
+    private static bool CanSpendEnrollment(
+        StateRecord state, bool forced, long? floor, EnrollmentRecord dst, EnrollmentRecord source, RedisValue fresh, RedisValue used) =>
+        forced
+            ? floor is >= 0 && state.Ep > floor
+            : MatchesBootstrap(dst, fresh, used) && MatchesBootstrap(source, fresh, used);
+
     private static bool CompatibleBootstrapControl(StateRecord state, IReadOnlyDictionary<string, string> fields)
     {
         if (fields.Count == 0)
@@ -197,7 +204,7 @@ internal sealed partial class InstanceTransitionSequence
         var forced = state.Field(StateFields.ForceInitIdentity) == state.Id;
         // A promotion before the spend can roll either record back to this identity's fresh value.
         var canSpend = readmit ? MatchesBootstrap(dst, fresh, used) && MatchesBootstrap(source, fresh, used)
-            : await CanSpendEnrollmentAsync(group, state, forced, dst, source, fresh, used, cancellationToken).ConfigureAwait(false);
+            : CanSpendEnrollment(state, forced, episode.Sequence.ForcedFloor, dst, source, fresh, used);
         if (!canSpend)
         {
             return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the bootstrap identity does not match both enrollment records");
@@ -230,12 +237,6 @@ internal sealed partial class InstanceTransitionSequence
             };
         }
     }
-
-    private async Task<bool> CanSpendEnrollmentAsync(
-        string group, StateRecord state, bool forced, EnrollmentRecord dst, EnrollmentRecord source, RedisValue fresh, RedisValue used, CancellationToken cancellationToken) =>
-        forced
-            ? await FencedEpochFloorAsync(group, cancellationToken).ConfigureAwait(false) is { } floor && floor > 0 && state.Ep > floor
-            : MatchesBootstrap(dst, fresh, used) && MatchesBootstrap(source, fresh, used);
 
     private async Task<bool> WriteEnrollmentAsync(
         RedisKey key, RecordSide side, RedisValue expected, RedisValue next, Episode episode, CancellationToken cancellationToken)

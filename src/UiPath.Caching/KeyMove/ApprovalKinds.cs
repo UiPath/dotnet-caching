@@ -22,5 +22,6 @@ internal static class ApprovalKinds
         [StreamGroupAbandon] = StreamGroupAbandonConfirmation,
         [StreamDrainDiscard] = StreamDrainDiscardConfirmation,
         [EnableInstanceMove] = EnableInstanceMoveConfirmation,
+        [ForceInit] = ForceInitConfirmation,
     };
 }

@@ -28,6 +28,9 @@ internal sealed record SequenceOptions(
 {
     public InstanceGateApproval? GateApproval { get; init; }
 
+    /// <summary>The epoch floor a force init read once at its start; the forced bootstrap spends its enrollment only above it.</summary>
+    public long? ForcedFloor { get; init; }
+
     /// <summary>Re-evaluates the gates against the stored pending state when taking over a transition.</summary>
     public Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>>? RecheckInstanceGate { get; init; }
 }

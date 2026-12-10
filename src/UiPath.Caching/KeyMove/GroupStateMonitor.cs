@@ -89,6 +89,8 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     public bool Acknowledge(string group, long ep, string id) =>
         _groups.TryGetValue(group, out var tracker) && tracker.Acknowledge(ep, id);
 
+    public bool KnowsNoState(string group) => _groups.TryGetValue(group, out var tracker) && tracker.KnowsNoState;
+
     public AckedIdentity? AckedFor(string group)
     {
         if (!_groups.TryGetValue(group, out var tracker) || tracker.Acknowledged is not { } acked)

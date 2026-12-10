@@ -33,10 +33,13 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     private readonly System.Collections.Concurrent.ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private ConnectionMultiplexer? _src;
     private ConnectionMultiplexer? _dst;
+    private ManualTimeProvider? _clock;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static string EnableText => KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.EnableInstanceMove)!;
+
+    private static string ForceText => KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceInitialize)!;
 
     private string LibraryPrefix => $"lib{_id}:";
 
@@ -131,6 +134,61 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         await db.HashSetAsync(key, [new(StateFields.Durable, "0"), new(StateFields.BootstrapEnrollment, id), new(StateFields.CacheSet, "another-cache-set")]);
 
         (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Refused, "the leader holds the lease and will never resume it, so a resend would loop");
+    }
+
+    [Fact]
+    public async Task A_force_init_on_a_router_whose_nodes_never_knew_a_state_of_the_group_starts_it_at_the_server_clock()
+    {
+        var window = TimeSpan.FromSeconds(1);
+        var router = await StartAsync(withoutSource: true, slotIndependent: true, stableWindow: window);
+        Tokens(router).Should().Contain(NodeAdvert.NoState(Group));
+        (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+
+        (await Operations.ForceInitializeAsync(Group, ForceText, "on-call", "the backup was lost", Ct)).Should().Be(KeyMoveEnableResult.Refused, "the node starts the stability window on its first send");
+        (await Operations.GetStatusAsync(Group, Ct)).Should().BeNull();
+        _clock!.Advance(window);
+        var result = await Operations.ForceInitializeAsync(Group, ForceText, "on-call", "the backup was lost", Ct);
+
+        result.Should().Be(KeyMoveEnableResult.Created, string.Join(';', _alerts.Select(alert => $"{alert.Code}={alert.Detail}")));
+        (await Operations.GetStatusAsync(Group, Ct))!.Stage.Should().Be(KeyMoveStage.Off);
+    }
+
+    [Fact]
+    public async Task A_force_init_after_a_total_loss_starts_the_group_over_above_the_epoch_its_node_acted_on()
+    {
+        var window = TimeSpan.FromSeconds(1);
+        var router = await StartAsync(withoutSource: true, slotIndependent: true, stableWindow: window);
+        var acting = await ActAsync(router, Group, KeyMoveStates.Copying);
+        var before = router.KeyMove!.Monitor.RulesFor(Group).Acting!;
+        router.KeyMove.StepAcknowledgement(Group).Should().BeTrue();
+        (await router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+        await LoseGroupAsync();
+
+        (await Operations.ForceInitializeAsync(Group, ForceText, "on-call", "the backup was lost", Ct)).Should().Be(KeyMoveEnableResult.Refused, "the node starts the stability window on its first send");
+        _clock!.Advance(window);
+        var result = await Operations.ForceInitializeAsync(Group, ForceText, "on-call", "the backup was lost", Ct);
+
+        result.Should().Be(KeyMoveEnableResult.Created, string.Join(';', _alerts.Select(alert => $"{alert.Code}={alert.Detail}")));
+        var state = await _dst!.GetDatabase().HashGetAllAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group));
+        var fields = state.ToDictionary(entry => entry.Name.ToString(), entry => entry.Value.ToString());
+        long.Parse(fields[StateFields.Ep], System.Globalization.CultureInfo.InvariantCulture).Should().BeGreaterThan(before.Ep, $"the node acted on {acting}");
+        fields[StateFields.Caches].Should().Be(StateRecord.EncodeCaches([CacheName]), "the command passes the group's registered caches");
+        (await Operations.GetStatusAsync(Group, Ct))!.Stage.Should().Be(KeyMoveStage.Off);
+    }
+
+    [Theory]
+    [InlineData("g1", "start it", "on-call", "reason", "confirm")]
+    [InlineData("unknown", null, "on-call", "reason", "group")]
+    [InlineData("g1", null, " ", "reason", "operatorId")]
+    [InlineData("g1", null, "on-call", "", "reason")]
+    public async Task A_force_init_needs_its_confirm_text_an_operator_a_reason_and_an_instance_move_group(string group, string? confirm, string operatorId, string reason, string param)
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+
+        var refused = await Assert.ThrowsAnyAsync<ArgumentException>(() => Operations.ForceInitializeAsync(group, confirm ?? ForceText, operatorId, reason, Ct));
+
+        refused.ParamName.Should().Be(param);
+        (await Operations.GetStatusAsync(Group, Ct)).Should().BeNull();
     }
 
     [Fact]
@@ -285,7 +343,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         return $"{acting!.Ep}:{acting.Id}";
     }
 
-    private async Task<Router> StartAsync(bool withoutSource, bool slotIndependent, bool twoGroups = false, bool running = false)
+    private async Task<Router> StartAsync(bool withoutSource, bool slotIndependent, bool twoGroups = false, bool running = false, TimeSpan? stableWindow = null)
     {
         var app = "imev" + _id;
         var settings = Connection(TwoServerFixture.Dst!, app);
@@ -295,8 +353,14 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
         settings[$"{Section}:KeyMove:ExpectedReplicasPerMaster"] = "0";
+        if (stableWindow is { } window)
+        {
+            settings[$"{Section}:KeyMove:NodeListStableWindow"] = window.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        _clock = clock;
         string[] groups = twoGroups ? [Group, Other] : [Group];
         (string Name, string Group)[] caches = twoGroups ? [(CacheName, Group), (SecondCache, Group), (OtherCache, Other)] : [(CacheName, Group)];
         var move = new InstanceMoveOptions
@@ -363,6 +427,18 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         await routed.KeyMove.Monitor.StopAsync();
         await routed.KeyMove.Stages.StopAsync();
         return routed;
+    }
+
+    // Both instances lose every record of the library, as after a total loss; the node list survives.
+    private async Task LoseGroupAsync()
+    {
+        foreach (var mux in new[] { _src!, _dst! })
+        {
+            await foreach (var key in mux.GetServer(mux.GetEndPoints()[0]).KeysAsync(pattern: $"*{LibraryPrefix}*"))
+            {
+                await mux.GetDatabase().KeyDeleteAsync(key);
+            }
+        }
     }
 
     private async Task DeleteAsync(ConnectionMultiplexer? mux)

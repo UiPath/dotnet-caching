@@ -8,7 +8,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="registrations">The application's instance move group registrations for first enable and ordinary Init.</param>
 /// <param name="nodeLease">The node's own leader lease of a group, which a bootstrap holds so that it runs on the node that leads the group; null takes a lease of its own.</param>
 /// <param name="groups">The node's per-group gate, shared with its driver, so a bootstrap and a driver step of one group never overlap.</param>
-/// <param name="readFencedEpochFloor">Internal recovery authority for force initialization. It supplies the highest epoch of any old actor or in-flight write that could affect the group, or null when that fence cannot be proved.</param>
+/// <param name="readFencedEpochFloor">The recovery authority for force initialization: the highest epoch of any old actor or in-flight write that could affect the group, or null when that fence cannot be proved.</param>
 internal sealed partial class InstanceTransitionSequence(
     MovePlacement placement,
     SideConnections conns,
@@ -26,6 +26,10 @@ internal sealed partial class InstanceTransitionSequence(
     Func<string, LeaderLease?>? nodeLease = null,
     GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
 {
+    internal const string ForceInitRefusedAlert = "force_init_refused";
+    private const string RecordSurvives = "record_survives";
+    private const string GenerationChanged = "generation_changed";
+    private const string RedisUnavailable = "redis_unavailable";
     private const string BarrierStuckAlert = "barrier_stuck";
     private const CommandFlags Master = CommandFlags.DemandMaster;
 

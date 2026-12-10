@@ -64,6 +64,7 @@ public class KeyMoveOperationsTests
         KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceReverse).Should().Be(ApprovalKinds.ConfirmTexts[ApprovalKinds.ForceReverse]);
         KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.Abandon).Should().Be(ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon]);
         KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.EnableInstanceMove).Should().Be(ApprovalKinds.EnableInstanceMoveConfirmation);
+        KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceInitialize).Should().Be(ApprovalKinds.ForceInitConfirmation);
         KeyMoveApprovalKinds.ConfirmTextOf("invented").Should().BeNull();
     }
 
@@ -72,7 +73,7 @@ public class KeyMoveOperationsTests
     {
         var kinds = typeof(KeyMoveApprovalKinds).GetFields().Select(f => (string)f.GetRawConstantValue()!).ToArray();
 
-        kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon, ApprovalKinds.DrainDiscard, ApprovalKinds.EnableInstanceMove);
+        kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon, ApprovalKinds.DrainDiscard, ApprovalKinds.EnableInstanceMove, ApprovalKinds.ForceInit);
     }
 
     [Theory]

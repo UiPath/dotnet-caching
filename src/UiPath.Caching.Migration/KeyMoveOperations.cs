@@ -44,6 +44,14 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
         return await EnableResultAsync(name, result, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<KeyMoveEnableResult> ForceInitializeAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default)
+    {
+        var name = InstanceGroup(group);
+        var cacheIds = setup.Caches.Where(c => c.Group == name).Select(c => c.Name);
+        var result = await Runtime().Commands.ForceInitializeAsync(name, cacheIds, confirm, operatorId, reason, cancellationToken).ConfigureAwait(false);
+        return await EnableResultAsync(name, result, cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);

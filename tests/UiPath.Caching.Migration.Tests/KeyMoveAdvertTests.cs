@@ -130,6 +130,8 @@ public sealed class KeyMoveAdvertTests(RedisFixture fixture) : IAsyncLifetime
     private sealed class Acks(AckedIdentity identity) : IAckedIdentitySource
     {
         public AckedIdentity? AckedFor(string group) => identity;
+
+        public bool KnowsNoState(string group) => false;
     }
 
     private sealed class NoReader : IStateReader
