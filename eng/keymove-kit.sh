@@ -3,6 +3,7 @@
 #
 #   eng/keymove-kit.sh up cluster [--base 17100]   three masters and three replicas on base to base+5
 #   eng/keymove-kit.sh up replica [--base 17110]   a primary on base and its replica on base+1
+#   eng/keymove-kit.sh up pair [--base 17120]      two primaries for an instance move: the source on base, the destination on base+1
 #   eng/keymove-kit.sh down [--base N]             removes the containers of that base
 #
 # Every container runs on the host network with restart=always, so SHUTDOWN NOSAVE starts a new Redis process.
@@ -115,6 +116,17 @@ up_replica() {
   echo "export CLAIM_REPLICA_CONNECTION_STRING='127.0.0.1:$((base + 1))'"
 }
 
+up_pair() {
+  base=${base:-17120}
+  start "$base"
+  start $((base + 1))
+  wait_ping "$base"
+  wait_ping $((base + 1))
+
+  echo "export TWO_SERVER_SRC='127.0.0.1:$base'"
+  echo "export TWO_SERVER_DST='127.0.0.1:$((base + 1))'"
+}
+
 down() {
   local filter="name=^keymove-kit-"
   if [[ -n "$base" ]]; then
@@ -134,14 +146,15 @@ case "$command" in
     case "$topology" in
       cluster) up_cluster ;;
       replica) up_replica ;;
-      *) echo "usage: $0 up cluster|replica [--base N]" >&2; exit 2 ;;
+      pair) up_pair ;;
+      *) echo "usage: $0 up cluster|replica|pair [--base N]" >&2; exit 2 ;;
     esac
     ;;
   down)
     down
     ;;
   *)
-    echo "usage: $0 up cluster|replica [--base N] | down [--base N]" >&2
+    echo "usage: $0 up cluster|replica|pair [--base N] | down [--base N]" >&2
     exit 2
     ;;
 esac
