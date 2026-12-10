@@ -6,6 +6,8 @@ namespace UiPath.Caching.Migration;
 /// <summary>The mover's scan with every step that writes taken out: reads the keys of a group and reports what a move would do with them; on the standard side it only sorts the keys by ownership.</summary>
 internal sealed class DryRunner
 {
+    private const string DryUnit = "dry:";
+
     private readonly string _group;
     private readonly IKeyMovePlane _plane;
     private readonly IGroupKeySpace _space;
@@ -107,6 +109,8 @@ internal sealed class DryRunner
 
         foreach (var unit in units)
         {
+            // Each run reads at the start rate in force, as its estimate assumes; it never ramps.
+            _rate.Restart(DryUnit + unit.Id);
             var server = unit.ScanServer;
             var before = run.Clone();
             try
@@ -303,7 +307,7 @@ internal sealed class DryRunner
         var decode = inventory.ShouldDecode(_options);
         var probe = await target.ProbeAsync(caller, _space.MoveMinTtl(_group, cacheId), decode, cancellationToken).ConfigureAwait(false);
         inventory.Add(probe, decode);
-        if (_rate.Reserve("dry:" + unit.Id, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
+        if (_rate.Reserve(DryUnit + unit.Id, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
         {
             await Task.Delay(delay, _time, cancellationToken).ConfigureAwait(false);
         }

@@ -119,6 +119,14 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
+    public void Restart(string unit)
+    {
+        lock (_lock)
+        {
+            _units.Remove(unit);
+        }
+    }
+
     public TimeSpan Reserve(string unit, int keys, long bytes)
     {
         var o = Options();

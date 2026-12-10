@@ -9,6 +9,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class DryRunTests(RedisFixture fixture)
 {
+    private const string DryUnit = "dry:";
+
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -392,6 +394,44 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task Each_run_reads_at_the_starting_rate_in_force_when_it_begins_after_a_reload()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        var rates = new KeyMoveMoverOptions();
+        var rate = new AimdMoveRate(new MoveRateTests.FakeHealth(), new StaticOptionsMonitor<KeyMoveMoverOptions>(rates), new ManualTimeProvider(kit.Kit.Time.GetUtcNow()));
+        await DryRunAsync(kit, rate);
+
+        rates.StartKeysPerSecond = 2;
+        await DryRunAsync(kit, rate);
+
+        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(2);
+        rate.Remaining(DryUnit + unit).Should().Be(TimeSpan.FromMilliseconds(500), "the run read its key at the starting rate it estimates with");
+    }
+
+    [Fact]
+    public async Task A_run_after_an_amber_reading_starts_again_at_the_starting_rate()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        var health = new MoveRateTests.FakeHealth();
+        var rateClock = new ManualTimeProvider(kit.Kit.Time.GetUtcNow());
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rateClock);
+        await DryRunAsync(kit, rate);
+        health.State = KeyMoveHealthState.Amber;
+        rateClock.Advance(new KeyMoveMoverOptions().EvaluationInterval);
+        await rate.PauseReasonAsync(unit, Ct);
+        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(50);
+
+        health.State = KeyMoveHealthState.Green;
+        await DryRunAsync(kit, rate);
+
+        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(100, "an amber slows a run while it reads, and the next run starts again at the starting rate");
+    }
+
+    [Fact]
     public async Task A_run_uses_the_data_view_whose_connection_it_checked()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
@@ -596,6 +636,13 @@ public sealed class DryRunTests(RedisFixture fixture)
         }
 
         return dump;
+    }
+
+    private static async Task DryRunAsync(MoverKit kit, IMoveRate rate)
+    {
+        var run = Runner(kit, rate: rate).RunAsync(Ct);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+        await run;
     }
 
     private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null) =>

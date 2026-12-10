@@ -22,6 +22,7 @@ public static class RouterServiceCollectionExtensions
     internal const string StackName = "UiPath.Caching.Migration";
     internal const string SourceStackName = "UiPath.Caching.Migration.Source";
     private const string KeyMoveSection = "KeyMove";
+    private const string MoverSection = "Mover";
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
@@ -62,7 +63,7 @@ public static class RouterServiceCollectionExtensions
         {
             // The mover scans the application's connection, the one the key move node runs on.
             services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => root.GetRequiredService<IRedisConnector>().Database.Multiplexer));
-            services.AddMoverRate();
+            services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
         }
 
         var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
@@ -633,7 +634,7 @@ public static class RouterServiceCollectionExtensions
         var units = root.GetRequiredService<IScanUnits>();
         var rate = root.GetRequiredService<IMoveRate>();
         var time = root.GetRequiredService<TimeProvider>();
-        var rates = root.GetRequiredService<IOptionsMonitor<KeyMoveMoverOptions>>();
+        var rates = LastGoodOptions.Over(root.GetRequiredService<IOptionsMonitor<KeyMoveMoverOptions>>());
         var alerts = new ThrottledAlerts(setup.Alert, time, setup.State.PollInterval);
         return new DryRunService(
             setup,

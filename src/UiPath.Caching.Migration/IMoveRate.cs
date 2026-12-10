@@ -18,6 +18,11 @@ internal interface IMoveRate
     /// <summary>How long is left of the last reservation of the unit at the rates now in force, so a wait in progress follows a reload; null when the rate keeps no such state and the caller counts the wait down itself.</summary>
     TimeSpan? Remaining(string unit) => null;
 
+    /// <summary>Drops what the rate keeps for the unit, so its next reservation starts at the start rate in force.</summary>
+    void Restart(string unit)
+    {
+    }
+
     /// <summary>Reports one key the unit has handled, for the mover's own measurements and the out-of-memory backoff.</summary>
     void Observed(string unit, MoveResult result, TimeSpan elapsed);
 }
