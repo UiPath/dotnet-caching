@@ -389,6 +389,60 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_marker_sweeper_of_an_instance_node_abandons_a_cleanup_that_meets_a_connection_change_and_keeps_the_marker()
+    {
+        await using var kit = await CopyingAsync();
+        var copying = (await kit.ReadStateAsync())!;
+        (await kit.RunAsync(copying, TwoServerKit.Target(copying, KeyMoveStates.Copied) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var own = kit.LibraryPrefix + "c1:reconnected";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, own), "old");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, own), "written");
+        await kit.RawDst.StringSetAsync(Marker(kit, own), "m1");
+
+        // The destination connection changes before the cleanup's first call to the source.
+        var changed = 0;
+        var src = InterceptingProxy.Wrap(kit.RawSrc, (_, _) =>
+        {
+            if (Interlocked.Exchange(ref changed, 1) == 0)
+            {
+                kit.Views.Changes.Observe(RecordSide.Dst);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+        using var scheduled = new SemaphoreSlim(0);
+        var upkeep = kit.Options.MarkerOrphanAfter;
+        var node = Node(
+            kit,
+            stages: new IntFlagStageSource((_, _, _) => ValueTask.FromResult(4)),
+            markerScheduled: _ => scheduled.Release(),
+            options: options => options with { UpkeepInterval = upkeep },
+            src: src);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, AdvertsOf(kit, state, 4), "s1", Ct);
+        try
+        {
+            (await scheduled.WaitAsync(WaitBound, Ct)).Should().BeTrue("the node starts the sweeper's loop");
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            for (var pass = 0; pass < 2; pass++)
+            {
+                kit.Time.Advance(upkeep);
+                (await scheduled.WaitAsync(WaitBound, Ct)).Should().BeTrue();
+            }
+
+            using var scope = new AssertionScope();
+            changed.Should().Be(1, "the cleanup ran");
+            (await kit.RawDst.StringGetAsync(Marker(kit, own))).Should().Be((RedisValue)"m1");
+            (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, own))).Should().BeTrue();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_mover_of_an_instance_node_leaves_a_key_only_other_groups_own_on_the_source()
     {
         await using var kit = await CopyingAsync();
@@ -552,10 +606,10 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
         new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
 
-    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null)
+    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null, IDatabase? src = null)
     {
         var rolls = watch ?? new InstanceRollWatch();
-        var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
+        var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(src ?? kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
         var sides = new InstanceMoverSides(
             new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]),
             new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities, [kit.LibraryPrefix]),
@@ -581,10 +635,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         Func<RecordSide, IReadOnlyList<IServer>>? primaries = null,
         Action<KeyMoveAlert>? alert = null,
         Action<Task>? markerScheduled = null,
-        Func<KeyMoveStateOptions, KeyMoveStateOptions>? options = null)
+        Func<KeyMoveStateOptions, KeyMoveStateOptions>? options = null,
+        IDatabase? src = null)
     {
         var rolls = new InstanceRollWatch();
-        var (witness, sides) = MoverParts(kit, rolls, primaries);
+        var (witness, sides) = MoverParts(kit, rolls, primaries, src);
         space ??= new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
         space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
         return new(
