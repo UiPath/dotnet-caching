@@ -21,6 +21,9 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     private const long WriteBudget = 1500;
     private const long RemovalBudget = 450;
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.";
+    private const string ConditionTimedOut = "The awaited condition did not hold within the wait limit.";
+    private const string StepTimedOut = "A step did not finish within the wait limit: a clock advance or a call it runs kept going.";
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ViewInterval = TimeSpan.FromMilliseconds(411);
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
 
@@ -181,7 +184,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         // The clock is moved only while connected: the format service retries a failed tick without pause on a clock that does not move.
         await WaitAsync(() => store.IsConnected);
         var negotiation = router.Core.StartedParts!.Started.OfType<FormatNegotiationService>().Single();
-        await CatchUpAsync(clock);
+        await BoundedAsync(() => CatchUpAsync(clock), Ct);
         clock.Advance(TimeSpan.FromMilliseconds(10));
         await WaitAsync(() => store.ReplayQueued == 0, async () =>
         {
@@ -546,12 +549,34 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     private static async Task WaitAsync(Func<bool> done, Func<Task>? step = null)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        limit.CancelAfter(WaitLimit);
         while (!done())
         {
-            await (step?.Invoke() ?? Task.CompletedTask);
+            if (step is not null)
+            {
+                await BoundedAsync(step, limit.Token);
+            }
+
             await Task.Yield();
-            limit.Token.ThrowIfCancellationRequested();
+            if (limit.IsCancellationRequested)
+            {
+                Assert.Fail(ConditionTimedOut);
+            }
+        }
+    }
+
+    // A step runs off the test thread, so one that never returns, such as a clock advance whose timers keep running, fails the test instead of hanging it.
+    private static async Task BoundedAsync(Func<Task> step, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(WaitLimit);
+        try
+        {
+            await Task.Run(step, CancellationToken.None).WaitAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (!Ct.IsCancellationRequested)
+        {
+            Assert.Fail(StepTimedOut);
         }
     }
 
