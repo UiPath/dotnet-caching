@@ -88,13 +88,20 @@ internal sealed class InstanceDryRun(
     }
 
     // One pipelined length read per page; a key gone since the scan counts its name only.
-    private static async Task MeasureAsync(InstanceSide view, List<(string Logical, RedisKey Physical)> keys, Tally tally)
+    private static async Task MeasureAsync(InstanceSide view, List<(string Logical, int NameBytes)> keys, Tally tally)
     {
         var lengths = await Task.WhenAll(keys.Select(key => view.Database.StringLengthAsync(key.Logical))).ConfigureAwait(false);
         for (var i = 0; i < keys.Count; i++)
         {
-            tally.Bytes += lengths[i] + (((byte[]?)keys[i].Physical)?.Length ?? 0);
+            tally.Bytes += lengths[i] + keys[i].NameBytes;
         }
+    }
+
+    // A scanned name is the raw bytes the server returned.
+    private static int NameBytes(RedisKey physical)
+    {
+        byte[]? bytes = physical;
+        return bytes?.Length ?? 0;
     }
 
     // False once the pass must stop: this node lost the lease, or an instance changed connection, which voids the pass.
@@ -111,12 +118,12 @@ internal sealed class InstanceDryRun(
 
             var page = await view.ScanPageAsync(primary, scan, cursor, count, cancellationToken).ConfigureAwait(false);
             tally.Scanned += page.Keys.Length;
-            var movable = new List<(string Logical, RedisKey Physical)>();
+            var movable = new List<(string Logical, int NameBytes)>();
             foreach (var key in page.Keys)
             {
                 if (view.TryGetOwnedLogicalKey(key, out var logical) && Classify(ownershipOf(logical), scan, tally))
                 {
-                    movable.Add((logical, key));
+                    movable.Add((logical, NameBytes(key)));
                 }
             }
 
