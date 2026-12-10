@@ -4,10 +4,11 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceTransitionSequence
 {
-    internal const string ExitEntered = "the exit is confirmed and both sides entered; its commit waits";
     internal const string ExitSettleReopened = "the kept side is not on the confirmed generation, so the settle is open again";
+    internal const string ExitKeptEntered = "the kept side already entered the exit, so it only goes forward";
     private const string ExitReleaseHeld = "an operator hold stops the exit confirmation";
     private const string ExitKeptMoved = "the kept control holds neither the Copied nor the target identity";
+    private const string ExitKeptRecord = "the kept exit control record";
     private const string ExitGenerationMalformed = "the confirmed exit generation is not a server generation";
 
     /// <summary>After a clean settle pass: confirms on the kept primary, releases the settle and enters the kept side first; it never commits the exit.</summary>
@@ -101,7 +102,8 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         var kept = settle.Kept;
-        var write = await WriteSideAsync(kept, Keys(kept, group), phase, episode, cancellationToken).ConfigureAwait(false);
+        // The kept ENTER always waits for its replica, even on a way back, since the exit commits only on it.
+        var write = await WriteSideAsync(kept, Keys(kept, group), phase, episode, cancellationToken, wayBack: false).ConfigureAwait(false);
         if (write.Stop == AdmissionChanged())
         {
             if (!await HoldsTargetAsync(group, kept, state, cancellationToken).ConfigureAwait(false))
@@ -109,13 +111,19 @@ internal sealed partial class InstanceTransitionSequence
                 return await ReopenExitAsync(group, settle, episode, cancellationToken).ConfigureAwait(false);
             }
 
-            write = await WriteSideAsync(kept, Keys(kept, group), SyncedPhase(state), episode, cancellationToken).ConfigureAwait(false);
+            write = await WriteSideAsync(kept, Keys(kept, group), SyncedPhase(state), episode, cancellationToken, wayBack: false).ConfigureAwait(false);
         }
 
-        return ExitEnterRefusal(write, kept, episode)
-            ?? ExitEnterRefusal(await WriteSideAsync(settle.Dropped, Keys(settle.Dropped, group), SyncedPhase(state), episode, cancellationToken).ConfigureAwait(false), settle.Dropped, episode)
-            ?? new TransitionResult(TransitionOutcome.ExitSettling, Detail: ExitEntered);
+        return ExitEnterRefusal(write, kept, episode, commitPoint: true)
+            ?? ExitEnterRefusal(await WriteSideAsync(settle.Dropped, Keys(settle.Dropped, group), SyncedPhase(state), episode, cancellationToken).ConfigureAwait(false), settle.Dropped, episode, commitPoint: false)
+            ?? await CommitEnteredExitAsync(group, state.Id, episode, cancellationToken).ConfigureAwait(false);
     }
+
+    // Both sides hold the target, so the released settle lets the exit commit and turn durable; a gated exit refreshes its evidence as a resume does.
+    private async Task<TransitionResult> CommitEnteredExitAsync(string group, string id, Episode episode, CancellationToken cancellationToken) =>
+        await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { Durable: false } entered && entered.Id == id
+            ? await CompletePendingAsync(group, entered, episode, resume: true, cancellationToken).ConfigureAwait(false)
+            : new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the exit being committed");
 
     private async Task<TransitionResult> ReopenExitAsync(string group, ExitSettleRecord settle, Episode episode, CancellationToken cancellationToken)
     {
@@ -136,6 +144,25 @@ internal sealed partial class InstanceTransitionSequence
             : DestinationLeaseLost();
     }
 
+    // Once the kept side entered a pending exit it is the durable basis, so the exit only goes forward; null when it cannot be read.
+    private async Task<bool?> KeptEnteredExitAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (state.Durable || state.Prev.Split(':') is not [var prior, var priorDirection, ..] ||
+            !InstanceWitness.IsTwoCopyStage(prior, priorDirection) || InstanceWitness.IsTwoCopyStage(state.State, state.Direction))
+        {
+            return false;
+        }
+
+        try
+        {
+            return await HoldsTargetAsync(group, priorDirection == "rev" ? RecordSide.Src : RecordSide.Dst, state, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return null;
+        }
+    }
+
     private async Task<bool> HoldsTargetAsync(string group, RecordSide side, StateRecord state, CancellationToken cancellationToken)
     {
         var key = placement.Control(side, group).Single().Key;
@@ -143,7 +170,8 @@ internal sealed partial class InstanceTransitionSequence
         return held[0] == state.Id && held[1] == state.Ep;
     }
 
-    private TransitionResult? ExitEnterRefusal(SideWrite write, RecordSide side, Episode episode)
+    // The kept enter is the commit point, so it must reach a replica even on a way back.
+    private TransitionResult? ExitEnterRefusal(SideWrite write, RecordSide side, Episode episode, bool commitPoint)
     {
         if (write.Stop is { } stopped)
         {
@@ -155,8 +183,13 @@ internal sealed partial class InstanceTransitionSequence
             return SyncConflict(episode);
         }
 
-        return write.Unconfirmed || write.Refused
-            ? Ladder(episode, new RecordWrite(BarrierOutcome.NotConfirmed, RecordWrite.NoCode, null), side, "the exit control record")
-            : null;
+        if (!write.Unconfirmed && !write.Refused)
+        {
+            return null;
+        }
+
+        return commitPoint
+            ? NotOnReplica(side, ExitKeptRecord)
+            : Ladder(episode, new RecordWrite(BarrierOutcome.NotConfirmed, RecordWrite.NoCode, null), side, "the exit control record");
     }
 }

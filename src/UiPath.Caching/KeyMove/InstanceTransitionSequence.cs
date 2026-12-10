@@ -56,7 +56,8 @@ internal sealed partial class InstanceTransitionSequence(
         if (reselect)
         {
             if (stored!.Field(StateFields.CommitBegun) == stored.Id ||
-                await AnyCommittedAsync(group, stored.Ep, cancellationToken, abandoning: true).ConfigureAwait(false) != false)
+                await AnyCommittedAsync(group, stored.Ep, cancellationToken, abandoning: true).ConfigureAwait(false) != false ||
+                await KeptEnteredExitAsync(group, stored, cancellationToken).ConfigureAwait(false) != false)
             {
                 return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the previously admitted stage already began commit");
             }
@@ -99,6 +100,11 @@ internal sealed partial class InstanceTransitionSequence(
             InstanceWitness.IsQuarantined(state) || state.Field(InstanceWitness.QuarantineRelease) == state.Id)
         {
             return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: "the transition is committed, acknowledged, absent or requires recovery");
+        }
+
+        if (await KeptEnteredExitAsync(group, state, cancellationToken).ConfigureAwait(false) != false)
+        {
+            return new TransitionResult(TransitionOutcome.AbandonRefused, Detail: ExitKeptEntered);
         }
 
         var committed = await AnyCommittedAsync(group, state.Ep, cancellationToken, abandoning: true).ConfigureAwait(false);
@@ -462,7 +468,8 @@ internal sealed partial class InstanceTransitionSequence(
 
     private async Task<TransitionResult> VerifyAndPublishAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
-        if (!state.Durable && WitnessExitBlocked(state.State, state.Direction, state.Prev, state.Field(RecoveryExitProven) != state.Id) is { } exit)
+        if (!state.Durable && ExitSettleRecord.ConfirmedGeneration(state) is null &&
+            WitnessExitBlocked(state.State, state.Direction, state.Prev, state.Field(RecoveryExitProven) != state.Id) is { } exit)
         {
             return exit;
         }
@@ -1088,6 +1095,11 @@ internal sealed partial class InstanceTransitionSequence(
             return null;
         }
 
+        return NotOnReplica(side, what);
+    }
+
+    private TransitionResult NotOnReplica(RecordSide side, string what)
+    {
         report?.Invoke(BarrierStuckAlert, what);
         report?.Invoke("server_unreachable", side.ToString().ToLowerInvariant());
         return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: $"{what} is not on a replica of the {side} server");

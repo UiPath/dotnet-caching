@@ -361,7 +361,7 @@ internal sealed partial class InstanceTransitionSequence
     private RedisKey[] Keys(RecordSide side, string group) => [.. placement.Control(side, group).Select(static r => r.Key)];
 
     // The records of one server, each master's records in transactions of its own with one WAIT.
-    private async Task<SideWrite> WriteSideAsync(RecordSide side, RedisKey[] keys, Phase phase, Episode episode, CancellationToken cancellationToken)
+    private async Task<SideWrite> WriteSideAsync(RecordSide side, RedisKey[] keys, Phase phase, Episode episode, CancellationToken cancellationToken, bool? wayBack = null)
     {
         if (keys.Length == 0)
         {
@@ -395,7 +395,7 @@ internal sealed partial class InstanceTransitionSequence
         Task<RecordWrite> WriteGroupAsync((ServerRecordWriter Writer, List<RedisKey> Keys) group) =>
             group.Writer.RunControlSyncAsync(
                 [.. group.Keys.Select(key => phase.Op(side, key))],
-                episode.WayBack,
+                wayBack ?? episode.WayBack,
                 views.Prefix(side),
                 (endpoint, ct) => conns.WatchControlAsync(side, endpoint, ct),
                 cancellationToken);

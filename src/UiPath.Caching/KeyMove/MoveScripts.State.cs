@@ -88,7 +88,7 @@ internal sealed partial class MoveScripts
         end
         """ + "\n";
 
-    private const string DurableMutation = """
+    private const string DurableMutation = ExitCommitProof + """
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'wr:quarantine') == ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'xs') == ARGV[1] then return 0 end
@@ -112,7 +112,7 @@ internal sealed partial class MoveScripts
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
         if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'xs') == ARGV[1] then return 0 end
-        """ + "\n";
+        """ + "\n" + ExitCommitProof;
 
     private const string CommitBeginScript = CommitBeginExpectation + CommitBeginMutation;
 
@@ -174,48 +174,16 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(DurableGenerationUnverified, null);
             }
 
-            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity, StateFields.ExitSettle], Master).ConfigureAwait(false);
-            if (held[0] != id || held[5] == id || held[6] == id || held.Skip(1).Take(4).Any(v => v.IsNull))
+            var held = await _db.HashGetAsync(
+                state, [StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep, InstanceWitness.QuarantineIdentity, StateFields.ExitSettle, StateFields.Prev, StateFields.ExitSettleConfirmed, StateFields.ExitSettleKept], Master).ConfigureAwait(false);
+            if (held[0] != id || held[5] == id || held[6] == id || held.Skip(1).Take(4).Any(v => v.IsNull) || IsUnprovenExit(held[1]!, held[2]!, held[7].ToString(), held[8].ToString(), held[9].ToString(), id))
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
 
             var generations = await _db.HashGetAsync(state, [StateFields.Fg, StateFields.Rg], Master).ConfigureAwait(false);
 
-            return new FallbackPlan(Written, (transaction, queued) =>
-            {
-                AddFence(transaction, fence);
-                transaction.AddCondition(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
-                transaction.AddCondition(Condition.HashNotEqual(state, StateFields.ExitSettle, id));
-                foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
-                {
-                    transaction.AddCondition(Condition.HashEqual(state, field, value));
-                }
-
-                var entries = new List<HashEntry> { new(StateFields.Durable, "1"), new(StateFields.Prev, $"{held[1]}:{held[2]}:{held[3]}:{held[4]}:{id}") };
-
-                // The generations of the identity that is now committed are what an abandon of the next transition restores.
-                foreach (var (field, previous, value) in new[] { (StateFields.Fg, StateFields.PrevFg, generations[0]), (StateFields.Rg, StateFields.PrevRg, generations[1]) })
-                {
-                    transaction.AddCondition(value.IsNull ? Condition.HashNotExists(state, field) : Condition.HashEqual(state, field, value));
-                    if (value.IsNull)
-                    {
-                        queued.Add(transaction.HashDeleteAsync(state, previous, Master));
-                    }
-                    else
-                    {
-                        entries.Add(new HashEntry(previous, value));
-                    }
-                }
-
-                if (release.Length > 0)
-                {
-                    entries.Add(new HashEntry(StateFields.Release, release));
-                }
-
-                queued.Add(transaction.HashDeleteAsync(state, [StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission], Master));
-                queued.Add(transaction.HashSetAsync(state, [.. entries], Master));
-            });
+            return new FallbackPlan(Written, (transaction, queued) => QueueDurable(transaction, queued, state, id, release, fence, held, generations));
         });
 
     /// <summary>CMTBEGIN: marks on the state that the commit of this identity begins, before the first CTLCOMMIT. An abandon is refused from then on, and a begin is refused once the id is replaced, so the two are arbitrated by the one key both write. A repeat writes the marker again.</summary>
@@ -237,8 +205,8 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(LeaseNotHeld, null);
             }
 
-            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.ExitSettle], Master).ConfigureAwait(false);
-            if (held[0] != id || held[1] == id)
+            var held = await _db.HashGetAsync(state, [StateFields.Id, StateFields.ExitSettle, StateFields.State, StateFields.Direction, StateFields.Prev, StateFields.ExitSettleConfirmed, StateFields.ExitSettleKept], Master).ConfigureAwait(false);
+            if (held[0] != id || held[1] == id || IsUnprovenExit(held[2].ToString(), held[3].ToString(), held[4].ToString(), held[5].ToString(), held[6].ToString(), id))
             {
                 return new FallbackPlan(ExpectationFailed, null);
             }
@@ -248,6 +216,7 @@ internal sealed partial class MoveScripts
                 AddFence(transaction, fence);
                 transaction.AddCondition(Condition.HashEqual(state, StateFields.Id, id));
                 transaction.AddCondition(Condition.HashNotEqual(state, StateFields.ExitSettle, id));
+                transaction.AddCondition(held[5].IsNull ? Condition.HashNotExists(state, StateFields.ExitSettleConfirmed) : Condition.HashEqual(state, StateFields.ExitSettleConfirmed, held[5]));
                 queued.Add(transaction.HashSetAsync(state, StateFields.CommitBegun, id, When.Always, Master));
             });
         });
@@ -441,6 +410,43 @@ internal sealed partial class MoveScripts
     }
 
     private static RedisKey[] KeysOf(RedisKey state, LeaseFence? fence) => fence is null ? [state] : [state, fence.Key];
+
+    // The DURABLE write of the fallback, under the conditions that the stored identity and generations are still the ones read.
+    private static void QueueDurable(ITransaction transaction, List<Task> queued, RedisKey state, string id, string release, LeaseFence? fence, RedisValue[] held, RedisValue[] generations)
+    {
+        AddFence(transaction, fence);
+        transaction.AddCondition(Condition.HashNotEqual(state, InstanceWitness.QuarantineIdentity, id));
+        transaction.AddCondition(Condition.HashNotEqual(state, StateFields.ExitSettle, id));
+        transaction.AddCondition(held[8].IsNull ? Condition.HashNotExists(state, StateFields.ExitSettleConfirmed) : Condition.HashEqual(state, StateFields.ExitSettleConfirmed, held[8]));
+        foreach (var (field, value) in new[] { StateFields.Id, StateFields.State, StateFields.Direction, StateFields.NPop, StateFields.Ep }.Zip(held))
+        {
+            transaction.AddCondition(Condition.HashEqual(state, field, value));
+        }
+
+        var entries = new List<HashEntry> { new(StateFields.Durable, "1"), new(StateFields.Prev, $"{held[1]}:{held[2]}:{held[3]}:{held[4]}:{id}") };
+
+        // The generations of the identity that is now committed are what an abandon of the next transition restores.
+        foreach (var (field, previous, value) in new[] { (StateFields.Fg, StateFields.PrevFg, generations[0]), (StateFields.Rg, StateFields.PrevRg, generations[1]) })
+        {
+            transaction.AddCondition(value.IsNull ? Condition.HashNotExists(state, field) : Condition.HashEqual(state, field, value));
+            if (value.IsNull)
+            {
+                queued.Add(transaction.HashDeleteAsync(state, previous, Master));
+            }
+            else
+            {
+                entries.Add(new HashEntry(previous, value));
+            }
+        }
+
+        if (release.Length > 0)
+        {
+            entries.Add(new HashEntry(StateFields.Release, release));
+        }
+
+        queued.Add(transaction.HashDeleteAsync(state, [StateFields.RecoveryAdmission, StateFields.RecoveryAdmissionId, StateFields.RecoverySourceAdmission, StateFields.RecoveryDestinationAdmission], Master));
+        queued.Add(transaction.HashSetAsync(state, [.. entries], Master));
+    }
 
     private static void AddFence(ITransaction transaction, LeaseFence? fence)
     {

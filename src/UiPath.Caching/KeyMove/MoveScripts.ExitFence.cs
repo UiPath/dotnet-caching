@@ -30,7 +30,7 @@ internal sealed partial class MoveScripts
         return {1, ctl[2], ctl[1], fenced, generation, tokens, witnesses}
         """;
 
-    private const string ExitFenceControlRefused = "exit_fence_control_refused";
+    internal const string ExitFenceControlRefused = "exit_fence_control_refused";
     private const string ExitFenceRequiresPrimary = "exit_fence_requires_primary";
 
     private const string ControlLiveLua = $$"""

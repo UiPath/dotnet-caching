@@ -9,7 +9,7 @@ public sealed partial class InstanceExitPublicationTests
     private const string ChangeReplicationId = "CHANGE-REPL-ID";
 
     [Fact]
-    public async Task A_confirmed_exit_releases_its_settle_and_enters_both_sides()
+    public async Task A_confirmed_exit_turns_durable_with_no_fence_and_no_open_settle()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
@@ -20,11 +20,35 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct);
 
-        result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitEntered));
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
         var state = (await kit.ReadStateAsync())!;
-        state.Durable.Should().BeFalse();
+        state.Durable.Should().BeTrue();
+        state.Id.Should().Be(target.Id);
         state.Field(StateFields.ExitSettle).Should().BeEmpty();
         state.Field(StateFields.ExitSettleConfirmed).Should().Be($"{target.Id}|{kept}");
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var control = await ControlAsync(kit, side);
+            control[StateFields.Id].Should().Be(target.Id);
+            control.Should().NotContainKey(MoveScripts.ExitFenceEpochField);
+        }
+    }
+
+    [Fact]
+    public async Task A_confirmed_forward_exit_turns_durable_at_done_with_no_fence_and_no_open_settle()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var copied = await CopiedForwardAsync(kit);
+        var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
+        var lease = await LeaseAsync(kit);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await kit.ApproveAsync(copied, target, lease), Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+
+        var result = await kit.Sequence.ConfirmExitAsync(kit.Group, kit.WithGateRecovery(lease), Ct);
+
+        result.Should().Be(new TransitionResult(TransitionOutcome.Completed));
+        var state = (await kit.ReadStateAsync())!;
+        state.Should().Match<StateRecord>(s => s.Durable && s.State == KeyMoveStates.Done && s.Id == target.Id);
+        state.Field(StateFields.ExitSettle).Should().BeEmpty();
         foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
         {
             var control = await ControlAsync(kit, side);
@@ -127,7 +151,8 @@ public sealed partial class InstanceExitPublicationTests
         var lease = await LeaseAsync(kit);
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var fenceEp = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!.FenceEp;
-        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitEntered);
+        var halted = new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "halted before DURABLE");
+        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeDurable = _ => Task.FromResult<TransitionResult?>(halted) }, Ct)).Should().Be(halted);
         var released = (await kit.ReadStateAsync())!;
 
         // A Dst failover drops the release, and the Dst enter with it unless it was kept.
@@ -147,11 +172,11 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
-        result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitEntered));
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
         var state = (await kit.ReadStateAsync())!;
-        state.Durable.Should().BeFalse();
+        state.Durable.Should().BeTrue();
         state.Field(StateFields.ExitSettle).Should().BeEmpty();
-        ExitSettleRecord.Released(state).Should().NotBeNull();
+        state.Field(StateFields.ExitSettleConfirmed).Should().StartWith(released.Id + "|");
         (await ControlAsync(kit, RecordSide.Dst))[StateFields.Id].Should().Be(released.Id);
     }
 
@@ -162,7 +187,8 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
-        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitEntered);
+        var halted = new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "halted before DURABLE");
+        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeDurable = _ => Task.FromResult<TransitionResult?>(halted) }, Ct)).Should().Be(halted);
         var released = (await kit.ReadStateAsync())!;
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.ExitSettle, released.Id);
         await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.ExitSettleConfirmed);
@@ -203,7 +229,7 @@ public sealed partial class InstanceExitPublicationTests
     }
 
     [Fact]
-    public async Task A_reopened_settle_whose_two_sides_both_changed_generation_is_stuck()
+    public async Task A_reopened_settle_whose_two_sides_both_changed_generation_abandons_with_an_alert()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
@@ -217,8 +243,9 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
-        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
-        (await kit.ReadStateAsync())!.Field(StateFields.ExitSettle).Should().NotBeEmpty();
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Reports.Should().ContainSingle(report => report.Kind == BarrierStuckAlert && report.Detail == result.Detail);
+        await ShouldBeAbandonedAsync(kit, copied);
     }
 
     [Fact]
@@ -325,7 +352,7 @@ public sealed partial class InstanceExitPublicationTests
     }
 
     [Fact]
-    public async Task A_released_exit_on_its_confirmed_generation_enters_on_resume()
+    public async Task A_released_exit_on_its_confirmed_generation_turns_durable_on_resume()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
@@ -336,8 +363,8 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
-        result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitEntered));
-        (await ControlAsync(kit, RecordSide.Dst))[StateFields.Id].Should().Be((await kit.ReadStateAsync())!.Id);
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
     [Fact]
@@ -347,13 +374,14 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
-        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitEntered);
+        var halted = new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "halted before DURABLE");
+        (await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeDurable = _ => Task.FromResult<TransitionResult?>(halted) }, Ct)).Should().Be(halted);
         await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
-        result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitEntered));
-        (await kit.ReadStateAsync())!.Field(StateFields.ExitSettle).Should().BeEmpty();
+        result.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
     [Theory]

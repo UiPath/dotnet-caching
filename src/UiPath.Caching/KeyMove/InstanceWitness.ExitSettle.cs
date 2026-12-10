@@ -41,9 +41,10 @@ internal sealed partial class InstanceWitness
         {
             for (var pass = 0; pass < ExitSettlePasses; pass++)
             {
-                if (!holdsLease() || await RefenceAsync(fences, group, settle).ConfigureAwait(false) is not { } before)
+                var fenced = await RefenceAsync(fences, group, settle, holdsLease).ConfigureAwait(false);
+                if (fenced.Live is not { } before)
                 {
-                    return ExitSettleVerdict.Open;
+                    return fenced.Verdict;
                 }
 
                 var scan = prefence is { } pair && Carries(pair, before)
@@ -54,7 +55,7 @@ internal sealed partial class InstanceWitness
                     return ExitSettleVerdict.CheckpointRolled;
                 }
 
-                if (scan == ExitScan.Clean && holdsLease() && await RefenceAsync(fences, group, settle).ConfigureAwait(false) == before)
+                if (scan == ExitScan.Clean && (await RefenceAsync(fences, group, settle, holdsLease).ConfigureAwait(false)).Live == before)
                 {
                     return await AcceptExitSettleAsync(group, settle, before, lease).ConfigureAwait(false);
                 }
@@ -76,11 +77,18 @@ internal sealed partial class InstanceWitness
     private static bool Includes(ServerGeneration generation, string live) =>
         live.Split(':', 2) is [var run, var replication] && generation.Includes(run, replication);
 
-    private static async Task<(string Src, string Dst)?> RefenceAsync(InstanceExitFence fences, string group, ExitSettleRecord settle)
+    private static async Task<Refence> RefenceAsync(InstanceExitFence fences, string group, ExitSettleRecord settle, Func<bool> holdsLease)
     {
-        var (src, _) = await fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
-        var (dst, _) = await fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
-        return src is not null && dst is not null ? (src.LiveGeneration, dst.LiveGeneration) : null;
+        if (!holdsLease())
+        {
+            return default;
+        }
+
+        var (src, srcReason) = await fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        var (dst, dstReason) = await fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        return src is not null && dst is not null
+            ? new Refence((src.LiveGeneration, dst.LiveGeneration), false)
+            : new Refence(null, srcReason == MoveScripts.ExitFenceControlRefused || dstReason == MoveScripts.ExitFenceControlRefused);
     }
 
     // A side is rolled when its tokens lack what its peer witnessed. With a settle, each rolled side gets a miss and the missing tokens.
@@ -202,5 +210,11 @@ internal sealed partial class InstanceWitness
         reportRolled?.Invoke(group, logical, side);
         return scripts(side).ExitRepairAsync(
             effect.Control, effect.Tokens, records.TokenDigest, [effect.Data, effect.Fence, effect.Marker], settle.CopiedId, settle.CopiedEp, settle.FenceEp, add);
+    }
+
+    // The live pair of both fences, or none; a control that no longer holds the Copied identity refuses for good.
+    private readonly record struct Refence((string Src, string Dst)? Live, bool Refused)
+    {
+        public ExitSettleVerdict Verdict => Refused ? ExitSettleVerdict.FenceRefused : ExitSettleVerdict.Open;
     }
 }

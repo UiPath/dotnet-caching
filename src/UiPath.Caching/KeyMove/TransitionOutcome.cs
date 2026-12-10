@@ -29,4 +29,7 @@ internal enum TransitionOutcome
 
     /// <summary>The exit is published over both fences and its settle is open; only a confirmed settle lets it enter, commit or become durable.</summary>
     ExitSettling,
+
+    /// <summary>A failure after the first exit fence and before the TRANSIT landed, after one retry; nothing is committed and the leader lifted both fences.</summary>
+    ExitNotPublished,
 }
