@@ -4,8 +4,12 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceTransitionSequence
 {
+    internal const string ExitSettleClean = "the exit settle is clean and waits for its confirmation";
     private const string ExitShapeRefused = "the target is not the exit of the stored durable Copied state";
     private const string ExitHeld = "the group is held, so the exit is not fenced";
+    private const string ExitSettleOpen = "the exit settle is open and runs again";
+    private const string ExitSettleBothRolled = "both sides changed generation since their exit fences";
+    private const string ExitSettleCheckpointRolled = "a checkpoint lacks tokens its peer witnessed, so the exit settle stops";
 
     /// <summary>Checks the gate, fences the Src and then the Dst, and publishes the exit with its settle record; it never enters, commits or completes the exit.</summary>
     internal async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
@@ -17,7 +21,7 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         if (ExitKeptSide(copied, target) is not { } kept ||
-            await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is not { Durable: true } stored || stored.Id != copied.Id || stored.Ep != copied.Ep)
+            await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } stored || !IsSameDurable(stored, copied))
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: ExitShapeRefused);
         }
@@ -46,12 +50,14 @@ internal sealed partial class InstanceTransitionSequence
             return refused;
         }
 
-        if (stored.Field(StateFields.HoldOp).Length > 0 || stored.Field(StateFields.HoldAuto).Length > 0)
+        if (IsHeld(stored))
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: ExitHeld);
         }
 
-        var (exit, failure) = await FenceExitAsync(group, copied, kept, episode, cancellationToken).ConfigureAwait(false);
+        var witness = placement.Witnesses(generations, time);
+        var prefence = await witness.ExitPrefenceAsync(group, copied.Id, cancellationToken).ConfigureAwait(false);
+        var (exit, failure) = await FenceExitAsync(group, witness, copied, kept, episode, cancellationToken).ConfigureAwait(false);
         if (exit is null)
         {
             return failure!;
@@ -69,9 +75,20 @@ internal sealed partial class InstanceTransitionSequence
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the exit publication no longer matches the fenced controls");
         }
 
-        return await TransitRefusalAsync(group, prepared, episode, write, cancellationToken).ConfigureAwait(false)
-            ?? new TransitionResult(TransitionOutcome.ExitSettling, Detail: "the exit is published and its settle is open");
+        if (await TransitRefusalAsync(group, prepared, episode, write, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
+        return await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { } published && published.Id == target.Id &&
+            ExitSettleRecord.Of(published) is { } settle
+                ? await SettleExitAsync(group, settle, prefence, episode, cancellationToken).ConfigureAwait(false)
+                : new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the published exit");
     }
+
+    private static bool IsSameDurable(StateRecord stored, StateRecord copied) => stored.Durable && stored.Id == copied.Id && stored.Ep == copied.Ep;
+
+    private static bool IsHeld(StateRecord stored) => stored.Field(StateFields.HoldOp).Length > 0 || stored.Field(StateFields.HoldAuto).Length > 0;
 
     private static RecordSide? ExitKeptSide(StateRecord copied, StateTarget target)
     {
@@ -90,9 +107,9 @@ internal sealed partial class InstanceTransitionSequence
     }
 
     private async Task<(ExitPublication? Exit, TransitionResult? Failure)> FenceExitAsync(
-        string group, StateRecord copied, RecordSide kept, Episode episode, CancellationToken cancellationToken)
+        string group, InstanceWitness witness, StateRecord copied, RecordSide kept, Episode episode, CancellationToken cancellationToken)
     {
-        var fences = new InstanceExitFence(placement.Witnesses(generations, time));
+        var fences = new InstanceExitFence(witness);
         var receipts = new ExitReceipt[2];
         try
         {
@@ -118,5 +135,30 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         return (new ExitPublication(receipts[(int)RecordSide.Src], receipts[(int)RecordSide.Dst], kept), null);
+    }
+
+    // Resume and the publication run the same pass; neither enters, commits or completes the exit.
+    private async Task<TransitionResult> SettleExitAsync(string group, ExitSettleRecord settle, GenerationPair? prefence, Episode episode, CancellationToken cancellationToken)
+    {
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+        {
+            return lost;
+        }
+
+        var holdsLease = episode.Sequence.HoldsLease ?? (static () => true);
+        var verdict = await placement.Witnesses(generations, time).SettleExitAsync(group, settle, prefence, holdsLease, episode.Sequence.Fence, cancellationToken).ConfigureAwait(false);
+        var stuck = verdict switch
+        {
+            ExitSettleVerdict.BothRolled => ExitSettleBothRolled,
+            ExitSettleVerdict.CheckpointRolled => ExitSettleCheckpointRolled,
+            _ => null,
+        };
+        if (stuck is not null)
+        {
+            report?.Invoke(BarrierStuckAlert, stuck);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: stuck);
+        }
+
+        return new TransitionResult(TransitionOutcome.ExitSettling, Detail: verdict == ExitSettleVerdict.Settled ? ExitSettleClean : ExitSettleOpen);
     }
 }

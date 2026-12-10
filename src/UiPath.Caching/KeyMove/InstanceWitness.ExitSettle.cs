@@ -1,0 +1,206 @@
+using StackExchange.Redis;
+
+namespace UiPath.Caching.KeyMove;
+
+internal sealed partial class InstanceWitness
+{
+    private const int ExitSettlePasses = 3;
+
+    private enum ExitScan
+    {
+        Clean,
+        Rolled,
+        Unread,
+        CheckpointRolled,
+    }
+
+    /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; the generation pair of a clean, bracketed pass, else null.</summary>
+    internal async Task<GenerationPair?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
+                await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false) == ExitScan.Clean &&
+                await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
+                    ? before
+                    : null;
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Re-applies both fences, repairs every rolled key and checkpoint, and accepts a clean pass bracketed by one generation pair.</summary>
+    /// <param name="prefence">The pair of a clean pre-fence pass: when both fences still carry it, the bracket alone settles.</param>
+    internal async Task<ExitSettleVerdict> SettleExitAsync(
+        string group, ExitSettleRecord settle, GenerationPair? prefence, Func<bool> holdsLease, LeaseFence? lease, CancellationToken cancellationToken)
+    {
+        var fences = new InstanceExitFence(this);
+        try
+        {
+            for (var pass = 0; pass < ExitSettlePasses; pass++)
+            {
+                if (!holdsLease() || await RefenceAsync(fences, group, settle).ConfigureAwait(false) is not { } before)
+                {
+                    return ExitSettleVerdict.Open;
+                }
+
+                var scan = prefence is { } pair && Carries(pair, before)
+                    ? ExitScan.Clean
+                    : await ExitScanAsync(group, settle.CopiedId, settle, holdsLease, cancellationToken).ConfigureAwait(false);
+                if (scan == ExitScan.CheckpointRolled)
+                {
+                    return ExitSettleVerdict.CheckpointRolled;
+                }
+
+                if (scan == ExitScan.Clean && holdsLease() && await RefenceAsync(fences, group, settle).ConfigureAwait(false) == before)
+                {
+                    return await AcceptExitSettleAsync(group, settle, before, lease).ConfigureAwait(false);
+                }
+
+                prefence = null;
+            }
+        }
+        catch (Exception ex) when (Unreachable(ex))
+        {
+            return ExitSettleVerdict.Open;
+        }
+
+        return ExitSettleVerdict.Open;
+    }
+
+    private static bool Carries(GenerationPair pair, (string Src, string Dst) live) =>
+        Includes(pair.Src, live.Src) && Includes(pair.Dst, live.Dst);
+
+    private static bool Includes(ServerGeneration generation, string live) =>
+        live.Split(':', 2) is [var run, var replication] && generation.Includes(run, replication);
+
+    private static async Task<(string Src, string Dst)?> RefenceAsync(InstanceExitFence fences, string group, ExitSettleRecord settle)
+    {
+        var (src, _) = await fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        var (dst, _) = await fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        return src is not null && dst is not null ? (src.LiveGeneration, dst.LiveGeneration) : null;
+    }
+
+    // A side is rolled when its tokens lack what its peer witnessed. With a settle, each rolled side gets a miss and the missing tokens.
+    private static async Task<bool?> ExitSetsAsync(WitnessSets src, WitnessSets dst, ExitSettleRecord? settle, Func<RecordSide, RedisValue[], Task<bool>> repair)
+    {
+        var srcRolled = !src.Covers(dst);
+        var dstRolled = !dst.Covers(src);
+        if (!srcRolled && !dstRolled)
+        {
+            return true;
+        }
+
+        if (settle is null)
+        {
+            return false;
+        }
+
+        return (!srcRolled || await repair(RecordSide.Src, Missing(dst.PeerWitnesses, src.Tokens)).ConfigureAwait(false)) &&
+            (!dstRolled || await repair(RecordSide.Dst, Missing(src.PeerWitnesses, dst.Tokens)).ConfigureAwait(false))
+                ? false
+                : (bool?)null;
+    }
+
+    // A clean pass on a new kept generation adopts it with no data change, while the dropped side still runs the primary that took its fence.
+    private async Task<ExitSettleVerdict> AcceptExitSettleAsync(string group, ExitSettleRecord settle, (string Src, string Dst) live, LeaseFence? lease)
+    {
+        var (kept, dropped) = settle.Kept == RecordSide.Src ? (live.Src, live.Dst) : (live.Dst, live.Src);
+        if (kept == settle.KeptGeneration)
+        {
+            return ExitSettleVerdict.Settled;
+        }
+
+        if (dropped != settle.DroppedFenced)
+        {
+            return ExitSettleVerdict.BothRolled;
+        }
+
+        var adopted = await scripts(RecordSide.Dst).FieldsAsync(placement.State(group).Key, settle.Id, [(StateFields.ExitSettleGeneration, kept)], [], lease).ConfigureAwait(false);
+        return adopted == MoveScripts.Written ? ExitSettleVerdict.Settled : ExitSettleVerdict.Open;
+    }
+
+    // Rolled keys are repaired given a settle; a rolled checkpoint is never repaired, since its repair would flush the whole side.
+    private async Task<ExitScan> ExitScanAsync(string group, string id, ExitSettleRecord? settle, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        var rolled = 0;
+        var checkpoints = await ExitCheckpointsAsync(group, id, settle).ConfigureAwait(false);
+        if (checkpoints is ExitScan.Unread or ExitScan.CheckpointRolled)
+        {
+            return checkpoints;
+        }
+
+        if (!await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false))
+        {
+            return ExitScan.Unread;
+        }
+
+        return checkpoints == ExitScan.Clean && Volatile.Read(ref rolled) == 0 ? ExitScan.Clean : ExitScan.Rolled;
+
+        async Task<bool> VisitAsync(string logical)
+        {
+            var verdict = await ExitKeyAsync(group, logical, id, settle, holdsLease, cancellationToken).ConfigureAwait(false);
+            if (verdict == false)
+            {
+                Interlocked.Increment(ref rolled);
+            }
+
+            return verdict is not null;
+        }
+    }
+
+    private async Task<bool?> ExitKeyAsync(string group, string logical, string id, ExitSettleRecord? settle, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        if (await SamplePairAsync(Keys(group, logical, RecordSide.Src), Keys(group, logical, RecordSide.Dst), id, cancellationToken).ConfigureAwait(false) is not { } pair)
+        {
+            return null;
+        }
+
+        return await ExitSetsAsync(pair.Src.Key, pair.Dst.Key, settle, (side, add) => RepairExitKeyAsync(group, logical, side, settle!, add, holdsLease)).ConfigureAwait(false);
+    }
+
+    private async Task<ExitScan> ExitCheckpointsAsync(string group, string id, ExitSettleRecord? settle)
+    {
+        if (placement.Names(RecordSide.Src).NeedsContractSlotIndex)
+        {
+            return ExitScan.Clean;
+        }
+
+        var scan = ExitScan.Clean;
+        foreach (var slot in placement.Names(RecordSide.Dst).SlotSet())
+        {
+            if (await scripts(RecordSide.Src).ReadCheckpointAsync(CheckpointRecords(group, slot, RecordSide.Src), id).ConfigureAwait(false) is not { } src ||
+                await scripts(RecordSide.Dst).ReadCheckpointAsync(CheckpointRecords(group, slot, RecordSide.Dst), id).ConfigureAwait(false) is not { } dst)
+            {
+                return ExitScan.Unread;
+            }
+
+            if (!src.Covers(dst) || !dst.Covers(src))
+            {
+                scan = ExitScan.Rolled;
+                if (settle is not null)
+                {
+                    return ExitScan.CheckpointRolled;
+                }
+            }
+        }
+
+        return scan;
+    }
+
+    private Task<bool> RepairExitKeyAsync(string group, string logical, RecordSide side, ExitSettleRecord settle, RedisValue[] add, Func<bool> holdsLease)
+    {
+        if (!holdsLease())
+        {
+            return Task.FromResult(false);
+        }
+
+        var records = placement.Names(side).WitnessRecords(side, group, logical);
+        var effect = records.Effect;
+        reportRolled?.Invoke(group, logical, side);
+        return scripts(side).ExitRepairAsync(
+            effect.Control, effect.Tokens, records.TokenDigest, [effect.Data, effect.Fence, effect.Marker], settle.CopiedId, settle.CopiedEp, settle.FenceEp, add);
+    }
+}

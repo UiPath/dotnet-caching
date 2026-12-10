@@ -1,0 +1,40 @@
+using System.Globalization;
+
+namespace UiPath.Caching.KeyMove;
+
+/// <summary>The settle record of a published exit, as its TRANSIT stored it.</summary>
+internal sealed record ExitSettleRecord(string Id, string CopiedId, long CopiedEp, long FenceEp, RecordSide Kept, string KeptGeneration, string SourceFenced, string DestinationFenced)
+{
+    public RecordSide Dropped => Kept == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+
+    public string DroppedFenced => Dropped == RecordSide.Src ? SourceFenced : DestinationFenced;
+
+    /// <summary>The open settle of the stored state, or null when it has none or its record is malformed.</summary>
+    public static ExitSettleRecord? Of(StateRecord state)
+    {
+        if (state.Durable || state.Field(StateFields.ExitSettle) != state.Id ||
+            Receipt(state.Field(StateFields.ExitSettleSource)) is not { } source ||
+            Receipt(state.Field(StateFields.ExitSettleDestination)) is not { } destination ||
+            source.Ep != state.Ep - 1 || destination.Ep != source.Ep || source.Id != destination.Id)
+        {
+            return null;
+        }
+
+        RecordSide? kept = state.Field(StateFields.ExitSettleKept) switch
+        {
+            ExitPublication.KeptSource => RecordSide.Src,
+            ExitPublication.KeptDestination => RecordSide.Dst,
+            _ => null,
+        };
+        var generation = state.Field(StateFields.ExitSettleGeneration);
+        return kept is { } side && generation.Length > 0
+            ? new ExitSettleRecord(state.Id, source.Id, source.Ep, state.Ep, side, generation, source.Generation, destination.Generation)
+            : null;
+    }
+
+    private static (long Ep, string Id, string Generation)? Receipt(string text) =>
+        text.Split('|') is [var ep, var id, var generation] && long.TryParse(ep, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch) &&
+        id.Length > 0 && generation.Length > 0
+            ? (epoch, id, generation)
+            : null;
+}

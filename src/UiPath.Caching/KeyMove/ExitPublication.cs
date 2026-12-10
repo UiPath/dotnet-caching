@@ -5,8 +5,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The two fence receipts of an exit and the side it keeps.</summary>
 internal sealed record ExitPublication(ExitReceipt Source, ExitReceipt Destination, RecordSide Kept)
 {
-    private const string KeptSource = "src";
-    private const string KeptDestination = "dst";
+    internal const string KeptSource = "src";
+    internal const string KeptDestination = "dst";
 
     public ExitReceipt KeptReceipt => Kept == RecordSide.Src ? Source : Destination;
 
