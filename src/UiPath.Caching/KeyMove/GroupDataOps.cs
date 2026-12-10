@@ -7,19 +7,20 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="scanner">The masters, through the view that adds the connector prefix to the pattern.</param>
 /// <param name="stateScripts">The scripts over the view of the state hash, which carries no connector prefix.</param>
 /// <param name="dataScripts">The scripts over the view that names data keys and control records, with the connector prefix.</param>
-internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null) : IGroupDataOps
+/// <param name="checkEvery">The keys between two reads of the state hash, about four scan pages, at which a forward walk stops for a hold or another identity.</param>
+internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null, int checkEvery = 2000) : IGroupDataOps
 {
-    public async Task<(long Owned, bool Blocked)> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
             return default;
         }
 
-        return await InspectAsync(group, state.CacheIds, cancellationToken).ConfigureAwait(false);
+        return await InspectAsync(group, state.Id, state.CacheIds, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Standard, guard, cancellationToken);
+    public Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Standard, guard, cancellationToken);
 
     public Task PurgeInPlaceAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.InPlace, guard, cancellationToken);
 
@@ -51,14 +52,20 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     private static List<string> Managed(IReadOnlyList<string> owners, IReadOnlyList<string> cacheIds) =>
         [.. owners.Where(o => cacheIds.Contains(o, StringComparer.Ordinal))];
 
-    private Task<(long Owned, bool Blocked)> InspectAsync(string group, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
+    private Task<(long Owned, bool Blocked, bool Stopped)> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
     {
-        async Task<(long Owned, bool Blocked)> Inspect(IAsyncEnumerable<string> keys)
+        async Task<(long Owned, bool Blocked, bool Stopped)> Inspect(IAsyncEnumerable<string> keys)
         {
             long found = 0;
+            long walked = 0;
             var blocked = false;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
+                if (await DueAndHeldAsync(++walked, group, id, cancellationToken).ConfigureAwait(false))
+                {
+                    return (found, blocked, true);
+                }
+
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
                 var inspection = space.Inspect(group, MoveSide.Standard, key);
                 blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
@@ -69,11 +76,35 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 }
             }
 
-            return (found, blocked);
+            return (found, blocked, false);
         }
 
         return scanner.RunAsync(space.Patterns(group, MoveSide.Standard), Inspect, cancellationToken);
     }
+
+    private async Task<bool> DueAndHeldAsync(long walked, string group, string id, CancellationToken cancellationToken) =>
+        walked % checkEvery == 0 && await HeldOrMovedAsync(group, id, cancellationToken).ConfigureAwait(false);
+
+    private async Task AddToBatchAsync(string group, List<string> batch, string key, DataGuard guard)
+    {
+        batch.Add(key);
+        if (batch.Count == batchSize)
+        {
+            await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
+            batch.Clear();
+        }
+    }
+
+    private async Task FlushBatchAsync(string group, List<string> batch, DataGuard guard)
+    {
+        if (batch.Count > 0)
+        {
+            await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> HeldOrMovedAsync(string group, string id, CancellationToken cancellationToken) =>
+        await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state || state.Id != id || state.HoldOp.Length > 0 || state.HoldAuto.Length > 0;
 
     private bool ReportBlockers(string group, string key, IReadOnlyList<KeyBlocker> blockers, IReadOnlyList<string> cacheIds)
     {
@@ -87,7 +118,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         return blocked;
     }
 
-    private async Task PurgeAsync(string group, MoveSide side, DataGuard guard, CancellationToken cancellationToken)
+    private async Task<bool> PurgeAsync(string group, MoveSide side, DataGuard guard, CancellationToken cancellationToken)
     {
         if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state || state.Id != guard.Id)
         {
@@ -97,29 +128,38 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         await EnsureAsync(group, guard).ConfigureAwait(false);
         for (var pass = 0; pass < maxPasses; pass++)
         {
-            var seen = await DeletePassAsync(group, side, state.CacheIds, guard, cancellationToken).ConfigureAwait(false);
+            if (await DeletePassAsync(group, side, state.CacheIds, guard, cancellationToken).ConfigureAwait(false) is not { } seen)
+            {
+                return false;
+            }
 
             // N must end empty, so a master pass finding no owned key confirms it. L serves the router's per-group path again once nodes acknowledge off.
             // AcceptRefill covers data a refill can rewrite, so the first complete pass that deleted everything it saw is the last.
             if (seen == 0 || side == MoveSide.InPlace)
             {
-                return;
+                return true;
             }
         }
 
         throw new PurgeRefusedException($"Owned keys of '{group}' were still found after {maxPasses} passes on the masters.");
     }
 
-    // A repeated attempt deletes the same keys again, which is harmless, and counts only the attempt that stood.
-    private Task<long> DeletePassAsync(string group, MoveSide side, IReadOnlyList<string> cacheIds, DataGuard guard, CancellationToken cancellationToken)
+    // A repeated attempt deletes the same keys again, which is harmless, and counts only the attempt that stood; null when it stopped on a hold.
+    private Task<long?> DeletePassAsync(string group, MoveSide side, IReadOnlyList<string> cacheIds, DataGuard guard, CancellationToken cancellationToken)
     {
-        async Task<long> Pass(IAsyncEnumerable<string> keys)
+        async Task<long?> Pass(IAsyncEnumerable<string> keys)
         {
             long seen = 0;
+            long walked = 0;
             var batch = new List<string>(batchSize);
             string? ambiguous = null;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
+                if (guard.StopWhenHeld && await DueAndHeldAsync(++walked, group, guard.Id, cancellationToken).ConfigureAwait(false))
+                {
+                    return null;
+                }
+
                 var owners = space.OwnersOf(group, side, key);
                 if (Managed(owners, cacheIds).Count == 0)
                 {
@@ -135,19 +175,10 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                     continue;
                 }
 
-                batch.Add(key);
-                if (batch.Count == batchSize)
-                {
-                    await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
-                    batch.Clear();
-                }
+                await AddToBatchAsync(group, batch, key, guard).ConfigureAwait(false);
             }
 
-            if (batch.Count > 0)
-            {
-                await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
-            }
-
+            await FlushBatchAsync(group, batch, guard).ConfigureAwait(false);
             return ambiguous is null ? seen : throw new PurgeRefusedException($"The key {ambiguous}, so it was left in place and the purge cannot finish.");
         }
 

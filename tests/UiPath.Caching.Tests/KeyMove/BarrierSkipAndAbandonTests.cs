@@ -11,6 +11,24 @@ public class BarrierSkipAndAbandonTests(RedisContainerFixture fixture)
     private static readonly KeyMoveStateOptions WithReplica = new() { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(50) };
 
     [Theory]
+    [InlineData(StateFields.HoldOp)]
+    [InlineData(StateFields.HoldAuto)]
+    public async Task A_hold_written_between_the_fallback_read_and_its_transaction_refuses_a_TRANSIT_that_expects_no_hold(string hold)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: false);
+        var init = await kit.InitAsync("a");
+        var write = kit.Scripts.TransitWrite(kit.StateKey, StateKit.Expecting(init) with { Unheld = true }, StateKit.TargetFrom(init, "S1", "fwd", 0));
+        await write.PrepareAsync();
+        await kit.Db.HashSetAsync(kit.StateKey, hold, "paused");
+
+        var transaction = kit.Db.CreateTransaction();
+        write.Queue(transaction);
+
+        (await transaction.ExecuteAsync()).Should().BeFalse("the hold was not there when the fallback read the state");
+        (await kit.Store.ReadAsync(kit.Group, TestContext.Current.CancellationToken))!.Id.Should().Be(init.Id);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_stuck_transition_proceeds_with_wait_skipped_when_the_operator_skips_the_barrier(bool useScripts)

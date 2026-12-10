@@ -227,6 +227,169 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_hold_and_a_lowered_flag_that_land_during_the_standard_inventory_of_X3_keep_the_group_at_S1()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+
+        // The inventory before X3 is where a large group spends minutes; the operator holds and lowers the flag meanwhile.
+        kit.Data.Standard = 1;
+        kit.Data.AfterFirstCount = async () =>
+        {
+            (await kit.Commands.HoldAsync(kit.Group, "pause")).Should().BeTrue();
+            kit.Fleet.All(n => n.Fl = 2);
+        };
+
+        await StepsAsync(kit, 5, TimeSpan.FromSeconds(1));
+
+        var state = await kit.StateAsync();
+        state.State.Should().NotBe("S3", "the hold and the lowered flag landed before X3 was published");
+        state.HoldOp.Should().Be("pause");
+    }
+
+    [Fact]
+    public async Task A_flag_lowered_during_the_standard_inventory_of_X3_keeps_the_group_out_of_S3()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Standard = 1;
+        kit.Data.AfterFirstCount = () =>
+        {
+            kit.Fleet.All(n => n.Fl = 2);
+            return Task.CompletedTask;
+        };
+
+        await StepsAsync(kit, 5, TimeSpan.FromSeconds(1));
+
+        (await kit.StateAsync()).State.Should().NotBe("S3", "the flag was lowered before X3 was published");
+    }
+
+    [Fact]
+    public async Task A_flag_lowered_during_the_standard_inventory_of_X3_calls_X3_off_though_the_new_plan_is_also_a_transition()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, options: new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero, FlagLowerHold = TimeSpan.Zero });
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Standard = 1;
+        kit.Data.AfterFirstCount = () =>
+        {
+            kit.Fleet.All(n => n.Fl = 2);
+            return Task.CompletedTask;
+        };
+
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).State.Should().Be("S1", "the plan after the inventory is X6, not the X3 it was decided as");
+    }
+
+    [Fact]
+    public async Task A_standard_inventory_that_stopped_before_X3_publishes_nothing_and_the_next_pass_plans_again()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Stopped = true;
+
+        await StepsAsync(kit, 3, TimeSpan.FromSeconds(1));
+
+        (await kit.StateAsync()).State.Should().Be("S1", "a stopped walk is not an empty one");
+        kit.Alerts.Should().NotContain(a => a.Detail == "standard_keys_remain");
+        kit.Data.Stopped = false;
+        await kit.StepUntilAsync("S3");
+    }
+
+    [Fact]
+    public async Task A_flag_lowered_during_the_start_inventory_still_publishes_X1_and_X6_takes_the_group_back_to_S0()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        // The start inventory runs inside the planner and X1 has no pre-step, so only the way back undoes a flag lowered during it.
+        kit.Data.DuringCount = () =>
+        {
+            kit.Fleet.All(n => n.Fl = 2);
+            return Task.CompletedTask;
+        };
+
+        await kit.StepUntilAsync("S1");
+        await kit.StepUntilAsync("S0", "none", advance: Ten);
+    }
+
+    [Fact]
+    public async Task A_hold_set_during_the_standard_inventory_of_X3_keeps_the_group_at_S1()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Standard = 1;
+        kit.Data.AfterFirstCount = async () => (await kit.Commands.HoldAsync(kit.Group, "pause")).Should().BeTrue();
+
+        await StepsAsync(kit, 5, TimeSpan.FromSeconds(1));
+
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S1" && s.HoldOp == "pause");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_hold_that_lands_after_the_last_check_refuses_X3_at_its_publication(bool useScripts)
+    {
+        HoldBeforeRunSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts, wrapSequence: inner => probe = new HoldBeforeRunSequence(inner));
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        probe!.BeforeRun = async target =>
+        {
+            target.State.Should().Be("S3");
+            (await kit.Commands.HoldAsync(kit.Group, "pause")).Should().BeTrue();
+        };
+
+        await StepsAsync(kit, 3, TimeSpan.FromSeconds(1));
+
+        probe.BeforeRun.Should().BeNull("X3 reached its publication");
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S1" && s.HoldOp == "pause");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_hold_that_lands_after_the_last_check_does_not_refuse_X6(bool useScripts)
+    {
+        HoldBeforeRunSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts, wrapSequence: inner => probe = new HoldBeforeRunSequence(inner));
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        probe!.BeforeRun = async _ => (await kit.Commands.HoldAsync(kit.Group, "pause")).Should().BeTrue();
+        kit.Fleet.All(n => n.Fl = 2);
+
+        await kit.StepUntilAsync("S0", "none", advance: Ten);
+
+        probe.BeforeRun.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_hold_that_lands_after_the_last_check_does_not_refuse_X7(bool useScripts)
+    {
+        HoldBeforeRunSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts, wrapSequence: inner => probe = new HoldBeforeRunSequence(inner));
+        await ToCopiedAsync(kit);
+        probe!.BeforeRun = async target =>
+        {
+            target.State.Should().Be("S1");
+            (await kit.Commands.HoldAsync(kit.Group, "pause")).Should().BeTrue();
+        };
+        kit.Fleet.All(n => n.Fl = 2);
+
+        await kit.StepUntilAsync("S1", "rev", advance: Ten);
+
+        probe.BeforeRun.Should().BeNull();
+        (await kit.StateAsync()).HoldOp.Should().Be("pause");
+    }
+
+    [Fact]
     public async Task Resume_clears_the_operator_hold_and_forward_continues()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

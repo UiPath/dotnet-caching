@@ -48,6 +48,29 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task A_hold_placed_before_an_ungated_TRANSIT_refuses_only_a_write_that_expects_no_hold(bool scripts, bool unheld)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        _ = await kit.SeedAsync();
+        // The reverse copy is the one transition without a gate, which would refuse the hold by itself.
+        await kit.RawDst.HashSetAsync(kit.StateKey, [new HashEntry(StateFields.State, KeyMoveStates.Preparing), new HashEntry(StateFields.Direction, "rev")]);
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Copying, "rev") with { NPop = 1 };
+        var options = await kit.ApproveAsync(prior, target);
+        kit.BeforeExecAsync = step => step == "dst:transit" ? kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "paused") : Task.CompletedTask;
+
+        var result = await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1) with { Unheld = unheld }, target, options, TestContext.Current.CancellationToken);
+
+        kit.Trace.Should().Contain("dst:transit");
+        (result.Outcome == TransitionOutcome.Completed).Should().Be(!unheld);
+        (await kit.ReadStateAsync())!.Id.Should().Be(unheld ? prior.Id : target.Id);
+    }
+
+    [Theory]
     [InlineData(true, false, StateFields.CanaryAt)]
     [InlineData(true, true, StateFields.CopiedAt)]
     [InlineData(false, false, StateFields.CopiedAt)]

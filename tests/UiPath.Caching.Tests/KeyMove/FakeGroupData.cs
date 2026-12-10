@@ -8,6 +8,12 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public bool Blocked { get; set; }
 
+    // A walk that stopped between pages on a hold or another identity.
+    public bool Stopped { get; set; }
+
+    // Runs once, during the next inventory, whatever it finds.
+    public Func<Task>? DuringCount { get; set; }
+
     public bool PurgeWorks { get; set; } = true;
 
     public List<string> Calls { get; } = [];
@@ -20,9 +26,15 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public List<DataGuard> Guards { get; } = [];
 
-    public async Task<(long Owned, bool Blocked)> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         Calls.Add("count");
+        if (DuringCount is { } during)
+        {
+            DuringCount = null;
+            await during();
+        }
+
         var found = Standard;
         if (found > 0 && AfterFirstCount is { } hook)
         {
@@ -30,10 +42,10 @@ internal sealed class FakeGroupData : IGroupDataOps
             await hook();
         }
 
-        return (found, Blocked);
+        return (found, Blocked, Stopped);
     }
 
-    public async Task PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken)
+    public async Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken)
     {
         Calls.Add("purge_n");
         Guards.Add(guard);
@@ -47,6 +59,8 @@ internal sealed class FakeGroupData : IGroupDataOps
             AfterStandardPurge = null;
             await hook();
         }
+
+        return true;
     }
 
     public Task PurgeInPlaceAsync(string group, DataGuard guard, CancellationToken cancellationToken)

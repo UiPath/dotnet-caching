@@ -99,6 +99,25 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task X10_sweeps_once_and_reaches_S0_though_its_sweep_empties_the_inventoried_residue()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await ToCopyingBackAsync(kit);
+        kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 5));
+        await kit.StepUntilAsync("S4", "rev");
+        kit.Data.Calls.Clear();
+        kit.Data.AfterStandardPurge = () =>
+        {
+            kit.Mover.Report = FakeMoverStatus.Drained(0, ("a", 0));
+            return Task.CompletedTask;
+        };
+
+        await kit.StepUntilAsync("S0", "none");
+
+        kit.Data.Calls.Count(c => c == "purge_n").Should().Be(1, "the way back is not planned again after its sweep");
+    }
+
+    [Fact]
     public async Task The_X10_sweep_of_N_is_refused_under_a_stale_fence()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

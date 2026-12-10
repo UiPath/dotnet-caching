@@ -174,6 +174,11 @@ internal sealed partial class StageDriver
             return null;
         }
 
+        if (spec.Pre != PreStep.None && !spec.WayBack && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
@@ -187,7 +192,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var result = await RunTransitAsync(group, state, target, sequence, cancellationToken).ConfigureAwait(false);
+        var result = await RunTransitAsync(group, state, target, sequence, spec.WayBack, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
             return await AbandonAsync(group, state with { Ep = ep, Id = target.Id, Durable = false, Prev = target.Prev, State = spec.State, Direction = spec.Direction, Claim = token }, input, cancellationToken).ConfigureAwait(false);
@@ -204,6 +209,18 @@ internal sealed partial class StageDriver
         }
 
         return result;
+    }
+
+    // A pre-step can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
+    private async Task<bool> StillPlannedAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Ep != state.Ep || current.Id != state.Id)
+        {
+            return false;
+        }
+
+        var plan = await StepPlanner.DecideAsync(await InputAsync(group, current, memory, cancellationToken).ConfigureAwait(false), options).ConfigureAwait(false);
+        return plan is { Kind: StepKind.Transit, Spec: { } again } && again.Code == spec.Code && again.State == spec.State && again.Direction == spec.Direction;
     }
 
     private async Task<string?> ClaimForTransitAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
@@ -243,11 +260,13 @@ internal sealed partial class StageDriver
     }
 
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
-    private async Task<TransitionResult> RunTransitAsync(string group, StateRecord state, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    private async Task<TransitionResult> RunTransitAsync(string group, StateRecord state, StateTarget target, SequenceOptions sequence, bool wayBack, CancellationToken cancellationToken)
     {
         if (services.Sequence is not IStagedExitSequence exits || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) || InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
         {
-            return await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
+            // A forward step is refused at its publication once a hold is set; the way back never waits for one.
+            var expected = StateExpectation.Holding(state.Ep, state.Id, 1) with { Unheld = !wayBack };
+            return await services.Sequence.RunAsync(group, expected, target, sequence, cancellationToken).ConfigureAwait(false);
         }
 
         var published = await exits.PublishExitAsync(group, state, target, sequence, cancellationToken).ConfigureAwait(false);
@@ -404,21 +423,7 @@ internal sealed partial class StageDriver
     {
         if (spec.Pre == PreStep.SweepStandard)
         {
-            if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } sweep)
-            {
-                return false;
-            }
-
-            try
-            {
-                await services.Data.PurgeStandardAsync(group, sweep, cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            catch (Exception ex) when (ex is PurgeRefusedException or RedisException or TimeoutException)
-            {
-                await RecordGateAsync(group, state, "stage_pending", $"release_sweep:{ex.Message}").ConfigureAwait(false);
-                return false;
-            }
+            return await SweepStandardAsync(group, state, cancellationToken).ConfigureAwait(false);
         }
 
         if (spec.Pre != PreStep.StandardInventory)
@@ -426,17 +431,26 @@ internal sealed partial class StageDriver
             return true;
         }
 
-        // The standard side should be empty here. Purge owned residue and check again before advancing.
-        var (owned, blocked) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
-        if (owned > 0)
+        // The standard side should be empty here. Purge owned residue and check again before advancing; a walk that stops on a hold leaves the step to the next pass.
+        var (owned, blocked, stopped) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
+        if (owned > 0 && !stopped)
         {
             if (await GuardAsync(group, state.Id) is not { } guard)
             {
                 return false;
             }
 
-            await services.Data.PurgeStandardAsync(group, guard, cancellationToken).ConfigureAwait(false);
-            (owned, blocked) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
+            if (!await services.Data.PurgeStandardAsync(group, guard with { StopWhenHeld = true }, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            (owned, blocked, stopped) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (stopped)
+        {
+            return false;
         }
 
         if (owned > 0 || blocked)
@@ -446,6 +460,25 @@ internal sealed partial class StageDriver
         }
 
         return true;
+    }
+
+    private async Task<bool> SweepStandardAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } sweep)
+        {
+            return false;
+        }
+
+        try
+        {
+            await services.Data.PurgeStandardAsync(group, sweep, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is PurgeRefusedException or RedisException or TimeoutException)
+        {
+            await RecordGateAsync(group, state, "stage_pending", $"release_sweep:{ex.Message}").ConfigureAwait(false);
+            return false;
+        }
     }
 
     // Null, with an alert, when the state moved on or the lease was taken over: nothing destructive may run.

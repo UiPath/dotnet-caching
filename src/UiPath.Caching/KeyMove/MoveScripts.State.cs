@@ -31,8 +31,13 @@ internal sealed partial class MoveScripts
           if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
         elseif ep ~= ARGV[3] or id ~= ARGV[4] or redis.call('HGET', KEYS[1], 'dur') ~= ARGV[5] then
           return 0
-        elseif ARGV[13] == '1' and redis.call('HGET', KEYS[1], 'cmt') == id then
-          return 0
+        else
+          local flags = tonumber(ARGV[13])
+          if flags % 2 == 1 and redis.call('HGET', KEYS[1], 'cmt') == id then return 0 end
+          if flags >= 2 then
+            local holds = redis.call('HMGET', KEYS[1], 'hold:op', 'hold:auto')
+            if (holds[1] and holds[1] ~= '') or (holds[2] and holds[2] ~= '') then return 0 end
+          end
         end
         redis.call('HSET', KEYS[1], 'st', ARGV[6], 'dir', ARGV[7], 'nPop', ARGV[8], 'ep', ARGV[9], 'id', ARGV[10], 'dur', '0', 'prev', ARGV[11], 'upd', ARGV[12])
         local n = tonumber(ARGV[14])
@@ -375,7 +380,7 @@ internal sealed partial class MoveScripts
         var args = new List<RedisValue>
         {
             fence?.Token ?? string.Empty, expected.IsAbsent ? "c" : "u", expected.Ep ?? 0, expected.Id ?? string.Empty, expected.Durable,
-            target.State, target.Direction, target.NPop, target.Ep, target.Id, target.Prev, target.UpdatedAt, expected.Abandon ? 1 : 0, clear.Count,
+            target.State, target.Direction, target.NPop, target.Ep, target.Id, target.Prev, target.UpdatedAt, (expected.Abandon ? 1 : 0) + (expected.Unheld ? 2 : 0), clear.Count,
         };
         args.AddRange(clear.Select(f => (RedisValue)f));
         foreach (var (field, value) in optional)
@@ -504,7 +509,7 @@ internal sealed partial class MoveScripts
             return new FallbackPlan(LeaseNotHeld, null);
         }
 
-        var held = await _db.HashGetAsync(state, [StateFields.Ep, StateFields.Id, StateFields.Durable, StateFields.CommitBegun], Master).ConfigureAwait(false);
+        var held = await _db.HashGetAsync(state, [StateFields.Ep, StateFields.Id, StateFields.Durable, StateFields.CommitBegun, StateFields.HoldOp, StateFields.HoldAuto], Master).ConfigureAwait(false);
         if (IsRepeatedTransit(held, target))
         {
             return new FallbackPlan(Repeated, (transaction, queued) =>
@@ -523,7 +528,7 @@ internal sealed partial class MoveScripts
                 return new FallbackPlan(ExpectationFailed, null);
             }
         }
-        else if (!MatchesTransitExpectation(expected, held))
+        else if (!MatchesTransitExpectation(expected, held) || (expected.Unheld && (IsHold(held[4]) || IsHold(held[5]))))
         {
             return new FallbackPlan(ExpectationFailed, null);
         }
@@ -531,6 +536,13 @@ internal sealed partial class MoveScripts
         return new FallbackPlan(Written, (transaction, queued) =>
         {
             QueueTransitConditions(transaction, state, fence, absent, held);
+            if (expected.Unheld && !absent)
+            {
+                // A hold written after the read must fail the transaction, as the script would refuse it.
+                transaction.AddCondition(HoldCondition(state, StateFields.HoldOp, held[4]));
+                transaction.AddCondition(HoldCondition(state, StateFields.HoldAuto, held[5]));
+            }
+
             QueueTransitFields(transaction, state, target, clear, optional, queued);
         });
     }
