@@ -50,6 +50,9 @@ internal sealed partial class StageDriver
             RecheckViews: recheck && kind == "X5" && state.Field(StateFields.CommitBegun) != state.Id);
     }
 
+    private static bool IsCleanExitSettle(TransitionResult result) =>
+        result is { Outcome: TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean };
+
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
         await SideEffectsAsync(group, state, plan, cancellationToken).ConfigureAwait(false);
@@ -184,7 +187,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var result = await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
+        var result = await RunTransitAsync(group, state, target, sequence, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
             return await AbandonAsync(group, state with { Ep = ep, Id = target.Id, Durable = false, Prev = target.Prev, State = spec.State, Direction = spec.Direction, Claim = token }, input, cancellationToken).ConfigureAwait(false);
@@ -195,7 +198,7 @@ internal sealed partial class StageDriver
             CountForceReverse(group, plan.OverriddenGates);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
-        else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain)
+        else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling)
         {
             memory.Seed($"{ep}:{target.Id}", time);
         }
@@ -237,6 +240,20 @@ internal sealed partial class StageDriver
         }
 
         return null;
+    }
+
+    // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
+    private async Task<TransitionResult> RunTransitAsync(string group, StateRecord state, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    {
+        if (services.Sequence is not IStagedExitSequence exits || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) || InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
+        {
+            return await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
+        }
+
+        var published = await exits.PublishExitAsync(group, state, target, sequence, cancellationToken).ConfigureAwait(false);
+        return IsCleanExitSettle(published)
+            ? await exits.ConfirmExitAsync(group, sequence, cancellationToken).ConfigureAwait(false)
+            : published;
     }
 
     private async Task<string?> AcquireClaimAsync(string group, StateRecord state, CancellationToken cancellationToken)
@@ -525,6 +542,12 @@ internal sealed partial class StageDriver
         var spec = SpecForResume(state, kind, status, recheck);
         var sequence = await RecoveringAsync(group, SequenceFor(group, spec, state.Claim, state.Ep, state), input, cancellationToken).ConfigureAwait(false);
         var result = await services.Sequence.ResumeAsync(group, sequence, cancellationToken).ConfigureAwait(false);
+        // Only a resume that checks the views again carries the commit hook, so only that one confirms a clean settle.
+        if (recheck && IsCleanExitSettle(result) && services.Sequence is IStagedExitSequence exits)
+        {
+            result = await exits.ConfirmExitAsync(group, sequence, cancellationToken).ConfigureAwait(false);
+        }
+
         if (recheck && result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
             // Before the commit nothing was acted on, so the transition is abandoned; the abandon falls back to completion once the commit began.

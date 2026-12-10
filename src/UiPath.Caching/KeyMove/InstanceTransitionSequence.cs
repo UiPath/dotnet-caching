@@ -24,7 +24,7 @@ internal sealed partial class InstanceTransitionSequence(
     IReadOnlyList<GroupRegistration>? registrations = null,
     Func<string, CancellationToken, Task<long?>>? readFencedEpochFloor = null,
     Func<string, LeaderLease?>? nodeLease = null,
-    GroupGate? groups = null) : ITransitionSequence
+    GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
 {
     private const string BarrierStuckAlert = "barrier_stuck";
     private const CommandFlags Master = CommandFlags.DemandMaster;
@@ -408,7 +408,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (ExitSettleRecord.Released(state) is { } released)
         {
-            return await EnterExitAsync(group, state, released, ExitSettleRecord.ConfirmedGeneration(state)!, episode, cancellationToken).ConfigureAwait(false);
+            return await EnterReleasedExitAsync(group, state, released, episode, cancellationToken).ConfigureAwait(false);
         }
 
         // A surviving commit record proves the transition crossed the no-abandon boundary even if the state lost its marker.
@@ -605,7 +605,7 @@ internal sealed partial class InstanceTransitionSequence(
             return beforeCommit;
         }
 
-        if (!episode.AlreadyDurable && episode.Sequence.BeforeCommit is { } hook)
+        if (!episode.AlreadyDurable && !episode.ExitEntered && episode.Sequence.BeforeCommit is { } hook)
         {
             // The marker guard accepts the claims against this same generation pair.
             if (episode.Sequence.AfterMarker is not null)
@@ -1146,6 +1146,9 @@ internal sealed partial class InstanceTransitionSequence(
 
         /// <summary>The stored state is already durable: its hooks passed before DURABLE, so a repair rewrites the records without them.</summary>
         public bool AlreadyDurable { get; set; }
+
+        /// <summary>Both sides entered the exit: its hooks ran before the kept enter, so the commit runs without them.</summary>
+        public bool ExitEntered { get; set; }
 
         public bool WayBack => Sequence.WayBack || Sequence.SkipAtOnce;
     }
