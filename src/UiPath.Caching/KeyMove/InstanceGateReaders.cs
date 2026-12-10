@@ -12,5 +12,5 @@ internal sealed record InstanceGateReaders(
     IReadOnlyList<KeyMoveCache> Caches,
     Func<string, RecordSide, CancellationToken, Task<InstanceWaitProof?>> WaitProof)
 {
-    public Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
+    public Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
 }

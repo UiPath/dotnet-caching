@@ -14,7 +14,7 @@ internal sealed partial class KeyMoveNode
     internal IMoverStatus? MoverDrain => _instanceRun?.Status;
 
     /// <summary>The close canary of an instance group, for the close gate's input; null when the node runs no mover.</summary>
-    internal Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary => _instanceRun?.Canary is { } canary ? canary.ReadAsync : null;
+    internal Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary => _instanceRun?.Canary is { } canary ? canary.ReadAsync : null;
 
     /// <summary>The leader's dry run before a start: an instance group's own pass over its source, the router's for any other group.</summary>
     internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? LeaderDryRun =>
@@ -64,7 +64,7 @@ internal sealed partial class KeyMoveNode
             ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
-        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, ReadStateAsync, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
+        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
         var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }

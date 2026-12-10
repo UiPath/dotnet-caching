@@ -79,7 +79,7 @@ public sealed partial class InstanceMoveGateTests
             "previous_destination_primary" => Canary(copied, now, input.Time) with { Generations = new GenerationPair(Generation, Generation with { ReplicationId = "previous" }) },
             _ => Canary(copied, now, input.Time),
         };
-        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
+        input = input with { ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
 
         var decision = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
 
@@ -241,7 +241,7 @@ public sealed partial class InstanceMoveGateTests
         var options = CloseOptions with { CloseDelay = TimeSpan.FromSeconds(1) };
         var completed = input.Time.GetUtcNow() - TimeSpan.FromSeconds(5);
         var evidence = Canary(input.Start.State, completed, input.Time);
-        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
+        input = input with { ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
 
         var decision = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
 
@@ -319,7 +319,7 @@ public sealed partial class InstanceMoveGateTests
         var input = ready with
         {
             Start = start,
-            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, ready.Time.GetUtcNow(), ready.Time)),
+            ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, ready.Time.GetUtcNow(), ready.Time)),
         };
         return (WithViews(WithOwnClaims(input)), TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 });
     }

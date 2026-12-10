@@ -12,7 +12,6 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class InstanceCanary(
     InstanceMoverSides sides,
     Func<string, IReadOnlyList<MoveScan>> scans,
-    Func<string, CancellationToken, Task<StateRecord?>> readState,
     TimeProvider time,
     TimeSpan reuseFor,
     int count = 500,
@@ -22,10 +21,10 @@ internal sealed class InstanceCanary(
 
     private readonly ConcurrentDictionary<string, InstanceCanaryEvidence> _last = new(StringComparer.Ordinal);
 
-    /// <summary>The evidence of the last pass over the source; null outside the forward copied state or when an instance changed during the pass.</summary>
-    public async Task<InstanceCanaryEvidence?> ReadAsync(string group, CancellationToken cancellationToken)
+    /// <summary>The evidence of the last pass over the source for the state the gate binds; null outside the forward copied state or when an instance changed during the pass.</summary>
+    public async Task<InstanceCanaryEvidence?> ReadAsync(string group, StateRecord bound, CancellationToken cancellationToken)
     {
-        if (await readState(group, cancellationToken).ConfigureAwait(false) is not { State: KeyMoveStates.Copied, Direction: MoverPasses.Forward } state)
+        if (bound is not { State: KeyMoveStates.Copied, Direction: MoverPasses.Forward } state)
         {
             _last.TryRemove(group, out _);
             return null;

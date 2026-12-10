@@ -412,7 +412,7 @@ public sealed partial class InstanceMoveGateTests
         var retiredAt = now.AddSeconds(-1);
         var soak = TimeSpan.FromSeconds(2);
         var options = CloseOptions with { CloseDelay = soak };
-        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, retiredAt, input.Time)) };
+        input = input with { ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, retiredAt, input.Time)) };
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
 
         var verdict = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
@@ -463,7 +463,7 @@ public sealed partial class InstanceMoveGateTests
         var input = CloseInput(out var copied);
         var time = (ManualTimeProvider)input.Time;
         var early = beforeTheGate ? StepBackAfterCanary() : null;
-        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(early ?? StepBackAfterCanary()) };
+        input = input with { ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(early ?? StepBackAfterCanary()) };
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
 
         var verdict = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);

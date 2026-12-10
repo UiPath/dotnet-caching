@@ -168,6 +168,46 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
+    public async Task Resuming_close_reads_the_canary_for_the_copied_state_it_binds_and_refuses_one_of_an_older_identity()
+    {
+        var input = WithOwnClaims(Ready());
+        var copied = PlannerKit.State(KeyMoveStates.Copied, nPop: 1, claim: OwnToken, residue: new Dictionary<string, long> { ["a"] = 0 })
+            .With((StateFields.CopiedAt, "1"));
+        var start = PlannerKit.Input(copied, [PlannerKit.Advert("node", fl: 5, acks: copied)], PlannerKit.Verdict(5));
+        var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
+        var pending = (copied with { State = target.State, NPop = target.NPop, Ep = target.Ep, Id = target.Id, Prev = target.Prev, Durable = false })
+            .With((StateFields.GatedTransit, target.Id), (StateFields.CommitBegun, target.Id));
+        var identity = copied.Identity;
+        StateRecord? bound = null;
+        input = WithViews(input with
+        {
+            Start = start,
+            ReadCanary = (_, state, _) =>
+            {
+                bound = state;
+                return Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time) with { StateIdentity = identity });
+            },
+            Destination = input.Destination with
+            {
+                ReadState = (_, _) => Task.FromResult<StateRecord?>(pending),
+                ReadView = (_, _) => Task.FromResult(new InstanceSideView(pending, start.Advertised, start.ViewStable)),
+            },
+        });
+        var options = PlannerKit.Defaults with { CloseDelay = TimeSpan.Zero, CloseConfirm = TimeSpan.Zero };
+        var recovery = InstanceMoveGates.WithRecovery(new SequenceOptions(), input, options).RecheckInstanceGate!;
+
+        var resumed = await recovery(Group, pending, Ct);
+        identity = "older";
+        var refused = await recovery(Group, pending, Ct);
+
+        resumed.Failures.Should().BeEmpty();
+        resumed.Approval!.Matches(Group, pending).Should().BeTrue();
+        bound!.Identity.Should().Be(copied.Identity, "the canary is read for the copied state the gate binds, not the pending record");
+        refused.Approval.Should().BeNull();
+        refused.Failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseCanary);
+    }
+
+    [Fact]
     public async Task Close_checks_the_generation_of_the_inventory_and_forwards_it_to_the_transition()
     {
         var input = WithOwnClaims(Ready());
@@ -177,7 +217,7 @@ public sealed partial class InstanceMoveGateTests
         input = WithViews(input with
         {
             Start = start,
-            ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
+            ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
         });
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
         var pair = new GenerationPair(Generation, Generation);
@@ -191,7 +231,7 @@ public sealed partial class InstanceMoveGateTests
         {
             var noCanary = input with
             {
-                ReadCanary = (_, _) => Task.FromResult(identity is null ? null : Canary(copied, input.Time.GetUtcNow(), input.Time) with { StateIdentity = identity }),
+                ReadCanary = (_, _, _) => Task.FromResult(identity is null ? null : Canary(copied, input.Time.GetUtcNow(), input.Time) with { StateIdentity = identity }),
             };
             var denied = await InstanceMoveGates.BeforeCloseAsync(noCanary, options, target, Ct);
             denied.Approval.Should().BeNull();

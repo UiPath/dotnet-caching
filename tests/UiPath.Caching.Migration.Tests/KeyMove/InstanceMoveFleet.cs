@@ -326,6 +326,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[KeyMove + "AckStableWindow"] = StableWindow;
         settings[KeyMove + "NodeListStableWindow"] = StableWindow;
         settings[KeyMove + "ClockSkewBound"] = ClockSkewOff;
+        settings[KeyMove + "CloseDelay"] = StableWindow;
+        settings[KeyMove + "CloseConfirm"] = StableWindow;
         settings[KeyMove + "MemoryCapacityBytes"] = (1L << 30).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions
