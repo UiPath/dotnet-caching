@@ -465,6 +465,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await node.Views.Destination.HashSetAsync(records[1], MoveScripts.EnrollmentField, "e1");
         try
         {
+            // The lease loop writes the lead record in the background; once an attempt of the row's own ended the record is there, whoever holds it.
+            await router.KeyMove.HoldLeaseAsync(Group);
             var raw = node.Views.Raw(RecordSide.Dst);
             var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
             var scanner = new MasterScanner(raw.Multiplexer.GetServers, node.DestinationTopology, raw.Database, string.Empty, clock, TimeSpan.FromSeconds(1));
@@ -476,7 +478,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             inventory.Classes.Should().Contain(new KeyValuePair<InstanceKeyClass, long>(InstanceKeyClass.RouterRecord, 1));
             inventory.ReceivingStreams.Should().Be(inventory.Streams).And.BePositive("the router created the group's broadcast stream at start");
             inventory.SlotControlsByGroup.Should().Contain(Group, 1);
-            inventory.AdmissionControlsByGroup.Should().Contain(Group, 2, "the state and its enrollment");
+            inventory.AdmissionControlsByGroup.Should().Contain(Group, 2, "the lead record and the state's enrollment");
             InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: true).Should().BeNull();
         }
         finally
