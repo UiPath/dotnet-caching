@@ -170,6 +170,15 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         ApplyRules(state.State, state.NPop, swept, state.Direction);
     }
 
+    // The node reads the identity the records already hold: the gate and the rules follow it.
+    public void Learn(long ep, string id, string state)
+    {
+        _ep = ep;
+        Id = id;
+        _gate.Switch(Group, ep, id);
+        ApplyRules(state);
+    }
+
     public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
         Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, _ep, Id, nPop, swept) { AllAcknowledged = true }, null, false, true, [], new HashSet<string> { Cid });
 

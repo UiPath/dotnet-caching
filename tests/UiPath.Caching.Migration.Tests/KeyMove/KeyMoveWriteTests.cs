@@ -9,6 +9,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveWriteTests(RedisFixture fixture)
 {
+    private const string NextIdentity = "id-next";
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -255,6 +257,7 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
 
         // Under S3 the first SRCDEL was refused; the unit ran again as an S5 write, which is a standard write of N.
         kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.StandardWrite);
+        kit.Plane.CatchUps.Should().Be(0, "a unit the gate re-admitted needs no read of the state");
         (await kit.GetAsync(kit.N("k"))).Should().Be("v1");
         (await kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
     }
@@ -271,6 +274,153 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
         var result = await kit.Client.SetAsync("k", new Item("v1"), null, Ct);
 
         result.Outcome.Should().Be(WriteOutcome.NotSent);
+        kit.Plane.CatchUps.Should().Be(1, "a read that finds the refused identity still in force ends the write");
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_write_refused_after_its_first_step_landed_is_not_run_again_and_reads_no_state()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        await kit.Db.StringSetAsync(kit.L("k"), "v0");
+        var points = 0;
+        kit.Schedule.Hook = async (_, _) =>
+        {
+            if (++points == 2)
+            {
+                await kit.AdvanceRecordsAsync("k", kit.Ep + 1, NextIdentity);
+            }
+        };
+
+        var result = await kit.Client.SetAsync("k", new Item("v1"), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Plane.CatchUps.Should().Be(0);
+        kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.Bump);
+    }
+
+    [Fact]
+    public async Task A_refused_write_that_meets_a_volatile_record_reads_the_state_again_while_it_waits()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        var next = kit.Ep + 1;
+        await kit.AdvanceRecordsAsync("k", next, NextIdentity);
+        kit.Plane.CatchingUp = () =>
+        {
+            // The first read finds the new identity at dur=0, the next one finds it durable.
+            if (kit.Plane.CatchUps == 1)
+            {
+                kit.Plane.Rules = kit.Plane.Rules with { Writes = WriteRule.WaitThenFailClosed, WriteWait = TimeSpan.FromSeconds(10) };
+            }
+            else
+            {
+                kit.Learn(next, NextIdentity, "S3");
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var write = kit.Client.SetAsync("k", new Item("v1"), null, Ct).AsTask();
+        kit.Time.Advance(await kit.Time.NextTimerWhileRunningAsync(write, Ct));
+        await Task.WhenAny(write, kit.Time.NextTimerAsync(due => due == new KeyMoveOptions().AdmissionPoll, Ct));
+
+        write.IsCompleted.Should().BeTrue("the waiting write reads the state at its next poll, not at the node's next scheduled read");
+        (await write).Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Plane.CatchUps.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_fill_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_commits_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        var next = kit.Ep + 1;
+        await kit.AdvanceRecordsAsync("k", next, NextIdentity);
+        var heldAtRead = -1;
+        kit.Plane.CatchingUp = () =>
+        {
+            kit.Learn(next, NextIdentity, "S3");
+            heldAtRead = kit.Gate.OlderUnits(kit.Group);
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.FillAsync("k", new Item("v1"), null, new FillBox<Item>(), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Plane.CatchUps.Should().Be(1);
+        heldAtRead.Should().Be(0, "the refused unit leaves the gate before the read, or it holds back the node's ack");
+        (await kit.GetAsync(kit.N("k"))).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_create_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_creates_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        var next = kit.Ep + 1;
+        await kit.AdvanceRecordsAsync("k", next, NextIdentity);
+        kit.Plane.CatchingUp = () =>
+        {
+            kit.Learn(next, NextIdentity, "S3");
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.TryAddAsync("k", new Item("v1"), null, Ct);
+
+        result.Kind.Should().Be(TryAddKind.Created);
+        kit.Plane.CatchUps.Should().Be(1);
+        (await kit.GetAsync(kit.N("k"))).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_write_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_commits_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        var next = kit.Ep + 1;
+        await kit.AdvanceRecordsAsync("k", next, NextIdentity);
+        kit.Plane.CatchingUp = () =>
+        {
+            kit.Learn(next, NextIdentity, "S3");
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("k", new Item("v1"), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Plane.CatchUps.Should().Be(1);
+        (await kit.GetAsync(kit.N("k"))).Should().Be("v1");
+    }
+
+    [Fact]
+    public async Task A_write_whose_replan_meets_another_identity_change_ends_not_sent_within_the_rerun_limit()
+    {
+        const int reruns = 2;
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, options: new KeyMoveOptions { MaxReruns = reruns });
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        var ahead = kit.Ep + 1;
+        await kit.AdvanceRecordsAsync("k", ahead, NextIdentity + ahead);
+
+        // Each read of the state finds the identity the records hold, and the records have moved on again.
+        kit.Plane.CatchingUp = async () =>
+        {
+            kit.Learn(ahead, NextIdentity + ahead, "S3");
+            ahead++;
+            await kit.AdvanceRecordsAsync("k", ahead, NextIdentity + ahead);
+        };
+
+        var result = await kit.Client.SetAsync("k", new Item("v1"), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        kit.Plane.CatchUps.Should().Be(reruns);
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 

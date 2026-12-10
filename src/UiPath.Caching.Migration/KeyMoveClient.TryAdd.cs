@@ -143,6 +143,12 @@ internal sealed partial class KeyMoveClient<T>
         return status;
     }
 
+    private static long? CreateMilliseconds(TimeSpan? lifetime)
+    {
+        var px = lifetime is { } span ? (long)Math.Ceiling(span.TotalMilliseconds) : MoveScripts.NoExpiry;
+        return px is < 1 and not MoveScripts.NoExpiry ? null : px;
+    }
+
     private static bool EncodesInPlaceCreate(KeyMoveMode mode) =>
         mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS4;
 
@@ -160,7 +166,7 @@ internal sealed partial class KeyMoveClient<T>
 
     private static TryAddResult<T> CreateOutcome(long code, AdmittedUnit unit) => code switch
     {
-        MoveScripts.IdentityMismatch when unit.Readmit() => TryAddResult<T>.Rerun,
+        MoveScripts.IdentityMismatch => unit.Readmit() ? TryAddResult<T>.Rerun : TryAddResult<T>.Refused(unit.Ep, unit.Id),
         MoveScripts.Published => TryAddResult<T>.Created,
         MoveScripts.DestinationExists => TryAddResult<T>.Exists(null),
         MoveScripts.LiveSupersession => TryAddResult<T>.Helped,
@@ -247,8 +253,7 @@ internal sealed partial class KeyMoveClient<T>
 
     private async ValueTask<TryAddResult<T>> TryAddCoreAsync(string key, T value, TimeSpan? lifetime, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
-        var px = lifetime is { } span ? (long)Math.Ceiling(span.TotalMilliseconds) : MoveScripts.NoExpiry;
-        if (px is < 1 and not MoveScripts.NoExpiry)
+        if (CreateMilliseconds(lifetime) is not { } px)
         {
             return TryAddResult<T>.Failed(WriteOutcome.NotSent);
         }
@@ -260,9 +265,7 @@ internal sealed partial class KeyMoveClient<T>
             plan = await SettleWaitAsync(plan, cancellationToken).ConfigureAwait(false);
             if (plan.Mode == KeyMoveMode.Plain)
             {
-                return _p.SourceLayout is null
-                    ? await PlainCreateAsync(key, value, px, deadline, cancellationToken).ConfigureAwait(false)
-                    : await PlainSourceCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+                return await PlainTryAddAsync(key, value, px, deadline, cancellationToken).ConfigureAwait(false);
             }
 
             // Union and done modes refuse creates. switching and reverse write modes also refuse creates for NoOrigin caches.
@@ -279,16 +282,31 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             // The identity changed under the call: it is built again under the new one.
-            Count(IdentityRerun);
-            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-            if (run++ >= _options.MaxReruns)
+            if (await TryAddRerunPlanAsync(result.RefusedBy, run, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return TryAddResult<T>.Failed(WriteOutcome.NotSent);
             }
 
-            plan = PlanFor(write: true);
-            run++;
+            plan = next;
+            run += 2;
         }
+    }
+
+    private ValueTask<TryAddResult<T>> PlainTryAddAsync(string key, T value, long px, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
+        _p.SourceLayout is null
+            ? PlainCreateAsync(key, value, px, deadline, cancellationToken)
+            : PlainSourceCreateAsync(key, value, deadline, cancellationToken);
+
+    private async ValueTask<KeyMovePlan?> TryAddRerunPlanAsync((long Ep, string Id)? refusedBy, int run, CancellationToken cancellationToken)
+    {
+        Count(IdentityRerun);
+        if (refusedBy is not { } refused)
+        {
+            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
+            return run >= _options.MaxReruns ? null : PlanFor(write: true);
+        }
+
+        return run >= _options.MaxReruns ? null : await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<TryAddResult<T>> TryAddHelpingAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMovePlan plan, CancellationToken cancellationToken)

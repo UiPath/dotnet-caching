@@ -16,6 +16,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
     private readonly KeyMoveClientParts<T> _p;
     private readonly KeyMoveOptions _options;
+    private readonly WritePlanWaits _waits;
     private readonly NegativeHints _hints;
     private readonly MoveRetrySet _retries;
     private readonly IMoveSide<T> _source;
@@ -29,6 +30,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _options = parts.Options;
+        _waits = new WritePlanWaits(parts.Plane, parts.Group, parts.Clock, _options.AdmissionPoll, () => PlanFor(write: true));
         _plain = parts.SourceLayout is null ? parts.Plain : new AdmittedSourcePath(this, parts.Plain);
         _source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock, parts.SourceLayout, parts.SourceCachesNulls);
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
@@ -141,8 +143,6 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private string Standard(string key) => _p.StandardKey(key);
 
     private RedisKey ControlOf(KeyMoveData data, string dataKey) => data.Names.ControlFor(_p.Group, dataKey);
-
-    private long Ticks(TimeSpan span) => (long)(span.TotalSeconds * _p.Clock.TimestampFrequency);
 
     private ValueTask At(SchedulePointStep step) => _p.Schedule.AtAsync(step);
 

@@ -64,7 +64,12 @@ internal sealed partial class KeyMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            plan = PlanFor(write: true);
+            if (await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
+            {
+                return WriteOutcome.NotSent;
+            }
+
+            plan = next;
         }
     }
 
@@ -202,7 +207,9 @@ internal sealed partial class KeyMoveHashClient<T>
         if (code == MoveScripts.IdentityMismatch)
         {
             await DiscardStagingAsync(fill).ConfigureAwait(false);
-            return fill.Unit.Readmit() ? (default, true) : (WriteOutcome.NotSent, false);
+            // Re-admitted or not, the fill runs again: one the gate refused reads the state first.
+            _ = fill.Unit.Readmit();
+            return (default, true);
         }
 
         if (code == MoveScripts.DestinationExists)

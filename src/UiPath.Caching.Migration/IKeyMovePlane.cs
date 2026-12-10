@@ -17,6 +17,9 @@ internal interface IKeyMovePlane
 
     GroupRules LiveRulesFor(string group) => RulesFor(group);
 
+    /// <summary>Reads the group's state now, for a write the server refused under an identity this node does not know yet.</summary>
+    Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken) => Task.CompletedTask;
+
     void Alert(string group, string code, string detail);
 
     /// <summary>The durable version set of a versioned cache as last read; the same list while it does not change, null before the first read.</summary>

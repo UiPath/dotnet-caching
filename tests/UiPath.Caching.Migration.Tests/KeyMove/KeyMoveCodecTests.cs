@@ -24,6 +24,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     private const string Library = "kmk:";
     private const string AppPrefix = Library + RedisKeyspaces.String + ":";
     private const string StateMissingAlert = "state_missing";
+    private const string NextIdentity = "id-next";
 
     private static readonly TimeSpan Life = TimeSpan.FromMinutes(5);
     private static readonly string RunTag = Guid.NewGuid().ToString("N")[..8];
@@ -624,6 +625,45 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         (await provider.GetRequiredService<IKeyMoveOperations>().InitializeAsync(Group, Ct)).Should().BeTrue();
 
         (await items.SetAsync(key, new Item("after"), Life, Ct)).Should().BeTrue("the node reads the record InitializeAsync wrote before the call returns, and the clock never moved to the next poll");
+    }
+
+    [Fact]
+    public async Task A_catch_up_of_the_node_moves_its_rules_and_its_gate_to_the_identity_the_state_holds()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var (provider, _, _) = await HostAsync(InPlace.Envelope, listed: true);
+        (await provider.GetRequiredService<IKeyMoveOperations>().InitializeAsync(Group, Ct)).Should().BeTrue();
+        var plane = (NodePlane)((Router)provider.GetRequiredService<IRouter>()).Library!.KeyMove!;
+        var before = plane.RulesFor(Group).Acting!;
+
+        // The leader moved the group on, and the node's next scheduled read is far away.
+        await Db.HashSetAsync(StateKey, [new(StateFields.Ep, before.Ep + 1), new(StateFields.Id, NextIdentity)]);
+        await plane.CatchUpAsync(Group, TimeSpan.Zero, Ct);
+
+        plane.RulesFor(Group).Acting!.Id.Should().Be(NextIdentity, "the memoized rules are dropped as the node's view changes");
+        using var unit = plane.Enter(Group, false);
+        (unit?.Id).Should().Be(NextIdentity, "a write planned under the new identity is admitted under it, not refused until the next ack tick");
+    }
+
+    [Fact]
+    public async Task A_catch_up_while_a_write_waits_reads_the_state_at_most_once_per_admission_poll()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var (provider, _, _) = await HostAsync(InPlace.Envelope, listed: true);
+        (await provider.GetRequiredService<IKeyMoveOperations>().InitializeAsync(Group, Ct)).Should().BeTrue();
+        var plane = (NodePlane)((Router)provider.GetRequiredService<IRouter>()).Library!.KeyMove!;
+        var poll = new KeyMoveOptions().AdmissionPoll;
+        await plane.CatchUpAsync(Group, TimeSpan.Zero, Ct);
+        var before = plane.RulesFor(Group).Acting!;
+        await Db.HashSetAsync(StateKey, [new(StateFields.Ep, before.Ep + 1), new(StateFields.Id, NextIdentity)]);
+
+        await plane.CatchUpAsync(Group, poll, Ct);
+        var withinPoll = plane.RulesFor(Group).Acting!.Id;
+        _clock.Advance(poll);
+        await plane.CatchUpAsync(Group, poll, Ct);
+
+        withinPoll.Should().Be(before.Id, "a read younger than one poll is reused");
+        plane.RulesFor(Group).Acting!.Id.Should().Be(NextIdentity);
     }
 
     [Fact]
