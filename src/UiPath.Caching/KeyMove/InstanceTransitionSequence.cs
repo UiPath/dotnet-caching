@@ -1134,6 +1134,9 @@ internal sealed partial class InstanceTransitionSequence(
 
         public RecoveryAdmission? Admission { get; set; }
 
+        /// <summary>The admission a resume matched to the stored digest through the receipts of its own control writes, and that digest.</summary>
+        public (RecoveryAdmission Admission, string Digest)? MatchedAdmission { get; set; }
+
         public bool RefreshAdmission { get; set; }
 
         public bool JoinsGatedEntry { get; set; }

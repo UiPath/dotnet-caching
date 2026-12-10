@@ -97,6 +97,35 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_first_enable_cut_at_its_commit_marker_is_finished_by_the_next_send(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        if (!scripts)
+        {
+            kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        }
+
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, scripts ? "CMT" : "cmt", TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Durable.Should().BeFalse();
+        pending.Field(StateFields.CommitBegun).Should().BeEmpty();
+        (await kit.RawDst.HashGetAsync(kit.DstRecord, StateFields.Id)).Should().Be((RedisValue)pending.Id, "the control sync ran before the cut");
+        kit.Cuts.Clear();
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        result.Id.Should().Be(pending.Id);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
     [InlineData(false, true)]
