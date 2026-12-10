@@ -6,6 +6,8 @@ namespace UiPath.Caching.Migration;
 internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string keyPrefix, string? scope) : ICutoverStore
 {
     private const string Switched = "1";
+    private const string StateSuffix = ":sw";
+    private const string AckSuffix = ":ack";
     private const long AckExpiryMilliseconds = 24L * 60 * 60 * 1000;
 
     private const string PublishScript = """
@@ -37,9 +39,9 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
         return 1
         """;
 
-    public RedisKey StateKey(string group) => $"{keyPrefix}mg:{{{Encode(scope ?? "_")}:{Encode(group)}}}:sw";
+    public RedisKey StateKey(string group) => keyPrefix + RecordName(scope, group, StateSuffix);
 
-    public RedisKey AckKey(string group) => $"{keyPrefix}mg:{{{Encode(scope ?? "_")}:{Encode(group)}}}:ack";
+    public RedisKey AckKey(string group) => keyPrefix + RecordName(scope, group, AckSuffix);
 
     public async Task<SwitchRead> ReadStateAsync(string group, CancellationToken cancellationToken)
     {
@@ -96,6 +98,9 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
         return (long)result == 1;
     }
 
+    /// <summary>The names of the group's switch state and acknowledgements without the router's key prefix, as its connection sees them.</summary>
+    internal static IEnumerable<string> RecordNames(string? scope, string group) => [RecordName(scope, group, StateSuffix), RecordName(scope, group, AckSuffix)];
+
     private static SwitchRead Parse(RedisValue value)
     {
         if (value.IsNull)
@@ -105,6 +110,8 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
 
         return (string?)value == Switched ? SwitchRead.Switched : SwitchRead.Unreadable;
     }
+
+    private static string RecordName(string? scope, string group, string suffix) => $"mg:{{{Encode(scope ?? "_")}:{Encode(group)}}}{suffix}";
 
     private static string Encode(string text) =>
         text.Replace("%", "%25", StringComparison.Ordinal)

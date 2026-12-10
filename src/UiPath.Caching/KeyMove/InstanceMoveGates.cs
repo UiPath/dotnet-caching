@@ -43,6 +43,17 @@ internal static partial class InstanceMoveGates
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;
 
+    /// <summary>The destination's standard keys, less the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
+    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
+    {
+        var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
+        var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
+        var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
+        var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+        var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
+        return StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
+    }
+
     private static async Task<InstanceGateDecision> StartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
     {
@@ -211,7 +222,8 @@ internal static partial class InstanceMoveGates
 
         var (source, reusedSource) = await ReadInventoryAsync(input.Source, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
         var (destination, reusedDestination) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh, cancellationToken).ConfigureAwait(false);
-        CheckInventories(input, source, destination, window, failures);
+        // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
+        CheckInventories(input, source, destination, failures, allowStreams: true);
         if (failures.Count == 0 && source is not null && destination is not null)
         {
             CheckInventoryGeneration(source, generations.Src, "src", failures);
@@ -231,7 +243,7 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, InstanceInventory source, InstanceInventory? destination, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         window.IncludeClaimRead(input.Time, options);
-        await CheckExclusivityAsync(input, source, destination, window.Pending?.Claim, failures, cancellationToken).ConfigureAwait(false);
+        await CheckExclusivityAsync(input, source, destination, OwnStartClaim(input, window), failures, cancellationToken).ConfigureAwait(false);
         if (failures.Count != 0)
         {
             return;
@@ -280,7 +292,7 @@ internal static partial class InstanceMoveGates
         CheckInventoryGeneration(source, generations.Src, "src", failures);
         CheckHashKeys(input, source, failures);
         var destination = window.AuthorizesTransition
-            ? await ReadCopyDestinationAsync(input, generations, source, window, failures, cancellationToken).ConfigureAwait(false)
+            ? await ReadCopyDestinationAsync(input, generations, source, failures, cancellationToken).ConfigureAwait(false)
             : null;
         if (failures.Count == 0)
         {
@@ -290,14 +302,14 @@ internal static partial class InstanceMoveGates
         return reused;
     }
 
-    private static async Task<InstanceInventory?> ReadCopyDestinationAsync(InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
+    private static async Task<InstanceInventory?> ReadCopyDestinationAsync(InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var (destination, _) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh: true, cancellationToken).ConfigureAwait(false);
         if (destination is not null)
         {
             CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
             var allowStreams = InstanceCapabilityGates.NeedsStreams(input, source);
-            CheckInventories(input, null, destination, window, failures, copying: true, allowStreams);
+            CheckInventories(input, null, destination, failures, allowStreams);
         }
 
         return destination;
@@ -495,6 +507,10 @@ internal static partial class InstanceMoveGates
         return [.. source.Moves.Keys.Concat(destination.Moves.Keys).Select(field => ClaimGrammar.ValidField(field)!.Value.Group)];
     }
 
+    // The group's own pend is its own: the claim of the pending state or of the target, or else the token an earlier pass stored before its PEND.
+    private static string? OwnStartClaim(InstanceMoveGateInput input, GateWindow window) =>
+        window.Pending?.Claim ?? window.Target?.Claim ?? (input.Start.State.Field(StateFields.PendToken) is { Length: > 0 } stored ? stored : null);
+
     private static bool MatchesOwnClaim(KeyValuePair<string, ClaimValue> move, string field, string? token) =>
         !string.IsNullOrEmpty(token) && move.Key == field && move.Value.Token == token && move.Value.Descriptor == "inst";
 
@@ -558,7 +574,7 @@ internal static partial class InstanceMoveGates
     };
 
     private static void CheckInventories(
-        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, GateWindow window, List<GateFailure> failures, bool copying = false, bool allowStreams = false)
+        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, List<GateFailure> failures, bool allowStreams)
     {
         if (source is not null)
         {
@@ -571,18 +587,9 @@ internal static partial class InstanceMoveGates
             CheckHashKeys(input, source, failures);
         }
 
-        if (destination is not null)
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams) is { } empty)
         {
-            // SYNC can create this group's slot controls during X1. They are expected when X3 starts.
-            var ownSlots = copying || window.Pending is not null ? destination.SlotControlsByGroup.GetValueOrDefault(input.Start.Group) : 0;
-            var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(input.Start.Group);
-            var records = destination.TransferRecords + destination.SlotControls - ownSlots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
-            var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
-            var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-            if (StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty) is { } empty)
-            {
-                failures.Add(empty);
-            }
+            failures.Add(empty);
         }
     }
 

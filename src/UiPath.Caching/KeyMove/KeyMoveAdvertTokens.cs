@@ -25,6 +25,7 @@ internal sealed class KeyMoveAdvertTokens(
         tokens.Add(NodeAdvert.Km);
         tokens.Add(NodeAdvert.Binding);
         tokens.Add(NodeAdvert.ReleaseFloor);
+        tokens.Add(NodeAdvert.InstanceClaim);
         foreach (var (cacheId, version) in versions ?? [])
         {
             tokens.Add(NodeAdvert.VersionToken(cacheId, version));

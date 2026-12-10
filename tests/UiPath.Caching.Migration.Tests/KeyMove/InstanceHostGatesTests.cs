@@ -23,6 +23,40 @@ public sealed class InstanceHostGatesTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_host_passes_whether_the_destination_clears_on_a_gap(bool clears)
+    {
+        var parts = Parts(Options(TimeSpan.Zero) with { DestinationClearsOnGap = clears });
+
+        parts.Broadcast.ClearsOnGap.Should().Be(clears);
+    }
+
+    [Theory]
+    [InlineData("no_layered_caches", false)]
+    [InlineData("defaults", true)]
+    [InlineData("memory_only_caches_too", false)]
+    [InlineData("no_clear_on_reconnect", false)]
+    [InlineData("no_monitor", false)]
+    [InlineData("no_library_monitor", false)]
+    [InlineData("monitor_on_the_caches_only", true)]
+    public void A_destination_clears_on_a_gap_only_when_its_layered_caches_clear_on_a_monitored_reconnect(string setup, bool clears)
+    {
+        var (layered, memoryOnly, options, cache) = setup switch
+        {
+            "no_layered_caches" => (false, false, new InMemoryRedisCacheOptions(), new CacheOptions()),
+            "defaults" => (true, false, new InMemoryRedisCacheOptions(), new CacheOptions()),
+            "memory_only_caches_too" => (true, true, new InMemoryRedisCacheOptions(), new CacheOptions()),
+            "no_clear_on_reconnect" => (true, false, new InMemoryRedisCacheOptions { ClearLocalOnReconnect = false }, new CacheOptions()),
+            "no_monitor" => (true, false, new InMemoryRedisCacheOptions { ConnectionMonitorEnabled = false }, new CacheOptions()),
+            "no_library_monitor" => (true, false, new InMemoryRedisCacheOptions(), new CacheOptions { ConnectionMonitorEnabled = false }),
+            _ => (true, false, new InMemoryRedisCacheOptions { ConnectionMonitorEnabled = true }, new CacheOptions { ConnectionMonitorEnabled = false }),
+        };
+
+        InstanceMoveHost.ClearsOnGap(layered, memoryOnly, options, cache).Should().Be(clears);
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData("d:st:*", true)]
     [InlineData("st:*", false)]

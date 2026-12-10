@@ -14,4 +14,7 @@ internal enum InstanceKeyClass
     NodeList,
     Lock,
     ForeignSource,
+
+    /// <summary>A record the router keeps for a group outside the library prefix, such as its cutover acknowledgements.</summary>
+    RouterRecord,
 }

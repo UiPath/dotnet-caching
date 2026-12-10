@@ -9,7 +9,8 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? StreamPatterns = null,
     string? NodeListKey = null,
     IReadOnlyList<string>? LockPatterns = null,
-    IReadOnlyList<string>? PinnedPatterns = null)
+    IReadOnlyList<string>? PinnedPatterns = null,
+    IReadOnlySet<string>? RouterRecords = null)
 {
     public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
     {
@@ -46,6 +47,8 @@ internal sealed record InstanceKeyRegistration(
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
     public static string? LeaderGroup(string library, string logical) => TaggedGroup(library, logical, "}:lead");
+
+    public static string? EnrollmentGroup(string library, string logical) => TaggedGroup(library, logical, "}:state:enrollment");
 
     public static string? SlotControlGroup(string library, string logical)
     {
@@ -158,6 +161,11 @@ internal sealed record InstanceKeyRegistration(
         if (IsTransferRecord(side, key))
         {
             return InstanceKeyClass.TransferRecord;
+        }
+
+        if (RouterRecords?.Contains(key) == true)
+        {
+            return InstanceKeyClass.RouterRecord;
         }
 
         if (key == NodeListKey)

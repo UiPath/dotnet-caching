@@ -50,7 +50,8 @@ internal sealed class SimulatedFleet(StateStore store, string group) : IAdvertSo
                 byp: n.Byp,
                 group: group,
                 readers: n.Readers,
-                formatSettled: n.FormatSettled) with { Age = n.Age }),
+                formatSettled: n.FormatSettled,
+                instanceClaim: n.InstanceClaim) with { Age = n.Age }),
         ];
     }
 }

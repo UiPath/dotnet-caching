@@ -25,6 +25,45 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task An_instance_group_takes_no_claim_while_a_fresh_node_cannot_read_an_instance_claim()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.Instance = true;
+        kit.Fleet.Nodes[1].InstanceClaim = false;
+        await kit.PrepareAsync();
+
+        for (var step = 0; step < 3; step++)
+        {
+            await kit.StepAsync();
+        }
+
+        kit.Claim.Calls.Should().BeEmpty();
+        kit.Claim.Acquired.Should().BeEmpty("no token is taken for a claim that cannot be pended");
+        kit.Alerts.Should().Contain(("start_blocked", "start.instance_claim:n2"));
+        (await kit.StateAsync()).State.Should().Be("S0");
+    }
+
+    [Fact]
+    public async Task An_instance_group_whose_nodes_all_read_the_instance_claim_still_takes_no_claim_without_its_gates()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.Instance = true;
+        await kit.PrepareAsync();
+
+        for (var step = 0; step < 3; step++)
+        {
+            await kit.StepAsync();
+        }
+
+        kit.Claim.Calls.Should().BeEmpty();
+        kit.Alerts.Should().Contain(("instance_gate_refused", "instance.gates:unavailable"));
+        kit.Alerts.Should().NotContain(alert => alert.Detail.StartsWith("start.instance_claim", StringComparison.Ordinal));
+        (await kit.StateAsync()).State.Should().Be("S0");
+    }
+
+    [Fact]
     public async Task X1_takes_the_token_from_the_claim_before_the_pend_and_the_transit_clears_a_stored_pending_token()
     {
         const string stored = "0123456789abcdef0123456789abcdef";

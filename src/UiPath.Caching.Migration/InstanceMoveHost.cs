@@ -169,10 +169,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         var registration = new InstanceKeyRegistration(
             (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
             StreamPatterns: [streams.Prefix + "*"],
-            NodeListKey: gates.NodeListKey);
+            NodeListKey: gates.NodeListKey,
+            RouterRecords: gates.RouterRecords);
 
-        // No destination listener is known to clear its entries on a stream gap yet, so a Pub/Sub destination is refused.
-        var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, ClearsOnGap: false);
+        var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
             gates.SourceAdverts,
             sides.Source,
@@ -202,6 +202,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
         InstanceMaintainerPatterns Patterns(string key) => new(prefixes.Source, options.Move.SourceMaintainerSearchPattern, destination, streams.Prefix, key);
     }
+
+    // A Pub/Sub message sent while a listener is down never arrives. Only layered caches that clear on a monitored reconnect cover that gap; memory-only caches never clear.
+    internal static bool ClearsOnGap(bool layered, bool memoryOnly, IMultilayerCacheOptions options, CacheOptions cache) =>
+        layered && !memoryOnly && (options.ClearLocalOnReconnect ?? true) && (options.ConnectionMonitorEnabled ?? cache.ConnectionMonitorEnabled);
 
     internal static InstanceBroadcast BroadcastOf(ITopicProvider topics) => topics switch
     {
