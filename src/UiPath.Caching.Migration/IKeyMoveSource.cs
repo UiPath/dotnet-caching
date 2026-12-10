@@ -21,6 +21,7 @@ public interface IKeyMoveSource<T> : IInPlaceSourceCache<T>
     /// Defines <c>local function write_move(key, payload, px)</c>, which replaces that key's value using the adapter's encoding.
     /// Only the function body may access Redis, and it may access only that data key. <c>px</c> is the remaining storage deadline in milliseconds, or -1.
     /// The library applies expiry, identity, gate and fence checks in the same script. Redis scripting must be enabled.
+    /// A source that implements <see cref="IKeyMoveSourceExpiry"/> with <see cref="IKeyMoveSourceExpiry.MoveWriteSetsExpiry"/> true sets the expiry here, and the library then sends no second expiry command.
     /// </summary>
     string MoveWriteScript { get; }
 
