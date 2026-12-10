@@ -51,6 +51,28 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     /// <summary>One step for one group; null when this node does not lead the group or the group has no state.</summary>
     public async Task<StepOutcome?> StepAsync(string group, CancellationToken cancellationToken)
     {
+        if (services.Groups is not { } gate)
+        {
+            return await StepLeaderAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!gate.TryEnter(group))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await StepLeaderAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Exit(group);
+        }
+    }
+
+    private async Task<StepOutcome?> StepLeaderAsync(string group, CancellationToken cancellationToken)
+    {
         if (!services.HoldsLease(group))
         {
             stability.Reset(group);

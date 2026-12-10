@@ -23,6 +23,7 @@ internal sealed partial class KeyMoveNode
     private readonly ClockSkewCheck? _skew;
     private readonly VersionRegistry _versions;
     private readonly ConcurrentDictionary<string, long> _recycled = new(StringComparer.Ordinal);
+    private readonly GroupGate _groups = new();
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
     private Task[] _loops = [];
@@ -89,6 +90,8 @@ internal sealed partial class KeyMoveNode
     internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? StartDryRun { get; set; }
 
     internal KeyMoveSetup Setup => _setup;
+
+    internal GroupGate Groups => _groups;
 
     internal StageFlagPoller Stages => _poller;
 
@@ -506,7 +509,8 @@ internal sealed partial class KeyMoveNode
                 wiring.Sets,
                 wiring.Pause,
                 _instanceRun?.Streams,
-                wiring.Gates),
+                wiring.Gates,
+                _groups),
             _setup.Driver,
             _setup.State,
             new FlagViews(_setup.Driver, _time),

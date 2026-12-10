@@ -24,6 +24,15 @@ public interface IKeyMoveOperations
     /// <exception cref="InvalidOperationException">The group has a cache registered with no source, which a move cannot start on.</exception>
     Task<bool> InitializeAsync(string group, CancellationToken cancellationToken = default);
 
+    /// <summary>Sends the one first enable of an instance move group: it creates the group's enrollment on both instances and its state in <see cref="KeyMoveStage.Off"/>.</summary>
+    /// <remarks>Send it once per group. After both instances lose every record of the group, a second enable cannot be told from the first and starts the move over.</remarks>
+    /// <param name="group">An instance move group.</param>
+    /// <param name="confirm">The exact text <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/> returns for <see cref="KeyMoveApprovalKinds.EnableInstanceMove"/>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <exception cref="ArgumentException">The group is not an instance move group of this application, or the confirm text is not the one the command needs.</exception>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<KeyMoveEnableResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken = default);
+
     /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>
     /// <param name="group">The group.</param>
     /// <param name="reason">Why, as it appears in the status and the alerts.</param>

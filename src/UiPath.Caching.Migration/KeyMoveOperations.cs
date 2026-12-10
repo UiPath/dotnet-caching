@@ -33,17 +33,15 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
             return false;
         }
 
-        // Until this node reads the record, its writes to the group still fail closed.
-        if (router.Library?.KeyMove is NodePlane plane)
-        {
-            await plane.RefreshAsync(name, cancellationToken).ConfigureAwait(false);
-        }
-        else if (router.KeyMove is { } node)
-        {
-            await node.Monitor.RefreshAsync(name, cancellationToken).ConfigureAwait(false);
-        }
-
+        await RefreshAsync(name, cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    public async Task<KeyMoveEnableResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken = default)
+    {
+        var name = InstanceGroup(group);
+        var result = await Runtime().Commands.EnableInstanceMoveAsync(name, confirm, cancellationToken).ConfigureAwait(false);
+        return await EnableResultAsync(name, result, cancellationToken).ConfigureAwait(false);
     }
 
     public Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default)
@@ -135,6 +133,10 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 
     private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
 
+    // A first enable whose leader stopped before the durable write: a resend on the leader finishes it.
+    private static bool PendingFirstEnable(StateRecord state) =>
+        !state.Durable && state.Field(StateFields.BootstrapEnrollment) == state.Id;
+
     private KeyMoveRuntime Runtime() =>
         router.KeyMove?.Runtime ?? throw new InvalidOperationException("The library is not started, or it stopped: the key move operations need its Redis connection.");
 
@@ -149,6 +151,47 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 
         _ = Runtime();
         return (name, router.KeyMove!);
+    }
+
+    // A refusal reads the state once to tell an enabled group from one whose records do not allow the command.
+    private async Task<KeyMoveEnableResult> EnableResultAsync(string group, InitResult result, CancellationToken cancellationToken)
+    {
+        if (result.Code == MoveScripts.StateCreated)
+        {
+            await RefreshAsync(group, cancellationToken).ConfigureAwait(false);
+            return KeyMoveEnableResult.Created;
+        }
+
+        // One read, also on a busy lease, so a caller pinned to another node than the leader still sees the group enabled.
+        var state = await Runtime().Store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+        if (state is not null && !PendingFirstEnable(state))
+        {
+            return KeyMoveEnableResult.AlreadyEnabled;
+        }
+
+        // The leader refuses a pending first enable that no longer matches the registration, so a resend would not help.
+        return result.Code == MoveScripts.LeaseNotHeld ? KeyMoveEnableResult.LeaseBusy : KeyMoveEnableResult.Refused;
+    }
+
+    // Until this node reads the record, its writes to the group still fail closed.
+    private async Task RefreshAsync(string group, CancellationToken cancellationToken)
+    {
+        if (router.Library?.KeyMove is NodePlane plane)
+        {
+            await plane.RefreshAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+        else if (router.KeyMove is { } node)
+        {
+            await node.Monitor.RefreshAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private string InstanceGroup(string group)
+    {
+        var name = Registered(group);
+        return setup.Groups.Any(g => g.Name == name && g.InstanceMove)
+            ? name
+            : throw new ArgumentException($"The group {name} is not an instance move group of this application.", nameof(group));
     }
 
     private string Registered(string group)

@@ -11,7 +11,7 @@ using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// A router node with an instance move advertises what its registrations and the state it acts on show, on two real servers.
+// A router node with an instance move, on two real servers: what it advertises from its registrations and state, and the operator commands that create that state.
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
 public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : IAsyncLifetime
@@ -30,12 +30,17 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
 
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
     private readonly List<ServiceProvider> _providers = [];
+    private readonly System.Collections.Concurrent.ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private ConnectionMultiplexer? _src;
     private ConnectionMultiplexer? _dst;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private static string EnableText => KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.EnableInstanceMove)!;
+
     private string LibraryPrefix => $"lib{_id}:";
+
+    private IKeyMoveOperations Operations => _providers[^1].GetRequiredService<IKeyMoveOperations>();
 
     public async ValueTask InitializeAsync()
     {
@@ -53,6 +58,110 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
 
         await DeleteAsync(_src);
         await DeleteAsync(_dst);
+    }
+
+    [Fact]
+    public async Task The_first_enable_creates_the_state_once_and_a_redelivery_finds_the_group_enabled()
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.AlreadyEnabled);
+
+        (await Operations.GetStatusAsync(Group, Ct))!.Stage.Should().Be(KeyMoveStage.Off);
+        _alerts.Should().ContainSingle(alert => alert.Code == "enrollment_created");
+    }
+
+    [Fact]
+    public async Task The_first_enable_of_a_running_node_is_not_refused_by_its_own_lease()
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true, running: true);
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+    }
+
+    [Fact]
+    public async Task A_first_enable_while_another_node_leads_the_group_reports_the_busy_lease()
+    {
+        var router = await StartAsync(withoutSource: true, slotIndependent: true);
+        await router.KeyMove!.ReleaseLeaseAsync(Group);
+        var other = await StartAsync(withoutSource: true, slotIndependent: true);
+        (await other.KeyMove!.HoldLeaseAsync(Group)).Should().BeTrue();
+
+        var operations = _providers[0].GetRequiredService<IKeyMoveOperations>();
+
+        (await operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.LeaseBusy);
+        (await operations.GetStatusAsync(Group, Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_resend_to_a_node_that_does_not_lead_the_group_finds_it_enabled()
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+        (await _providers[0].GetRequiredService<IKeyMoveOperations>().EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+        await StartAsync(withoutSource: true, slotIndependent: true);
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.AlreadyEnabled, "the leader keeps its lease, and the state is there for any node to read");
+    }
+
+    [Theory]
+    [InlineData(true, KeyMoveEnableResult.LeaseBusy)]
+    [InlineData(false, KeyMoveEnableResult.AlreadyEnabled)]
+    public async Task A_state_that_is_not_durable_is_busy_only_while_it_is_a_pending_first_enable(bool pendingFirstEnable, KeyMoveEnableResult expected)
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+        (await _providers[0].GetRequiredService<IKeyMoveOperations>().EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var db = _dst!.GetDatabase();
+        var id = (string?)await db.HashGetAsync(key, StateFields.Id);
+        await db.HashSetAsync(key, [new(StateFields.Durable, "0"), new(StateFields.BootstrapEnrollment, pendingFirstEnable ? id : "an-earlier-identity")]);
+        await StartAsync(withoutSource: true, slotIndependent: true);
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(expected, "a pending first enable is finished by a resend on the leader, and any other transition means the group is enabled");
+    }
+
+    [Fact]
+    public async Task The_leader_refuses_a_pending_first_enable_whose_caches_no_longer_match()
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var db = _dst!.GetDatabase();
+        var id = (string?)await db.HashGetAsync(key, StateFields.Id);
+        await db.HashSetAsync(key, [new(StateFields.Durable, "0"), new(StateFields.BootstrapEnrollment, id), new(StateFields.CacheSet, "another-cache-set")]);
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Refused, "the leader holds the lease and will never resume it, so a resend would loop");
+    }
+
+    [Fact]
+    public async Task A_bootstrap_and_a_driver_step_of_the_group_never_overlap_on_one_node()
+    {
+        var router = await StartAsync(withoutSource: true, slotIndependent: true);
+        var node = router.KeyMove!;
+        (await node.HoldLeaseAsync(Group)).Should().BeTrue();
+        node.Groups.TryEnter(Group).Should().BeTrue("a driver step of the group runs");
+
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.LeaseBusy);
+        node.Groups.Exit(Group);
+        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
+
+        node.Groups.TryEnter(Group).Should().BeTrue("a bootstrap of the group runs");
+        (await node.StepDriverAsync(Group, Ct)).Should().BeNull("the step skips its turn");
+        node.Groups.Exit(Group);
+        (await node.StepDriverAsync(Group, Ct)).Should().NotBeNull("the node leads the group it enabled");
+    }
+
+    [Theory]
+    [InlineData("g1", "enable it")]
+    [InlineData("unknown", null)]
+    public async Task The_first_enable_needs_its_confirm_text_and_an_instance_move_group(string group, string? confirm)
+    {
+        await StartAsync(withoutSource: true, slotIndependent: true);
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => Operations.EnableInstanceMoveAsync(group, confirm ?? EnableText, Ct));
+
+        refused.ParamName.Should().Be(confirm is null ? "group" : "confirm");
+        (await Operations.GetStatusAsync(Group, Ct)).Should().BeNull();
     }
 
     [Fact]
@@ -162,8 +271,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         var db = _dst!.GetDatabase();
         if (!await db.KeyExistsAsync(key))
         {
-            await node.ReleaseLeaseAsync(group);
-            (await node.Runtime!.Store.EnableInstanceMoveAsync(group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+            (await Operations.EnableInstanceMoveAsync(group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
         }
 
         HashEntry[] fields = durable
@@ -177,7 +285,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         return $"{acting!.Ep}:{acting.Id}";
     }
 
-    private async Task<Router> StartAsync(bool withoutSource, bool slotIndependent, bool twoGroups = false)
+    private async Task<Router> StartAsync(bool withoutSource, bool slotIndependent, bool twoGroups = false, bool running = false)
     {
         var app = "imev" + _id;
         var settings = Connection(TwoServerFixture.Dst!, app);
@@ -221,7 +329,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
 
                 router.UseInstanceMove(move, moves =>
                 {
-                    moves.UseLibraryKeyPrefix(LibraryPrefix);
+                    moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue);
                     foreach (var group in groups)
                     {
                         moves.AddGroup(group, listed: true);
@@ -245,6 +353,10 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         _providers.Add(provider);
         var routed = (Router)provider.GetRequiredService<IRouter>();
         await RouterTestBase.WaitForLibraryAsync(routed, Ct);
+        if (running)
+        {
+            return routed;
+        }
 
         // The test steps the node by hand.
         await routed.KeyMove!.Runtime!.Driver!.StopAsync();

@@ -488,3 +488,10 @@ UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.get -
 UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.init -> void
 UiPath.Caching.Migration.RouterBuilder.UseInstanceMove(UiPath.Caching.Migration.InstanceMoveOptions! options, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.AttestSharedSourceFence() -> UiPath.Caching.Migration.KeyMoveBuilder!
+UiPath.Caching.Migration.IKeyMoveOperations.EnableInstanceMoveAsync(string! group, string! confirm, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveEnableResult>!
+UiPath.Caching.Migration.KeyMoveEnableResult
+UiPath.Caching.Migration.KeyMoveEnableResult.Created = 0 -> UiPath.Caching.Migration.KeyMoveEnableResult
+UiPath.Caching.Migration.KeyMoveEnableResult.AlreadyEnabled = 1 -> UiPath.Caching.Migration.KeyMoveEnableResult
+UiPath.Caching.Migration.KeyMoveEnableResult.LeaseBusy = 2 -> UiPath.Caching.Migration.KeyMoveEnableResult
+UiPath.Caching.Migration.KeyMoveEnableResult.Refused = 3 -> UiPath.Caching.Migration.KeyMoveEnableResult
+const UiPath.Caching.Migration.KeyMoveApprovalKinds.EnableInstanceMove = "enable_instance_move" -> string!

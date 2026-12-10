@@ -5,6 +5,8 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceTransitionSequence
 {
+    private readonly GroupGate _groups = groups ?? new GroupGate();
+
     internal async Task<InitResult> InitAsync(string group, string caches, string cacheSet, MoveScripts stateScripts, CancellationToken cancellationToken)
     {
         if (InstanceRegistration(group) is null)
@@ -20,7 +22,6 @@ internal sealed partial class InstanceTransitionSequence
         return await BootstrapAsync(group, caches, cacheSet, stateScripts, null, createEnrollment: false, cancellationToken).ConfigureAwait(false);
     }
 
-    // Keep unwired until instance registration persists a one-shot first-enable event outside both move instances.
     internal Task<InitResult> EnableRegisteredGroupAsync(string group, MoveScripts stateScripts, CancellationToken cancellationToken)
     {
         if (InstanceRegistration(group)?.CacheIds is not { Count: > 0 } cacheIds)
@@ -62,44 +63,66 @@ internal sealed partial class InstanceTransitionSequence
     private async Task<InitResult> BootstrapAsync(
         string group, string caches, string cacheSet, MoveScripts stateScripts, ForcedInitialization? approval, bool createEnrollment, CancellationToken cancellationToken)
     {
-        var lease = placement.CreateLeaderLease(group, options, time);
-        if (!await lease.TryHoldAsync().ConfigureAwait(false))
+        // The node's lease shares its token with the node's driver, so the shared gate keeps the driver's steps and a second bootstrap out.
+        var own = nodeLease?.Invoke(group);
+        var lease = own ?? placement.CreateLeaderLease(group, options, time);
+        if (!_groups.TryEnter(group))
         {
             return new InitResult(MoveScripts.LeaseNotHeld, 0, string.Empty);
         }
 
         try
         {
-            var floor = approval is null ? null : await FencedEpochFloorAsync(group, cancellationToken).ConfigureAwait(false);
-            if (approval is not null && floor is not (> 0 and < long.MaxValue))
+            if (!await lease.TryHoldAsync().ConfigureAwait(false))
             {
-                return InitRefused();
+                return new InitResult(MoveScripts.LeaseNotHeld, 0, string.Empty);
             }
 
-            var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease);
-            var episode = StartEpisode(group, sequence);
-            if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is { } pending)
-            {
-                return await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false);
-            }
+            var held = await BootstrapHeldAsync(group, caches, cacheSet, stateScripts, approval, createEnrollment, lease, cancellationToken).ConfigureAwait(false);
 
-            if (await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false) is not { } bootstrap)
-            {
-                return InitRefused();
-            }
-
-            var ep = floor is { } fenced
-                ? fenced + 1
-                : await stateScripts.ServerMicrosecondsAsync(placement.State(group).Key).ConfigureAwait(false);
-            var initial = InitialTarget(group, caches, cacheSet, ep, bootstrap.Id, approval);
-            var target = BindBootstrapAdmission(initial, bootstrap.Admission);
-            var result = await RunAsync(group, StateExpectation.Absent, target, sequence, cancellationToken).ConfigureAwait(false);
-            return new InitResult(result.Outcome == TransitionOutcome.Completed ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, ep, target.Id);
+            // A refusal after another node took the lease over is that node's to finish, so the caller sends the command again.
+            return held.Code == MoveScripts.StateNotInitial && !await lease.TryHoldAsync().ConfigureAwait(false)
+                ? held with { Code = MoveScripts.LeaseNotHeld }
+                : held;
         }
         finally
         {
-            await lease.ReleaseAsync().ConfigureAwait(false);
+            _groups.Exit(group);
+            if (own is null)
+            {
+                await lease.ReleaseAsync().ConfigureAwait(false);
+            }
         }
+    }
+
+    private async Task<InitResult> BootstrapHeldAsync(
+        string group, string caches, string cacheSet, MoveScripts stateScripts, ForcedInitialization? approval, bool createEnrollment, LeaderLease lease, CancellationToken cancellationToken)
+    {
+        var floor = approval is null ? null : await FencedEpochFloorAsync(group, cancellationToken).ConfigureAwait(false);
+        if (approval is not null && floor is not (> 0 and < long.MaxValue))
+        {
+            return InitRefused();
+        }
+
+        var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease);
+        var episode = StartEpisode(group, sequence);
+        if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is { } pending)
+        {
+            return await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false) is not { } bootstrap)
+        {
+            return InitRefused();
+        }
+
+        var ep = floor is { } fenced
+            ? fenced + 1
+            : await stateScripts.ServerMicrosecondsAsync(placement.State(group).Key).ConfigureAwait(false);
+        var initial = InitialTarget(group, caches, cacheSet, ep, bootstrap.Id, approval);
+        var target = BindBootstrapAdmission(initial, bootstrap.Admission);
+        var result = await RunAsync(group, StateExpectation.Absent, target, sequence, cancellationToken).ConfigureAwait(false);
+        return new InitResult(result.Outcome == TransitionOutcome.Completed ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, ep, target.Id);
     }
 
     private async Task<long?> FencedEpochFloorAsync(string group, CancellationToken cancellationToken)

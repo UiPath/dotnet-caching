@@ -50,6 +50,16 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     public Task<ApproveResult> AbandonAsync(string group, string confirm, string operatorId, CancellationToken cancellationToken) =>
         ApproveAsync(group, ApprovalKinds.Abandon, confirm, operatorId, cancellationToken);
 
+    internal Task<InitResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken)
+    {
+        if (confirm != ApprovalKinds.EnableInstanceMoveConfirmation)
+        {
+            throw new ArgumentException($"The first enable of an instance move needs exactly this text: \"{ApprovalKinds.EnableInstanceMoveConfirmation}\".", nameof(confirm));
+        }
+
+        return store.EnableInstanceMoveAsync(group, cancellationToken);
+    }
+
     internal Task<InitResult> ForceInitializeAsync(
         string group, IEnumerable<string> cacheIds, string confirm, string operatorId, string reason, CancellationToken cancellationToken)
     {

@@ -170,6 +170,23 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_first_enable_refuses_a_key_move_group_that_is_not_an_instance_move_group()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var confirm = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.EnableInstanceMove)!;
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => operations.EnableInstanceMoveAsync(Group, confirm, Ct));
+
+        refused.ParamName.Should().Be("group");
+        refused.Message.Should().Contain("not an instance move group");
+        (await operations.GetStatusAsync(Group, Ct)).Should().BeNull();
+    }
+
+    [Fact]
     public async Task The_operations_release_a_router_claim_only_by_its_exact_value_and_find_no_end_to_certify_it_with()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
