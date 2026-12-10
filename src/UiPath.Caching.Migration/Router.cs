@@ -165,7 +165,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
         var parts = _core.StartedParts;
         if (parts?.InstanceMoves?.Invoke(group) is not null)
         {
-            throw new InvalidOperationException($"Group '{group}' is in an instance move, which has no dry run.");
+            throw new InvalidOperationException($"Group '{group}' is in an instance move: its leader runs the dry run over the source before the start, with no on-demand run.");
         }
 
         var service = parts?.DryRuns ?? throw new InvalidOperationException("The library is not started or no key move group is set.");

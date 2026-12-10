@@ -360,7 +360,7 @@ internal sealed class InstanceInventoryReader(
         };
         var admissionGroup = (category, type) switch
         {
-            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical),
+            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.DryRunGroup(side.LibraryPrefix, logical),
             (InstanceKeyClass.Control, RedisType.String) => InstanceKeyRegistration.LeaderGroup(side.LibraryPrefix, logical),
             _ => null,
         };

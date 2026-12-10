@@ -484,7 +484,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var departed = () => streams.DepartedNodes!(Ct);
         await departed.Should().NotThrowAsync();
         var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
-        await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*no dry run*");
+        await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*leader runs the dry run over the source*");
     }
 
     [Fact]
