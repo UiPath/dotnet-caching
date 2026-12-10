@@ -82,7 +82,7 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
     /// <summary>Acquires the database under the caller's token, as the entry reads and writes do.</summary>
     public Task<IDatabase> DatabaseAsync(CancellationToken cancellationToken) => AcquireAsync(cancellationToken);
 
-    /// <summary>Removes an entry only while it still holds the stamp it was read with, so a router that wrote again in between keeps its entry; nothing without scripts.</summary>
+    /// <summary>Removes an entry only while it still holds the stamp it was read with, so a router that wrote again in between keeps its entry.</summary>
     public async Task PruneAsync(IReadOnlyCollection<(string Field, long Stamp)> stale, CancellationToken cancellationToken)
     {
         if (stale.Count == 0)
@@ -90,9 +90,9 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
             return;
         }
 
+        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
         if (!_scriptsRefused)
         {
-            var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 RedisValue[] arguments = [.. stale.SelectMany(s => new RedisValue[] { s.Field, s.Stamp.ToString(CultureInfo.InvariantCulture) })];
@@ -105,7 +105,15 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
             }
         }
 
-        // Without a script the compare and the delete are two commands, and a router that wrote in between would lose its entry; readers age it out instead.
+        // Without a script the compare and the delete are two commands; a router that writes between them loses its entry until its next write.
+        foreach (var (field, stamp) in stale)
+        {
+            var held = (string?)await db.HashGetAsync(Key, field, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (held is not null && held.StartsWith(stamp.ToString(CultureInfo.InvariantCulture) + StampSeparator, StringComparison.Ordinal))
+            {
+                await db.HashDeleteAsync(Key, field, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private static async Task<long> ServerMillisecondsAsync(IDatabase db, CancellationToken cancellationToken)
