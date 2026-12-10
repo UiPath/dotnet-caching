@@ -290,6 +290,7 @@ public static class RouterServiceCollectionExtensions
         {
             AckStableWindow = ReadDuration(section, nameof(KeyMoveOptions.AckStableWindow), tick),
             CloseDelay = ReadDuration(section, nameof(KeyMoveOptions.CloseDelay), tick),
+            CloseConfirm = ReadDuration(section, nameof(KeyMoveOptions.CloseConfirm), tick),
             MoverPassInterval = ReadMoverDuration(section, nameof(KeyMoveOptions.MoverPassInterval)),
             MoverPollInterval = ReadMoverDuration(section, nameof(KeyMoveOptions.MoverPollInterval)),
             PromotionTimeout = ReadDuration(section, nameof(KeyMoveOptions.PromotionTimeout), tick) ?? KeyMoveOptions.DefaultPromotionTimeout,

@@ -39,6 +39,8 @@ public sealed class KeyMoveStartupTests
     [InlineData("AckStableWindow", "00:00:00")]
     [InlineData("CloseDelay", "-00:00:01")]
     [InlineData("CloseDelay", "00:00:00")]
+    [InlineData("CloseConfirm", "-00:00:01")]
+    [InlineData("CloseConfirm", "00:00:00")]
     [InlineData("MoverPassInterval", "00:00:00")]
     [InlineData("MoverPassInterval", "00:00:00.0005000")]
     [InlineData("MoverPassInterval", "50.00:00:00")]

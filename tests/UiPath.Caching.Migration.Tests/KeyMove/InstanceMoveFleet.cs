@@ -1,0 +1,432 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
+using UiPath.Caching.Broadcast;
+using UiPath.Caching.Config;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+/// <summary>Routers on two real servers that move one group from the source to the destination through UseInstanceMove.</summary>
+internal sealed class InstanceMoveFleet : IAsyncDisposable
+{
+    public const string Group = "g1";
+    public const string CacheName = "items";
+
+    /// <summary>The flag of a group that does not move.</summary>
+    public const int Off = 2;
+    private const string Section = "RouterCaching";
+    private const string NodeList = "caching:nodes";
+    private const string UserPassword = "pw";
+    private const string Acl = "ACL";
+    private const string FormatMoveField = "rt:";
+    private const string KeyMove = Section + ":KeyMove:";
+
+    // Well within one step, so each step passes the stable windows.
+    private const string StableWindow = "00:00:01";
+
+    // The clock moves only by Advance and runs ahead of the servers' clocks, so the server clock check is off.
+    private const string ClockSkewOff = "-00:00:00.001";
+
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
+
+    // Past the stable windows in one step and well inside the lease, so the leader keeps it; the lowered flag's hold takes a few steps.
+    private static readonly TimeSpan StepPause = TimeSpan.FromSeconds(10);
+
+    private readonly string _id = Guid.NewGuid().ToString("N")[..8];
+
+    private readonly List<ServiceProvider> _providers = [];
+    private readonly List<Router> _nodes = [];
+    private readonly List<ConnectionMultiplexer> _sources = [];
+    private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
+    private readonly FleetOptions _options;
+    private int _flag = Off;
+    private string _sourceEndpoint = string.Empty;
+    private string _destinationEndpoint = string.Empty;
+
+    private InstanceMoveFleet(FleetOptions options, DateTimeOffset now)
+    {
+        _options = options;
+        Clock = new ManualTimeProvider(now);
+    }
+
+    public ManualTimeProvider Clock { get; }
+
+    public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
+
+    public Router Leader => _nodes[0];
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private KeyMoveNode LeaderNode => Leader.KeyMove!;
+
+    // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
+    private string LibraryPrefix => $"lib{_id}:";
+
+    private string SourcePrefix => $"{{s{_id}}}:";
+
+    private string User => "ime" + _id;
+
+    public static async Task<InstanceMoveFleet> StartAsync(TwoServerFixture fixture, FleetOptions? options = null)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
+        using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var fleet = new InstanceMoveFleet(options ?? new FleetOptions(), await KeyMoveKit.ServerTimeAsync(dst.GetDatabase()));
+        try
+        {
+            await ClearNodeListAsync(TwoServerFixture.Src!);
+            await ClearNodeListAsync(TwoServerFixture.Dst!);
+            fleet._sourceEndpoint = fleet._options.SourceWithoutScripts ? await fleet.WithoutScriptsAsync(TwoServerFixture.Src!) : TwoServerFixture.Src!;
+            fleet._destinationEndpoint = fleet._options.DestinationWithoutScripts ? await fleet.WithoutScriptsAsync(TwoServerFixture.Dst!) : TwoServerFixture.Dst!;
+            for (var i = 0; i < fleet._options.Nodes; i++)
+            {
+                fleet._nodes.Add(await fleet.StartNodeAsync("n" + i));
+            }
+
+            if (fleet._options.Enable)
+            {
+                (await fleet.EnableAsync()).Code.Should().Be(MoveScripts.StateCreated, fleet.Diagnostics());
+                await fleet.RecordClosedFormatMoveAsync();
+            }
+
+            return fleet;
+        }
+        catch
+        {
+            await fleet.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Sends the first-enable event of the group; nothing in the library sends it yet, so the fleet stands in for it.</summary>
+    public async Task<InitResult> EnableAsync()
+    {
+        // The first state is written under a lease of its own, so no node may hold the group's lease then.
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.ReleaseLeaseAsync(Group);
+        }
+
+        var result = await LeaderNode.Runtime!.Store.EnableInstanceMoveAsync(Group, Ct);
+        await ApplyAsync();
+        return result;
+    }
+
+    /// <summary>Records the group's earlier format move as closed at its last stage, as the app's own format move leaves it; the instance move starts only after one.</summary>
+    public async Task RecordClosedFormatMoveAsync()
+    {
+        var (db, key) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        await db.HashSetAsync(key, FormatMoveField + Group, $"{ClaimGrammar.Closed}|{Guid.NewGuid():N}|rt|1:{KeyMoveStates.Done}");
+    }
+
+    public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
+
+    public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
+
+    public async Task<StateRecord> StateAsync() =>
+        await LeaderNode.Runtime!.Store.ReadAsync(Group, Ct) ?? throw new InvalidOperationException("The state record is absent.");
+
+    /// <summary>Sets the stage flag every node reads, and has each node read it.</summary>
+    public async Task SetFlagAsync(int stage)
+    {
+        Volatile.Write(ref _flag, stage);
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Stages.StepAsync(Group, Ct);
+        }
+
+        await ApplyAsync();
+    }
+
+    /// <summary>One step of the leader's driver after every node applied the state and wrote its entry.</summary>
+    public async Task<StepOutcome?> StepAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Stages.StepAsync(Group, Ct);
+        }
+
+        await ApplyAsync();
+        await LeadAsync();
+        var step = await LeaderNode.StepDriverAsync(Group, Ct);
+        await ApplyAsync();
+        return step;
+    }
+
+    /// <summary>Steps the move until the group is durable in <paramref name="target"/>, moving the clock past the waits between steps.</summary>
+    public async Task<StateRecord> AdvanceAsync(string target, string direction = MoverPasses.Forward, int steps = 30)
+    {
+        var state = await StateAsync();
+        for (var i = 0; i < steps && !At(state, target, direction); i++)
+        {
+            Clock.Advance(StepPause);
+            // A pass stands for the drain only once every node acknowledged the state, which the driver records.
+            if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
+            {
+                await StepMoverAsync(InstanceMoverStepKind.Drained);
+            }
+
+            await StepAsync();
+            state = await StateAsync();
+        }
+
+        At(state, target, direction).Should().BeTrue($"the move reaches {target} {direction}, but it is {state.State} {state.Direction} durable={state.Durable}: {Diagnostics()}");
+        return state;
+    }
+
+    /// <summary>Steps until every node acknowledged the durable state, then runs the mover to a drain.</summary>
+    public async Task DrainAsync()
+    {
+        var state = await StateAsync();
+        for (var i = 0; i < 10 && state.AllAck != state.Id; i++)
+        {
+            Clock.Advance(StepPause);
+            await StepAsync();
+            state = await StateAsync();
+        }
+
+        await StepMoverAsync(InstanceMoverStepKind.Drained);
+    }
+
+    /// <summary>Steps the leader's mover until it reports <paramref name="kind"/>.</summary>
+    public async Task StepMoverAsync(InstanceMoverStepKind kind, int steps = 20)
+    {
+        await LeadAsync();
+        var seen = new List<string>();
+        for (var i = 0; i < steps; i++)
+        {
+            var step = await LeaderNode.StepMoverAsync(Group, Ct);
+            seen.Add($"{step?.Kind}{step?.Ended}");
+            if (step?.Kind == kind)
+            {
+                return;
+            }
+        }
+
+        var at = await TryStateAsync();
+        Assert.Fail($"No {kind} mover step in {steps} at {at?.State} {at?.Direction} durable={at?.Durable} move={at?.MoveId}: {string.Join(",", seen.TakeLast(5))} {Diagnostics()}");
+    }
+
+    /// <summary>Steps the leader, moving the clock past the waits between steps, until <paramref name="done"/> holds, at most <paramref name="steps"/> times; the last step is returned either way.</summary>
+    public async Task<StepOutcome?> StepUntilAsync(Func<StepOutcome?, bool> done, int steps = 10)
+    {
+        StepOutcome? step = null;
+        for (var i = 0; i < steps; i++)
+        {
+            Clock.Advance(StepPause);
+            step = await StepAsync();
+            if (done(step))
+            {
+                break;
+            }
+        }
+
+        return step;
+    }
+
+    /// <summary>Stores the dry run the start needs; an instance move has no dry run of its own yet, so the fleet writes the stamp.</summary>
+    public async Task StampDryRunAsync()
+    {
+        var state = await StateAsync();
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var scripts = new MoveScripts(dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
+        var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        (await scripts.FieldsAsync(key, state.Id, [(StateFields.DryRun, stamp.Encode())], [])).Should().Be(MoveScripts.Written);
+    }
+
+    /// <summary>The data keys of the moved cache still on the source server.</summary>
+    public async Task<IReadOnlyList<string>> SourceDataKeysAsync()
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var keys = new List<string>();
+        await foreach (var key in mux.GetServers()[0].KeysAsync(pattern: $"{SourcePrefix}{LibraryPrefix}n:{CacheName}:*"))
+        {
+            keys.Add(key.ToString());
+        }
+
+        return keys;
+    }
+
+    /// <summary>The alerts the move raised, newest last, for a failure message.</summary>
+    public string Diagnostics() => string.Join(" ", _alerts.TakeLast(10).Select(alert => $"{alert.Code}({alert.Detail})"));
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var provider in Enumerable.Reverse(_providers))
+        {
+            await provider.DisposeAsync();
+        }
+
+        foreach (var source in _sources)
+        {
+            await source.DisposeAsync();
+        }
+
+        await DeleteAsync(TwoServerFixture.Src!);
+        await DeleteAsync(TwoServerFixture.Dst!);
+    }
+
+    // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
+    private static async Task ClearNodeListAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+        await mux.GetDatabase().KeyDeleteAsync(NodeList);
+    }
+
+    private static bool At(StateRecord state, string target, string direction) =>
+        state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
+
+    // Every node runs its own lease loop and may take the free lease first; the others give it up so the leader is the one that steps.
+    private async Task LeadAsync()
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (await LeaderNode.HoldLeaseAsync(Group))
+            {
+                return;
+            }
+
+            foreach (var node in _nodes.Skip(1))
+            {
+                await node.KeyMove!.ReleaseLeaseAsync(Group);
+            }
+        }
+
+        Assert.Fail($"The leader could not hold the lease: {Diagnostics()}");
+    }
+
+    private async Task ApplyAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
+            node.KeyMove.StepAcknowledgement(Group);
+        }
+
+        foreach (var node in _nodes)
+        {
+            (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+        }
+    }
+
+    private async Task<Router> StartNodeAsync(string name)
+    {
+        var settings = Connection(_destinationEndpoint);
+        settings[$"{Section}:KeyNamespace"] = "imer" + _id;
+        settings[$"{Section}:SourceUri"] = $"urn:ime-{_id}-{name}";
+        settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
+        settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
+        settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        settings[KeyMove + "ExpectedReplicasPerMaster"] = "0";
+        settings[KeyMove + "AckStableWindow"] = StableWindow;
+        settings[KeyMove + "NodeListStableWindow"] = StableWindow;
+        settings[KeyMove + "ClockSkewBound"] = ClockSkewOff;
+        settings[KeyMove + "MemoryCapacityBytes"] = (1L << 30).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var move = new InstanceMoveOptions
+        {
+            Groups = [Group],
+            Source = await SourceConnectorAsync(),
+            StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _flag))),
+            ClockRegressionBound = Bound,
+            SlotIndependent = true,
+        };
+        var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(Clock);
+        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options => options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance).AddBroadcast());
+        services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
+        services.AddCachingRouter(
+            configuration,
+            router => router
+                .UseLibraryWhen(_ => true)
+                .UseCutoverWhen(_ => true)
+                .UseNodeIdentity($"ime{_id}{name}")
+                .Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key })
+                .UseInstanceMove(move, moves => moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true).AddCache(new KeyMoveCacheRegistration
+                {
+                    Name = CacheName,
+                    Group = Group,
+                    InPlacePattern = CacheName + ":*",
+                    ParseInPlaceKey = key => key,
+                    StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", CacheName),
+                })),
+            Section);
+        var provider = services.BuildServiceProvider();
+        _providers.Add(provider);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+        // The test steps each loop itself, so no step of the driver, the monitor or the flag poll runs beside its own.
+        await router.KeyMove!.Runtime!.Driver!.StopAsync();
+        await router.KeyMove.Monitor.StopAsync();
+        await router.KeyMove.Stages.StopAsync();
+        return router;
+    }
+
+    // The app's own source connection, under its hash-tagged key prefix.
+    private async Task<IRedisConnector> SourceConnectorAsync()
+    {
+        var mux = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
+        _sources.Add(mux);
+        return new PrefixingConnector(mux, SourcePrefix);
+    }
+
+    private Dictionary<string, string?> Connection(string endpoint) => new()
+    {
+        ["Caching:KeyNamespace"] = "ime" + _id,
+        ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
+        ["Caching:Connections:Redis:ConnectionString"] = endpoint,
+        ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
+        ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
+        ["Caching:Broadcast:RedisStreams:Enabled"] = "true",
+        ["Caching:Broadcast:RedisPubSub:Enabled"] = "false",
+        ["Caching:DefaultTopic"] = KnownTopicNames.RedisStreams,
+    };
+
+    private async Task DeleteAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        var nodes = (await mux.GetDatabase().HashKeysAsync(NodeList)).Where(field => field.ToString().Contains(_id, StringComparison.Ordinal)).ToArray();
+        await mux.GetDatabase().HashDeleteAsync(NodeList, nodes);
+        var server = mux.GetServers()[0];
+        var keys = new List<RedisKey>();
+        await foreach (var key in server.KeysAsync(pattern: $"*{_id}*"))
+        {
+            keys.Add(key);
+        }
+
+        if (keys.Count > 0)
+        {
+            await mux.GetDatabase().KeyDeleteAsync([.. keys]);
+        }
+
+        await mux.GetServers()[0].ExecuteAsync(Acl, "DELUSER", User);
+    }
+
+    // A server without scripts: this fleet's user on it may run neither scripts nor WAIT.
+    private async Task<string> WithoutScriptsAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-@scripting", "-wait");
+        return $"{endpoint},user={User},password={UserPassword}";
+    }
+
+    /// <summary>How the fleet is built.</summary>
+    internal sealed record FleetOptions
+    {
+        public int Nodes { get; init; } = 2;
+
+        /// <summary>Whether the fleet sends the first-enable event when it starts.</summary>
+        public bool Enable { get; init; } = true;
+
+        /// <summary>The source runs no scripts and no WAIT for this fleet's connections.</summary>
+        public bool SourceWithoutScripts { get; init; }
+
+        /// <summary>The destination runs no scripts and no WAIT for this fleet's connections.</summary>
+        public bool DestinationWithoutScripts { get; init; }
+    }
+}

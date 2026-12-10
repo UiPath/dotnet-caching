@@ -19,6 +19,9 @@ internal sealed record KeyMoveOptions
 
     public TimeSpan? CloseDelay { get; init; }
 
+    /// <summary>How long every node's flag view must stay at the closing stage or above before the move closes.</summary>
+    public TimeSpan? CloseConfirm { get; init; }
+
     public TimeSpan? MoverPassInterval { get; init; }
 
     public TimeSpan? MoverPollInterval { get; init; }
@@ -80,6 +83,7 @@ internal sealed record KeyMoveOptions
     {
         AckStableWindow = AckStableWindow ?? driver.AckStableWindow,
         CloseDelay = CloseDelay ?? driver.CloseDelay,
+        CloseConfirm = CloseConfirm ?? driver.CloseConfirm,
     };
 
     public MoverOptions ApplyTo(MoverOptions? mover)

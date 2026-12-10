@@ -75,6 +75,7 @@ public class KeyMoveRegistrationTests
             ["Caching:KeyMove:AckStableWindow"] = "00:00:01",
             ["Router:KeyMove:AckStableWindow"] = "00:00:07",
             ["Router:KeyMove:CloseDelay"] = "05:00:00",
+            ["Router:KeyMove:CloseConfirm"] = "00:00:09",
             ["Router:KeyMove:MoverPassInterval"] = "00:00:11",
             ["Router:KeyMove:MoverPollInterval"] = "00:00:03",
             ["Router:KeyMove:PromotionTimeout"] = "00:00:08",
@@ -86,6 +87,7 @@ public class KeyMoveRegistrationTests
         defaultDriver.AckStableWindow.Should().Be(TimeSpan.FromMinutes(2));
         defaultDriver.CloseDelay.Should().BeNull("the close gate uses the group's source TTL, capped at seven days");
         defaultDriver.CopiedSoak.Should().Be(TimeSpan.FromDays(7));
+        defaultDriver.CloseConfirm.Should().Be(TimeSpan.FromMinutes(2));
         defaultMover.MoverPassInterval.Should().Be(TimeSpan.FromSeconds(30));
         defaultMover.MoverPollInterval.Should().Be(TimeSpan.FromSeconds(2));
         defaults.PromotionTimeout.Should().Be(TimeSpan.FromSeconds(20));
@@ -96,6 +98,7 @@ public class KeyMoveRegistrationTests
 
         driver.AckStableWindow.Should().Be(TimeSpan.FromSeconds(7));
         driver.CloseDelay.Should().Be(TimeSpan.FromHours(5));
+        driver.CloseConfirm.Should().Be(TimeSpan.FromSeconds(9));
         driver.StepInterval.Should().Be(TimeSpan.FromSeconds(2));
         mover.MoverPassInterval.Should().Be(TimeSpan.FromSeconds(11));
         mover.MoverPollInterval.Should().Be(TimeSpan.FromSeconds(3));

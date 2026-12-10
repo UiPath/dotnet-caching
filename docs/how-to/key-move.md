@@ -124,6 +124,7 @@ Set timing overrides under `KeyMove` in the section passed to `AddCachingRouter`
 |---|---|---|
 | `KeyMove:AckStableWindow` | 2 minutes | Every node must acknowledge Preparing and the node view must stay unchanged for this window before the leader steps directly into Copying. |
 | `KeyMove:CloseDelay` | Longest source TTL, capped at 7 days | How long the group stays Copied before Close, giving old in-place values time to expire. |
+| `KeyMove:CloseConfirm` | 2 minutes | How long every node's flag view must stay at the closing stage or above before Close. |
 | `KeyMove:MoverPassInterval` | 30 seconds | Minimum time between the starts of two mover passes of a unit. |
 | `KeyMove:MoverPollInterval` | 2 seconds | How often the mover host checks state and units. |
 | `KeyMove:PromotionTimeout` | 20 seconds | How long a read can spend promoting one key before giving up. |
