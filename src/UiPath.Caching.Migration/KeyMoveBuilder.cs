@@ -117,7 +117,9 @@ public sealed class KeyMoveBuilder
         RefuseExcludedOverlap(caches);
         RefuseSharedPatterns(caches);
         var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)], InstanceMove: instanceGroups is not null)).ToArray();
-        var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key)).GroupBy(r => r.Value.Group, StringComparer.Ordinal)
+        // A cache of an instance group attaches through the instance client in any state, so only a cache that waits for Done and swept counts.
+        var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key) && !AttachesInAnyState(r.Key, r.Value.Group, hashNames, instanceGroups))
+            .GroupBy(r => r.Value.Group, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
@@ -549,6 +551,9 @@ public sealed class KeyMoveBuilder
             throw new InvalidOperationException($"The instance move group '{missing}' has no AddGroup.");
         }
     }
+
+    private static bool AttachesInAnyState(string cache, string group, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? instanceGroups) =>
+        instanceGroups?.Contains(group) == true && hashNames?.Contains(cache) != true;
 
     // The instance client covers string and set caches: a hash cache would read and write the destination while its data is still on the source.
     private static void RefuseInstanceHashes(IReadOnlyDictionary<string, RoutedEntry> routed, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? instanceGroups)

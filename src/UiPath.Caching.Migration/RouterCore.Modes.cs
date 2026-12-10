@@ -140,6 +140,10 @@ internal sealed partial class RouterCore
         }
     }
 
+    /// <summary>Whether every cache of <paramref name="group"/> that takes invalidations on the destination of an instance move reads there now.</summary>
+    public bool ReceivesOnDestination(string group) =>
+        Snapshot().OfType<IInstanceReceiver>().Where(receiver => receiver.Group == group).All(receiver => receiver.ReceivesOnDestination);
+
     /// <summary>Makes the library a stack that can fail to start; until <see cref="Start"/> succeeds the router is in bypass.</summary>
     public void UseLibrary(Func<CancellationToken, Task<LibraryParts>> factory)
     {

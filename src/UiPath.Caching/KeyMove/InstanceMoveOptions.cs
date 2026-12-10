@@ -15,6 +15,9 @@ internal sealed record InstanceMoveOptions(
     /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default.</summary>
     public TimeSpan? ClockRegressionBound { get; init; }
 
+    /// <summary>The application's promise that no code relies on its keys sharing one slot, which a move to another instance can break; false until the application makes it.</summary>
+    public bool SlotIndependent { get; init; }
+
     public void Validate(RedisReadFrom sourceReadFrom, RedisReadFrom destinationReadFrom, bool keyMoveConfigured)
     {
         ArgumentNullException.ThrowIfNull(Source);

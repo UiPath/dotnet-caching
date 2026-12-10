@@ -6,7 +6,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, IDisposable
+internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceReceiver, ICache<T>, IDisposable
     where T : class
 {
     /// <summary>A command that changed nothing (a create that found the key held): neither retried on the other client nor settled.</summary>
@@ -96,6 +96,13 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, ICache<T>, ID
 
     public bool IsSubscribed =>
         Subscribed(Volatile.Read(ref _topicHandle)) && (_direct is not { } direct || Subscribed(direct.Handle)) && (_instanceChannel is not { } channel || Subscribed(channel.Handle));
+
+    public string Group => _registration.Group;
+
+    public bool ReceivesOnDestination => _instanceChannel is { } channel && Subscribed(channel.Handle);
+
+    /// <summary>The cache's topic on the destination of its instance move, once attached.</summary>
+    internal ITopic<ICacheEvent>? DestinationTopic => _instanceChannel?.Handle;
 
     internal CacheEpoch Epoch => _epoch;
 
