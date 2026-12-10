@@ -31,7 +31,20 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public Dictionary<string, string[]> Versions { get; } = new(StringComparer.Ordinal);
 
+    public int CatchUps { get; private set; }
+
+    public Func<Task>? CatchingUp { get; set; }
+
     public GroupRules RulesFor(string group) => Rules;
+
+    public async Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken)
+    {
+        CatchUps++;
+        if (CatchingUp is { } catchingUp)
+        {
+            await catchingUp();
+        }
+    }
 
     public bool KeepsSourceFallback(string group, string cacheId) => Residue;
 

@@ -8,9 +8,147 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 {
+    private const string NextIdentity = "id-next";
+
     private static readonly Dictionary<string, string> Original = new() { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_hash_write_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_commits_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        var next = kit.Kit.Ep + 1;
+        await kit.Kit.AdvanceRecordsAsync("key", next, NextIdentity);
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            kit.Kit.Learn(next, NextIdentity, "S3");
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("key", KeyMoveHashKit.Items(("a", "1")), Replace(), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(1);
+        (await kit.Kit.ExistsAsync(kit.N("key"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_hash_write_whose_read_still_finds_the_refused_identity_ends_not_sent_after_one_read()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.Kit.AdvanceRecordsAsync("key", kit.Kit.Ep + 1, NextIdentity);
+
+        var result = await kit.Client.SetAsync("key", KeyMoveHashKit.Items(("a", "1")), Replace(), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        kit.Kit.Plane.CatchUps.Should().Be(1, "a read that finds the refused identity still in force ends the write");
+        (await kit.Kit.ExistsAsync(kit.N("key"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_hash_write_the_gate_re_admits_under_a_new_identity_reads_no_state()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        var moved = false;
+        kit.Kit.Schedule.Hook = async (_, _) =>
+        {
+            if (!moved)
+            {
+                moved = true;
+                await kit.Kit.SetStateAsync("S3");
+            }
+        };
+
+        var result = await kit.Client.SetAsync("key", KeyMoveHashKit.Items(("a", "1")), Replace(), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_refused_hash_write_that_meets_a_volatile_record_reads_the_state_again_while_it_waits()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        var next = kit.Kit.Ep + 1;
+        await kit.Kit.AdvanceRecordsAsync("key", next, NextIdentity);
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            // The first read finds the new identity at dur=0, the next one finds it durable.
+            if (kit.Kit.Plane.CatchUps == 1)
+            {
+                kit.Kit.Plane.Rules = kit.Kit.Plane.Rules with { Writes = WriteRule.WaitThenFailClosed, WriteWait = TimeSpan.FromSeconds(10) };
+            }
+            else
+            {
+                kit.Kit.Learn(next, NextIdentity, "S3");
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var write = kit.Client.SetAsync("key", KeyMoveHashKit.Items(("a", "1")), Replace(), Ct).AsTask();
+        kit.Kit.Time.Advance(await kit.Kit.Time.NextTimerWhileRunningAsync(write, Ct));
+        await Task.WhenAny(write, kit.Kit.Time.NextTimerAsync(due => due == new KeyMoveOptions().AdmissionPoll, Ct));
+
+        write.IsCompleted.Should().BeTrue("the waiting write reads the state at its next poll, not at the node's next scheduled read");
+        (await write).Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_hash_fill_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_commits_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        var next = kit.Kit.Ep + 1;
+        await kit.Kit.AdvanceRecordsAsync("key", next, NextIdentity);
+        var heldAtRead = -1;
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            kit.Kit.Learn(next, NextIdentity, "S3");
+            heldAtRead = kit.Kit.Gate.OlderUnits(kit.Kit.Group);
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.FillAsync("key", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), null, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(1);
+        heldAtRead.Should().Be(0, "the refused unit leaves the gate before the read, or it holds back the node's ack");
+        (await kit.Kit.ExistsAsync(kit.N("key"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_hash_refresh_refused_by_an_identity_the_gate_does_not_know_reads_the_state_and_commits_under_the_new_identity()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("key");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.N("key"), Original);
+        var next = kit.Kit.Ep + 1;
+        await kit.Kit.AdvanceRecordsAsync("key", next, NextIdentity);
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            kit.Kit.Learn(next, NextIdentity, "S3");
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.RefreshAsync("key", CacheExpiry.After(TimeSpan.FromHours(1)), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(1);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("key"))).Should().NotBeNull();
+    }
 
     [Fact]
     public async Task An_empty_replacement_still_deletes_the_source_when_its_deadline_passes_after_conversion()

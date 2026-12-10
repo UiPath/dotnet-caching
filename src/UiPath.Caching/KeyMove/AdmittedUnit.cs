@@ -17,12 +17,17 @@ internal sealed class AdmittedUnit : IDisposable
 
     public string Id { get; private set; }
 
+    /// <summary>True after a <see cref="Readmit"/> that found no newer identity in the gate.</summary>
+    public bool Refused { get; private set; }
+
     /// <summary>Counts the unit under the identity now in force, after a script returned -1; false when the identity did not change, so the unit is not re-run.</summary>
     public bool Readmit()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _done) == 1, this);
 
-        return _gate.Move(this, _group, _promotion);
+        var moved = _gate.Move(this, _group, _promotion);
+        Refused = !moved;
+        return moved;
     }
 
     public void Dispose()

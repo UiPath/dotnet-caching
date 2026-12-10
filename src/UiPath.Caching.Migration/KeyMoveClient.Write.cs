@@ -121,7 +121,19 @@ internal sealed partial class KeyMoveClient<T>
                     : result;
             }
 
-            plan = PlanFor(write: true);
+            if (history.RefusedUnder is not { } refused)
+            {
+                plan = PlanFor(write: true);
+                continue;
+            }
+
+            history.RefusedUnder = null;
+            if (await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
+            {
+                return Unsent(history.Applied);
+            }
+
+            plan = caughtUp;
         }
     }
 
@@ -346,7 +358,15 @@ internal sealed partial class KeyMoveClient<T>
             return (default, true);
         }
 
-        return (step == 0 ? Unsent(form.Prior) : Pending(form, step), false);
+        // The node does not know the server's identity yet. At the first step nothing applied, so the write runs again once the node has read it.
+        if (step == 0)
+        {
+            history.Record(form.MarkerValue is not null);
+            history.RefusedUnder = (unit.Ep, unit.Id);
+            return (default, true);
+        }
+
+        return (Pending(form, step), false);
     }
 
     // The script changed nothing: a first attempt at the limit, a late command, or a record with no binding value. An earlier attempt of this write may have applied.
@@ -547,23 +567,11 @@ internal sealed partial class KeyMoveClient<T>
 
     private CacheUnavailableException Unavailable() => new($"Cache '{_p.CacheId}' is closed for writes while its group moves.");
 
-    // A write that waits for a new snapshot does so up to the time the rules left, then it is closed.
-    private async ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken)
-    {
-        if (plan.Mode != KeyMoveMode.Wait)
-        {
-            return plan;
-        }
+    private ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken) => _waits.SettleAsync(plan, cancellationToken);
 
-        var until = _p.Clock.GetTimestamp() + Ticks(plan.Rules.WriteWait ?? TimeSpan.Zero);
-        while (plan.Mode == KeyMoveMode.Wait && _p.Clock.GetTimestamp() < until)
-        {
-            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-            plan = PlanFor(write: true);
-        }
+    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, CancellationToken cancellationToken) => _waits.NextAsync(unit, cancellationToken);
 
-        return plan.Mode == KeyMoveMode.Wait ? plan with { Mode = KeyMoveMode.Unavailable } : plan;
-    }
+    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, CancellationToken cancellationToken) => _waits.CaughtUpAsync(refused, cancellationToken);
 
     // The first attempt of a fence step that has an earlier step may be retried, so the token in force just before it is kept: the retry may apply over it or over the nonce this attempt sets.
     private async Task ObserveFenceAsync(Form form)
@@ -619,6 +627,9 @@ internal sealed partial class KeyMoveClient<T>
         public bool Attempted { get; private set; }
 
         public bool Applied { get; private set; }
+
+        /// <summary>The identity a first step was refused under while the gate knew no newer one.</summary>
+        public (long Ep, string Id)? RefusedUnder { get; set; }
 
         public void Record(bool applied)
         {

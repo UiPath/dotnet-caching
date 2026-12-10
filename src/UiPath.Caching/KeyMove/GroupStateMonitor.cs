@@ -7,8 +7,12 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? alert = null) : IAckedIdentitySource
 {
     private readonly ConcurrentDictionary<string, GroupTracker> _groups = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task> _catchUps = new(StringComparer.Ordinal);
     private CancellationTokenSource? _stop;
     private Task[] _loops = [];
+
+    /// <summary>Raised after a read that changed the group's state record or answer.</summary>
+    internal event Action<string>? ViewChanged;
 
     internal Action<Task>? PollScheduled { get; init; }
 
@@ -126,6 +130,33 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
+    /// <summary>Reads the group's state now for a write the server refused under an identity this node does not know yet, unless the last read is younger than <paramref name="reuse"/>; callers that come while that read runs share it.</summary>
+    internal async Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken)
+    {
+        if (!_groups.TryGetValue(group, out var tracker) || tracker.View().SinceRead < reuse)
+        {
+            return;
+        }
+
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = _catchUps.GetOrAdd(group, read.Task);
+        if (!ReferenceEquals(running, read.Task))
+        {
+            await running.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await ReadAndAlertAsync(group, tracker, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _catchUps.TryRemove(new KeyValuePair<string, Task>(group, read.Task));
+            read.SetResult();
+        }
+    }
+
     internal List<GroupTracker> Register(IEnumerable<GroupRegistration> registrations)
     {
         var made = new List<GroupTracker>();
@@ -156,10 +187,14 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     private async Task<bool> ReadAndAlertAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
     {
         bool read;
+        bool changed;
         await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var before = tracker.View();
             read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
+            var after = tracker.View();
+            changed = before.Answer != after.Answer || !StateRecord.SameContent(before.State, after.State);
         }
         finally
         {
@@ -167,6 +202,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
 
         // Outside the hold, so a handler that refreshes the group does not wait on this read.
+        if (changed)
+        {
+            ViewChanged?.Invoke(group);
+        }
+
         RaiseAlerts(tracker);
         return read;
     }

@@ -69,6 +69,25 @@ internal sealed record StateRecord(
     public static string FormatPrev(string state, string direction, int nPop, long ep, string id) =>
         string.Create(CultureInfo.InvariantCulture, $"{state}:{direction}:{nPop}:{ep}:{id}");
 
+    /// <summary>Record equality compares the collections by reference; this compares what they hold.</summary>
+    public static bool SameContent(StateRecord? a, StateRecord? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        return a with { Residue = null, FieldNames = null, Values = null } == b with { Residue = null, FieldNames = null, Values = null }
+            && SameEntries(a.Residue, b.Residue)
+            && (ReferenceEquals(a.FieldNames, b.FieldNames) || (a.FieldNames is not null && b.FieldNames is not null && a.FieldNames.SequenceEqual(b.FieldNames, StringComparer.Ordinal)))
+            && SameEntries(a.Values, b.Values);
+    }
+
     /// <summary>Null for no hash. A hash that holds no readable identity throws: an unreadable state is never taken for an absent one.</summary>
     public static StateRecord? Parse(HashEntry[] entries)
     {
@@ -141,4 +160,27 @@ internal sealed record StateRecord(
     private static Dictionary<string, long> ReadResidue(Dictionary<string, string?> fields) =>
         fields.Where(f => f.Key.StartsWith(StateFields.ResiduePrefix, StringComparison.Ordinal) && long.TryParse(f.Value, NumberStyles.None, CultureInfo.InvariantCulture, out _))
             .ToDictionary(f => f.Key[StateFields.ResiduePrefix.Length..], f => long.Parse(f.Value!, CultureInfo.InvariantCulture), StringComparer.Ordinal);
+
+    private static bool SameEntries<TValue>(IReadOnlyDictionary<string, TValue>? a, IReadOnlyDictionary<string, TValue>? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a is null || b is null || a.Count != b.Count)
+        {
+            return false;
+        }
+
+        foreach (var (key, value) in a)
+        {
+            if (!b.TryGetValue(key, out var other) || !EqualityComparer<TValue>.Default.Equals(value, other))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

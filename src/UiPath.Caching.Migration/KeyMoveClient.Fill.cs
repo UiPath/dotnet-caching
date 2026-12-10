@@ -24,10 +24,17 @@ internal sealed partial class KeyMoveClient<T>
 
     private static (WriteResult Result, bool Rerun) WriteFillOutcome(long code, AdmittedUnit unit) => code switch
     {
-        MoveScripts.IdentityMismatch when unit.Readmit() => (default, true),
-        MoveScripts.IdentityMismatch or MoveScripts.DestinationExists or MoveScripts.GateRefused => (WriteOutcome.NotSent, false),
+        MoveScripts.IdentityMismatch => Mismatched(unit),
+        MoveScripts.DestinationExists or MoveScripts.GateRefused => (WriteOutcome.NotSent, false),
         _ => (WriteOutcome.Committed, false),
     };
+
+    // Re-admitted or not, the fill runs again: one the gate refused reads the state first.
+    private static (WriteResult Result, bool Rerun) Mismatched(AdmittedUnit unit)
+    {
+        _ = unit.Readmit();
+        return (default, true);
+    }
 
     private static void KeepFillWinner(FillBox<T> box, PathRead<T> held)
     {
@@ -51,8 +58,7 @@ internal sealed partial class KeyMoveClient<T>
     // A fill uses NX to write a value just made by the origin. If the key exists, the fill writes nothing and returns the stored value in the box.
     private async ValueTask<WriteResult> FillManagedAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? box, KeyMovePlan plan, CancellationToken cancellationToken)
     {
-        var px = deadline is { } at ? MillisecondsLeft(at) : MoveScripts.NoExpiry;
-        if (deadline is not null && px < 1)
+        if (FillMilliseconds(deadline) is not { } px)
         {
             return WriteOutcome.NotSent;
         }
@@ -74,10 +80,8 @@ internal sealed partial class KeyMoveClient<T>
             var (admitted, replan) = await AdmitAsync(promotion: false, plan.Act?.Id, cancellationToken).ConfigureAwait(false);
             if (replan)
             {
-                CheckAdmissionRerun(run++);
-                await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-                plan = PlanFor(write: true);
-                run++;
+                plan = await AdmissionReplanAsync(run, cancellationToken).ConfigureAwait(false);
+                run += 2;
                 continue;
             }
 
@@ -88,15 +92,38 @@ internal sealed partial class KeyMoveClient<T>
                 return result;
             }
 
-            Count(IdentityRerun);
-            if (run++ >= _options.MaxReruns)
+            if (await FillRerunPlanAsync(unit, run, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return WriteOutcome.NotSent;
             }
 
-            plan = PlanFor(write: true);
-            run++;
+            plan = next;
+            run += 2;
         }
+    }
+
+    private long? FillMilliseconds(DateTimeOffset? deadline)
+    {
+        if (deadline is not { } at)
+        {
+            return MoveScripts.NoExpiry;
+        }
+
+        var px = MillisecondsLeft(at);
+        return px < 1 ? null : px;
+    }
+
+    private async ValueTask<KeyMovePlan> AdmissionReplanAsync(int run, CancellationToken cancellationToken)
+    {
+        CheckAdmissionRerun(run);
+        await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
+        return PlanFor(write: true);
+    }
+
+    private ValueTask<KeyMovePlan?> FillRerunPlanAsync(AdmittedUnit unit, int run, CancellationToken cancellationToken)
+    {
+        Count(IdentityRerun);
+        return run >= _options.MaxReruns ? ValueTask.FromResult<KeyMovePlan?>(null) : NextPlanAsync(unit, cancellationToken);
     }
 
     private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -576,6 +577,70 @@ public class GroupStateMonitorTests
     }
 
     [Fact]
+    public async Task Catch_ups_that_arrive_while_one_reads_share_that_read_and_a_later_one_reads_again()
+    {
+        var reader = new GatedReader();
+        var monitor = new GroupStateMonitor(reader, _options, _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        var shared = new TaskCompletionSource<StateRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reader.Next(shared.Task);
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S1", 2)));
+
+        var first = monitor.CatchUpAsync(Group, TimeSpan.Zero, CancellationToken.None);
+        var second = monitor.CatchUpAsync(Group, TimeSpan.Zero, CancellationToken.None);
+        second.IsCompleted.Should().BeFalse("a catch-up that shares a read returns once that read ends");
+        shared.SetResult(FakeStateReader.Record("S1", 2));
+        await Task.WhenAll(first, second);
+        var whileShared = reader.Reads;
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, CancellationToken.None);
+
+        whileShared.Should().Be(1, "writes refused by one identity change need one read of the state");
+        reader.Reads.Should().Be(2, "a catch-up after the shared read ended reads the state again");
+        monitor.CurrentState(Group)!.Ep.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_read_that_changes_the_record_raises_view_changed_and_one_that_does_not_stays_quiet()
+    {
+        var reader = new GatedReader();
+        var monitor = new GroupStateMonitor(reader, _options, _time);
+        var changed = new List<string>();
+        monitor.ViewChanged += changed.Add;
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        reader.Next(Task.FromResult<StateRecord?>(Parsed("S1", 1)));
+        reader.Next(Task.FromResult<StateRecord?>(Parsed("S1", 1)));
+        reader.Next(Task.FromResult<StateRecord?>(Parsed("S3", 2)));
+
+        for (var poll = 0; poll < 3; poll++)
+        {
+            await monitor.StepAsync(Group, CancellationToken.None);
+        }
+
+        changed.Should().Equal(Group, Group);
+    }
+
+    [Fact]
+    public async Task A_catch_up_while_a_write_waits_reads_again_only_once_the_last_read_is_older_than_it_allows()
+    {
+        var reader = new GatedReader();
+        var monitor = new GroupStateMonitor(reader, _options, _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        var reuse = TimeSpan.FromMilliseconds(50);
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S1", 1)));
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S1", 2)));
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, CancellationToken.None);
+
+        await monitor.CatchUpAsync(Group, reuse, CancellationToken.None);
+        var fresh = reader.Reads;
+        _time.Advance(reuse);
+        await monitor.CatchUpAsync(Group, reuse, CancellationToken.None);
+
+        fresh.Should().Be(1, "waiting writes do not read again while the last read is newer than their poll");
+        reader.Reads.Should().Be(2);
+        monitor.CurrentState(Group)!.Ep.Should().Be(2);
+    }
+
+    [Fact]
     public void A_group_name_the_names_cannot_hold_is_refused()
     {
         var monitor = new GroupStateMonitor(_reader, _options, _time);
@@ -584,6 +649,15 @@ public class GroupStateMonitorTests
 
         act.Should().Throw<ArgumentException>();
     }
+
+    // A record as a read of Redis builds it: its collections are new instances on every read.
+    private static StateRecord Parsed(string state, long ep) =>
+        FakeStateReader.Record(state, ep) with
+        {
+            Residue = new Dictionary<string, long> { ["c"] = 1 },
+            FieldNames = [StateFields.State, StateFields.Ep],
+            Values = new Dictionary<string, string> { [StateFields.State] = state, [StateFields.Ep] = ep.ToString(CultureInfo.InvariantCulture) },
+        };
 
     private async Task AdvancePollsAsync(int groups, int polls = 1)
     {
@@ -608,6 +682,8 @@ public class GroupStateMonitorTests
     {
         private readonly Queue<Task<StateRecord?>> _reads = new();
 
+        public int Reads { get; private set; }
+
         public void Next(Task<StateRecord?> read)
         {
             lock (_reads)
@@ -620,6 +696,7 @@ public class GroupStateMonitorTests
         {
             lock (_reads)
             {
+                Reads++;
                 return _reads.Dequeue();
             }
         }

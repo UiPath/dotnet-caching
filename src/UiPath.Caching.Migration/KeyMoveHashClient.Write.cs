@@ -198,6 +198,19 @@ internal sealed partial class KeyMoveHashClient<T>
             {
                 return turn.Result;
             }
+
+            if (run.RefusedUnder is not { } refused)
+            {
+                continue;
+            }
+
+            run.RefusedUnder = null;
+            if (await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
+            {
+                return run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent;
+            }
+
+            run.Plan = caughtUp;
         }
     }
 
@@ -401,6 +414,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         run.Attempted = true;
         run.Applied |= form.MarkerValue is not null;
+        run.RefusedUnder = unit.Refused ? (unit.Ep, unit.Id) : null;
         Count("identity_rerun");
         if (run.Number >= _options.MaxReruns)
         {
@@ -554,7 +568,8 @@ internal sealed partial class KeyMoveHashClient<T>
             return (Pending(form, index), false);
         }
 
-        return (form.Prior ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent, false);
+        // The node does not know the server's identity yet. At the first step nothing applied, so the write runs again once the node has read it.
+        return (default, true);
     }
 
     // After the delete of L: the marker is removed later, in a batch, or before the caller is acknowledged while the node's queue is saturated.
@@ -839,6 +854,9 @@ internal sealed partial class KeyMoveHashClient<T>
         public int Number { get; set; } = -1;
 
         public bool Residue { get; set; }
+
+        /// <summary>The identity a first step was refused under while the gate knew no newer one.</summary>
+        public (long Ep, string Id)? RefusedUnder { get; set; }
 
         public HashWriteStep[] Steps { get; set; } = [];
 

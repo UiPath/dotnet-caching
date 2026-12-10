@@ -12,13 +12,19 @@ internal sealed partial class KeyMoveHashClient<T>
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, IDictionary<string, string?>? metadata, CancellationToken cancellationToken) =>
         RefreshCoreAsync(key, expiry, metadata, withOptions: true, cancellationToken);
 
-    // 1 refreshed, 0 the hash is not there, -1 the identity changed.
-    private static (WriteResult Result, bool Again) Judged(long code) => code switch
+    // 1 refreshed, 0 the hash is not there, -1 the identity changed: re-admitted or not, the refresh runs again, and one the gate refused reads the state first.
+    private static (WriteResult Result, bool Again) Judged(long code, AdmittedUnit unit) => code switch
     {
-        MoveScripts.IdentityMismatch => (default, true),
+        MoveScripts.IdentityMismatch => Mismatched(unit),
         0 => (WriteOutcome.NotSent, false),
         _ => (WriteOutcome.Committed, false),
     };
+
+    private static (WriteResult Result, bool Again) Mismatched(AdmittedUnit unit)
+    {
+        _ = unit.Readmit();
+        return (default, true);
+    }
 
     private static HashMetadataClear MetadataClear(bool clearing, bool cachesNulls)
     {
@@ -89,7 +95,12 @@ internal sealed partial class KeyMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            plan = PlanFor(write: true);
+            if (await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
+            {
+                return WriteOutcome.NotSent;
+            }
+
+            plan = next;
         }
     }
 
@@ -120,20 +131,20 @@ internal sealed partial class KeyMoveHashClient<T>
             {
                 case KeyMoveMode.Preparing:
                 case KeyMoveMode.Switching:
-                    return Judged(await ExpireAsync(data, l, unit, at, null, clearOfL).ConfigureAwait(false));
+                    return Judged(await ExpireAsync(data, l, unit, at, null, clearOfL).ConfigureAwait(false), unit);
                 case KeyMoveMode.Done when withOptions:
                     // The keys have moved, so the hash is the library's own and the refresh is the library's options refresh, which sets or clears the metadata with the expiry on a hash that is there.
                     return (await PlainRefreshAsync(key, CacheExpiry.At(DateTimeOffset.FromUnixTimeMilliseconds(at)), metadata, withOptions, cancellationToken).ConfigureAwait(false), false);
                 case KeyMoveMode.Done:
-                    return Judged(await ExpireAsync(data, n, unit, at, null).ConfigureAwait(false));
+                    return Judged(await ExpireAsync(data, n, unit, at, null).ConfigureAwait(false), unit);
                 case KeyMoveMode.Copied:
                     // A refresh is acknowledged only where it lands on N: L is no copy that survives for good.
-                    return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clearOfN).ConfigureAwait(false));
+                    return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clearOfN).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS1:
                     // The side that holds the key, N first; an extension lost against a concurrent replace is harmless.
-                    return Judged(await ExpireEitherAsync(data, n, l, unit, at, null, clearOfN, clearOfL, inPlace).ConfigureAwait(false));
+                    return Judged(await ExpireEitherAsync(data, n, l, unit, at, null, clearOfN, clearOfL, inPlace).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS4:
-                    return Judged(await ExpireEitherAsync(data, l, n, unit, at, ReverseFence(data, l), clearOfL, clearOfN, inPlace).ConfigureAwait(false));
+                    return Judged(await ExpireEitherAsync(data, l, n, unit, at, ReverseFence(data, l), clearOfL, clearOfN, inPlace).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS3:
                     return await RefreshReverseAsync(key, at, clearOfL, unit, data, cancellationToken).ConfigureAwait(false);
                 default:
@@ -159,7 +170,7 @@ internal sealed partial class KeyMoveHashClient<T>
             var code = await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false);
             if (code != 0)
             {
-                return Judged(code);
+                return Judged(code, unit);
             }
 
             var present = await _reads.ExistsAsync(_p.Source, l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
@@ -171,7 +182,7 @@ internal sealed partial class KeyMoveHashClient<T>
             if (present == false)
             {
                 // An L that is absent proves a promoter published N before, so N is asked once more.
-                return Judged(await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false));
+                return Judged(await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false), unit);
             }
 
             var promoted = await _promotion.PromoteAsync(key, HashPromotionFlavour.Ensure, cancellationToken).ConfigureAwait(false);
@@ -187,7 +198,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         // The last promotion has had its turn: N is asked once more.
-        return Judged(await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false));
+        return Judged(await ExpireAsync(data, n, unit, at, fence, clear).ConfigureAwait(false), unit);
     }
 
     // A reverse promotion can replace L even if it already exists. Finish moving N before refreshing L, then bump the fence so a promotion that read N earlier cannot publish over the refresh.
@@ -197,7 +208,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var present = await _reads.ExistsAsync(_p.Destination, Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (present == false)
         {
-            return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false));
+            return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false), unit);
         }
 
         if (present is null)
@@ -217,7 +228,7 @@ internal sealed partial class KeyMoveHashClient<T>
                 case HashPromotionStatus.Unreadable:
                     return (WriteOutcome.NotSent, false);
                 case HashPromotionStatus.Complete:
-                    return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false));
+                    return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false), unit);
             }
         }
 

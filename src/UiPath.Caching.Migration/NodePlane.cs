@@ -8,7 +8,7 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
 {
     private static readonly TimeSpan MemoLife = TimeSpan.FromMilliseconds(100);
 
-    private readonly RulesMemo _memo = new(clock, MemoLife);
+    private readonly RulesMemo _memo = Watched(node.Monitor, new RulesMemo(clock, MemoLife));
     private readonly ConnectionEvents _events = new();
     private readonly Func<string, GroupRules> _read = node.Monitor.RulesFor;
     private KeyMoveData? _data;
@@ -48,6 +48,16 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
         _memo.Forget(group);
     }
 
+    // The gate takes the identity the read found, as the ack tick would, so a write planned under it is admitted under it.
+    public async Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken)
+    {
+        await node.Monitor.CatchUpAsync(group, reuse, cancellationToken).ConfigureAwait(false);
+        if (node.Monitor.RulesFor(group).Acting is { } acting)
+        {
+            node.Gate.Switch(group, acting.Ep, acting.Id);
+        }
+    }
+
     public AdmittedUnit EnterIdle(string group) => node.Gate.EnterIdle(group);
 
     public bool KeepsSourceFallback(string group, string cacheId) => node.Monitor.CurrentState(group)?.KeepsSourceFallback(cacheId) ?? true;
@@ -59,4 +69,11 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
     public IReadOnlyList<string>? VersionsOf(string cacheId) => node.Versions.Of(cacheId);
 
     public bool SharesStandardKeys(string cacheId) => node.Versions.SharesStandardKeys(cacheId);
+
+    // Rules held from before a change of the monitor's view are dropped as the view changes.
+    private static RulesMemo Watched(GroupStateMonitor monitor, RulesMemo memo)
+    {
+        monitor.ViewChanged += memo.Forget;
+        return memo;
+    }
 }

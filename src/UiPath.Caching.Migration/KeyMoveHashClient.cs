@@ -11,6 +11,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private readonly KeyMoveHashClientParts<T> _p;
     private readonly KeyMoveOptions _options;
+    private readonly WritePlanWaits _waits;
     private readonly NegativeHints _hints;
     private readonly MoveRetrySet _retries;
     private readonly MarkerNode _node;
@@ -23,6 +24,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _options = parts.Options;
+        _waits = new WritePlanWaits(parts.Plane, parts.Group, parts.Clock, _options.AdmissionPoll, () => PlanFor(write: true));
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count("retry_superseded"));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
@@ -88,8 +90,6 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private FencedKeys Fenced(KeyMoveData data, string n) => new(data.Names.ForwardFence(n), Key(n), ControlOf(data, n));
 
-    private long Ticks(TimeSpan span) => (long)(span.TotalSeconds * _p.Clock.TimestampFrequency);
-
     private ValueTask At(SchedulePointStep step) => _p.Schedule.AtAsync(step);
 
     private void Count(string counter) => RouterTelemetry.CountMove(counter, _p.CacheId, _p.Group);
@@ -118,21 +118,9 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
         return (null, true);
     }
 
-    // A write that waits for a new snapshot does so up to the time the rules left, then it is closed.
-    private async ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken)
-    {
-        if (plan.Mode != KeyMoveMode.Wait)
-        {
-            return plan;
-        }
+    private ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken) => _waits.SettleAsync(plan, cancellationToken);
 
-        var until = _p.Clock.GetTimestamp() + Ticks(plan.Rules.WriteWait ?? TimeSpan.Zero);
-        while (plan.Mode == KeyMoveMode.Wait && _p.Clock.GetTimestamp() < until)
-        {
-            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-            plan = PlanFor(write: true);
-        }
+    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, CancellationToken cancellationToken) => _waits.NextAsync(unit, cancellationToken);
 
-        return plan.Mode == KeyMoveMode.Wait ? plan with { Mode = KeyMoveMode.Unavailable } : plan;
-    }
+    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, CancellationToken cancellationToken) => _waits.CaughtUpAsync(refused, cancellationToken);
 }
