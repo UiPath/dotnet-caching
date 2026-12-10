@@ -83,7 +83,7 @@ public sealed class InstanceHostGatesTests
         "st:");
 
     private static InstanceHostOptions Options(TimeSpan? bound) => new(
-        new InstanceMoveOptions(Group, [Group], null!, new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = bound },
+        new InstanceMoveSpec([Group], null!, new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = bound },
         null!,
         RedisReadFrom.Master,
         "app",

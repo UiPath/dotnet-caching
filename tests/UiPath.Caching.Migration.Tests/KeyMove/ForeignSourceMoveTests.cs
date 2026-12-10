@@ -332,7 +332,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                 {
                     waitingWrite = true;
                     var holder = node.Cache.SetAsync("expires", new Item("lock holder"), cancellationToken: token).AsTask();
-                    await paused.Entered.Task.WaitAsync(token);
+                    await paused.ReachedByAsync(holder);
                     var timed = node.Cache.SetAsync("expires", new Item("late value"), CacheExpiry.At(deadline), token).AsTask();
                     clock.Advance(TimeSpan.FromSeconds(1));
                     paused.Release.TrySetResult();
@@ -715,7 +715,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var acceptedA = false;
         try
         {
-            await scan.Entered.Task.WaitAsync(Ct);
+            await scan.ReachedByAsync(clear);
             await kit.MoveGateAsync();
             SetPreparingRules(kit, allAcknowledged: false);
             acceptedB = await cache.SetAsync("b", b, Ct);
@@ -849,7 +849,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         Task<(bool B, bool A)> writes;
         try
         {
-            await scan.Entered.Task.WaitAsync(Ct);
+            await scan.ReachedByAsync(clear);
             await kit.MoveGateAsync();
             var freshFor = new StageDriverOptions().AdvertFresh;
             clock.Advance(freshFor + TimeSpan.FromSeconds(1));
@@ -890,7 +890,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var source = new ForeignHash(kit) { BeforePointWrite = _ => held.PauseAsync(CancellationToken.None), SettleWithin = settle };
         await using var node = await BoundNodeAsync(kit, source, sourceTimeout: timeout, pendingWindow: settle);
         var write = node.Cache.SetAsync("k", new Item("latest"), cancellationToken: Ct).AsTask();
-        await held.Entered.Task.WaitAsync(Ct);
+        await held.ReachedByAsync(write);
         try
         {
             await node.Time.WaitForTimerWhileRunningAsync(timeout, write, Ct);
@@ -1146,6 +1146,45 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         kit.Gate.OlderUnits(kit.Group).Should().Be(0);
         kit.ApplyRules(KeyMoveStates.Copying);
         (await kit.Client.ReadAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent);
+    }
+
+    [Fact]
+    public async Task An_idle_move_without_the_shared_fence_attestation_refuses_source_clear_before_acquiring_a_lease()
+    {
+        await using var kit = await OpenAsync();
+        var source = new ForeignHash(kit) { BeforeClear = _ => throw new InvalidOperationException("unexpected lease") };
+        await using var node = ManagedNode(kit, source, attested: false);
+        await kit.PrepareAsync("k");
+        await PutAsync(kit, "k", "existing");
+
+        (await Assert.ThrowsAsync<NotSupportedException>(() => node.Cache.ClearAsync(Ct).AsTask())).Message.Should().Contain("AttestSharedSourceFence");
+
+        (await source.GetAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Found);
+        kit.Gate.OlderUnits(kit.Group).Should().Be(0, "the refusal enters no idle source operation");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cache_registered_through_UseKeyMove_clears_its_source_only_after_the_shared_fence_attestation(bool attest)
+    {
+        await using var kit = await OpenAsync();
+        var source = new ForeignHash(kit) { BeforeClear = _ => Task.CompletedTask };
+        var builder = ForeignBuilder(kit, source, attest);
+        await using var node = await BoundNodeAsync(kit, source, buildCache: core => (RoutedCache<Item>)builder.Registrations.Single()(core).Cache);
+        await kit.PrepareAsync("k");
+        await PutAsync(kit, "k", "existing");
+
+        if (attest)
+        {
+            await node.Cache.ClearAsync(Ct);
+            (await source.GetAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent);
+        }
+        else
+        {
+            (await Assert.ThrowsAsync<NotSupportedException>(() => node.Cache.ClearAsync(Ct).AsTask())).Message.Should().Contain("AttestSharedSourceFence");
+            (await source.GetAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Found);
+        }
     }
 
     [Fact]
@@ -1725,7 +1764,13 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
 
-        result.Outcome.Should().Be(!sourceExists ? AddOutcome.Added : servable ? AddOutcome.Exists : AddOutcome.NotSent, "a peer row in the source slot answers the same before and after the create");
+        var expected = AddOutcome.Added;
+        if (sourceExists)
+        {
+            expected = servable ? AddOutcome.Exists : AddOutcome.NotSent;
+        }
+
+        result.Outcome.Should().Be(expected, "a peer row in the source slot answers the same before and after the create");
         (await kit.ExistsAsync(kit.L(key))).Should().Be(sourceExists);
         (await kit.ExistsAsync(kit.N(key))).Should().Be(!sourceExists);
         metrics.Count("move_reverse_create_cross_slot").Should().Be(sourceExists && (arrivesAtFill || !servable) ? 1 : 0, "a servable row there before the add is answered by its read, before the slots are checked");
@@ -2296,7 +2341,9 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         return (b, a);
     }
 
-    private static KeyMoveSetup ForeignSetup(KeyMoveKit kit, ForeignHash source)
+    private static KeyMoveSetup ForeignSetup(KeyMoveKit kit, ForeignHash source) => ForeignBuilder(kit, source, attest: false).BuildKeyMove()!;
+
+    private static RouterBuilder ForeignBuilder(KeyMoveKit kit, ForeignHash source, bool attest)
     {
         var prefix = kit.L(string.Empty);
         var standard = kit.Names.LibraryPrefix + "new:";
@@ -2315,11 +2362,17 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             .Add(new RouterCacheRegistration<Item> { Name = kit.Cid, Group = kit.Group, RedisKey = kit.L, Source = source })
             .UseKeyMove(
                 new IntFlagStageSource((_, _, _) => ValueTask.FromResult(3)),
-                moves => moves.UseLibraryKeyPrefix(kit.Names.LibraryPrefix).AddGroup(kit.Group).AddCache(cache))
-            .BuildKeyMove()!;
+                moves =>
+                {
+                    moves.UseLibraryKeyPrefix(kit.Names.LibraryPrefix).AddGroup(kit.Group).AddCache(cache);
+                    if (attest)
+                    {
+                        moves.AttestSharedSourceFence();
+                    }
+                });
     }
 
-    private static TestNode ManagedNode(KeyMoveKit kit, ForeignHash source, bool staleReads = false, TimeSpan? softTimeout = null, FakeBus? bus = null) =>
+    private static TestNode ManagedNode(KeyMoveKit kit, ForeignHash source, bool staleReads = false, TimeSpan? softTimeout = null, FakeBus? bus = null, bool attested = true) =>
         TestNode.Create(
             bus ?? new FakeBus(),
             (ManualTimeProvider)kit.Clock,
@@ -2334,7 +2387,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                 FailSafeDistributedEnabled = true,
                 FailSafeAllowStaleReads = staleReads,
                 FailSafeTimeout = softTimeout,
-            });
+            },
+            sourceClearAttested: attested);
 
     // Each ValueTask is awaited once, and the write starts before the first await, as a direct call does.
     private static async Task<bool> WriteOnceAsync(ICache<Item> cache, bool tryAdd, Item value) =>
@@ -2363,8 +2417,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var admitted = false;
         try
         {
-            await Task.WhenAny(held.Entered.Task, call).WaitAsync(Ct);
-            held.Entered.Task.IsCompletedSuccessfully.Should().BeTrue();
+            await held.ReachedByAsync(call);
             await kit.MoveGateAsync();
             kit.ApplyRules(KeyMoveStates.Preparing, nPop: 0);
             admitted = kit.Gate.OlderUnits(kit.Group) != 0;
@@ -2396,7 +2449,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
     private static ValueTask<PathRead<Item>[]?> ReadBatchAsync(KeyMoveKit kit, string[] keys) =>
         kit.Client.ReadLibrarySourceBatchAsync(new ForeignHash(kit), _ => PathRead<Item>.Of(ReadOutcome.Absent), keys, confirm: true, Ct);
 
-    private async Task<TestNode> BoundNodeAsync(KeyMoveKit kit, ForeignHash source, bool allowStale = false, TimeSpan? sourceTimeout = null, TimeSpan? pendingWindow = null)
+    private async Task<TestNode> BoundNodeAsync(KeyMoveKit kit, ForeignHash source, bool allowStale = false, TimeSpan? sourceTimeout = null, TimeSpan? pendingWindow = null, Func<RouterCore, RoutedCache<Item>>? buildCache = null)
     {
         var prefix = kit.L(string.Empty);
         var binding = new KeyMoveCache(
@@ -2425,7 +2478,9 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             lazyLibrary: () => parts,
             cacheNulls: true,
             sourceAdapter: source,
-            sourcePolicy: new CachePolicy { FailSafeEnabled = allowStale, FailSafeDistributedEnabled = allowStale });
+            sourcePolicy: new CachePolicy { FailSafeEnabled = allowStale, FailSafeDistributedEnabled = allowStale },
+            sourceClearAttested: true,
+            buildCache: buildCache);
         await WaitForLibraryAsync(node.Router, Ct);
         return node;
     }
@@ -2487,6 +2542,13 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         {
             Entered.TrySetResult();
             return Release.Task.WaitAsync(token);
+        }
+
+        /// <summary>Waits until the call reaches the held step, and fails if the call ends first.</summary>
+        public async Task ReachedByAsync(Task call)
+        {
+            await Task.WhenAny(Entered.Task, call);
+            Entered.Task.IsCompletedSuccessfully.Should().BeTrue("the call must reach the held step before it ends, but it ended {0}", call.Exception?.GetBaseException().Message ?? call.Status.ToString());
         }
     }
 

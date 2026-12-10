@@ -23,6 +23,7 @@ public static class RouterServiceCollectionExtensions
     internal const string SourceStackName = "UiPath.Caching.Migration.Source";
     private const string KeyMoveSection = "KeyMove";
     private const string MoverSection = "Mover";
+    private const string PauseSection = "Pause";
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
     private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
@@ -72,6 +73,11 @@ public static class RouterServiceCollectionExtensions
             // The mover scans the application's connection, the one the key move node runs on.
             services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => root.GetRequiredService<IRedisConnector>().Database.Multiplexer));
             services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
+        }
+
+        if (builder.InstanceMove is not null)
+        {
+            InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
         }
 
         var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
@@ -172,7 +178,7 @@ public static class RouterServiceCollectionExtensions
     }
 
     /// <summary>The router's own connector and stack topics are the destination; the source stack's topics run on the move's connector.</summary>
-    internal static InstanceHostOptions InstanceHostOptionsOf(IServiceProvider root, InstanceMoveOptions move, IRedisConnector connector, string app) => new(
+    internal static InstanceHostOptions InstanceHostOptionsOf(IServiceProvider root, InstanceMoveSpec move, IRedisConnector connector, string app) => new(
         move,
         connector,
         root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master,
@@ -187,7 +193,7 @@ public static class RouterServiceCollectionExtensions
     };
 
     /// <summary>Removes this node's topic and consumer group on the router's connection and, with an instance move, on its source too.</summary>
-    internal static Func<TopicKey, CancellationToken, Task> LibraryTopicRelease(IServiceProvider root, InstanceMoveOptions? move, IRedisConnector connector)
+    internal static Func<TopicKey, CancellationToken, Task> LibraryTopicRelease(IServiceProvider root, InstanceMoveSpec? move, IRedisConnector connector)
     {
         var destination = TopicRelease(root, StackName, connector);
         if (move is null)
@@ -265,8 +271,10 @@ public static class RouterServiceCollectionExtensions
         var section = router.GetSection(KeyMoveSection);
         RegistrationValidator.ThrowIfInvalidKeyMove(section);
         RegistrationValidator.TryReadReplicas(section, out var replicas);
+        RegistrationValidator.TryReadClockSkewBound(section, out var skew);
         return state with
         {
+            ClockSkewBound = skew ?? state.ClockSkewBound,
             ExpectedReplicasPerMaster = replicas ?? state.ExpectedReplicasPerMaster,
             ExpectedReplicasFromSettings = replicas is not null || state.ExpectedReplicasFromSettings,
             EvictionPolicy = RegistrationValidator.ReadEvictionPolicy(section) ?? state.EvictionPolicy,
@@ -511,7 +519,7 @@ public static class RouterServiceCollectionExtensions
             }
             : null;
 
-    private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveOptions move)
+    private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveSpec move)
     {
         move.Validate(RedisReadFrom.Master, root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master, keyMoveConfigured: false);
         if (ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
@@ -554,7 +562,8 @@ public static class RouterServiceCollectionExtensions
 
         var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
         var state = ReadKeyMoveState(setup.State, section);
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state }, time);
+        var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause }, time);
     }
 
     private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, TimeProvider clock, ILogger logger)
@@ -771,7 +780,7 @@ public static class RouterServiceCollectionExtensions
     }
 
     // Bound from the router's section as the stack binds it, so the stream keys are the stack's without building it here.
-    private static InstanceStreams InstanceStreamsOf(InstanceMoveOptions move, RouterBuilder builder, IConfigurationSection section)
+    private static InstanceStreams InstanceStreamsOf(InstanceMoveSpec move, RouterBuilder builder, IConfigurationSection section)
     {
         var options = new CacheOptions();
         section.Bind(options);

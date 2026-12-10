@@ -13,6 +13,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
 {
     private const string ReplicasSetting = "Router:KeyMove:ExpectedReplicasPerMaster";
     private const string PolicySetting = "Router:KeyMove:EvictionPolicy";
+    private const string SkewSetting = "Router:KeyMove:ClockSkewBound";
 
     /// <summary>
     /// Every option and default of the library that the router's stack inherits. A new option or a changed default fails here: decide whether
@@ -369,6 +370,35 @@ public sealed class RegistrationTests(RedisFixture fixture)
 
         RegistrationValidator.KeyMoveViolations(config.GetSection("Router:KeyMove")).Should().ContainSingle().Which.Should().StartWith($"Router:KeyMove:{setting} must");
         read.Should().Throw<InvalidOperationException>().WithMessage($"Router:KeyMove:{setting} must*");
+    }
+
+    [Theory]
+    [InlineData("00:00:05", 5_000)]
+    [InlineData(" 00:00:00.250 ", 250)]
+    [InlineData("-00:00:00.001", -1)]
+    public void The_server_clock_bound_is_read_from_the_router_section(string value, int milliseconds)
+    {
+        var config = Settings((SkewSetting, value));
+
+        var state = RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+
+        state.ClockSkewBound.Should().Be(TimeSpan.FromMilliseconds(milliseconds));
+        state.ClockSkewChecked.Should().Be(milliseconds > 0, "the infinite bound turns the server clock check off");
+        RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), Settings().GetSection("Router")).ClockSkewBound.Should().Be(TimeSpan.FromSeconds(2), "an unset bound keeps the default");
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("00:00:00")]
+    [InlineData("-00:00:01")]
+    [InlineData("two seconds")]
+    public void An_invalid_server_clock_bound_fails_startup_and_names_the_setting(string value)
+    {
+        var config = Settings((SkewSetting, value));
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage("Router:KeyMove:ClockSkewBound must*");
     }
 
     [Fact]

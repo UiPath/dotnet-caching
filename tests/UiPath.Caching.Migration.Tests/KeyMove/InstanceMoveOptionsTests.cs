@@ -1,0 +1,160 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Redis;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+/// <summary>The public instance move options, its router-wide pause settings and the streams its groups hold.</summary>
+public sealed class InstanceMoveOptionsTests
+{
+    private const string Group = "g1";
+    private const string Pause = "Router:KeyMove:Pause";
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "app:maint:*")]
+    public void The_public_options_reach_the_registered_move(bool slotIndependent, string? maintainer)
+    {
+        var options = new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.FromSeconds(3), SlotIndependent = slotIndependent, SourceMaintainerSearchPattern = maintainer };
+        var builder = new RouterBuilder().Add(Cache("items"));
+
+        builder.UseInstanceMove(options, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+
+        var move = builder.InstanceMove!;
+        move.Groups.Should().Equal(Group);
+        move.Source.Should().BeSameAs(options.Source);
+        move.StageSource.Should().BeSameAs(options.StageSource);
+        move.ClockRegressionBound.Should().Be(TimeSpan.FromSeconds(3));
+        move.SlotIndependent.Should().Be(slotIndependent);
+        move.SourceMaintainerSearchPattern.Should().Be(maintainer);
+    }
+
+    [Fact]
+    public void An_instance_move_with_no_group_is_refused_at_registration()
+    {
+        var builder = new RouterBuilder().Add(Cache("items"));
+
+        var act = () => builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [], ClockRegressionBound = TimeSpan.Zero }, _ => { });
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*lists no group*");
+    }
+
+    [Fact]
+    public void An_instance_move_with_null_groups_is_refused_as_a_null_argument()
+    {
+        var builder = new RouterBuilder().Add(Cache("items"));
+
+        var act = () => builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = null!, ClockRegressionBound = TimeSpan.Zero }, _ => { });
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("options.Groups");
+    }
+
+    [Fact]
+    public void The_pause_settings_are_read_from_the_router_section()
+    {
+        var config = Config(("FailureLimit", "5"), ("FailureWindow", "00:20:00"), ("ResumeSoak", "00:00:10"), ("HoldAlertAfter", "00:45:00"), ("MaxReadingAge", "00:01:00"));
+
+        var settings = Reader(config)();
+
+        settings.FailureLimit.Should().Be(5);
+        settings.Window.Should().Be(TimeSpan.FromMinutes(20));
+        settings.Soak.Should().Be(TimeSpan.FromSeconds(10));
+        settings.AlertAfter.Should().Be(TimeSpan.FromMinutes(45));
+        settings.ReadingAge.Should().Be(TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public void Unset_pause_settings_keep_the_defaults()
+    {
+        var settings = Reader(Config())();
+        var defaults = new InstanceMovePauseSettings();
+
+        settings.Should().BeEquivalentTo(new { defaults.FailureLimit, defaults.Window, defaults.Soak, defaults.AlertAfter, defaults.ReadingAge });
+    }
+
+    [Theory]
+    [InlineData("FailureLimit", "0")]
+    [InlineData("FailureWindow", "00:00:00")]
+    [InlineData("ResumeSoak", "-00:00:01")]
+    [InlineData("HoldAlertAfter", "-00:01:00")]
+    [InlineData("MaxReadingAge", "00:00:00")]
+    public async Task A_pause_setting_out_of_range_fails_the_start(string setting, string value)
+    {
+        var config = Config((setting, value));
+        using var host = new HostBuilder().ConfigureServices(services => InstanceMovePauseOptions.Register(services, config.GetSection(Pause))).Build();
+
+        var start = () => host.StartAsync(TestContext.Current.CancellationToken);
+
+        await start.Should().ThrowAsync<OptionsValidationException>().WithMessage("*KeyMove:Pause*");
+    }
+
+    [Fact]
+    public void A_reload_out_of_range_keeps_the_last_valid_pause_settings_and_a_valid_one_applies()
+    {
+        var config = Config(("FailureLimit", "4"));
+        using var provider = Provider(config);
+        var read = InstanceMovePauseOptions.Reader(provider.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>());
+        read().FailureLimit.Should().Be(4);
+
+        config[$"{Pause}:FailureLimit"] = "0";
+
+        // The options monitor validates as the section reloads, and throws to whoever raised the reload.
+        _ = Record.Exception(config.Reload);
+        read().FailureLimit.Should().Be(4, "a refused reload keeps the last valid settings");
+        config[$"{Pause}:FailureLimit"] = "many";
+        _ = Record.Exception(config.Reload);
+        read().FailureLimit.Should().Be(4, "a value the binder cannot read is refused like one out of range");
+
+        config[$"{Pause}:FailureLimit"] = "6";
+        config.Reload();
+        read().FailureLimit.Should().Be(6);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_group_holds_its_cache_streams_only_while_broadcast_is_on(bool broadcast)
+    {
+        var builder = new RouterBuilder().Add(Cache("items"));
+
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { BroadcastEnabled = broadcast, KeyNamespace = "app" });
+
+        if (broadcast)
+        {
+            streams.KeysOf(Group).Should().NotBeEmpty();
+            streams.Caches.Should().Equal("items");
+        }
+        else
+        {
+            streams.KeysOf(Group).Should().BeEmpty("no invalidation reaches a stream with broadcast off, so the group drains as a plain cache");
+            streams.Caches.Should().BeEmpty();
+        }
+    }
+
+    private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>
+        new ConfigurationBuilder().AddInMemoryCollection(values.ToDictionary(value => $"{Pause}:{value.Key}", value => (string?)value.Value)).Build();
+
+    private static ServiceProvider Provider(IConfigurationRoot config)
+    {
+        var services = new ServiceCollection();
+        InstanceMovePauseOptions.Register(services, config.GetSection(Pause));
+        return services.BuildServiceProvider();
+    }
+
+    private static Func<InstanceMovePauseSettings> Reader(IConfigurationRoot config)
+    {
+        var provider = Provider(config);
+        return InstanceMovePauseOptions.Reader(provider.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>());
+    }
+
+    private static RouterCacheRegistration<Item> Cache(string name) =>
+        new() { Name = name, Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key };
+
+    private static IntFlagStageSource Stages() => new((_, _, _) => ValueTask.FromResult(0));
+
+    private static IRedisConnector Connector() => InterceptingProxy.Wrap<IRedisConnector>(null!, (_, _) => null);
+}

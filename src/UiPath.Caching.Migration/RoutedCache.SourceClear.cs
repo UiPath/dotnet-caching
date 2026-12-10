@@ -1,9 +1,12 @@
+using System.Globalization;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
 internal sealed partial class RoutedCache<T>
 {
+    private const string ClearNotAttested = "Cache '{0}' can clear its in-place source during a key move only after KeyMoveBuilder.AttestSharedSourceFence: every writer of the source must take its shared clear fence.";
+
     private static async Task ReleaseLateClearAsync(Task<ISourceClearLease?> acquisition)
     {
         if (await acquisition.ConfigureAwait(false) is { } lease)
@@ -33,6 +36,11 @@ internal sealed partial class RoutedCache<T>
             if (source is not IClearableKeyMoveSource<T>)
             {
                 throw ClearDisabled();
+            }
+
+            if (!_sourceClearAttested)
+            {
+                throw new NotSupportedException(string.Format(CultureInfo.InvariantCulture, ClearNotAttested, _registration.Name));
             }
 
             admission.Move = (_library as KeyMoveClient<T>)?.TryEnterIdleSourceOperation()

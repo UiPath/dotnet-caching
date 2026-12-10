@@ -23,6 +23,12 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     public static InstanceStreams Of(IEnumerable<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, CacheOptions options)
     {
         var keys = new PrefixStrategy(RedisKeyspaces.Streams, options);
+        if (!options.BroadcastEnabled)
+        {
+            // With broadcast off no invalidation reaches a stream, so a group holds and drains none: its caches move as plain caches.
+            return new InstanceStreams(new Dictionary<string, Streams>(StringComparer.Ordinal), keys.GetRedisKey(string.Empty).ToString());
+        }
+
         var moved = groups.ToHashSet(StringComparer.Ordinal);
         var byGroup = routed.Where(entry => moved.Contains(entry.Value.Group))
             .GroupBy(entry => entry.Value.Group, StringComparer.Ordinal)

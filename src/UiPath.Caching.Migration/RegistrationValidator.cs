@@ -15,6 +15,7 @@ internal static class RegistrationValidator
 {
     internal const string ExpectedReplicasPerMasterSetting = "ExpectedReplicasPerMaster";
     internal const string EvictionPolicySetting = "EvictionPolicy";
+    internal const string ClockSkewBoundSetting = "ClockSkewBound";
     private const string NoEvictionPolicy = "noeviction";
     private const string AllKeysPolicyPrefix = "allkeys-";
     private const string VolatilePolicyPrefix = "volatile-";
@@ -101,6 +102,11 @@ internal static class RegistrationValidator
             violations.Add($"{keyMove.Path}:{EvictionPolicySetting} must name a Redis maxmemory-policy, such as noeviction or volatile-lru.");
         }
 
+        if (!TryReadClockSkewBound(keyMove, out _))
+        {
+            violations.Add($"{keyMove.Path}:{ClockSkewBoundSetting} must be a positive duration, or -00:00:00.001 to turn the server clock check off.");
+        }
+
         return violations;
     }
 
@@ -122,6 +128,25 @@ internal static class RegistrationValidator
             .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
             .OrderBy(property => property.Name, StringComparer.Ordinal)
             .Select(property => $"{prefix}.{property.Name}={Render(property.GetValue(options))}");
+
+    /// <summary>The configured bound on a server clock's distance from this node's; false when it is neither positive nor infinite, null when it is unset.</summary>
+    internal static bool TryReadClockSkewBound(IConfigurationSection keyMove, out TimeSpan? bound)
+    {
+        bound = null;
+        var text = keyMove[ClockSkewBoundSetting];
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!TimeSpan.TryParse(text.Trim(), CultureInfo.InvariantCulture, out var value) || (value <= TimeSpan.Zero && value != Timeout.InfiniteTimeSpan))
+        {
+            return false;
+        }
+
+        bound = value;
+        return true;
+    }
 
     /// <summary>The configured replica count; false when the value is not a whole number of 0 or more, null when it is unset.</summary>
     internal static bool TryReadReplicas(IConfigurationSection keyMove, out int? replicas)

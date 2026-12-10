@@ -19,6 +19,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     private readonly RouterCore _core;
     private readonly bool _moveManaged;
+    private readonly bool _sourceClearAttested;
     private readonly bool _inKeyMoveGroup;
     private readonly RouterCacheRegistration<T> _registration;
     private readonly GroupCutover? _cutover;
@@ -53,9 +54,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
     /// <param name="version">The value <see cref="RouterCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
-    public RoutedCache(RouterCore core, RouterCacheRegistration<T> registration, string? version = null, bool moveManaged = false)
+    /// <param name="sourceClearAttested">Whether <see cref="KeyMoveBuilder.AttestSharedSourceFence"/> was called, which a source Clear of a moved cache needs.</param>
+    public RoutedCache(RouterCore core, RouterCacheRegistration<T> registration, string? version = null, bool moveManaged = false, bool sourceClearAttested = false)
     {
         _core = core;
+        _sourceClearAttested = sourceClearAttested;
         _moveManaged = moveManaged || registration.KeyMove is not null;
         _inKeyMoveGroup = moveManaged;
         _registration = registration;
@@ -88,8 +91,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         string? version = null,
         Func<string, IPathClient<T>>? versionClient = null,
         IVersionSweep? sweep = null,
-        TopicKey? directTopic = null)
-        : this(core, registration, version) => Prepare(library, topics, events, ownSource, versionClient is null ? null : new VersionClients<IPathClient<T>>(versionClient), sweep, directTopic).Commit();
+        TopicKey? directTopic = null,
+        bool sourceClearAttested = false)
+        : this(core, registration, version, sourceClearAttested: sourceClearAttested) => Prepare(library, topics, events, ownSource, versionClient is null ? null : new VersionClients<IPathClient<T>>(versionClient), sweep, directTopic).Commit();
 
     public TopicKey? Topic => _topicHandle is null ? null : _topic;
 

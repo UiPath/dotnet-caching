@@ -83,7 +83,7 @@ public sealed class RouterBuilder
     internal KeyMoveSetup? KeyMove { get; private set; }
 
     /// <summary>The instance move: its source connector and stage source; null when the router runs none.</summary>
-    internal InstanceMoveOptions? InstanceMove { get; private set; }
+    internal InstanceMoveSpec? InstanceMove { get; private set; }
 
     /// <summary>The groups that have an instance move; a set cache of one starts closed, as a cache the key move setup names does.</summary>
     internal HashSet<string> InstanceMoveGroups { get; } = new(StringComparer.Ordinal);
@@ -164,7 +164,8 @@ public sealed class RouterBuilder
                 core,
                 registration,
                 version,
-                moveManaged: KeyMove?.Caches.Any(cache => cache.Name == registration.Name) == true)));
+                moveManaged: KeyMove?.Caches.Any(cache => cache.Name == registration.Name) == true,
+                sourceClearAttested: _keyMove?.Builder.SharedSourceFenceAttested == true)));
         return this;
     }
 
@@ -428,19 +429,21 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Registers the groups and caches of an instance move from <see cref="InstanceMoveOptions.Source"/> to this router's connection, as <see cref="UseKeyMove"/> registers a key move; a router runs one of them.</summary>
-    internal RouterBuilder UseInstanceMove(InstanceMoveOptions options, Action<KeyMoveBuilder> configure)
+    public RouterBuilder UseInstanceMove(InstanceMoveOptions options, Action<KeyMoveBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.Groups);
         ArgumentNullException.ThrowIfNull(configure);
         RefuseSecondMove();
 
         // The shape only; the reads of both sides are checked once the router is built.
-        options.Validate(RedisReadFrom.Master, RedisReadFrom.Master, keyMoveConfigured: false);
+        var move = options.ToSpec();
+        move.Validate(RedisReadFrom.Master, RedisReadFrom.Master, keyMoveConfigured: false);
         var builder = new KeyMoveBuilder();
         configure(builder);
-        _keyMove = (options.StageSource, builder);
-        InstanceMove = options;
-        InstanceMoveGroups.UnionWith(options.Groups);
+        _keyMove = (move.StageSource, builder);
+        InstanceMove = move;
+        InstanceMoveGroups.UnionWith(move.Groups);
         return this;
     }
 

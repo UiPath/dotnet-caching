@@ -120,6 +120,36 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData("both", false, null)]
+    [InlineData("both", true, "broadcast_disabled_with_streams")]
+    [InlineData("destination", false, "broadcast_unavailable")]
+    [InlineData("source", false, "broadcast_unavailable")]
+    public async Task Broadcast_off_on_both_sides_passes_the_broadcast_check_only_with_no_stream_cache(string off, bool streamCache, string? reason)
+    {
+        var (input, target) = CopyCase();
+        var broadcast = off switch
+        {
+            "both" => input.Broadcast with { Source = InstanceBroadcast.Disabled, Destination = InstanceBroadcast.Disabled },
+            "destination" => input.Broadcast with { Destination = InstanceBroadcast.Disabled },
+            _ => input.Broadcast with { Source = InstanceBroadcast.Disabled },
+        };
+        input = input with { Broadcast = broadcast, Caches = [.. input.Caches.Select(cache => cache with { Streams = streamCache })] };
+
+        var decision = await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+        var refused = decision.Failures.Where(failure => failure.Gate == "instance.broadcast_durability").Select(failure => failure.Reason).ToArray();
+        if (reason is null)
+        {
+            refused.Should().BeEmpty();
+            decision.Approval.Should().NotBeNull();
+        }
+        else
+        {
+            refused.Should().Contain(failure => failure.Contains(reason, StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
     [InlineData("unchanged", true)]
     [InlineData("canary_written", false)]
     [InlineData("drained_at_moved", false)]

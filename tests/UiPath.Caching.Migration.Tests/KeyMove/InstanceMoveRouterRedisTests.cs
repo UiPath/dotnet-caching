@@ -31,7 +31,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     private readonly List<ServiceProvider> _providers = [];
     private ConnectionMultiplexer? _src;
     private ConnectionMultiplexer? _dst;
-    private InstanceMoveOptions? _move;
+    private InstanceMoveSpec? _move;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -80,6 +80,24 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
         listening.Takes(RecordSide.Src).Should().BeTrue();
         listening.Takes(RecordSide.Dst).Should().BeFalse();
+    }
+
+    [Fact]
+    public void The_router_reads_the_pause_settings_and_the_server_clock_bound_from_its_key_move_section()
+    {
+        var provider = Router(configure: settings =>
+        {
+            settings[$"{Section}:KeyMove:Pause:FailureLimit"] = "5";
+            settings[$"{Section}:KeyMove:Pause:ResumeSoak"] = "00:00:10";
+            settings[$"{Section}:KeyMove:ClockSkewBound"] = "00:00:07";
+        });
+
+        var setup = ((Router)provider.GetRequiredService<IRouter>()).KeyMove!.Setup;
+
+        var pause = setup.PauseSettings!();
+        pause.FailureLimit.Should().Be(5);
+        pause.Soak.Should().Be(TimeSpan.FromSeconds(10));
+        setup.State.ClockSkewBound.Should().Be(TimeSpan.FromSeconds(7));
     }
 
     [Fact]
@@ -389,6 +407,27 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task A_router_with_broadcast_off_hands_its_gates_a_disabled_broadcast_and_no_stream_cache()
+    {
+        var provider = Router(configure: settings => settings[$"{Section}:BroadcastEnabled"] = "false");
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = router.InstanceGates! };
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+        try
+        {
+            var parts = host.NodeParts.Gates!;
+
+            parts.Broadcast.Should().Be(new InstanceMoveBroadcast(InstanceBroadcast.Disabled, InstanceBroadcast.Disabled, false, false));
+            parts.StreamCaches.Should().BeEmpty();
+            parts.ReceivingStreams(Group).Should().BeEmpty();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_host_refuses_a_router_key_prefix_that_differs_from_the_prefix_of_its_connection()
     {
         var provider = Router(redis: options => options.KeyPrefix = $"{{x{_id}}}:");
@@ -570,7 +609,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
     }
 
-    private InstanceMoveOptions TaggedSource() => _move! with { Source = new PrefixingConnector(_src!, $"{{s{_id}}}:") };
+    private InstanceMoveSpec TaggedSource() => _move! with { Source = new PrefixingConnector(_src!, $"{{s{_id}}}:") };
 
     private async Task<string> PublishedStreamAsync(IServiceProvider provider, string eventName)
     {
@@ -621,7 +660,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
         configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var move = _move = new InstanceMoveOptions(Group, [Group], source ?? SourceConnector(app), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = Bound };
+        var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound };
+        _move = move.ToSpec();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
         services.AddCaching(configuration, builder =>

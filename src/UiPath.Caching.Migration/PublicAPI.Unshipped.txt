@@ -472,3 +472,19 @@ UiPath.Caching.Migration.IKeyMoveOperations.ReadClaimAsync(string! group, System
 UiPath.Caching.Migration.KeyMoveClaimConfirmations
 const UiPath.Caching.Migration.KeyMoveClaimConfirmations.Certify = "settle the open move claim with the end its records show" -> string!
 const UiPath.Caching.Migration.KeyMoveClaimConfirmations.Release = "delete the move claim a stopped or lost move left behind" -> string!
+UiPath.Caching.Migration.InstanceMoveOptions
+UiPath.Caching.Migration.InstanceMoveOptions.InstanceMoveOptions() -> void
+UiPath.Caching.Migration.InstanceMoveOptions.Source.get -> UiPath.Caching.Redis.IRedisConnector!
+UiPath.Caching.Migration.InstanceMoveOptions.Source.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.StageSource.get -> UiPath.Caching.KeyMove.IMigrationStageSource!
+UiPath.Caching.Migration.InstanceMoveOptions.StageSource.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.Groups.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.Migration.InstanceMoveOptions.Groups.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.ClockRegressionBound.get -> System.TimeSpan?
+UiPath.Caching.Migration.InstanceMoveOptions.ClockRegressionBound.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.SlotIndependent.get -> bool
+UiPath.Caching.Migration.InstanceMoveOptions.SlotIndependent.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.get -> string?
+UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.init -> void
+UiPath.Caching.Migration.RouterBuilder.UseInstanceMove(UiPath.Caching.Migration.InstanceMoveOptions! options, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.KeyMoveBuilder.AttestSharedSourceFence() -> UiPath.Caching.Migration.KeyMoveBuilder!

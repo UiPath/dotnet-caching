@@ -92,7 +92,15 @@ internal static class InstanceCapabilityGates
     {
         const string gate = BroadcastDurabilityGate;
         var broadcast = input.Broadcast;
-        if (!Supports(source, broadcast.Source) || !Supports(destination, broadcast.Destination))
+        // Broadcast off on both sides moves plain caches; off on one side only is refused like a missing transport.
+        if (broadcast is { Source: InstanceBroadcast.Disabled, Destination: InstanceBroadcast.Disabled })
+        {
+            if (input.Caches.Any(cache => cache.Streams))
+            {
+                yield return new GateFailure(gate, "broadcast_disabled_with_streams");
+            }
+        }
+        else if (!Supports(source, broadcast.Source) || !Supports(destination, broadcast.Destination))
         {
             yield return new GateFailure(gate, "broadcast_unavailable:XADD/XREADGROUP_or_PUBLISH/SUBSCRIBE");
         }

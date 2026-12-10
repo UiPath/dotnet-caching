@@ -191,8 +191,11 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         string[] groups = twoGroups ? [Group, Other] : [Group];
         (string Name, string Group)[] caches = twoGroups ? [(CacheName, Group), (SecondCache, Group), (OtherCache, Other)] : [(CacheName, Group)];
-        var move = new InstanceMoveOptions(Group, groups, new PrefixingConnector(_src!, $"{{s{_id}}}:"), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)))
+        var move = new InstanceMoveOptions
         {
+            Groups = groups,
+            Source = new PrefixingConnector(_src!, $"{{s{_id}}}:"),
+            StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)),
             ClockRegressionBound = Bound,
             SlotIndependent = slotIndependent,
         };

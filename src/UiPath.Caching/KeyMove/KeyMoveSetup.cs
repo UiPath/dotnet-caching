@@ -27,6 +27,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>Told of every alert of the node and the leader.</summary>
     public Action<KeyMoveAlert>? Alert { get; init; }
 
+    /// <summary>The pause settings of an instance move, read on each leader pass; null uses the defaults.</summary>
+    public Func<InstanceMovePauseSettings>? PauseSettings { get; init; }
+
     /// <summary>Whether the mover finished a pass for <c>(group, direction)</c> after the acknowledgement of copying; null uses the pass records the mover stores, which leaves the confirming pass pending while no mover has finished a pass.</summary>
     public Func<string, string, CancellationToken, Task<bool>>? MoverFinishedPass { get; init; }
 
