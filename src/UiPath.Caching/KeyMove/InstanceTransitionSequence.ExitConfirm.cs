@@ -12,7 +12,7 @@ internal sealed partial class InstanceTransitionSequence
     private const string ExitGenerationMalformed = "the confirmed exit generation is not a server generation";
 
     /// <summary>After a clean settle pass: confirms on the kept primary, releases the settle and enters the kept side first; it never commits the exit.</summary>
-    internal async Task<TransitionResult> ConfirmExitAsync(string group, SequenceOptions sequence, CancellationToken cancellationToken)
+    public async Task<TransitionResult> ConfirmExitAsync(string group, SequenceOptions sequence, CancellationToken cancellationToken)
     {
         var episode = StartEpisode(group, sequence);
         if (await CheckStartAsync(group, episode, cancellationToken).ConfigureAwait(false) is { } blocked)
@@ -30,6 +30,12 @@ internal sealed partial class InstanceTransitionSequence
             await witness.ConfirmExitSettleAsync(group, settle).ConfigureAwait(false) != MoveScripts.Written)
         {
             return new TransitionResult(TransitionOutcome.ExitSettling, Detail: ExitSettleOpen);
+        }
+
+        // The kept enter is the commit point of the exit, so the hooks run before the release.
+        if (episode.Sequence.BeforeCommit is { } hook && await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
         }
 
         return await ReleaseExitAsync(group, state, settle, keptEntered: false, episode, cancellationToken).ConfigureAwait(false);
@@ -119,11 +125,39 @@ internal sealed partial class InstanceTransitionSequence
             ?? await CommitEnteredExitAsync(group, state.Id, episode, cancellationToken).ConfigureAwait(false);
     }
 
+    // A released exit whose kept side has not entered yet is still before its commit point, so a resume runs the commit hook first.
+    private async Task<TransitionResult> EnterReleasedExitAsync(string group, StateRecord state, ExitSettleRecord released, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.Sequence.BeforeCommit is { } hook && !await KeptHoldsTargetAsync(group, released.Kept, state, cancellationToken).ConfigureAwait(false) &&
+            await hook(cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
+        return await EnterExitAsync(group, state, released, ExitSettleRecord.ConfirmedGeneration(state)!, episode, cancellationToken).ConfigureAwait(false);
+    }
+
+    // An unreadable kept control counts as not entered, so the hook runs.
+    private async Task<bool> KeptHoldsTargetAsync(string group, RecordSide kept, StateRecord state, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await HoldsTargetAsync(group, kept, state, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return false;
+        }
+    }
+
     // Both sides hold the target, so the released settle lets the exit commit and turn durable; a gated exit refreshes its evidence as a resume does.
-    private async Task<TransitionResult> CommitEnteredExitAsync(string group, string id, Episode episode, CancellationToken cancellationToken) =>
-        await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { Durable: false } entered && entered.Id == id
+    private async Task<TransitionResult> CommitEnteredExitAsync(string group, string id, Episode episode, CancellationToken cancellationToken)
+    {
+        episode.ExitEntered = true;
+        return await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { Durable: false } entered && entered.Id == id
             ? await CompletePendingAsync(group, entered, episode, resume: true, cancellationToken).ConfigureAwait(false)
             : new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the exit being committed");
+    }
 
     private async Task<TransitionResult> ReopenExitAsync(string group, ExitSettleRecord settle, Episode episode, CancellationToken cancellationToken)
     {

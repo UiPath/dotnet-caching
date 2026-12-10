@@ -4,6 +4,7 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceTransitionSequence
 {
+    internal const string ExitOutsideSettle = "a two-copy exit commits only through its published settle";
     private const string RecoveryExitProven = "wr:exit-known";
 
     public TransitionResult? CheckPreparation(StateRecord state, string target, string direction)
@@ -19,7 +20,7 @@ internal sealed partial class InstanceTransitionSequence
     private static bool IsWitnessExit(string target, string direction, string prior, string priorDirection) =>
         InstanceWitness.IsTwoCopyStage(prior, priorDirection) && !InstanceWitness.IsTwoCopyStage(target, direction);
 
-    // This is the delivery seam for a staged two-copy exit. Until it exists, leave the old state in effect.
+    // A plain transition never commits a two-copy exit; the exit publication and its confirmation do.
     private static bool ExitRequiresWitnessGate(string target, string direction, string previous) =>
         previous.Split(':') is [var prior, var priorDirection, ..] && IsWitnessExit(target, direction, prior, priorDirection);
 
@@ -223,7 +224,8 @@ internal sealed partial class InstanceTransitionSequence
             stored is { Durable: true } && IsWitnessExit(target, direction, stored.State, stored.Direction) ||
             stored is { Durable: false } && ExitRequiresWitnessGate(target, direction, stored.Prev))
         {
-            return StagedExitBlocked();
+            report?.Invoke(BarrierStuckAlert, ExitOutsideSettle);
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: ExitOutsideSettle);
         }
 
         if (unproven && target is KeyMoveStates.Done or KeyMoveStates.Off)

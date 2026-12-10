@@ -149,7 +149,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         result.Outcome.Should().Be(resume || stagedExit ? TransitionOutcome.BarrierStuck : TransitionOutcome.StateChanged);
         if (stagedExit && !resume)
         {
-            result.Detail.Should().Contain("the two-copy exit is disabled");
+            result.Detail.Should().Be(InstanceTransitionSequence.ExitOutsideSettle);
         }
 
         kit.Trace.Should().NotContain("dst:transit").And.NotContain("dst:durable");

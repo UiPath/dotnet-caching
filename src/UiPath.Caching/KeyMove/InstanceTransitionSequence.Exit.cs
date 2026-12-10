@@ -14,7 +14,7 @@ internal sealed partial class InstanceTransitionSequence
     private const string ExitSettleFenceRefused = "a control no longer holds the Copied identity, so the exit fence refuses";
 
     /// <summary>Checks the gate, fences the Src and then the Dst, and publishes the exit with its settle record; it never enters, commits or completes the exit.</summary>
-    internal async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
     {
         var episode = StartEpisode(group, sequence);
         if (await CheckStartAsync(group, episode, cancellationToken).ConfigureAwait(false) is { } blocked)
