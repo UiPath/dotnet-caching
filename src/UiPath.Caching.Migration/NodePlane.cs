@@ -41,6 +41,13 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
 
     public GroupRules LiveRulesFor(string group) => node.Monitor.RulesFor(group);
 
+    /// <summary>Reads the group's state now and drops the memo, so the next call follows what was just written.</summary>
+    public async Task RefreshAsync(string group, CancellationToken cancellationToken)
+    {
+        await node.Monitor.RefreshAsync(group, cancellationToken).ConfigureAwait(false);
+        _memo.Forget(group);
+    }
+
     public AdmittedUnit EnterIdle(string group) => node.Gate.EnterIdle(group);
 
     public bool KeepsSourceFallback(string group, string cacheId) => node.Monitor.CurrentState(group)?.KeepsSourceFallback(cacheId) ?? true;

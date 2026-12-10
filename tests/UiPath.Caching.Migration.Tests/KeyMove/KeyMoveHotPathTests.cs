@@ -58,6 +58,33 @@ public sealed class KeyMoveHotPathTests
         reads.Should().Be(2);
     }
 
+    [Fact]
+    public void Rules_read_before_a_forget_are_returned_but_not_kept()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var memo = new RulesMemo(clock, TimeSpan.FromMilliseconds(100));
+        var stale = S0Rules();
+        var fresh = S0Rules();
+        var reads = 0;
+        GroupRules Read(string group)
+        {
+            if (++reads == 1)
+            {
+                // The refresh lands while this call still holds the rules it read.
+                memo.Forget(group);
+                return stale;
+            }
+
+            return fresh;
+        }
+
+        memo.Get("g", Read).Should().BeSameAs(stale);
+
+        memo.Get("g", Read).Should().BeSameAs(fresh, "rules read before the forget must not be served after it");
+        memo.Get("g", Read).Should().BeSameAs(fresh);
+        reads.Should().Be(2);
+    }
+
     [Theory]
     [InlineData("S1")]
     [InlineData("S3")]
