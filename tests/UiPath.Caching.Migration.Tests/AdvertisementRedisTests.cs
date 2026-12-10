@@ -18,6 +18,7 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifetime
 {
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.";
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
     private readonly SignalingTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly Channel<RouterAdvertisement> _writes = Channel.CreateUnbounded<RouterAdvertisement>();
@@ -70,13 +71,16 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         core.UseLibrary(token => new TaskCompletionSource<LibraryParts>(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token));
         var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ObserveWrites(Db)), _key);
         await using var router = new Router(core, Array.Empty<(string, Type, object)>()) { Advertiser = Advertiser(store, core) };
+
+        // The settings' first read arms a timer of the same bound, so it is done before the library's wait is awaited.
+        await WithinBoundAsync(Task.Run(core.StartPollers, Ct), "the settings are read at once");
         var start = Task.Run(router.Start, Ct);
         await _clock.WaitForTimerWhileRunningAsync(bound, start, Ct);
         start.IsCompleted.Should().BeFalse();
         _clock.Advance(bound);
-        await start.WaitAsync(Ct);
+        await WithinBoundAsync(start, "the start bound has passed");
 
-        await _writes.Reader.ReadAsync(Ct);
+        await NextWriteAsync();
         (await store.ReadAsync(Ct)).Should().ContainSingle("the entry needs no started library");
         router.Mode.Should().Be(RouterMode.BypassLibrary);
         (await store.ReadAsync(Ct))[0].Advertisement.Has("byp").Should().BeTrue();
@@ -91,12 +95,12 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         await using var router = new Router(core, Array.Empty<(string, Type, object)>()) { Advertiser = Advertiser(store, core) };
         router.Start();
         router.Mode.Should().Be(RouterMode.Library);
-        await _writes.Reader.ReadAsync(Ct);
+        await NextWriteAsync();
         (await store.ReadAsync(Ct)).Should().ContainSingle();
         (await store.ReadAsync(Ct))[0].Advertisement.Has("byp").Should().BeFalse();
 
         await router.EnterBypassAsync(Ct);
-        (await _writes.Reader.ReadAsync(Ct)).Has("byp").Should().BeTrue("a mode change writes at once, before the next hourly interval");
+        (await NextWriteAsync()).Has("byp").Should().BeTrue("a mode change writes at once, before the next hourly interval");
         (await store.ReadAsync(Ct)).Single().Advertisement.Has("byp").Should().BeTrue();
 
         await router.StopAsync(Ct);
@@ -144,7 +148,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         var key = RouterServiceCollectionExtensions.NodeListKey(stackCache, stackRedis);
         var field = stackCache.SourceUri!.ToString().ToLowerInvariant() + RouterAdvertisement.FieldSuffix;
 
-        await _writes.Reader.ReadAsync(Ct);
+        await NextWriteAsync();
         (await Db.HashExistsAsync(key, field)).Should().BeTrue("the entry lands where the stack's node list is, under the stack's identity");
         router.Advertiser!.Fresh.Should().Be(ownSection ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(150), "the router's section's LivenessWindow plus two intervals");
         if (ownSection)
@@ -190,7 +194,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
             }
 
             var router = await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
-            await _writes.Reader.ReadAsync(Ct);
+            await NextWriteAsync();
             var fields = (await Db.HashKeysAsync("caching:nodes")).Select(field => (string?)field);
             fields.Should().Contain(field => field != null && field.Contains(identity, StringComparison.Ordinal), "the advertisement needs nothing from the library");
             router.Mode.Should().Be(RouterMode.BypassLibrary);
@@ -293,6 +297,22 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
 
     private static RouterAdvertiser Advertiser(RouterAdvertisementStore store, RouterCore core) =>
         new(store, "urn:n1", "b", [new BypassTokens(core)], TimeSpan.FromHours(1), TimeSpan.FromSeconds(1), core.Clock, NullLogger.Instance);
+
+    private static async Task<T> WithinBoundAsync<T>(Task<T> task, string because)
+    {
+        await ((Task)task.WaitAsync(WaitBound, Ct)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        task.IsCompleted.Should().BeTrue(because);
+        return await task;
+    }
+
+    private static async Task WithinBoundAsync(Task task, string because)
+    {
+        await task.WaitAsync(WaitBound, Ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        task.IsCompleted.Should().BeTrue(because);
+        await task;
+    }
+
+    private Task<RouterAdvertisement> NextWriteAsync() => WithinBoundAsync(_writes.Reader.ReadAsync(Ct).AsTask(), "an advertisement is written");
 
     private IDatabase ObserveWrites(IDatabase database) => InterceptingProxy.Wrap(database, (method, args) =>
         method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] { Length: 2 } values, CommandFlags flags]
