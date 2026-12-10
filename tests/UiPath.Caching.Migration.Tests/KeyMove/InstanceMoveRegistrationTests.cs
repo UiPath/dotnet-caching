@@ -114,6 +114,45 @@ public sealed class InstanceMoveRegistrationTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_cache_with_no_source_holds_a_start_only_where_it_waits_for_its_group_to_be_done_and_swept(bool instanceMove)
+    {
+        var builder = new RouterBuilder().Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, WithoutSource = true, RedisKey = key => key });
+
+        var setup = instanceMove
+            ? builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove()!
+            : builder.UseKeyMove(Stages(), moves => Groups(moves, Group)).BuildKeyMove()!;
+
+        var sourceless = ((ISourcelessGroups)setup.Facts).SourcelessCaches(Group);
+        if (instanceMove)
+        {
+            sourceless.Should().BeEmpty();
+        }
+        else
+        {
+            sourceless.Should().Equal("items");
+        }
+    }
+
+    [Fact]
+    public void A_hash_cache_with_no_source_never_reaches_the_instance_exemption_since_registration_refuses_it()
+    {
+        var builder = new RouterBuilder().Add(Cache("items", Group)).AddHash(new RouterHashCacheRegistration<Item>
+        {
+            Name = "fields",
+            Group = Group,
+            WithoutSource = true,
+            RedisKey = key => "l:fields:" + key,
+            PendingWindow = TimeSpan.FromSeconds(30),
+        });
+
+        var act = () => builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*'fields'*cannot move a hash cache*");
+    }
+
+    [Theory]
     [InlineData(true, "{app}:", false)]
     [InlineData(true, "app:", true)]
     [InlineData(false, "{app}:", false)]

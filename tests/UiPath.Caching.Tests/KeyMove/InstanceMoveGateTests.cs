@@ -609,7 +609,8 @@ public sealed partial class InstanceMoveGateTests
     public void The_instance_advert_encoder_includes_only_achieved_readiness()
     {
         var evidence = new InstanceMoveRegistrationEvidence(true, false);
-        evidence.Tokens(Group, PlannerKit.State(), readsBoth: true, receivingGroupsReady: false).Should().Equal("lo", $"im_sw={Group}@10:id10");
+        string[] tokens = [.. evidence.Tokens(), .. InstanceMoveRegistrationEvidence.Tokens(Group, PlannerKit.State().Identity, readsBoth: true, receivingGroupsReady: false)];
+        tokens.Should().Equal("lo", $"im_sw={Group}@10:id10");
     }
 
     [Theory]

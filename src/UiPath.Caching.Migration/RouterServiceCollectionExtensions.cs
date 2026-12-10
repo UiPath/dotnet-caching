@@ -269,6 +269,12 @@ public static class RouterServiceCollectionExtensions
         };
     }
 
+    // The old library is out only when no cache of the move's groups keeps a source; a set cache never has one.
+    internal static bool UsesLibraryOnly(RouterBuilder builder) =>
+        builder.Routed
+            .Where(entry => builder.InstanceMoveGroups.Contains(entry.Value.Group))
+            .All(entry => entry.Value.Sourceless || builder.SetNames.Contains(entry.Key));
+
     private static bool ClearsOnGap(IServiceProvider root)
     {
         var enabled = root.GetServices<ICacheProvider>().Where(provider => provider.Enabled).ToList();
@@ -455,7 +461,7 @@ public static class RouterServiceCollectionExtensions
 
             ConfigureCutover(builder, core, gate, setup, section, keyMove, clock, logger);
 
-            var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, logger);
+            var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, InstanceEvidenceOf(builder, core, keyMove), logger);
             if (advertiser is not null && core.Cutovers is { } attached)
             {
                 attached.OwnField = advertiser.Field;
@@ -595,7 +601,7 @@ public static class RouterServiceCollectionExtensions
             logger.LogWarning("UseCutoverWhen is set but the application has no KeyNamespace, so the cutover gate cannot attribute nodes to this application and stays closed.");
         }
     }
-    private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, ILogger logger)
+    private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, ILogger logger)
     {
         var sources = new List<IAdvertisementTokens> { new BypassTokens(core), new ScopeTokens(setup.Scope) };
         if (core.Cutovers is { } cutovers)
@@ -609,7 +615,22 @@ public static class RouterServiceCollectionExtensions
                 core.WriteFormats is not { } formats || formats.FormatSettled(group)));
         }
 
+        if (instance is not null)
+        {
+            sources.Add(instance);
+        }
+
         return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger) { Mirror = setup.SourceStore };
+    }
+
+    private static InstanceEvidenceTokens? InstanceEvidenceOf(RouterBuilder builder, RouterCore core, KeyMoveNode? keyMove)
+    {
+        if (builder.InstanceMove is not { } move || keyMove is null)
+        {
+            return null;
+        }
+
+        return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination);
     }
 
     private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions)
