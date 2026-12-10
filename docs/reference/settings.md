@@ -289,6 +289,25 @@ These settings belong under `KeyMove` in the section passed to `AddCachingRouter
 | `KeyMove:MoverPollInterval` | `00:00:02` | 1 ms through 4,294,967,294 ms. How often the mover host checks state and units. |
 | `KeyMove:PromotionTimeout` | `00:00:20` | Positive duration. How long a read can spend promoting one key before giving up. |
 
+### Router key move mover pace
+
+These settings belong under `KeyMove:Mover` in the section passed to `AddCachingRouter`. Rates count per scan unit, one per Redis primary. The router validates them at startup and reads changes live. A reload the validator refuses leaves the last valid rates in use. Each dry run reads at the starting rate in force when it begins, never ramps up, and slows on an amber reading until it ends.
+
+| Key | Default | Valid values and effect |
+|---|---|---|
+| `KeyMove:Mover:StartKeysPerSecond` | `100` | At least `0.1`, from `MinKeysPerSecond` to `MaxKeysPerSecond`. The rate a unit starts at, and the rate of the dry run and its estimate. |
+| `KeyMove:Mover:StartBytesPerSecond` | `1048576` | At least `1024`, from `MinBytesPerSecond` to `MaxBytesPerSecond`. The byte rate a unit starts at. |
+| `KeyMove:Mover:MinKeysPerSecond` | `1` | At least `0.1`. The floor a unit backs off to. |
+| `KeyMove:Mover:MinBytesPerSecond` | `16384` | At least `1024`. The byte floor a unit backs off to. |
+| `KeyMove:Mover:MaxKeysPerSecond` | `10000` | At least `0.1`. The ceiling a unit ramps up to. |
+| `KeyMove:Mover:MaxBytesPerSecond` | `268435456` | At least `1024`. The byte ceiling a unit ramps up to. |
+| `KeyMove:Mover:IncreaseStep` | `0.1` | Finite, not negative. The fraction a unit's rate grows by at each increase. |
+| `KeyMove:Mover:IncreaseInterval` | `00:01:00` | Positive, at most 1 hour. Time between two increases while the unit moves keys and Redis stays healthy. |
+| `KeyMove:Mover:GlobalKeysPerSecond` | `0`, no cap | `0`, or at least `0.1`. A cap across all units of the process. |
+| `KeyMove:Mover:GlobalBytesPerSecond` | `0`, no cap | `0`, or at least `1024`. A byte cap across all units of the process. |
+
+The health limits that make a unit back off (CPU, memory, replication lag, mover latency and timeouts) and the move windows bind from the same section, under the property names of the mover options.
+
 ## Queue caches (`UiPath.Caching.Queue`)
 
 The queue package's `AddQueueMemory` / `AddQueueRedis` / `AddQueueInMemoryRedis` bind from the **same sections as the core providers** by default — `Caching:InMemory`, `Caching:Redis`, `Caching:InMemoryRedis` — into their own options types. A key both types declare (`Enabled`, `DefaultExpiration`, `LocalMaxExpiration`, …) therefore configures both the core cache and the set cache of that backing; keys one type lacks are ignored by the binder. Pass a section name to any of the three to bind from elsewhere — `appsettings.all.json` lists them under a `Caching:Queue` section of their own for that reason, so each set of keys is visible separately from the core provider it would otherwise share a section with. The Redis tier of the multilayer set cache reuses `RedisCacheOptions` and `RedisSetCacheOptions`, but `AddQueueInMemoryRedis` binds neither: `RedisSetCacheOptions` is bound only by an `AddQueueRedis` call, so a layout that moves it to `Caching:Queue:Redis` needs `AddQueueRedis("Queue:Redis")` alongside the multilayer registration.

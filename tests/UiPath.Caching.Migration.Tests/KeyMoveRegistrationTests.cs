@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
@@ -9,6 +11,8 @@ namespace UiPath.Caching.Migration.Tests;
 // UseKeyMove: what a build accepts, each rule that refuses, and the traits and key map the setup carries.
 public class KeyMoveRegistrationTests
 {
+    private const string MoverStart = "Router:KeyMove:Mover:StartKeysPerSecond";
+
     private static readonly string[] ExpectedCacheIds = ["a", "b"];
 
     [Fact]
@@ -193,6 +197,56 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
+    public static void The_mover_rates_bind_from_the_router_KeyMove_Mover_section_and_follow_a_reload()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [MoverStart] = "5",
+            ["Router:KeyMove:Mover:MaxKeysPerSecond"] = "50",
+            ["Router:KeyMove:Mover:CpuRedPercent"] = "80",
+            ["Router:KeyMove:Mover:Windows:0:Start"] = "01:00:00",
+            ["Router:KeyMove:Mover:Windows:0:End"] = "05:00:00",
+        }).Build();
+        using var provider = MoverHost(config).BuildServiceProvider();
+        var rates = provider.GetRequiredService<IOptionsMonitor<KeyMoveMoverOptions>>();
+
+        rates.CurrentValue.StartKeysPerSecond.Should().Be(5);
+        rates.CurrentValue.MaxKeysPerSecond.Should().Be(50);
+        rates.CurrentValue.CpuRedPercent.Should().Be(80);
+        rates.CurrentValue.Windows.Should().ContainSingle().Which.End.Should().Be(TimeSpan.FromHours(5));
+        config[MoverStart] = "7";
+        config.Reload();
+
+        rates.CurrentValue.StartKeysPerSecond.Should().Be(7, "the mover reads its rates on each evaluation");
+    }
+
+    [Fact]
+    public static async Task A_mover_rate_under_the_floor_fails_the_start_and_a_reload_to_it_keeps_the_last_valid_rates()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [MoverStart] = "0.05" }).Build();
+        using (var refused = new HostBuilder().ConfigureServices(services => MoverHost(config, services)).Build())
+        {
+            var start = () => refused.StartAsync(TestContext.Current.CancellationToken);
+            await start.Should().ThrowAsync<OptionsValidationException>().WithMessage("*StartKeysPerSecond*");
+        }
+
+        config[MoverStart] = "5";
+        using var provider = MoverHost(config).BuildServiceProvider();
+        var rates = LastGoodOptions.Over(provider.GetRequiredService<IOptionsMonitor<KeyMoveMoverOptions>>());
+        rates.CurrentValue.StartKeysPerSecond.Should().Be(5);
+        config[MoverStart] = "0.05";
+
+        // The options monitor validates as the section reloads, and throws to whoever raised the reload.
+        _ = Record.Exception(config.Reload);
+
+        rates.CurrentValue.StartKeysPerSecond.Should().Be(5);
+        config[MoverStart] = "fast";
+        _ = Record.Exception(config.Reload);
+
+        rates.CurrentValue.StartKeysPerSecond.Should().Be(5, "a value the binder cannot read is refused like one the validator refuses");
+    }
+
+    [Fact]
     public static void An_invalid_registration_fails_the_host_build_and_no_registration_changes_nothing()
     {
         var services = new ServiceCollection().AddLogging();
@@ -306,6 +360,16 @@ public class KeyMoveRegistrationTests
         ("caches that share a pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a", standardPattern: "lib:n:*")).AddCache(Cache("b", standardPattern: "lib:n:*"))), "ownership predicate"),
         ("caches with versions that share a standard pattern without predicates", () => Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Versioned("a", "2")).AddCache(Versioned("b", "3"))), "ownership predicate"),
     ];
+
+    private static IServiceCollection MoverHost(IConfiguration configuration, IServiceCollection? services = null) =>
+        (services ?? new ServiceCollection()).AddLogging().AddCachingRouter(
+            configuration,
+            router => router
+                .UseLibraryWhen(_ => true)
+                .UseEnvelope(new Support.InPlaceEnvelopeProxy())
+                .Add(Router("a", "g1"))
+                .UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a"))),
+            "Router");
 
     private static RouterBuilder Valid() => Builder(Routed("a", "g1")).UseKeyMove(new Stage(), p => p.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddCache(Cache("a")));
 

@@ -26,7 +26,7 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
             {
                 return _good = _inner.CurrentValue;
             }
-            catch (OptionsValidationException)
+            catch (Exception ex) when (ex is OptionsValidationException or InvalidOperationException)
             {
                 return _good ??= new KeyMoveMoverOptions();
             }

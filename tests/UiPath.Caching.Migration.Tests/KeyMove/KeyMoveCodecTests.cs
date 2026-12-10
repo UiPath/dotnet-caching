@@ -527,6 +527,30 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_dry_run_takes_its_starting_rate_from_the_router_KeyMove_Mover_section()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var router = await ReadyDryRunRouterAsync(new Unpaced(), configureSettings: settings => settings["RouterCaching:KeyMove:Mover:StartKeysPerSecond"] = "2");
+        await Db.StringSetAsync(L("key"), OldClientBytes(InPlace.Envelope, new Item("value")), TimeSpan.FromDays(1));
+
+        var report = await router.DryRunAsync(Group, cancellationToken: Ct);
+
+        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(500));
+    }
+
+    [Fact]
+    public async Task A_dry_run_over_mover_rates_the_validator_refuses_runs_on_the_last_valid_ones()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var router = await ReadyDryRunRouterAsync(new Unpaced(), services => services.Configure<KeyMoveMoverOptions>(options => options.StartKeysPerSecond = 0.01));
+        await Db.StringSetAsync(L("key"), OldClientBytes(InPlace.Envelope, new Item("value")), TimeSpan.FromDays(1));
+
+        var report = await router.DryRunAsync(Group, cancellationToken: Ct);
+
+        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(10), "the defaults start at 100 keys per second");
+    }
+
+    [Fact]
     public async Task UseKeyMove_binds_the_application_claim_to_the_running_leader()
     {
         Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
@@ -641,9 +665,9 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         _ => router,
     };
 
-    private async Task<Router> ReadyDryRunRouterAsync(IMoveRate rate, Action<IServiceCollection>? configureServices = null)
+    private async Task<Router> ReadyDryRunRouterAsync(IMoveRate rate, Action<IServiceCollection>? configureServices = null, Action<Dictionary<string, string?>>? configureSettings = null)
     {
-        var (provider, _, _) = await HostAsync(InPlace.Envelope, rate: rate, configureServices: configureServices);
+        var (provider, _, _) = await HostAsync(InPlace.Envelope, rate: rate, configureServices: configureServices, configureSettings: configureSettings);
         var router = (Router)provider.GetRequiredService<IRouter>();
         (await router.KeyMove!.Runtime!.Commands.InitAsync(Group, ["items"], Ct)).Should().NotBeNull();
         return router;
