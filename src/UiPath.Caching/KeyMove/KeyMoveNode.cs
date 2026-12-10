@@ -251,6 +251,9 @@ internal sealed partial class KeyMoveNode
     internal Task<StepOutcome?> StepDriverAsync(string group, CancellationToken cancellationToken) =>
         _driver?.StepAsync(group, cancellationToken) ?? Task.FromResult<StepOutcome?>(null);
 
+    /// <summary>One tick of the node's own acknowledgement, with the checks it runs before acknowledging.</summary>
+    internal bool StepAcknowledgement(string group) => new AckCoordinator(_monitor, _gate, _setup.Driver, _time, BeforeAck).Tick(group);
+
     /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
     internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)
     {
