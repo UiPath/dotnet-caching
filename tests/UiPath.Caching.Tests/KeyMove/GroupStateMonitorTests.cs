@@ -5,6 +5,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 public class GroupStateMonitorTests
 {
     private const string Group = "g1";
+    private const string StateMissing = "state_missing";
 
     private readonly FakeStateReader _reader = new();
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
@@ -527,6 +528,54 @@ public class GroupStateMonitorTests
     }
 
     [Fact]
+    public async Task A_refresh_waits_for_a_poll_that_read_earlier_so_the_older_read_neither_overwrites_the_view_nor_alerts_again()
+    {
+        var reader = new GatedReader();
+        var monitor = new GroupStateMonitor(reader, _options, _time, (g, a) => _alerts.Add((g, a)));
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        reader.Next(Task.FromResult<StateRecord?>(null));
+        await monitor.StepAsync(Group, CancellationToken.None);
+        var olderRead = new TaskCompletionSource<StateRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reader.Next(olderRead.Task);
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S0", 1)));
+
+        var poll = monitor.StepAsync(Group, CancellationToken.None);
+        var refresh = monitor.RefreshAsync(Group, CancellationToken.None);
+        olderRead.SetResult(null);
+        await poll;
+        await refresh;
+
+        monitor.CurrentState(Group).Should().NotBeNull("the refresh read last, so its record is the view");
+        _alerts.Count(a => a.Alert == StateMissing).Should().Be(1, "the older read found the record still missing, which was already alerted");
+    }
+
+    [Fact]
+    public async Task An_alert_handler_that_refreshes_the_group_is_not_held_up_by_the_poll_that_raised_the_alert()
+    {
+        var reader = new GatedReader();
+        GroupStateMonitor? monitor = null;
+        Task? refresh = null;
+        var refreshedInHandler = false;
+        monitor = new GroupStateMonitor(reader, _options, _time, (g, a) =>
+        {
+            if (a == StateMissing && refresh is null)
+            {
+                refresh = monitor!.RefreshAsync(g, CancellationToken.None);
+                refreshedInHandler = refresh.IsCompleted;
+            }
+        });
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        reader.Next(Task.FromResult<StateRecord?>(null));
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S0", 1)));
+
+        await monitor.StepAsync(Group, CancellationToken.None);
+        await refresh!;
+
+        refreshedInHandler.Should().BeTrue("a handler that waits on the refresh would otherwise stop the group's poll for good");
+        monitor.CurrentState(Group).Should().NotBeNull();
+    }
+
+    [Fact]
     public void A_group_name_the_names_cannot_hold_is_refused()
     {
         var monitor = new GroupStateMonitor(_reader, _options, _time);
@@ -553,6 +602,31 @@ public class GroupStateMonitorTests
         var monitor = new GroupStateMonitor(_reader, _options, _time, (g, a) => _alerts.Add((g, a)));
         monitor.Register([new GroupRegistration(Group, flagged, listed)]);
         return monitor;
+    }
+
+    private sealed class GatedReader : IStateReader
+    {
+        private readonly Queue<Task<StateRecord?>> _reads = new();
+
+        public void Next(Task<StateRecord?> read)
+        {
+            lock (_reads)
+            {
+                _reads.Enqueue(read);
+            }
+        }
+
+        public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken)
+        {
+            lock (_reads)
+            {
+                return _reads.Dequeue();
+            }
+        }
+
+        public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Task.FromResult<ControlSample?>(null);
+
+        public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Task.FromResult<ControlSample?>(null);
     }
 
     private sealed class ThrowingReader : IStateReader

@@ -28,6 +28,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
     public GroupRegistration Registration { get; } = registration;
 
+    /// <summary>Held across one snapshot read and its alerts, so a refresh never lands before a poll that read earlier.</summary>
+    public SemaphoreSlim Reading { get; } = new(1, 1);
+
     public ActedState? Acknowledged
     {
         get

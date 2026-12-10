@@ -102,8 +102,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     internal async Task<TimeSpan?> StepAsync(string group, CancellationToken cancellationToken)
     {
         var tracker = _groups[group];
-        var read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
-        RaiseAlerts(tracker);
+        var read = await ReadAndAlertAsync(group, tracker, cancellationToken).ConfigureAwait(false);
         if (!read)
         {
             return options.RetryInterval;
@@ -116,6 +115,15 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
 
         return tracker.Registration.Flagged ? options.SlowPollInterval : null;
+    }
+
+    /// <summary>Reads the group's state now, so a caller that just wrote it is not answered by the view of the last poll.</summary>
+    internal async Task RefreshAsync(string group, CancellationToken cancellationToken)
+    {
+        if (_groups.TryGetValue(group, out var tracker))
+        {
+            await ReadAndAlertAsync(group, tracker, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     internal List<GroupTracker> Register(IEnumerable<GroupRegistration> registrations)
@@ -144,6 +152,24 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     // A Src that refuses the probe (ACL or unknown command), or a reader with no Src side, cannot give evidence however often it is retried.
     private static string SourceAlert(Exception? ex) =>
         ex is NotSupportedException || (ex is not null && RedisUtils.IsServerRefusal(ex)) ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable;
+
+    private async Task<bool> ReadAndAlertAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
+    {
+        bool read;
+        await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            tracker.Reading.Release();
+        }
+
+        // Outside the hold, so a handler that refreshes the group does not wait on this read.
+        RaiseAlerts(tracker);
+        return read;
+    }
 
     private async Task<bool> ReadSnapshotAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
     {

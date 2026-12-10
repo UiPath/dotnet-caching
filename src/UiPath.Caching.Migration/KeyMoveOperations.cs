@@ -26,7 +26,22 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 
         var cacheIds = setup.Caches.Where(c => c.Group == name).Select(c => c.Name);
         var result = await Runtime().Commands.InitAsync(name, cacheIds, cancellationToken).ConfigureAwait(false);
-        return result.Code is MoveScripts.StateCreated or MoveScripts.StateRefreshed;
+        if (result.Code is not (MoveScripts.StateCreated or MoveScripts.StateRefreshed))
+        {
+            return false;
+        }
+
+        // Until this node reads the record, its writes to the group still fail closed.
+        if (router.Library?.KeyMove is NodePlane plane)
+        {
+            await plane.RefreshAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+        else if (router.KeyMove is { } node)
+        {
+            await node.Monitor.RefreshAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
     }
 
     public Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default)

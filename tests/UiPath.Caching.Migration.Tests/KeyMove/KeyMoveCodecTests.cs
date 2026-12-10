@@ -23,6 +23,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     private const string RedisFixtureReason = "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.";
     private const string Library = "kmk:";
     private const string AppPrefix = Library + RedisKeyspaces.String + ":";
+    private const string StateMissingAlert = "state_missing";
 
     private static readonly TimeSpan Life = TimeSpan.FromMinutes(5);
     private static readonly string RunTag = Guid.NewGuid().ToString("N")[..8];
@@ -580,6 +581,28 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_write_right_after_InitializeAsync_commits_without_waiting_for_the_next_state_poll()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var missing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (provider, cache, _) = await HostAsync(InPlace.Envelope, listed: true, alert: a =>
+        {
+            if (a.Group == Group && a.Code == StateMissingAlert)
+            {
+                missing.TrySetResult();
+            }
+        });
+        ICache<Item> items = cache;
+        var key = CacheKey.Verbatim("w");
+        await missing.Task.WaitAsync(Ct);
+
+        (await items.SetAsync(key, new Item("before"), Life, Ct)).Should().BeFalse("with no state record and no last-known stage, writes fail closed");
+        (await provider.GetRequiredService<IKeyMoveOperations>().InitializeAsync(Group, Ct)).Should().BeTrue();
+
+        (await items.SetAsync(key, new Item("after"), Life, Ct)).Should().BeTrue("the node reads the record InitializeAsync wrote before the call returns, and the clock never moved to the next poll");
+    }
+
+    [Fact]
     public async Task The_operations_of_UseKeyMove_initialize_hold_approve_and_dry_run_a_group_and_read_its_status()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
@@ -662,7 +685,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 
     private string AppKey(string key) => $"{_unique}:N:{key}";
 
-    private async Task<(ServiceProvider Provider, RoutedCache<Item> Cache, KeyMoveClient<Item> Client)> HostAsync(InPlace inPlace, bool messagePackDefault = false, bool supplied = false, bool cacheNulls = false, IMoveRate? rate = null, Action<IServiceCollection>? configureServices = null, Action<Dictionary<string, string?>>? configureSettings = null)
+    private async Task<(ServiceProvider Provider, RoutedCache<Item> Cache, KeyMoveClient<Item> Client)> HostAsync(InPlace inPlace, bool messagePackDefault = false, bool supplied = false, bool cacheNulls = false, IMoveRate? rate = null, Action<IServiceCollection>? configureServices = null, Action<Dictionary<string, string?>>? configureSettings = null, bool listed = false, Action<KeyMoveAlert>? alert = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -743,10 +766,14 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
                     .UseNodeIdentity($"kc{_unique}{_providers.Count}")
                     .UseSourceConnection(() => Db)
                     .Add(registration)
-                    .UseKeyMove(new Stage(), moves => moves
-                        .UseLibraryKeyPrefix(Library)
-                        .AddGroup(Group)
-                        .AddCache(moveRegistration));
+                    .UseKeyMove(new Stage(), moves =>
+                    {
+                        moves.UseLibraryKeyPrefix(Library).AddGroup(Group, listed).AddCache(moveRegistration);
+                        if (alert is not null)
+                        {
+                            moves.OnAlert(alert);
+                        }
+                    });
             },
             "RouterCaching");
         var provider = services.BuildServiceProvider();
