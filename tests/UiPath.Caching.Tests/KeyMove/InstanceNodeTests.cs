@@ -12,6 +12,9 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 {
     private const string OtherLeader = "another-node";
 
+    // No other loop of the node waits this long, so a timer due in it is the lease loop's.
+    private static readonly TimeSpan LeaseRenew = TimeSpan.FromSeconds(11);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -142,6 +145,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
         {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
             var result = await node.Runtime!.Recovery.ReassertAsync(kit.Group, "confirm", null, null, null, Ct);
 
             result.Outcome.Should().Be(RecoveryOutcome.Done);
@@ -258,7 +262,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], rolls: rolls, stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -286,7 +290,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -311,7 +315,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -338,7 +342,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], durable: true, stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -362,7 +366,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var connector = Connector(kit);
         using var stepped = new SemaphoreSlim(0);
         var first = Node(kit, [], stepped: stepped);
-        await StartLeaderAsync(first, connector, stepped);
+        await StartLeaderAsync(kit, first, connector, stepped);
         try
         {
             (await first.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -377,7 +381,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
         kit.Generations.Change(RecordSide.Dst);
         var next = Node(kit, [], stepped: stepped);
-        await StartLeaderAsync(next, connector, stepped);
+        await StartLeaderAsync(kit, next, connector, stepped);
         try
         {
             (await next.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -405,7 +409,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -435,7 +439,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
-        await StartLeaderAsync(node, connector, stepped);
+        await StartLeaderAsync(kit, node, connector, stepped);
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
@@ -796,11 +800,16 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     }
 
     // The driver's own loop steps once when it starts. The row steps only after that step ended, and the long interval keeps the loop from stepping again.
-    private static async Task StartLeaderAsync(KeyMoveNode node, IRedisConnector connector, SemaphoreSlim stepped)
+    // The lease loop's first attempt has ended too, so it cannot take the lease back after a row released it.
+    private static async Task StartLeaderAsync(TwoServerKit kit, KeyMoveNode node, IRedisConnector connector, SemaphoreSlim stepped)
     {
         await node.StartAsync(connector, string.Empty, NoAdverts(), "s1", Ct);
         await stepped.WaitAsync(Ct);
+        await LeaseLoopWaitsAsync(kit.Time);
     }
+
+    // The lease loop arms its delay only after an attempt ended, and the test clock never reaches the next one.
+    private static Task LeaseLoopWaitsAsync(ManualTimeProvider time) => time.WaitForTimersAsync(() => time.HasTimerDueIn(LeaseRenew));
 
     // The driver runs only on a node with an advert source; a fleet of one reads no other node.
     private static IAdvertSource NoAdverts()
@@ -822,6 +831,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
     // A group at S0 whose X1 gates pass: a closed router move before it, both registration evidence tokens, full capabilities and a destination memory limit.
     // The lead key names another node until the loop's own first step ended, so that step holds no lease and takes nothing whatever the lease loop's timing.
+    // The lease loop's refused first attempt has ended too, so it cannot drop the lease the row takes next.
     // The server clocks run on while the test clock stands, so the rows that start this way do not check the skew.
     private static async Task StartWithoutLeaseAsync(TwoServerKit kit, KeyMoveNode node, IRedisConnector connector, IAdvertSource adverts, SemaphoreSlim stepped)
     {
@@ -829,6 +839,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await kit.RawDst.StringSetAsync(lead, OtherLeader);
         await node.StartAsync(connector, string.Empty, adverts, "s1", Ct);
         await stepped.WaitAsync(Ct);
+        await LeaseLoopWaitsAsync(kit.Time);
         (await kit.RawDst.StringGetAsync(lead)).ToString().Should().Be(OtherLeader, "the loop's first step ran without the lease");
         await kit.RawDst.KeyDeleteAsync(lead);
     }
@@ -880,7 +891,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             {
                 RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
                 // The test servers run without replicas, as the kit's own writers are told.
-                State = kit.Options with { ExpectedReplicasPerMaster = 0, ClockSkewBound = clockSkew ?? kit.Options.ClockSkewBound },
+                State = kit.Options with { ExpectedReplicasPerMaster = 0, LeaseRenewInterval = LeaseRenew, ClockSkewBound = clockSkew ?? kit.Options.ClockSkewBound },
                 Caches = caches ?? (durable ? [new KeyMoveCache("c1", kit.Group, false, false, false, null, "*", key => key, key => key, "*", key => key, key => key) { Durable = true }] : []),
                 Driver = driver ?? new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
                 DriverStepped = _ => stepped?.Release(),
