@@ -211,6 +211,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     {
         RedisStreamsTopicProvider => InstanceBroadcast.Streams,
         RedisPubSubTopicProvider => InstanceBroadcast.PubSub,
+        NullTopicProvider => InstanceBroadcast.Disabled,
         _ => InstanceBroadcast.Unknown,
     };
 

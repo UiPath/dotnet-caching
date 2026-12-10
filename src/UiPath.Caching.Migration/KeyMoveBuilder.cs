@@ -22,6 +22,8 @@ public sealed class KeyMoveBuilder
     {
     }
 
+    internal bool SharedSourceFenceAttested { get; private set; }
+
     /// <summary>A group that is meant to move; <paramref name="listed"/> puts it in this node's <c>KeyMoveGroups</c>, so it has been Init-ed.</summary>
     public KeyMoveBuilder AddGroup(string name, bool listed = false)
     {
@@ -63,6 +65,14 @@ public sealed class KeyMoveBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(group);
         ArgumentOutOfRangeException.ThrowIfLessThan(minTtl, TimeSpan.Zero);
         _moveMinTtl[group] = minTtl;
+        return this;
+    }
+
+    /// <summary>Attests that every writer of each moved cache's in-place source, older and unadvertised nodes included, takes the source's shared clear fence; without it a source Clear of a moved cache throws.</summary>
+    /// <remarks>The library sees only the nodes that advertise, so it cannot check this itself.</remarks>
+    public KeyMoveBuilder AttestSharedSourceFence()
+    {
+        SharedSourceFenceAttested = true;
         return this;
     }
 

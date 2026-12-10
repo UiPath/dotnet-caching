@@ -309,7 +309,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await rk.MoveToS1Async();
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
         using var stepped = new SemaphoreSlim(0);
-        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
         await StartLeaderAsync(node, connector, stepped);
         try
@@ -403,7 +403,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await MoveAsync(rk);
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
         using var stepped = new SemaphoreSlim(0);
-        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
         await StartLeaderAsync(node, connector, stepped);
         try
@@ -433,7 +433,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await MoveAsync(rk);
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failure:src:rolled");
         using var stepped = new SemaphoreSlim(0);
-        var node = Node(kit, [], stages: new SettingsStages(new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5))), stepped: stepped);
+        var node = Node(kit, [], pause: new InstanceMovePauseSettings(ResumeSoak: TimeSpan.FromSeconds(5)), stepped: stepped);
         using var connector = Connector(kit);
         await StartLeaderAsync(node, connector, stepped);
         try
@@ -868,7 +868,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         PubSub = true,
     };
 
-    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null) =>
+    private static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null, InstanceMovePauseSettings? pause = null) =>
         new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
@@ -884,6 +884,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 Caches = caches ?? (durable ? [new KeyMoveCache("c1", kit.Group, false, false, false, null, "*", key => key, key => key, "*", key => key, key => key) { Durable = true }] : []),
                 Driver = driver ?? new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },
                 DriverStepped = _ => stepped?.Release(),
+                PauseSettings = pause is null ? null : () => pause,
                 Alert = alert =>
                 {
                     lock (alerts)
@@ -917,11 +918,4 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
         new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
-
-    private sealed class SettingsStages(InstanceMovePauseSettings settings) : IMigrationStageSource, IInstanceMoveSettingsSource
-    {
-        public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(0);
-
-        public InstanceMovePauseSettings PauseSettings(string group) => settings;
-    }
 }

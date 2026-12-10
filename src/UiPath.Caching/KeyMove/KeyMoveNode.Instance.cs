@@ -151,7 +151,7 @@ internal sealed partial class KeyMoveNode
     private Task<InstanceCanaryEvidence?> CanaryAsync(string group, CancellationToken cancellationToken) =>
         ReadCanary is { } read ? read(group, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
 
-    private InstanceMovePauseSettings PauseSettings(string group) => (_setup.Stages as IInstanceMoveSettingsSource)?.PauseSettings(group) ?? DefaultPause;
+    private InstanceMovePauseSettings PauseSettings(string group) => _setup.PauseSettings?.Invoke() ?? DefaultPause;
 
     private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
 

@@ -3,7 +3,8 @@ using StackExchange.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>An in-place source that can move its own Redis layout. The application supplies trusted Lua for the storage operations.</summary>
-/// <remarks>A source implementing <see cref="IClearableKeyMoveSource{T}"/> can clear while its key move is idle. Preparing mutations wait for the
+/// <remarks>A source implementing <see cref="IClearableKeyMoveSource{T}"/> can clear while its key move is idle, once the router calls
+/// <see cref="KeyMoveBuilder.AttestSharedSourceFence"/>. Preparing mutations wait for the
 /// group's acknowledgement of drained idle operations. Idle library calls honor the router source timeout. An adapter
 /// must stop dispatching when cancelled and bound the settlement of commands it already sent.</remarks>
 public interface IKeyMoveSource<T> : IInPlaceSourceCache<T>

@@ -57,7 +57,7 @@ public sealed class InstanceEvidenceTokensTests
         }
 
         builder.UseInstanceMove(
-            new InstanceMoveOptions(Group, [Group], new PrefixingConnector(null!, "p:"), new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) { ClockRegressionBound = TimeSpan.Zero },
+            new InstanceMoveOptions { Groups = [Group], Source = new PrefixingConnector(null!, "p:"), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), ClockRegressionBound = TimeSpan.Zero },
             moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
 
         RouterServiceCollectionExtensions.UsesLibraryOnly(builder).Should().Be(libraryOnly);

@@ -283,6 +283,7 @@ These settings belong under `KeyMove` in the section passed to `AddCachingRouter
 |---|---|---|
 | `KeyMove:AckStableWindow` | `00:02:00` | Positive duration. Every node must acknowledge Preparing and the node view must stay unchanged for this window before the leader steps directly into Copying. |
 | `KeyMove:CloseDelay` | Longest registered `MaxSourceTtl` in the group, capped at 7 days. Uses 7 days if a source TTL is unknown. | Positive duration. How long the group stays Copied before Close, giving old in-place values time to expire. |
+| `KeyMove:ClockSkewBound` | `00:00:02` | Positive duration, or `-00:00:00.001` to turn the check off. How far a Redis server's clock may be from this node's. `start.server_preflight` blocks with `clock_skew` past it, and the node raises the same alert while a move runs. It applies to key moves and instance moves. |
 | `KeyMove:EvictionPolicy` | Unset | The `maxmemory-policy` you attest for every Redis primary, such as `noeviction` or `volatile-lru`. `start.server_preflight` uses it only when Redis gives the policy through neither `CONFIG GET` nor `INFO`, on the application connection or on the leader's admin connection. A policy Redis reports that differs blocks the start (`eviction_policy_mismatch`). An attested `allkeys-*` policy blocks it too. |
 | `KeyMove:ExpectedReplicasPerMaster` | Unset | Whole number, 0 or more. The replicas each Redis primary is configured with. A standalone Redis needs it, since only the configured number tells a dropped replica from none: unset, `start.server_preflight` blocks with `replicas_unknown`. On a cluster it replaces the count read from `CLUSTER NODES`. More connected replicas than it says block the start and each later forward step (`replicas_mismatch`). The check counts the replicas connected at that moment (`ROLE`), on a cluster too, not the ones `CLUSTER NODES` lists. A replica that is down during every check goes unseen, so set the real count. |
 | `KeyMove:MoverPassInterval` | `00:00:30` | 1 ms through 4,294,967,294 ms. Minimum time between the starts of two mover passes of a unit. |
@@ -307,6 +308,18 @@ These settings belong under `KeyMove:Mover` in the section passed to `AddCaching
 | `KeyMove:Mover:GlobalBytesPerSecond` | `0`, no cap | `0`, or at least `1024`. A byte cap across all units of the process. |
 
 The health limits that make a unit back off (CPU, memory, replication lag, mover latency and timeouts) and the move windows bind from the same section, under the property names of the mover options.
+
+### Router instance move pause
+
+These settings belong under `KeyMove:Pause` in the router section and apply to every group of an instance move. Changes apply live, on the leader's next pass. A value out of range fails the start, and on a reload it leaves the last valid settings in use.
+
+| Key | Default | Valid values and effect |
+|---|---|---|
+| `KeyMove:Pause:FailureLimit` | `3` | 1 or more. The server failures within `FailureWindow` after which the group stays on hold until an operator resumes it. |
+| `KeyMove:Pause:FailureWindow` | `01:00:00` | Positive duration. The window the failures are counted in. |
+| `KeyMove:Pause:ResumeSoak` | `00:05:00` | 0 or more. The quiet time after the last failure and repair before an automatic hold lifts by itself. |
+| `KeyMove:Pause:HoldAlertAfter` | `00:30:00` | Positive duration. The time on an automatic hold after which the leader raises an operator alert. |
+| `KeyMove:Pause:MaxReadingAge` | `00:02:00` | Positive duration. The age after which a durability reading says nothing about its side. |
 
 ## Queue caches (`UiPath.Caching.Queue`)
 

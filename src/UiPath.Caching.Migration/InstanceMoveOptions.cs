@@ -1,0 +1,33 @@
+using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
+
+namespace UiPath.Caching.Migration;
+
+/// <summary>An instance move with <c>RouterBuilder.UseInstanceMove</c>: the groups and caches move from <see cref="Source"/> to the router's own connection.</summary>
+public sealed class InstanceMoveOptions
+{
+    /// <summary>The connection to the instance the data leaves.</summary>
+    public required IRedisConnector Source { get; init; }
+
+    /// <summary>The stage of each group, read on every leader pass.</summary>
+    public required IMigrationStageSource StageSource { get; init; }
+
+    /// <summary>The groups the move drives; each is registered with <see cref="KeyMoveBuilder.AddGroup"/>.</summary>
+    public required IReadOnlyList<string> Groups { get; init; }
+
+    /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default.</summary>
+    public TimeSpan? ClockRegressionBound { get; init; }
+
+    /// <summary>The app's promise that no code relies on two keys of the moved caches sharing a hash slot; without it the move does not start.</summary>
+    /// <remarks>The library cannot see this: a script, transaction or multi-key command of the app on two moved keys can fail once they are on another instance.</remarks>
+    public bool SlotIndependent { get; init; }
+
+    /// <summary>The key pattern of the source's own maintainer, when one sweeps the source; null when none does.</summary>
+    public string? SourceMaintainerSearchPattern { get; init; }
+
+    internal InstanceMoveSpec ToSpec() => new([.. Groups], Source, StageSource, SourceMaintainerSearchPattern)
+    {
+        ClockRegressionBound = ClockRegressionBound,
+        SlotIndependent = SlotIndependent,
+    };
+}

@@ -65,9 +65,9 @@ internal sealed class MoveViews : IDisposable
         return await CreateAsync(options, destination, prefixes, sourceCacheOptions.ReadFrom, destinationCacheOptions.ReadFrom, keyMoveConfigured, logger, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The views of an instance move from <see cref="InstanceMoveOptions.Source"/> to <paramref name="destination"/>, with the options validated and the source prefix tagged.</summary>
+    /// <summary>The views of an instance move from <see cref="InstanceMoveSpec.Source"/> to <paramref name="destination"/>, with the options validated and the source prefix tagged.</summary>
     public static async Task<MoveViews> CreateAsync(
-        InstanceMoveOptions options,
+        InstanceMoveSpec options,
         IRedisConnector destination,
         ConfiguredPrefixes configured,
         RedisReadFrom sourceReadFrom,

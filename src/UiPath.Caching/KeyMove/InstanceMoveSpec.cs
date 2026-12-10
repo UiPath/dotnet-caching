@@ -2,14 +2,14 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-internal sealed record InstanceMoveOptions(
-    string Group,
+internal sealed record InstanceMoveSpec(
     string[] Groups,
     IRedisConnector Source,
     IMigrationStageSource StageSource,
     string? SourceMaintainerSearchPattern = null)
 {
     private const string MissingClockBound = "The instance move needs ClockRegressionBound: how far Redis time on the destination can fall behind elapsed time, including a change of primary.";
+    private const string NoGroups = "The instance move lists no group.";
     private const string NegativeClockBound = "The instance move's ClockRegressionBound cannot be negative.";
 
     /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default.</summary>
@@ -40,7 +40,11 @@ internal sealed record InstanceMoveOptions(
 
         RequirePrimaryReads(sourceReadFrom, "source");
         RequirePrimaryReads(destinationReadFrom, "destination");
-        MoveKeyNames.ValidateName(Group, nameof(Group));
+        if (Groups.Length == 0)
+        {
+            throw new InvalidOperationException(NoGroups);
+        }
+
         var groups = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in Groups)
         {
@@ -49,11 +53,6 @@ internal sealed record InstanceMoveOptions(
             {
                 throw new InvalidOperationException($"The instance move group '{group}' is listed twice.");
             }
-        }
-
-        if (!groups.Contains(Group))
-        {
-            throw new InvalidOperationException($"The instance move group '{Group}' is not listed.");
         }
     }
 

@@ -86,9 +86,13 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
 | `start.claim_available` | After the other start gates pass, the leader acquires the group's Redis move claim. A competing format or instance move blocks acquisition. Key move groups for the same application can hold their own claims concurrently. |
 
+### Register an instance move
+
+`RouterBuilder.UseInstanceMove(InstanceMoveOptions, configure)` registers the groups and caches of a move from another Redis instance to the router's own connection, with the same `KeyMoveBuilder` calls as `UseKeyMove`. A router runs one of them. `InstanceMoveOptions` takes the source connection, the stage source, the groups and `ClockRegressionBound`, which has no default. Set `SlotIndependent` only when no code of the app relies on two keys of the moved caches sharing a hash slot, such as a script, transaction or multi-key command: the start gate needs that promise from every node. With broadcast off (`Caching:BroadcastEnabled` false) a group holds and drains no stream, and its caches move as plain caches. Broadcast must then be off for the source too: off on one side only fails `instance.broadcast_durability`. The pause settings live under `KeyMove:Pause`. See [the instance move pause settings](../reference/settings.md#router-instance-move-pause).
+
 ### Review an instance move’s foreign source key listing
 
-The instance-move wiring is pending. These settings describe what the start gates will read when instance moves become available.
+These settings describe what the start gates of an instance move read.
 
 Instance move evidence requires Redis or a Redis-compatible server with equivalent native key types, primary topology, and INFO and client inspection commands. The inventory must be able to verify that no modules extend the native key types. The destination must permit scripts and INFO inside the publication script. Only Redis 6.2 and 7.4 have been verified for instance moves. Durable caches require fresh replication proof on both sides.
 
@@ -198,6 +202,8 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 | Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |
 | Stage flag (`IMigrationStageSource`) | No view until the first valid read, so the group stays `Off` | Live, polled every 2 seconds from `Preparing` to `Copied`, and at `Off` for a group added with `listed: true`. Polled every 60 seconds otherwise | Up at any time, one stage per step, each through its gates. Down from `Preparing` to `Copied` after the lower flag held for 60 seconds. | A missing or unknown value keeps the last view. Below `done` on a `Done` group only raises `flag_below_closed`. |
 | `HoldAsync` and `ResumeAsync` | Not held | Live command | Hold or resume at any stage. | A hold never changes the flag. A step back still runs while held. |
+| `KeyMove:Pause` under the router section (an instance move's failure tolerance) | 3 failures in an hour, a 5 minute soak | Live, read on each leader pass | Any value in range. | A value out of range fails the start. On a reload it leaves the last valid settings in use. |
+| `KeyMove:ClockSkewBound` under the router section | 2 seconds | Restart | A positive duration, or `-00:00:00.001` to turn the check off. | A server clock further off blocks the start (`clock_skew`). |
 | `KeyMove:Mover` under the router section (the mover's rate) | 100 keys and 1 MiB per second at the start of a unit | Live, read on each evaluation | Any value the validator accepts. | A refused value, such as a rate under its floor, fails the start. On a reload it leaves the last valid value in use. |
 | In-place reader registration | Advertised for each group with registered caches | Restart | Keep the group’s readers registered until the move is done and swept. | `close.in_place_readers` waits for every fresh node. |
 | `KeyMove:NodeListStableWindow` under the router section | Twice `Redis:FormatNegotiation:LivenessWindow` | Restart | Set a positive duration such as `00:05:00`. | A stale advertisement blocks even after the window has elapsed. |
