@@ -97,6 +97,24 @@ public class NodeAdvertTests
     }
 
     [Fact]
+    public void A_node_that_never_knew_a_state_of_an_instance_group_advertises_it_apart_from_one_that_withdrew_its_identity()
+    {
+        var registration = new GroupRegistration(Group, false, true, InstanceMove: true);
+        var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
+        monitor.Register([registration]);
+        var poller = new StageFlagPoller(new Flags(null), _ => true, new KeyMoveStateOptions(), _time);
+        var tokens = new KeyMoveAdvertTokens([registration], _ => ["a"], poller, monitor, new EpochGate(), monitor);
+
+        var list = new List<string>();
+        tokens.AddTo(list);
+
+        list.Should().Contain(NodeAdvert.NoState(Group)).And.NotContain("g1@0");
+        var advert = new NodeAdvert("n", TimeSpan.Zero, list);
+        advert.KnowsNoState(Group).Should().BeTrue();
+        advert.IdentityOf(Group).Should().BeNull("it acknowledges no identity either");
+    }
+
+    [Fact]
     public void A_node_advertises_its_caches_with_no_source_and_its_sets_on_the_new_side_only_when_it_has_some()
     {
         var gate = new EpochGate();

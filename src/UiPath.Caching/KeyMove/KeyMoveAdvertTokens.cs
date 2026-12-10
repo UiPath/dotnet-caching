@@ -82,7 +82,8 @@ internal sealed class KeyMoveAdvertTokens(
             tokens.Add(NodeAdvert.Flag(group.Name, view));
         }
 
-        tokens.Add(NodeAdvert.Identity(group.Name, acks.AckedFor(group.Name)));
+        var acked = acks.AckedFor(group.Name);
+        tokens.Add(acked is null && group.InstanceMove && acks.KnowsNoState(group.Name) ? NodeAdvert.NoState(group.Name) : NodeAdvert.Identity(group.Name, acked));
         tokens.Add($"pi={group.Name}:{gate.PromotionUnits(group.Name)}");
         if (Retired(group.Name))
         {

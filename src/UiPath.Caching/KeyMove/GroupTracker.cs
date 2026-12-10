@@ -31,6 +31,18 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     /// <summary>Held across one snapshot read and its alerts, so a refresh never lands before a poll that read earlier.</summary>
     public SemaphoreSlim Reading { get; } = new(1, 1);
 
+    /// <summary>The node has never read a durable state of the group, so it acts on no epoch of it.</summary>
+    public bool KnowsNoState
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lastKnown is null;
+            }
+        }
+    }
+
     public ActedState? Acknowledged
     {
         get

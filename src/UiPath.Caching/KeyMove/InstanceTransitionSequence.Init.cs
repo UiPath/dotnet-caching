@@ -98,31 +98,56 @@ internal sealed partial class InstanceTransitionSequence
     private async Task<InitResult> BootstrapHeldAsync(
         string group, string caches, string cacheSet, MoveScripts stateScripts, ForcedInitialization? approval, bool createEnrollment, LeaderLease lease, CancellationToken cancellationToken)
     {
+        // The floor is read once, so the start and the enrollment spend of one force init check the same value.
         var floor = approval is null ? null : await FencedEpochFloorAsync(group, cancellationToken).ConfigureAwait(false);
-        if (approval is not null && floor is not (> 0 and < long.MaxValue))
+        if (approval is not null && floor is not (>= 0 and < long.MaxValue))
         {
-            return InitRefused();
+            return ForceRefused(group, approval, floor is null ? null : "no_epoch");
         }
 
-        var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease);
+        var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease) { ForcedFloor = floor };
         var episode = StartEpisode(group, sequence);
         if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is { } pending)
         {
             return await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false);
         }
 
-        if (await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false) is not { } bootstrap)
+        var (admitted, refusal) = await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false);
+        if (admitted is not { } bootstrap)
         {
-            return InitRefused();
+            return ForceRefused(group, approval, refusal);
         }
 
-        var ep = floor is { } fenced
-            ? fenced + 1
-            : await stateScripts.ServerMicrosecondsAsync(placement.State(group).Key).ConfigureAwait(false);
-        var initial = InitialTarget(group, caches, cacheSet, ep, bootstrap.Id, approval);
+        // A forced epoch is above the floor and never below the server's clock, as an ordinary bootstrap's, which covers a node the list no longer shows.
+        var now = await stateScripts.ServerMicrosecondsAsync(placement.State(group).Key).ConfigureAwait(false);
+        var ep = floor is { } fenced ? Math.Max(fenced + 1, now) : now;
+        var initial = InitialTarget(caches, cacheSet, ep, bootstrap.Id, approval);
         var target = BindBootstrapAdmission(initial, bootstrap.Admission);
         var result = await RunAsync(group, StateExpectation.Absent, target, sequence, cancellationToken).ConfigureAwait(false);
-        return new InitResult(result.Outcome == TransitionOutcome.Completed ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, ep, target.Id);
+        var created = result.Outcome == TransitionOutcome.Completed;
+        if (created && approval is not null)
+        {
+            ReportForceInit(group, approval, target.Id);
+        }
+
+        return new InitResult(created ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, ep, target.Id);
+    }
+
+    // A refused force init names its reason; a null reason was already alerted by the floor source.
+    private InitResult ForceRefused(string group, ForcedInitialization? approval, string? reason)
+    {
+        if (approval is not null && reason is not null)
+        {
+            report?.Invoke(ForceInitRefusedAlert, $"{group}: {reason}");
+        }
+
+        return InitRefused();
+    }
+
+    private void ReportForceInit(string group, ForcedInitialization approval, string id)
+    {
+        KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.ForceInit);
+        report?.Invoke(ApprovalKinds.ForceInit, $"Operator {approval.OperatorId} set Off for {group} under {id}, accepting possible data loss.");
     }
 
     private async Task<long?> FencedEpochFloorAsync(string group, CancellationToken cancellationToken)
@@ -133,6 +158,7 @@ internal sealed partial class InstanceTransitionSequence
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
+            report?.Invoke(ForceInitRefusedAlert, $"{group}: node_list_unreadable");
             return null;
         }
     }
@@ -156,39 +182,54 @@ internal sealed partial class InstanceTransitionSequence
         if (pending.Durable || pending.State != KeyMoveStates.Off || pending.CacheSet != cacheSet ||
             pending.Field(StateFields.BootstrapEnrollment) != pending.Id || !MatchesBootstrapApproval(pending, approval, floor))
         {
-            return InitRefused();
+            return ForceRefused(group, approval, pending.Ep <= floor && MatchesBootstrapApproval(pending, approval, 0) ? "floor_above_pending" : "pending_mismatch");
         }
 
         var resumed = await CompleteAsync(group, episode, pending.Id, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
-        return new InitResult(resumed.Outcome == TransitionOutcome.Completed ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, pending.Ep, pending.Id);
+        var created = resumed.Outcome == TransitionOutcome.Completed;
+        if (created && approval is not null)
+        {
+            ReportForceInit(group, approval, pending.Id);
+        }
+
+        return new InitResult(created ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, pending.Ep, pending.Id);
     }
 
-    private async Task<(string Id, RecoveryAdmission Admission)?> AdmitBootstrapAsync(
+    // The refusal names why no bootstrap was admitted, for a force init's alert.
+    private async Task<((string Id, RecoveryAdmission Admission)? Bootstrap, string Refusal)> AdmitBootstrapAsync(
         string group, string cacheSet, ForcedInitialization? approval, bool createEnrollment, Episode episode, CancellationToken cancellationToken)
     {
         var (database, key) = placement.State(group);
         try
         {
-            if (await database.KeyExistsAsync(key, Master).WaitAsync(cancellationToken).ConfigureAwait(false) ||
-                await CaptureEmptyBootstrapAdmissionAsync(group, cancellationToken).ConfigureAwait(false) is not { } admission)
+            if (await database.KeyExistsAsync(key, Master).WaitAsync(cancellationToken).ConfigureAwait(false))
             {
-                return null;
+                return (null, RecordSurvives);
+            }
+
+            var (admission, refusal) = await CaptureEmptyBootstrapAdmissionAsync(group, cancellationToken).ConfigureAwait(false);
+            if (admission is null)
+            {
+                return (null, refusal);
             }
 
             var id = approval is null
                 ? await FindEnrollmentAsync(group, cacheSet, createEnrollment, episode, cancellationToken).ConfigureAwait(false)
                 : MoveScripts.NewNonce();
-            return id is not null && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == admission.Generations
-                ? (id, admission)
-                : null;
+            if (id is null)
+            {
+                return (null, "no_enrollment");
+            }
+
+            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == admission.Generations ? ((id, admission), string.Empty) : (null, GenerationChanged);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return null;
+            return (null, RedisUnavailable);
         }
     }
 
-    private StateTarget InitialTarget(string group, string caches, string cacheSet, long ep, string id, ForcedInitialization? approval)
+    private StateTarget InitialTarget(string caches, string cacheSet, long ep, string id, ForcedInitialization? approval)
     {
         var timestamp = time.GetUtcNow().ToUnixTimeMilliseconds();
         var previous = StateRecord.FormatPrev(KeyMoveStates.Off, "none", 0, ep, id);
@@ -198,8 +239,6 @@ internal sealed partial class InstanceTransitionSequence
             return target;
         }
 
-        KeyMoveTelemetry.CountExceptionOperation(group, ApprovalKinds.ForceInit);
-        report?.Invoke(ApprovalKinds.ForceInit, $"Operator {approval.OperatorId} requested Off for {group} under {id}, accepting possible data loss.");
         return target with
         {
             Set =

@@ -157,26 +157,35 @@ internal sealed partial class InstanceTransitionSequence
     private static bool IsReleasedQuarantinePredecessor(RecoveryControlIdentity control, StateRecord? predecessor) =>
         predecessor is not null && control.IsQuarantinePredecessor(predecessor.Id, predecessor.Ep.ToString(CultureInfo.InvariantCulture));
 
-    private async Task<RecoveryAdmission?> CaptureEmptyBootstrapAdmissionAsync(string group, CancellationToken cancellationToken)
+    private async Task<(RecoveryAdmission? Admission, string Refusal)> CaptureEmptyBootstrapAdmissionAsync(string group, CancellationToken cancellationToken)
     {
         try
         {
-            if (BoundPublicationControl(group) is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } before)
+            if (BoundPublicationControl(group) is null)
             {
-                return null;
+                return (null, "no_bound_control");
+            }
+
+            if (await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } before)
+            {
+                return (null, "generation_unreadable");
             }
 
             var source = new ControlRecordReader(conns.Barrier(RecordSide.Src), placement.Names(RecordSide.Src));
             var destination = new ControlRecordReader(conns.Barrier(RecordSide.Dst), placement.Names(RecordSide.Dst));
             var records = new InstanceRecordReader(source, destination, views.Changes);
             var controls = await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false);
-            return controls.All(record => record.Fields.Count == 0)
-                ? await CaptureRecoveryAdmissionAsync(group, before, controls, cancellationToken).ConfigureAwait(false)
-                : null;
+            if (controls.Any(record => record.Fields.Count > 0))
+            {
+                return (null, RecordSurvives);
+            }
+
+            var admission = await CaptureRecoveryAdmissionAsync(group, before, controls, cancellationToken).ConfigureAwait(false);
+            return (admission, admission is null ? GenerationChanged : string.Empty);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return null;
+            return (null, RedisUnavailable);
         }
     }
 

@@ -24,6 +24,7 @@ internal sealed partial class KeyMoveNode
     private readonly VersionRegistry _versions;
     private readonly ConcurrentDictionary<string, long> _recycled = new(StringComparer.Ordinal);
     private readonly GroupGate _groups = new();
+    private readonly ViewStability _forceStability;
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
     private Task[] _loops = [];
@@ -41,6 +42,7 @@ internal sealed partial class KeyMoveNode
         _setup = setup ?? throw new ArgumentNullException(nameof(setup));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _ledger = new BarrierLedger(setup.State, time);
+        _forceStability = new ViewStability(time);
         _skew = setup.State.ClockSkewChecked
             ? new ClockSkewCheck(setup.State.ClockSkewBound, setup.State.ClockSkewReadTimeout, time, (code, detail) => setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, code, detail)))
             : null;
@@ -673,6 +675,16 @@ internal sealed partial class KeyMoveNode
         {
             while (true)
             {
+                try
+                {
+                    await SampleNodeListAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A missed sample restarts the force init windows.
+                    ResetForceWindows();
+                }
+
                 foreach (var (group, lease) in _leases)
                 {
                     try

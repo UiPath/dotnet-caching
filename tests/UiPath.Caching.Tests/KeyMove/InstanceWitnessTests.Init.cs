@@ -384,6 +384,7 @@ public sealed partial class InstanceWitnessTests
         (await kit.ReadStateAsync()).Should().BeNull();
         (await database.HashGetAsync(control, field)).Should().Be((RedisValue)"4");
         kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit);
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: record_survives");
     }
 
     [Fact]
@@ -417,6 +418,104 @@ public sealed partial class InstanceWitnessTests
         result.Code.Should().Be(MoveScripts.StateNotInitial);
         (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
         (await kit.RawSrc.HashGetAsync(kit.SrcRecord, InstanceWitness.RepairIdentity)).Should().Be((RedisValue)"survives");
+        kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit, "a force init is reported only once its state is written");
+    }
+
+    [Theory]
+    [InlineData("generation", "generation_unreadable")]
+    [InlineData("control-read", "redis_unavailable")]
+    public async Task Force_initialize_names_why_its_admission_failed(string fault, string reason)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        if (fault == "generation")
+        {
+            kit.Generations.Unknown(RecordSide.Src, true);
+        }
+        else
+        {
+            kit.BeforeHashGetAllOf = (side, key) =>
+            {
+                if (side == RecordSide.Src && key == kit.SrcRecord)
+                {
+                    throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the source is down");
+                }
+            };
+        }
+
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: {reason}");
+    }
+
+    [Fact]
+    public async Task Force_initialize_reads_its_floor_once_so_a_floor_raised_during_the_run_does_not_strand_it()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        kit.BeforeExecAsync = step =>
+        {
+            if (step == "dst:transit")
+            {
+                kit.ForceInitEpochFloor = FencedThroughEpoch + 10;
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var result = await Commands(recovery).ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated, "the enrollment spend checks the floor the command read at its start");
+        (await kit.ReadStateAsync())!.Ep.Should().Be(FencedThroughEpoch + 1);
+    }
+
+    [Theory]
+    [InlineData("same", true)]
+    [InlineData("other-reason", false)]
+    [InlineData("raised-floor", false)]
+    public async Task A_force_init_resent_with_the_same_texts_finishes_its_pending_off(string resend, bool finishes)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, "ENROLLMENT", TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        var commands = Commands(recovery);
+        (await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Durable.Should().BeFalse();
+        kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit, "nothing is reported before the state is written");
+        kit.Cuts.Clear();
+        if (resend == "raised-floor")
+        {
+            kit.ForceInitEpochFloor = pending.Ep;
+        }
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", resend == "other-reason" ? "another reason" : "reason", Ct);
+
+        var state = (await kit.ReadStateAsync())!;
+        if (finishes)
+        {
+            result.Code.Should().Be(MoveScripts.StateCreated);
+            result.Id.Should().Be(pending.Id);
+            state.Durable.Should().BeTrue();
+            kit.Reports.Should().ContainSingle(entry => entry.Kind == ApprovalKinds.ForceInit);
+        }
+        else
+        {
+            result.Code.Should().Be(MoveScripts.StateNotInitial);
+            state.Durable.Should().BeFalse();
+            var why = resend == "other-reason" ? "pending_mismatch" : "floor_above_pending";
+            kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: {why}");
+        }
     }
 
     [Theory]

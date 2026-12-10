@@ -56,6 +56,10 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         return string.Create(CultureInfo.InvariantCulture, $"{group}@{acked.Ep}:{acked.Id}:{acked.State}{direction}");
     }
 
+    /// <summary>The token of a node that has never read a durable state of the group; it reads as no identity, as <c>&lt;g&gt;@0</c> does.</summary>
+    /// <remarks>A node that adopted a source sample without a durable read also shows it; the force init epoch's server clock term stays above that node's epoch.</remarks>
+    public static string NoState(string group) => $"{group}@-";
+
     /// <summary>The token of a node that stopped every use of the source of the group's instance move.</summary>
     public static string SourceRetired(string group) => $"sx={group}:0";
 
@@ -70,6 +74,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public static string FormatSettled(string group) => $"km_format_settled={group}";
 
     public bool HasInPlaceReaders(string group) => Has(InPlaceReaders(group));
+
+    public bool KnowsNoState(string group) => Has(NoState(group));
 
     public bool HasSettledFormat(string group) => Has(FormatSettled(group));
 
@@ -113,7 +119,7 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         return null;
     }
 
-    /// <summary>The identity the node runs; null for none (<c>&lt;g&gt;@0</c>, or no token).</summary>
+    /// <summary>The identity the node runs; null for none (<c>&lt;g&gt;@0</c>, <c>&lt;g&gt;@-</c>, or no token).</summary>
     public AdvertIdentity? IdentityOf(string group)
     {
         var prefix = group + "@";

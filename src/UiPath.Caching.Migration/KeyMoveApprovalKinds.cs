@@ -17,6 +17,9 @@ public static class KeyMoveApprovalKinds
     /// <summary>The first enable of an instance move group, which <see cref="IKeyMoveOperations.EnableInstanceMoveAsync"/> sends; not an approval to store.</summary>
     public const string EnableInstanceMove = ApprovalKinds.EnableInstanceMove;
 
+    /// <summary>The force init of an instance move group after a total loss, which <see cref="IKeyMoveOperations.ForceInitializeAsync"/> sends; not an approval to store.</summary>
+    public const string ForceInitialize = ApprovalKinds.ForceInit;
+
     /// <summary>The exact confirmation text for <paramref name="kind"/>, or null for an unknown kind.</summary>
     public static string? ConfirmTextOf(string kind) => ApprovalKinds.ConfirmTexts.GetValueOrDefault(kind);
 }

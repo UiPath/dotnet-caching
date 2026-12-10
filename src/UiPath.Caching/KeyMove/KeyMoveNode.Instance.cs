@@ -44,6 +44,7 @@ internal sealed partial class KeyMoveNode
             report,
             _setup.ContractJournal,
             _setup.Groups,
+            FencedEpochFloorAsync,
             nodeLease: group => _leases.GetValueOrDefault(group),
             groups: _groups);
         var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
@@ -154,6 +155,98 @@ internal sealed partial class KeyMoveNode
         ReadCanary is { } read ? read(group, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
 
     private InstanceMovePauseSettings PauseSettings(string group) => _setup.PauseSettings?.Invoke() ?? DefaultPause;
+
+    // A force init's floor: the highest epoch this node acts on or any node of a stable, fresh node list acknowledges for the group; 0 when every node that lists the group has never known a state of it.
+    // Null, with the reason in an alert, while the list is unreadable, empty, stale or changing, or a node that lists the group holds a snapshot, knew a state and acknowledges no identity.
+    private async Task<long?> FencedEpochFloorAsync(string group, CancellationToken cancellationToken)
+    {
+        var (floor, reason) = await ReadEpochFloorAsync(group, cancellationToken).ConfigureAwait(false);
+        if (reason is not null)
+        {
+            Alert(group, InstanceTransitionSequence.ForceInitRefusedAlert, reason);
+        }
+
+        return floor;
+    }
+
+    // The lease loop samples the node list for the instance groups with no state, so a node that joins and leaves between two force init sends still restarts the window.
+    // A group with a state starts its window over, so a window from before its first enable never counts after a loss.
+    private async Task SampleNodeListAsync(CancellationToken cancellationToken)
+    {
+        if (_adverts is not { } adverts)
+        {
+            return;
+        }
+
+        var instance = _setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name).ToArray();
+        foreach (var held in instance.Where(group => _monitor.CurrentState(group) is not null))
+        {
+            _forceStability.Reset(held);
+        }
+
+        var groups = instance.Where(group => _monitor.CurrentState(group) is null).ToArray();
+        if (groups.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var nodes = await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var group in groups)
+            {
+                _forceStability.Observe(group, nodes, _setup.Driver.AdvertFresh);
+            }
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            ResetForceWindows();
+        }
+    }
+
+    private void ResetForceWindows()
+    {
+        foreach (var group in _setup.Groups)
+        {
+            _forceStability.Reset(group.Name);
+        }
+    }
+
+    private async Task<(long? Floor, string? Reason)> ReadEpochFloorAsync(string group, CancellationToken cancellationToken)
+    {
+        if (_adverts is not { } adverts)
+        {
+            return (null, "no_node_list");
+        }
+
+        IReadOnlyList<NodeAdvert> nodes;
+        try
+        {
+            nodes = await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            _forceStability.Reset(group);
+            return (null, "node_list_unreadable");
+        }
+
+        var stable = _forceStability.Observe(group, nodes, _setup.Driver.AdvertFresh);
+        if (StartGates.NodeListReason(nodes, stable, _setup.Driver) is { } unstable)
+        {
+            return (null, unstable);
+        }
+
+        var listing = nodes.Where(node => node.Lists(group)).ToArray();
+        var silent = string.Join(',', listing.Where(node => node.SnapshotSeconds is not null && node.IdentityOf(group) is null && !node.KnowsNoState(group)).Select(node => node.Node));
+        if (silent.Length > 0)
+        {
+            return (null, $"no_identity:{silent}");
+        }
+
+        var floor = Math.Max(nodes.Max(node => node.IdentityOf(group)?.Ep ?? 0), _monitor.RulesFor(group).Acting?.Ep ?? 0);
+        var fresh = listing.Length > 0 && listing.All(node => node.KnowsNoState(group)) && _monitor.KnowsNoState(group);
+        return floor > 0 || fresh ? (floor, null) : (null, "no_epoch");
+    }
 
     private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
 

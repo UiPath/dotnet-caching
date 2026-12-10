@@ -679,6 +679,198 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData("fresh", null)]
+    [InlineData("own", null)]
+    [InlineData("never-knew", null)]
+    [InlineData("below-clock", null)]
+    [InlineData("stale", "stale:n2")]
+    [InlineData("changing", "view_changed")]
+    [InlineData("silent", "no_identity:n3")]
+    [InlineData("no-identity", "no_epoch")]
+    [InlineData("empty", "no_fresh_advert")]
+    [InlineData("unreadable", "node_list_unreadable")]
+    public async Task A_force_init_takes_its_epoch_floor_from_a_stable_fresh_node_list_and_its_own_epoch_and_refuses_without_one(string fleetKind, string? reason)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        // Epochs far above the server clock, so the floor and not the clock sets the new epoch.
+        const long big = 1L << 61;
+        var window = TimeSpan.FromSeconds(5);
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = window };
+        NodeAdvert Acting(string node, long ep, TimeSpan age) => new(node, age, [NodeAdvert.Identity(kit.Group, new AckedIdentity(ep, "id" + ep, KeyMoveStates.Copying, "fwd"))]);
+        var reads = 0;
+        IReadOnlyList<NodeAdvert> Fleet()
+        {
+            reads++;
+            return fleetKind switch
+            {
+                "fresh" => [Acting("n1", big + 7, TimeSpan.Zero), Acting("n2", big + 9, driver.AdvertFresh)],
+                "own" => [Acting("n1", 5, TimeSpan.Zero)],
+                "below-clock" => [Acting("n1", 7, TimeSpan.Zero)],
+                "stale" => [Acting("n1", big + 7, TimeSpan.Zero), Acting("n2", big + 9, driver.AdvertFresh + TimeSpan.FromSeconds(1))],
+                "changing" => reads == 1 ? [Acting("n1", big + 7, TimeSpan.Zero)] : [Acting("n1", big + 7, TimeSpan.Zero), Acting("n2", big + 9, TimeSpan.Zero)],
+                "silent" => [Acting("n1", big + 7, TimeSpan.Zero), new NodeAdvert("n3", TimeSpan.Zero, [$"kmg={kit.Group}", NodeAdvert.Identity(kit.Group, null), NodeAdvert.Snapshot(TimeSpan.Zero)])],
+                "never-knew" => [new NodeAdvert("n1", TimeSpan.Zero, [$"kmg={kit.Group}", NodeAdvert.NoState(kit.Group), NodeAdvert.Snapshot(TimeSpan.Zero)])],
+                "no-identity" => [new NodeAdvert("n1", TimeSpan.Zero, [NodeAdvert.Identity(kit.Group, null)])],
+                "unreadable" => throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the node list is down"),
+                _ => [],
+            };
+        }
+
+        var alerts = new List<KeyMoveAlert>();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, alerts, stepped: stepped, driver: driver);
+        using var connector = Connector(kit);
+        var seeded = fleetKind == "own" ? await kit.SeedAsync() : null;
+        if (seeded is not null)
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.Ep, big + 50);
+        }
+
+        await StartWithoutLeaseAsync(kit, node, connector, Adverts(Fleet), stepped);
+        try
+        {
+            if (seeded is not null)
+            {
+                await node.Monitor.StepAsync(kit.Group, Ct);
+                await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+                await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+            }
+
+            reads = 0;
+            var first = await ForceAsync();
+            first.Code.Should().Be(MoveScripts.StateNotInitial, "this node starts the stability window on its first send");
+            kit.Time.Advance(window);
+            var result = await ForceAsync();
+
+            var state = await kit.ReadStateAsync();
+            var refusals = Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert);
+            if (reason is null)
+            {
+                result.Code.Should().Be(MoveScripts.StateCreated);
+                if (fleetKind is "never-knew" or "below-clock")
+                {
+                    state!.Ep.Should().BeInRange(1L << 40, big, "the epoch is the server clock's in microseconds when no epoch above it is known");
+                }
+                else
+                {
+                    state!.Ep.Should().Be(seeded is null ? big + 10 : big + 51, "the new epoch is above the highest one the node list acknowledges or this node acts on");
+                }
+
+                state!.Field(StateFields.ForceInitOperator).Should().Be("on-call");
+                refusals.Should().ContainSingle().Which.Detail.Should().Be("view_changed");
+                Alerts(alerts, ApprovalKinds.ForceInit).Should().ContainSingle("the force init is reported once its state is written");
+            }
+            else
+            {
+                result.Code.Should().Be(MoveScripts.StateNotInitial);
+                state.Should().BeNull("no floor is proved, so nothing is written");
+                refusals[^1].Detail.Should().Be(reason);
+                Alerts(alerts, ApprovalKinds.ForceInit).Should().BeEmpty();
+            }
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+
+        Task<InitResult> ForceAsync() => node.Runtime!.Commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "the backup was lost", Ct);
+    }
+
+    [Theory]
+    [InlineData("sampled", null)]
+    [InlineData("blip", "view_changed")]
+    [InlineData("read-error", "view_changed")]
+    [InlineData("stateful", "view_changed")]
+    public async Task A_force_init_window_follows_the_node_list_the_lease_loop_samples_between_sends(string kind, string? reason)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        const long big = 1L << 61;
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.FromSeconds(5) };
+        NodeAdvert Acting(string node, long ep) => new(node, TimeSpan.Zero, [NodeAdvert.Identity(kit.Group, new AckedIdentity(ep, "id" + ep, KeyMoveStates.Copying, "fwd"))]);
+        var blip = false;
+        var failing = false;
+        IReadOnlyList<NodeAdvert> Fleet() => failing
+            ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the node list is down")
+            : blip ? [Acting("n1", big + 7), Acting("n3", big + 7)] : [Acting("n1", big + 7)];
+        var alerts = new List<KeyMoveAlert>();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, alerts, stepped: stepped, driver: driver);
+        using var connector = Connector(kit);
+        await StartWithoutLeaseAsync(kit, node, connector, Adverts(Fleet), stepped);
+        try
+        {
+            if (kind == "blip")
+            {
+                (await ForceAsync()).Code.Should().Be(MoveScripts.StateNotInitial);
+                blip = true;
+            }
+
+            // A state seen during the window, then lost, starts the window over.
+            var state = kind == "stateful" ? await kit.SeedAsync() : null;
+            if (state is not null)
+            {
+                await node.Monitor.StepAsync(kit.Group, Ct);
+            }
+
+            failing = kind == "read-error";
+
+            // The lease loop's next pass samples the node list between the sends.
+            kit.Time.Advance(LeaseRenew);
+            await LeaseLoopWaitsAsync(kit.Time);
+            blip = false;
+            failing = false;
+            if (state is not null)
+            {
+                await kit.RawDst.KeyDeleteAsync([kit.StateKey, kit.DstRecord]);
+                await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+                await node.Monitor.StepAsync(kit.Group, Ct);
+            }
+
+            var result = await ForceAsync();
+
+            if (reason is null)
+            {
+                result.Code.Should().Be(MoveScripts.StateCreated, "the lease loop watched the node list for the whole window");
+                (await kit.ReadStateAsync())!.Ep.Should().Be(big + 8);
+            }
+            else
+            {
+                result.Code.Should().Be(MoveScripts.StateNotInitial, "a node joined and left between the sends");
+                Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert)[^1].Detail.Should().Be(reason);
+            }
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+
+        Task<InitResult> ForceAsync() => node.Runtime!.Commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "the backup was lost", Ct);
+    }
+
+    [Fact]
+    public async Task A_force_init_without_a_node_list_is_refused_and_names_the_reason()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var alerts = new List<KeyMoveAlert>();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, alerts, stepped: stepped);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, "s1", Ct);
+        try
+        {
+            var result = await node.Runtime!.Commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "the backup was lost", Ct);
+
+            result.Code.Should().Be(MoveScripts.StateNotInitial);
+            (await kit.ReadStateAsync()).Should().BeNull();
+            Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert).Should().ContainSingle().Which.Detail.Should().Be("no_node_list");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task An_instance_leader_after_a_closed_router_move_passes_the_start_and_X1_takes_its_claim()
     {
@@ -832,6 +1024,14 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await node.StartAsync(connector, string.Empty, NoAdverts(), "s1", Ct);
         await stepped.WaitAsync(Ct);
         await LeaseLoopWaitsAsync(kit.Time);
+    }
+
+    private static List<KeyMoveAlert> Alerts(List<KeyMoveAlert> alerts, string code)
+    {
+        lock (alerts)
+        {
+            return [.. alerts.Where(alert => alert.Code == code)];
+        }
     }
 
     // The lease loop arms its delay only after an attempt ended, and the test clock never reaches the next one.
