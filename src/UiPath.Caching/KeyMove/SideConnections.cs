@@ -136,6 +136,9 @@ internal sealed class SideConnections : IAsyncDisposable
         ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
         : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
 
+    /// <summary>The database under a connector's view, so a key prefix the connector applies is not applied twice.</summary>
+    internal static IDatabase Raw(IDatabase database) => database.Multiplexer.GetDatabase(database.Database);
+
     /// <summary>A database of a connection the move opened, with the connection prefix of its side; a prefix of its own is not added twice.</summary>
     internal static IDatabase Prefixed(IDatabase database, string prefix) => prefix.Length == 0 ? database : database.WithKeyPrefix(prefix);
 

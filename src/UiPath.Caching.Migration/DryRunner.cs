@@ -178,8 +178,12 @@ internal sealed class DryRunner
         while (cursor != "0");
     }
 
-    private Task<RedisType[]> TypesAsync(KeyMoveData data, List<string> keys) =>
-        Task.WhenAll(keys.Select(key => data.Db.KeyTypeAsync(_connectorPrefix + key, CommandFlags.DemandMaster)));
+    // The data view applies the connector prefix, so the scanned keys, which carry it, are read on the raw database.
+    private Task<RedisType[]> TypesAsync(KeyMoveData data, List<string> keys)
+    {
+        var raw = SideConnections.Raw(data.Db);
+        return Task.WhenAll(keys.Select(key => raw.KeyTypeAsync(_connectorPrefix + key, CommandFlags.DemandMaster)));
+    }
 
     private Task<RedisResult> ScanAsync(IServer server, KeyMoveData data, string cursor, string pattern, CancellationToken cancellationToken)
     {

@@ -1,4 +1,5 @@
 using StackExchange.Redis;
+using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 
@@ -85,6 +86,21 @@ public sealed class DryRunTests(RedisFixture fixture)
         var run = async () => await Runner(kit, units: units).RunAsync(Ct);
 
         await run.Should().ThrowAsync<RedisException>();
+    }
+
+    [Fact]
+    public async Task A_connector_prefix_the_data_view_applies_is_not_applied_again_to_the_scanned_keys()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var prefix = $"p{kit.Kit.Unique}:";
+        await kit.Db.StringSetAsync(prefix + kit.Kit.L("a"), "v");
+        await kit.Db.StringSetAsync(prefix + kit.Kit.L("b"), "v");
+        var data = kit.Kit.Plane.Held!;
+        kit.Kit.Plane.Held = data with { Db = data.Db.WithKeyPrefix(prefix) };
+
+        var report = await new DryRunner(kit.Kit.Group, kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget>(), kit.Units, prefix, NoLimit.Instance, kit.Kit.Clock, MoverKit.Quick).RunAsync(Ct);
+
+        report.Scanned.Should().Be(2);
     }
 
     [Fact]
