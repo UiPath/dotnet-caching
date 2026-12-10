@@ -41,6 +41,7 @@ public interface IKeyMoveOperations
     /// This node samples the node list at each lease renewal while the group has no state and at each send, so a send on a node list it has not watched for the window yet is refused and a resend after the window goes on.
     /// A durable state answers <see cref="KeyMoveEnableResult.AlreadyEnabled"/>, another node than the group's leader answers <see cref="KeyMoveEnableResult.LeaseBusy"/>, and a surviving enrollment pair is replaced.
     /// A resend must repeat the same operator and reason: it finishes a pending forced Off, and one with other texts is refused.
+    /// If the floor rose above a pending forced Off since its first send, a resend with the same texts drops it and starts over above the floor; one that began its commit or holds a repair or quarantine is kept.
     /// </remarks>
     /// <param name="group">An instance move group.</param>
     /// <param name="confirm">The exact text <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/> returns for <see cref="KeyMoveApprovalKinds.ForceInitialize"/>.</param>

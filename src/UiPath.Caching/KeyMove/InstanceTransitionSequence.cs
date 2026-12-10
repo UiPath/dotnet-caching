@@ -27,7 +27,11 @@ internal sealed partial class InstanceTransitionSequence(
     GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
 {
     internal const string ForceInitRefusedAlert = "force_init_refused";
+    internal const string ForceInitReplacedAlert = "force_init_replaced";
     private const string RecordSurvives = "record_survives";
+    private const string LeaseLostReason = "lease_lost";
+    private const string PendingKept = "pending_kept";
+    private const string ControlKept = "control_kept";
     private const string GenerationChanged = "generation_changed";
     private const string RedisUnavailable = "redis_unavailable";
     private const string BarrierStuckAlert = "barrier_stuck";
