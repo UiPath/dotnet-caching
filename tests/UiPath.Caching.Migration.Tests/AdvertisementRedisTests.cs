@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
@@ -215,7 +216,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     }
 
     [Fact]
-    public async Task Without_scripts_the_entry_is_written_with_the_server_stamp_and_nothing_is_pruned()
+    public async Task Without_scripts_the_entry_is_written_with_the_server_stamp_and_pruned_by_stamp()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var refusing = ScriptRefusingDatabase.Over(Db);
@@ -227,7 +228,50 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
 
         entries.Single().Advertisement.Has("byp").Should().BeTrue();
         entries.Single().Age.Should().BeLessThan(TimeSpan.FromSeconds(5));
-        (await Db.HashExistsAsync(_key, "urn:a#router")).Should().BeTrue("without a script the compare and the delete are not atomic, so nothing is pruned");
+        (await Db.HashExistsAsync(_key, "urn:a#router")).Should().BeFalse("without a script the stamp is compared with a get and the delete follows");
+    }
+
+    [Fact]
+    public async Task Without_scripts_a_prune_keeps_an_entry_written_again_after_it_was_read()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ScriptRefusingDatabase.Over(Db)), _key);
+        await Db.HashSetAsync(_key, "urn:a#router", $"1|{new RouterAdvertisement("urn:a", "b", []).Encode()}");
+        var (field, _, _, stamp) = (await store.ReadAsync(Ct)).Single();
+        await store.WriteAsync("urn:a#router", new RouterAdvertisement("urn:a", "b", []), Ct);
+
+        await store.PruneAsync([(field, stamp)], Ct);
+
+        (await Db.HashExistsAsync(_key, "urn:a#router")).Should().BeTrue("the stamp changed since the read");
+    }
+
+    [Fact]
+    public async Task Without_scripts_a_live_router_prunes_a_dead_entry_and_the_node_list_settles()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ScriptRefusingDatabase.Over(Db)), _key);
+        var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance);
+        var interval = TimeSpan.FromMilliseconds(50);
+        var advertiser = new RouterAdvertiser(store, "urn:live", "b", [new BypassTokens(core)], interval, interval, _clock, NullLogger.Instance);
+        var time = await Db.ExecuteAsync("TIME");
+        var now = (long.Parse((string)((RedisResult[])time!)[0]!, CultureInfo.InvariantCulture) * 1000) - 60_000;
+        await Db.HashSetAsync(_key, "urn:dead#router", $"{now}|kind=router;inst=urn:dead;mig=");
+        var options = new StageDriverOptions();
+        var source = new RouterAdvertSource(store);
+        StartGates.NodeListReason(await source.ReadAsync(Ct), options.RequiredNodeListStability, options).Should().StartWith("stale:", "the dead entry holds the node list stale until it is pruned");
+
+        advertiser.Start();
+        for (var write = 1; write < 10; write++)
+        {
+            await _clock.WaitForTimerAsync(interval, Ct);
+            _clock.Advance(interval);
+        }
+
+        await _clock.WaitForTimerAsync(interval, Ct);
+        (await Db.HashExistsAsync(_key, "urn:dead#router")).Should().BeFalse("a router prunes entries past the gone age, scripts or not");
+        (await Db.HashExistsAsync(_key, advertiser.Field)).Should().BeTrue();
+        StartGates.NodeListReason(await source.ReadAsync(Ct), options.RequiredNodeListStability, options).Should().BeNull("the dead entry no longer holds the node list stale");
+        await advertiser.StopAsync(TimeSpan.FromSeconds(1));
     }
 
     [Fact]
