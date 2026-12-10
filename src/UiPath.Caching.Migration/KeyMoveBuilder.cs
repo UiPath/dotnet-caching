@@ -154,6 +154,8 @@ public sealed class KeyMoveBuilder
 
         return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames, setNames))
         {
+            Durable = cache.Durable,
+            HardExpiry = cache.HardExpiry,
             InPlaceKind = router.SourceKeyKind,
             SourceLayoutValidation = router.SourceLayoutValidation,
             ReadSourcePayloadBytes = router.ReadSourcePayloadBytes,

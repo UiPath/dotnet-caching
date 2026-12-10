@@ -48,6 +48,32 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task An_instance_node_drops_a_mirror_left_after_a_lost_state_once_its_source_authority_settled()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            const string Token = "0123456789abcdef0123456789abcdef";
+            var mirror = $"open|{Token}|inst|";
+            await kit.RawSrc.HashSetAsync(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group, $"closed|{Token}|inst|7:S5");
+            await kit.RawDst.HashSetAsync(kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + kit.Group, mirror);
+
+            (await node.CertifyClaimAsync(kit.Group, mirror, "n", Ct)).Should().Be(ClaimCommandOutcome.Refused);
+            (await node.ReleaseClaimAsync(kit.Group, mirror, "n", Ct)).Should().Be(ClaimCommandOutcome.Done);
+
+            (await kit.RawDst.HashExistsAsync(kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + kit.Group)).Should().BeFalse();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_mover_of_an_instance_node_sweeps_the_source_once_done_and_stores_the_sweep()
     {
         await using var kit = await CopyingAsync();

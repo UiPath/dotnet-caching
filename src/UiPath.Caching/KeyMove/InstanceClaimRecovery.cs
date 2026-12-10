@@ -123,6 +123,10 @@ internal sealed class InstanceClaimRecovery(
         return claims.Src == idle && claims.Mirror == (idle with { Status = ClaimGrammar.Open });
     }
 
+    // A closed Src field with a certificate, no mirror and no claim in the state is a finished move whose mirror an operator dropped after its state was lost.
+    private static bool SettledHistory(ClaimValue src, bool mirrorAbsent, StateRecord? state) =>
+        mirrorAbsent && string.IsNullOrEmpty(state?.Claim) && src.Status == ClaimGrammar.Closed && src.Cert.Length > 0;
+
     private async Task<bool> RecoverOffAsync(string group, StateRecord? state, InstanceClaims claims, Func<StateRecord, CancellationToken, Task<bool>>? repairOffControls, CancellationToken cancellationToken)
     {
         if (state is not { Durable: true, State: KeyMoveStates.Off, Claim.Length: > 0 } off || claims.MirrorMalformed)
@@ -437,7 +441,7 @@ internal sealed class InstanceClaimRecovery(
                 await RepairOpenAsync(group, src, held, cancellationToken).ConfigureAwait(false);
                 break;
             case ClaimGrammar.Idle or ClaimGrammar.Closed:
-                await RepairSettledAsync(group, src, held, claims.MirrorRecord!, (state, repairOffControls), cancellationToken).ConfigureAwait(false);
+                await RepairSettledAsync(group, src, held, claims.Mirror is null, claims.MirrorRecord!, (state, repairOffControls), cancellationToken).ConfigureAwait(false);
                 break;
         }
     }
@@ -526,7 +530,7 @@ internal sealed class InstanceClaimRecovery(
     }
 
     // A settled Src field: the mirror follows its certificate to idle or closed; a mirror that was never written needs nothing, but a lost closed one is recreated.
-    private async Task RepairSettledAsync(string group, ClaimValue src, ClaimValue? held, ClaimRecord observed, (StateRecord? State, Func<StateRecord, CancellationToken, Task<bool>>? RepairOffControls) evidence, CancellationToken cancellationToken)
+    private async Task RepairSettledAsync(string group, ClaimValue src, ClaimValue? held, bool mirrorAbsent, ClaimRecord observed, (StateRecord? State, Func<StateRecord, CancellationToken, Task<bool>>? RepairOffControls) evidence, CancellationToken cancellationToken)
     {
         var closed = src.Status == ClaimGrammar.Closed;
         if (!closed && held is null)
@@ -537,7 +541,11 @@ internal sealed class InstanceClaimRecovery(
         // A source that failed over can show an older move than the state names, and its CLOSED must not replace that move's mirror.
         if (held is null && evidence.State?.Claim != src.Token)
         {
-            alert?.Invoke(group, "claim_conflict", "the state does not name the move of the Src field");
+            if (!SettledHistory(src, mirrorAbsent, evidence.State))
+            {
+                alert?.Invoke(group, "claim_conflict", "the state does not name the move of the Src field");
+            }
+
             return;
         }
 

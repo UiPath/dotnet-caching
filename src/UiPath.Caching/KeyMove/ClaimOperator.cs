@@ -29,7 +29,7 @@ internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)
         return ToOutcome(await store.DropAsync(field, expected, confirm).ConfigureAwait(false));
     }
 
-    /// <summary>For an open field with no cert, still holding <paramref name="expected"/> as shown: writes the group's terminal evidence as its cert, then idles (off) or closes (done) it.</summary>
+    /// <summary>For an open field with no cert or the cert of the end it reads, still holding <paramref name="expected"/> as shown: writes the group's terminal evidence as its cert, then idles (off) or closes (done) it.</summary>
     /// <returns><see cref="ClaimCommandOutcome.DoneUnconfirmed"/> when a WAIT did not confirm a step: the caller raises <c>wait_skipped{claim}</c>.</returns>
     public async Task<ClaimCommandOutcome> CertifyAsync(string field, string expected, string confirm, CancellationToken cancellationToken)
     {
@@ -44,7 +44,7 @@ internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)
             return ClaimCommandOutcome.Changed;
         }
 
-        if (!record.Moves.TryGetValue(field, out var value) || value.Status != ClaimGrammar.Open || value.Cert.Length != 0)
+        if (!record.Moves.TryGetValue(field, out var value) || value.Status != ClaimGrammar.Open)
         {
             return ClaimCommandOutcome.Refused;
         }
@@ -54,13 +54,19 @@ internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)
             return ClaimCommandOutcome.NoEvidence;
         }
 
+        // A cert left by a certify that refused its close is accepted again once it matches the end read now.
+        if (value.Cert.Length != 0 && value.Cert != $"{terminal.Epoch}:{(terminal.Swept ? KeyMoveStates.Done : KeyMoveStates.Off)}")
+        {
+            return ClaimCommandOutcome.Refused;
+        }
+
         // A off certificate requires the matching published release because CTLCOMMIT can precede a failed DURABLE.
         if (!terminal.Swept && terminal.PublishedRelease != $"{value.Token}:{terminal.Epoch}:{KeyMoveStates.Off}")
         {
             return ClaimCommandOutcome.NoEvidence;
         }
 
-        return await CertifyAndSettleAsync(field, value, terminal).ConfigureAwait(false);
+        return await CertifyAndSettleAsync(parsed.Group, field, value, terminal, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Drops the group's move fields, then its <c>prv:</c> pointer, each by its current value; <c>cur:fm</c> stays, so admission keeps protecting the final format.</summary>
@@ -112,7 +118,7 @@ internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)
         return previous is null ? ClaimCommandOutcome.Done : ToOutcome(await store.DropAsync("prv:" + group, previous, confirm).ConfigureAwait(false));
     }
 
-    private static ClaimCommandOutcome ToOutcome(long code) => code switch
+    internal static ClaimCommandOutcome ToOutcome(long code) => code switch
     {
         ClaimCodes.Done or ClaimCodes.AlreadyDone => ClaimCommandOutcome.Done,
         ClaimCodes.Refused => ClaimCommandOutcome.Changed,
@@ -120,12 +126,18 @@ internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)
         _ => ClaimCommandOutcome.Refused,
     };
 
-    private async Task<ClaimCommandOutcome> CertifyAndSettleAsync(string field, ClaimValue value, ClaimTerminal terminal)
+    // The settle is not atomic with the group's state, so a state that moved since the evidence read (an abandon racing the command) refuses the close; the window left is that read to the close.
+    private async Task<ClaimCommandOutcome> CertifyAndSettleAsync(string group, string field, ClaimValue value, ClaimTerminal terminal, CancellationToken cancellationToken)
     {
         var cert = await store.CertifyAsync(field, value.Token, terminal.Epoch, terminal.Swept).ConfigureAwait(false);
         if (cert.Code is not (ClaimCodes.Done or ClaimCodes.AlreadyDone))
         {
             return ToOutcome(cert.Code);
+        }
+
+        if (await evidence.ReadTerminalAsync(group, cancellationToken).ConfigureAwait(false) != terminal)
+        {
+            return ClaimCommandOutcome.Refused;
         }
 
         var end = terminal.Swept ? await store.CloseAsync(field, value.Token).ConfigureAwait(false) : await store.IdleAsync(field, value.Token).ConfigureAwait(false);

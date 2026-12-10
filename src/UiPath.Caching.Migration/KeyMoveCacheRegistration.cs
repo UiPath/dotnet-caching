@@ -56,6 +56,12 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The remaining life below which the mover leaves a key of this cache to its next read, overriding the group's <see cref="KeyMoveBuilder.UseMoveMinTtl"/>; null follows the group. Zero moves every key. A <see cref="NoOrigin"/> cache is always moved in full, and a read-through promotion ignores it.</summary>
     public TimeSpan? MoveMinTtl { get; init; }
 
+    /// <summary>The cache's writes wait for a replica during an instance move, which a NoOrigin or AtMostOnce cache needs.</summary>
+    public bool Durable { get; init; }
+
+    /// <summary>The cache's entries must not outlive their expiry, which an instance move cannot promise, so the move refuses the cache.</summary>
+    public bool HardExpiry { get; init; }
+
     /// <summary>What the cache stores under each key; a hash cache is judged by its field count in the inventory.</summary>
     internal KeyMoveKind Kind { get; init; }
 }

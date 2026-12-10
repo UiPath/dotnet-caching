@@ -5,6 +5,8 @@ namespace UiPath.Caching.Migration;
 
 internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKeyMoveOperations
 {
+    private const string ConfirmTextMismatch = "The confirm text is not the one the claim command needs.";
+
     private static readonly char[] ReasonSeparator = ['\n'];
 
     public Task WaitUntilStartedAsync(CancellationToken cancellationToken = default) =>
@@ -51,6 +53,36 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
         return new KeyMoveDryRun(report.Scanned, report.EstimatedStandardBytes, report.EstimatedDuration, caches);
     }
 
+    public async Task<KeyMoveClaimResult> ReleaseClaimAsync(string group, string expected, string confirm, CancellationToken cancellationToken = default)
+    {
+        var (name, node) = ClaimCommand(group, expected, confirm, KeyMoveClaimConfirmations.Release);
+        return ResultOf(await node.ReleaseClaimAsync(name, expected, confirm, cancellationToken).ConfigureAwait(false));
+    }
+
+    public async Task<KeyMoveClaimResult> CertifyClaimAsync(string group, string expected, string confirm, CancellationToken cancellationToken = default)
+    {
+        var (name, node) = ClaimCommand(group, expected, confirm, KeyMoveClaimConfirmations.Certify);
+        return ResultOf(await node.CertifyClaimAsync(name, expected, confirm, cancellationToken).ConfigureAwait(false));
+    }
+
+    public Task<string?> ReadClaimAsync(string group, CancellationToken cancellationToken = default)
+    {
+        var name = Registered(group);
+        _ = Runtime();
+        return router.KeyMove!.ReadClaimAsync(name);
+    }
+
+    internal static KeyMoveClaimResult ResultOf(ClaimCommandOutcome outcome) => outcome switch
+    {
+        ClaimCommandOutcome.Done => KeyMoveClaimResult.Done,
+        ClaimCommandOutcome.DoneUnconfirmed => KeyMoveClaimResult.DoneNotReplicated,
+        ClaimCommandOutcome.Changed => KeyMoveClaimResult.Changed,
+        ClaimCommandOutcome.NeedsCertify => KeyMoveClaimResult.NeedsCertify,
+        ClaimCommandOutcome.NoEvidence => KeyMoveClaimResult.NoEvidence,
+        ClaimCommandOutcome.Unknown => KeyMoveClaimResult.Unknown,
+        _ => KeyMoveClaimResult.Refused,
+    };
+
     internal static KeyMoveStatus StatusOf(string group, StateRecord state)
     {
         var approvals = (state.FieldNames ?? [])
@@ -90,6 +122,19 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 
     private KeyMoveRuntime Runtime() =>
         router.KeyMove?.Runtime ?? throw new InvalidOperationException("The library is not started, or it stopped: the key move operations need its Redis connection.");
+
+    private (string Group, KeyMoveNode Node) ClaimCommand(string group, string expected, string confirm, string needed)
+    {
+        var name = Registered(group);
+        ArgumentException.ThrowIfNullOrEmpty(expected);
+        if (!string.Equals(confirm, needed, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(ConfirmTextMismatch, nameof(confirm));
+        }
+
+        _ = Runtime();
+        return (name, router.KeyMove!);
+    }
 
     private string Registered(string group)
     {

@@ -454,3 +454,21 @@ UiPath.Caching.Migration.RouterSetCacheRegistration.Name.init -> void
 UiPath.Caching.Migration.RouterSetCacheRegistration.RedisKey.get -> System.Func<string!, string!>!
 UiPath.Caching.Migration.RouterSetCacheRegistration.RedisKey.init -> void
 UiPath.Caching.Migration.RouterSetCacheRegistration.RouterSetCacheRegistration() -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Durable.get -> bool
+UiPath.Caching.Migration.KeyMoveCacheRegistration.Durable.init -> void
+UiPath.Caching.Migration.KeyMoveCacheRegistration.HardExpiry.get -> bool
+UiPath.Caching.Migration.KeyMoveCacheRegistration.HardExpiry.init -> void
+UiPath.Caching.Migration.IKeyMoveOperations.CertifyClaimAsync(string! group, string! expected, string! confirm, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveClaimResult>!
+UiPath.Caching.Migration.IKeyMoveOperations.ReleaseClaimAsync(string! group, string! expected, string! confirm, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveClaimResult>!
+UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.Unknown = 0 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.Done = 1 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.DoneNotReplicated = 2 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.Changed = 3 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.NeedsCertify = 4 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.NoEvidence = 5 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.KeyMoveClaimResult.Refused = 6 -> UiPath.Caching.Migration.KeyMoveClaimResult
+UiPath.Caching.Migration.IKeyMoveOperations.ReadClaimAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string?>!
+UiPath.Caching.Migration.KeyMoveClaimConfirmations
+const UiPath.Caching.Migration.KeyMoveClaimConfirmations.Certify = "settle the open move claim with the end its records show" -> string!
+const UiPath.Caching.Migration.KeyMoveClaimConfirmations.Release = "delete the move claim a stopped or lost move left behind" -> string!
