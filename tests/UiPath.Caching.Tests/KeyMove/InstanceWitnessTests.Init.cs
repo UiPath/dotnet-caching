@@ -114,7 +114,7 @@ public sealed partial class InstanceWitnessTests
             await kit.RawDst.StringSetAsync(leaseKey, "successor");
         };
 
-        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.LeaseNotHeld, "the successor holds the lease");
         promoted.Should().BeTrue();
         var pending = (await kit.ReadStateAsync())!;
         pending.Durable.Should().BeFalse();
@@ -557,6 +557,51 @@ public sealed partial class InstanceWitnessTests
         created.Code.Should().Be(MoveScripts.StateCreated);
         created.Id.Should().Be(id);
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_bootstrap_under_the_node_lease_waits_out_a_driver_step_of_the_group_and_keeps_the_lease()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(NodeLease: true));
+        var kit = recovery.Kit;
+        (await kit.NodeLease!.TryHoldAsync()).Should().BeTrue();
+        kit.Groups.TryEnter(kit.Group).Should().BeTrue("a driver step of the group runs");
+
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.LeaseNotHeld);
+        (await kit.ReadStateAsync()).Should().BeNull();
+        (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be(RedisValue.Null);
+
+        kit.Groups.Exit(kit.Group);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+        (await kit.RawDst.StringGetAsync(kit.Placement.Lead(kit.Group).Key)).Should().Be(kit.NodeLease.Token, "the node keeps leading the group it enabled");
+        kit.Groups.TryEnter(kit.Group).Should().BeTrue("the bootstrap gave the gate back");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task A_bootstrap_whose_node_lease_is_taken_over_midway_writes_no_durable_state_and_answers_the_lost_lease(int takenAt)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(NodeLease: true));
+        var kit = recovery.Kit;
+        (await kit.NodeLease!.TryHoldAsync()).Should().BeTrue();
+        var lead = kit.Placement.Lead(kit.Group).Key;
+        var steps = new List<string>();
+        kit.BeforeExecAsync = async step =>
+        {
+            steps.Add(step);
+            if (steps.Count == takenAt)
+            {
+                await kit.RawDst.StringSetAsync(lead, "another-node");
+            }
+        };
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        steps.Should().HaveCountGreaterThanOrEqualTo(takenAt);
+        result.Code.Should().Be(MoveScripts.LeaseNotHeld, "the node that took the lease over finishes it on a resend");
+        (await kit.ReadStateAsync())?.Durable.Should().NotBe(true);
+        (await kit.RawDst.StringGetAsync(lead)).Should().Be("another-node", "the node does not release a lease it lost");
     }
 
     [Fact]

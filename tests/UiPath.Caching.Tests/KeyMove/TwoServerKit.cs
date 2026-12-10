@@ -42,6 +42,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         DstState = Writer(DstDb, state, DstCapabilities, "dst", kit.DstReplicaFree, Lease);
         SrcWriter = Writer(SrcDb, Placement.Control(RecordSide.Src, Group)[0].Key, SrcCapabilities, "src", kit.SrcReplicaFree, null);
         DstMaster = Writer(DstDb, Placement.Control(RecordSide.Dst, Group)[0].Key, DstCapabilities, "dst", kit.DstReplicaFree, null);
+        NodeLease = kit.NodeLease ? Placement.CreateLeaderLease(Group, Options, Time) : null;
         Sequence = new InstanceTransitionSequence(
             Placement,
             Conns,
@@ -54,7 +55,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
             Time,
             (kind, detail) => Reports.Add((kind, detail)),
             registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group, dstMux)] : [],
-            readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor));
+            readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor),
+            nodeLease: NodeLease is null ? null : _ => NodeLease,
+            groups: Groups);
     }
 
     internal enum CutMode
@@ -120,6 +123,12 @@ internal sealed class TwoServerKit : IAsyncDisposable
     public List<(string Kind, string Detail)> Reports { get; } = [];
 
     public long? ForceInitEpochFloor { get; set; }
+
+    /// <summary>The node's own lease of the group, which a bootstrap borrows when <see cref="KitOptions.NodeLease"/> is set.</summary>
+    public LeaderLease? NodeLease { get; }
+
+    /// <summary>The per-group gate a bootstrap shares with the node's driver.</summary>
+    public GroupGate Groups { get; } = new();
 
     /// <summary>The EXEC of every transaction that carried a known script, in order, as <c>side:kind</c>.</summary>
     public List<string> Trace { get; } = [];
@@ -714,7 +723,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         int? SrcEnrollmentReplicas = null,
         int? DstEnrollmentReplicas = null,
         bool DstPrimaryRegistered = false,
-        bool DstPrefixed = false);
+        bool DstPrefixed = false,
+        bool NodeLease = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap)

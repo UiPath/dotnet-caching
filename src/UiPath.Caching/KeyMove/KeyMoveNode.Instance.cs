@@ -43,7 +43,9 @@ internal sealed partial class KeyMoveNode
             _time,
             report,
             _setup.ContractJournal,
-            _setup.Groups);
+            _setup.Groups,
+            nodeLease: group => _leases.GetValueOrDefault(group),
+            groups: _groups);
         var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
         var store = new StateStore(database, dstNames, stateScripts, sampler, _time, _setup.ContractJournal, sequence);
         var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);

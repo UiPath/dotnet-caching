@@ -14,6 +14,9 @@ public static class KeyMoveApprovalKinds
     /// <summary>Deletes the sets left on the side a step leaves behind, which a membership-only set cache never empties; the approval covers the sets and member counts of that moment.</summary>
     public const string DrainDiscard = ApprovalKinds.DrainDiscard;
 
+    /// <summary>The first enable of an instance move group, which <see cref="IKeyMoveOperations.EnableInstanceMoveAsync"/> sends; not an approval to store.</summary>
+    public const string EnableInstanceMove = ApprovalKinds.EnableInstanceMove;
+
     /// <summary>The exact confirmation text for <paramref name="kind"/>, or null for an unknown kind.</summary>
     public static string? ConfirmTextOf(string kind) => ApprovalKinds.ConfirmTexts.GetValueOrDefault(kind);
 }
