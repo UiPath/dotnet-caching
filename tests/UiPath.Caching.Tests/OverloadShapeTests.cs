@@ -288,11 +288,18 @@ public class OverloadShapeTests
         allocated.Should().BeLessThan(12_000, "the handler builds the 8000-byte normalized key once; the string path also allocates the interpolated string");
     }
 
+    // The least of several runs: a one-off allocation on this thread (a tier-up, a pool's first rent) lands in some runs, a per-call cost lands in all of them.
     private static long Allocated(Func<Task> call)
     {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        call().GetAwaiter().GetResult();
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        var least = long.MaxValue;
+        for (var run = 0; run < 5; run++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            call().GetAwaiter().GetResult();
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        return least;
     }
 
     private static Task<string?> Generate(int state, CancellationToken token) => Task.FromResult<string?>("v");
