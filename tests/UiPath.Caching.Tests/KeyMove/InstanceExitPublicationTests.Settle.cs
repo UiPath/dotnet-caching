@@ -42,7 +42,7 @@ public sealed partial class InstanceExitPublicationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_rolled_checkpoint_leaves_the_settle_stuck_and_writes_nothing(bool keptRolled)
+    public async Task A_rolled_checkpoint_abandons_the_exit_with_an_alert_and_writes_no_data(bool keptRolled)
     {
         var rolled = keptRolled ? RecordSide.Src : RecordSide.Dst;
         var peer = keptRolled ? RecordSide.Dst : RecordSide.Src;
@@ -56,12 +56,11 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
 
-        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
         kit.Reports.Should().ContainSingle(report => report.Kind == BarrierStuckAlert && report.Detail == result.Detail);
         (await Raw(kit, rolled).SetMembersAsync(lacking.Tokens)).Should().NotContain((RedisValue)"checkpoint-token");
         (await Raw(kit, rolled).StringGetAsync(unwitnessed)).Should().Be((RedisValue)"value");
-        var state = (await kit.ReadStateAsync())!;
-        state.Field(StateFields.ExitSettle).Should().Be(state.Id);
+        await ShouldBeAbandonedAsync(kit, copied);
     }
 
     [Fact]
@@ -178,7 +177,7 @@ public sealed partial class InstanceExitPublicationTests
     }
 
     [Fact]
-    public async Task A_settle_whose_two_sides_both_changed_generation_is_stuck()
+    public async Task A_settle_whose_two_sides_both_changed_generation_abandons_with_an_alert()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
@@ -191,9 +190,25 @@ public sealed partial class InstanceExitPublicationTests
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
-        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
         kit.Reports.Should().ContainSingle(report => report.Kind == BarrierStuckAlert && report.Detail == result.Detail);
-        (await kit.ReadStateAsync())!.Field(StateFields.ExitSettleGeneration).Should().Be("lost-run:lost-replication");
+        await ShouldBeAbandonedAsync(kit, copied);
+    }
+
+    [Fact]
+    public async Task A_settle_whose_control_lost_the_copied_identity_abandons_with_an_alert()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var copied = await CopiedBackAsync(kit);
+        var lease = await LeaseAsync(kit);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        await kit.RawDst.HashSetAsync(kit.Placement.Control(RecordSide.Dst, kit.Group).Single().Key, StateFields.Id, "rolled-back");
+
+        var result = await kit.ResumeAsync(kit.Group, lease, Ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        kit.Reports.Should().ContainSingle(report => report.Kind == BarrierStuckAlert && report.Detail == result.Detail);
+        await ShouldBeAbandonedAsync(kit, copied);
     }
 
     [Theory]
@@ -223,7 +238,7 @@ public sealed partial class InstanceExitPublicationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_settle_pass_without_the_lease_or_a_fence_stays_open(bool leased)
+    public async Task A_settle_pass_without_the_lease_stays_open_and_a_refused_fence_is_final(bool leased)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
@@ -237,7 +252,7 @@ public sealed partial class InstanceExitPublicationTests
 
         var verdict = await kit.Placement.Witnesses(kit.Generations, kit.Time).SettleExitAsync(kit.Group, settle, null, () => leased, lease.Fence, Ct);
 
-        verdict.Should().Be(ExitSettleVerdict.Open);
+        verdict.Should().Be(leased ? ExitSettleVerdict.FenceRefused : ExitSettleVerdict.Open);
     }
 
     [Theory]

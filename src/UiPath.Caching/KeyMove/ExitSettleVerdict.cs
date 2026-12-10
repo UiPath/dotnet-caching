@@ -13,4 +13,7 @@ internal enum ExitSettleVerdict
 
     /// <summary>A checkpoint lacks tokens its peer witnessed; its repair would flush the whole side, so the settle stops and writes nothing.</summary>
     CheckpointRolled,
+
+    /// <summary>A fence refused because its control no longer holds the Copied identity, so no later pass can settle.</summary>
+    FenceRefused,
 }

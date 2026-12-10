@@ -50,8 +50,14 @@ internal sealed partial class MoveScripts
             return plan;
         }
 
-        return Field(held, StateFields.ExitSettle) == id
-            ? new ConditionPlan(ExpectationFailed, [], null)
-            : plan with { Conditions = [.. plan.Conditions, Condition.HashNotEqual(state, StateFields.ExitSettle, id)] };
+        var confirmed = Field(held, StateFields.ExitSettleConfirmed);
+        if (Field(held, StateFields.ExitSettle) == id ||
+            IsUnprovenExit(Field(held, StateFields.State), Field(held, StateFields.Direction), Field(held, StateFields.Prev), confirmed, Field(held, StateFields.ExitSettleKept), id))
+        {
+            return new ConditionPlan(ExpectationFailed, [], null);
+        }
+
+        var bound = confirmed.Length == 0 ? Condition.HashNotExists(state, StateFields.ExitSettleConfirmed) : Condition.HashEqual(state, StateFields.ExitSettleConfirmed, confirmed);
+        return plan with { Conditions = [.. plan.Conditions, Condition.HashNotEqual(state, StateFields.ExitSettle, id), bound] };
     }
 }

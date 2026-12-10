@@ -4,6 +4,16 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class MoveScripts
 {
+    // A pending two-copy exit published with a settle record commits only once a released settle names its id.
+    private const string ExitCommitProof = $$"""
+        local exit = redis.call('HMGET', KEYS[1], '{{StateFields.State}}', '{{StateFields.Direction}}', '{{StateFields.Prev}}', '{{StateFields.ExitSettleConfirmed}}', '{{StateFields.ExitSettleKept}}')
+        local function two_copy(st, dir)
+          return st == '{{KeyMoveStates.Copying}}' or st == '{{KeyMoveStates.Copied}}' or (dir == 'rev' and (st == '{{KeyMoveStates.Preparing}}' or st == '{{KeyMoveStates.Switching}}'))
+        end
+        local prior, prior_dir = string.match(exit[3] or '', '^([^:]*):([^:]*):')
+        if exit[5] and exit[5] ~= '' and prior and two_copy(prior, prior_dir) and not two_copy(exit[1], exit[2]) and string.sub(exit[4] or '', 1, #ARGV[1] + 1) ~= ARGV[1] .. '|' then return 0 end
+        """ + "\n";
+
     // KEYS 1 kept control. ARGV 1 Copied id, 2 fence epoch, 3 settled generation.
     private const string ConfirmExitSettleScript = $$"""
         local info = redis.call('INFO')
@@ -31,6 +41,12 @@ internal sealed partial class MoveScripts
         redis.call('HSET', KEYS[1], '{{StateFields.ExitSettleConfirmed}}', ARGV[2] .. '|' .. ARGV[5])
         return 1
         """;
+
+    // The same rule for the WATCH paths: a published exit shape whose settle release does not name the id.
+    internal static bool IsUnprovenExit(string state, string direction, string previous, string confirmed, string kept, string id) =>
+        kept.Length > 0 &&
+        previous.Split(':') is [var prior, var priorDirection, ..] && InstanceWitness.IsTwoCopyStage(prior, priorDirection) &&
+        !InstanceWitness.IsTwoCopyStage(state, direction) && !confirmed.StartsWith(id + "|", StringComparison.Ordinal);
 
     /// <summary>Reads, on the kept primary, that its live generation is the settled one and its control is still fenced at the Copied identity.</summary>
     /// <returns>1 confirmed; 0 when the control moved or lost its fence; <see cref="ControlGenerationChanged"/> when the generation is not the settled one.</returns>
