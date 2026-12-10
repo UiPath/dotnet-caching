@@ -405,7 +405,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task The_canary_soak_can_bound_the_approval_before_advert_freshness()
+    public async Task The_canary_soak_does_not_bound_the_approval_before_advert_freshness()
     {
         var input = CloseInput(out var copied);
         var now = input.Time.GetUtcNow();
@@ -418,7 +418,7 @@ public sealed partial class InstanceMoveGateTests
         var verdict = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
 
         verdict.Failures.Should().BeEmpty();
-        verdict.Approval!.ExpiresAt.Should().Be(retiredAt + soak);
+        verdict.Approval!.ExpiresAt.Should().Be(retiredAt + options.AdvertFresh);
     }
 
     [Fact]

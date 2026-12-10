@@ -146,11 +146,6 @@ internal static partial class InstanceMoveGates
         input = input with { Start = input.Start with { State = prior } };
         var completed = window.Captured(canary.CompletedAt, canary.CompletedTimestamp, input.Time);
         window.Include(completed + options.AdvertFresh);
-        var soak = CloseGates.Soak(input.Start, options);
-        if (soak > TimeSpan.Zero)
-        {
-            window.Include(completed + soak);
-        }
 
         var now = input.Time.GetUtcNow();
         await CheckCloseFleetAsync(input, options, src, stored, RecordSide.Src, now, canary.Report, window, failures).ConfigureAwait(false);

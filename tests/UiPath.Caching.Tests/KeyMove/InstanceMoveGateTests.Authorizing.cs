@@ -205,6 +205,21 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
+    public async Task A_close_is_approved_when_the_canary_is_older_than_the_close_delay_but_still_fresh()
+    {
+        var (input, target) = CloseCase();
+        var options = CloseOptions with { CloseDelay = TimeSpan.FromSeconds(1) };
+        var completed = input.Time.GetUtcNow() - TimeSpan.FromSeconds(5);
+        var evidence = Canary(input.Start.State, completed, input.Time);
+        input = input with { ReadCanary = (_, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence) };
+
+        var decision = await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct);
+
+        decision.Failures.Should().BeEmpty();
+        decision.Approval!.ExpiresAt.Should().Be(completed + options.AdvertFresh);
+    }
+
+    [Fact]
     public async Task An_approval_expires_the_advert_freshness_after_the_claims_and_peers_were_read()
     {
         var (input, target) = CopyCase();
