@@ -213,6 +213,15 @@ public class StepPlannerStartTests
     }
 
     [Fact]
+    public async Task A_start_inventory_that_stopped_on_a_hold_blocks_the_start_though_it_found_no_key()
+    {
+        var plan = await DecideAsync(Input(ReadyOff(), data: new FakeGroupData { Stopped = true }));
+
+        Blocked(plan, "start.standard_empty");
+        plan.AlertList.Should().Contain(new StageAlert("start_blocked", "start.standard_empty:inventory_stopped"));
+    }
+
+    [Fact]
     public async Task Foreign_standard_keys_block_start_with_no_owned_keys()
     {
         var plan = await DecideAsync(Input(ReadyOff(), data: new FakeGroupData { Blocked = true }));

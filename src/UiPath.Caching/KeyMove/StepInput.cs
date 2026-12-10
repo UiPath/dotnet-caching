@@ -19,7 +19,7 @@ internal sealed record StepInput(
     TimeSpan StaleAfter,
     IGroupFacts Facts,
     Func<bool, Task<PreflightResult>> Preflight,
-    Func<Task<(long Owned, bool Blocked)>> StandardInventory,
+    Func<Task<(long Owned, bool Blocked, bool Stopped)>> StandardInventory,
     Func<Task<DrainReport?>> Drain,
     Func<Task<IReadOnlyDictionary<string, long>>> ResidueInventory,
     Func<Task<RetireVerdict>> Retire,

@@ -116,6 +116,14 @@ internal sealed partial class MoveScripts
 
     private static bool Has(HashEntry[] held, string name) => held.Any(e => e.Name == name);
 
+    private static bool IsHold(RedisValue value) => !value.IsNullOrEmpty;
+
+    private static Condition HoldCondition(RedisKey state, string field, RedisValue held) =>
+        held.IsNull ? Condition.HashNotExists(state, field) : Condition.HashEqual(state, field, held);
+
+    private static Condition Unchanged(RedisKey state, HashEntry[] held, string name) =>
+        Has(held, name) ? Condition.HashEqual(state, name, Field(held, name)) : Condition.HashNotExists(state, name);
+
     private static Condition[] WithFence(LeaseFence? fence, params Condition[] conditions) =>
         fence is null ? conditions : [Condition.StringEqual(fence.Key, fence.Token), .. conditions];
 
@@ -158,36 +166,30 @@ internal sealed partial class MoveScripts
             return new ConditionPlan(ExpectationFailed, [], null);
         }
 
-        Condition[] conditions;
-        if (expected.IsAbsent)
+        if (expected.IsAbsent ? held.Length > 0 : FailsHeldExpectation(held, expected))
         {
-            if (held.Length > 0)
-            {
-                return new ConditionPlan(ExpectationFailed, [], null);
-            }
-
-            conditions = WithFence(fence, Condition.KeyNotExists(state));
-        }
-        else
-        {
-            if (ep != expected.Ep?.ToString(CultureInfo.InvariantCulture) || id != expected.Id || Field(held, StateFields.Durable) != expected.Durable.ToString(CultureInfo.InvariantCulture)
-                || (expected.Abandon && Field(held, StateFields.CommitBegun) == expected.Id))
-            {
-                return new ConditionPlan(ExpectationFailed, [], null);
-            }
-
-            // A begin that lands after the read must fail the transaction, as the script would refuse it.
-            conditions =
-            [
-                .. WithFence(fence, IdentityConditions(state, held, StateFields.Ep, StateFields.Id)),
-                .. predecessor,
-                Condition.HashEqual(state, StateFields.Durable, Field(held, StateFields.Durable)),
-                Has(held, StateFields.CommitBegun) ? Condition.HashEqual(state, StateFields.CommitBegun, Field(held, StateFields.CommitBegun)) : Condition.HashNotExists(state, StateFields.CommitBegun),
-            ];
+            return new ConditionPlan(ExpectationFailed, [], null);
         }
 
+        var conditions = expected.IsAbsent ? WithFence(fence, Condition.KeyNotExists(state)) : HeldTransitConditions(state, held, expected, predecessor, fence);
         return new ConditionPlan(Written, conditions, TransitConditionWrite(state, target, optional, clear));
     }
+
+    private static bool FailsHeldExpectation(HashEntry[] held, StateExpectation expected) =>
+        Field(held, StateFields.Ep) != expected.Ep?.ToString(CultureInfo.InvariantCulture) || Field(held, StateFields.Id) != expected.Id
+        || Field(held, StateFields.Durable) != expected.Durable.ToString(CultureInfo.InvariantCulture)
+        || (expected.Abandon && Field(held, StateFields.CommitBegun) == expected.Id)
+        || (expected.Unheld && (Field(held, StateFields.HoldOp).Length > 0 || Field(held, StateFields.HoldAuto).Length > 0));
+
+    // A begin or a hold that lands after the read must fail the transaction, as the script would refuse it.
+    private static Condition[] HeldTransitConditions(RedisKey state, HashEntry[] held, StateExpectation expected, Condition[] predecessor, LeaseFence? fence) =>
+    [
+        .. WithFence(fence, IdentityConditions(state, held, StateFields.Ep, StateFields.Id)),
+        .. predecessor,
+        Condition.HashEqual(state, StateFields.Durable, Field(held, StateFields.Durable)),
+        Unchanged(state, held, StateFields.CommitBegun),
+        .. expected.Unheld ? [Unchanged(state, held, StateFields.HoldOp), Unchanged(state, held, StateFields.HoldAuto)] : Array.Empty<Condition>(),
+    ];
 
     private static ConditionPlan PlanRepeatedTransit(RedisKey state, HashEntry[] held, StateTarget target, LeaseFence? fence, bool bindPredecessor)
     {

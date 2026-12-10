@@ -10,6 +10,102 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task A_hold_that_lands_mid_inventory_stops_the_walk_within_one_check_window()
+    {
+        const int checkEvery = 10;
+        const int holdAt = 15;
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true, checkEvery: checkEvery);
+        for (var i = 0; i < 60; i++)
+        {
+            await kit.SetAsync(MoveSide.Standard, "a", "k" + i);
+        }
+
+        var walked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref walked) == holdAt)
+            {
+                kit.ControlDb.HashSet(kit.Kit.Names.State(kit.Group), StateFields.HoldOp, "pause");
+            }
+        };
+
+        var (owned, _, stopped) = await kit.Data.InspectStandardAsync(kit.Group, Ct);
+
+        stopped.Should().BeTrue();
+        walked.Should().BeLessThan(holdAt + checkEvery, "the state is read again once per window");
+        owned.Should().BeLessThan(60);
+    }
+
+    [Fact]
+    public async Task A_new_identity_that_lands_mid_inventory_stops_the_walk_within_one_check_window()
+    {
+        const int checkEvery = 10;
+        const int moveAt = 15;
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true, checkEvery: checkEvery);
+        for (var i = 0; i < 60; i++)
+        {
+            await kit.SetAsync(MoveSide.Standard, "a", "k" + i);
+        }
+
+        var walked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref walked) == moveAt)
+            {
+                kit.ControlDb.HashSet(kit.Kit.Names.State(kit.Group), StateFields.Id, MoveScripts.NewNonce());
+            }
+        };
+
+        var (_, _, stopped) = await kit.Data.InspectStandardAsync(kit.Group, Ct);
+
+        stopped.Should().BeTrue();
+        walked.Should().BeLessThan(moveAt + checkEvery);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_hold_that_lands_mid_purge_stops_only_a_purge_that_asks_for_it(bool stopWhenHeld, bool useScripts)
+    {
+        const int checkEvery = 10;
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts, batch: 5, checkEvery: checkEvery);
+        var keys = new List<string>();
+        for (var i = 0; i < 60; i++)
+        {
+            keys.Add(await kit.SetAsync(MoveSide.Standard, "a", "k" + i));
+        }
+
+        var state = await kit.StateAsync();
+        var walked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref walked) == 15)
+            {
+                kit.ControlDb.HashSet(kit.Kit.Names.State(kit.Group), StateFields.HoldOp, "pause");
+            }
+        };
+
+        var done = await kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null, StopWhenHeld: stopWhenHeld), Ct);
+
+        var left = 0;
+        foreach (var key in keys)
+        {
+            left += await kit.ExistsAsync(key) ? 1 : 0;
+        }
+
+        done.Should().Be(!stopWhenHeld);
+        if (stopWhenHeld)
+        {
+            left.Should().BeGreaterThan(0, "the purge stopped at the first read after the hold");
+        }
+        else
+        {
+            left.Should().Be(0, "a sweep that does not stop on a hold deletes everything");
+        }
+    }
+
     [Theory]
     [InlineData(true, "")]
     [InlineData(false, "")]

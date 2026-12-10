@@ -91,7 +91,7 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(broken[0], "value");
         await kit.Db.ListRightPushAsync(broken[1], "value");
 
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true));
+        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true, false));
         alerts.Should().ContainSingle().Which.Code.Should().Be("unparseable_standard_key");
         (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
         (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
@@ -150,9 +150,9 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
             await db.StringSetAsync(key, "value");
         }
 
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((1L, true));
+        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((1L, true, false));
         (await data.PurgeDataAsync(kit.Group, Ct)).Should().Be(PurgeOutcome.Purged);
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true));
+        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true, false));
         (await db.KeyExistsAsync(current)).Should().BeFalse();
 
         var sweep = new KeyMoveSweep(scanner, setup.KeySpace, db, kit.Names);

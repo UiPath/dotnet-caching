@@ -10,7 +10,7 @@ internal sealed class DataOpsKit : IAsyncDisposable
     private readonly List<string> _made = [];
     private readonly bool _started;
 
-    private DataOpsKit(StateKit kit, string prefix, int batch, bool started)
+    private DataOpsKit(StateKit kit, string prefix, int batch, bool started, int checkEvery = 2000)
     {
         Kit = kit;
         _started = started;
@@ -19,7 +19,7 @@ internal sealed class DataOpsKit : IAsyncDisposable
         Space = new FakeKeySpace(tag + ":n:", tag + ":l:");
         Scanner = new MasterScanner(() => kit.Mux.GetServers(), kit.Topology, 0, prefix, kit.Time, TimeSpan.Zero);
         DataScripts = new MoveScripts(kit.ControlDb, true, kit.Mux.GetServers().Min(s => s.Version)!);
-        Data = new GroupDataOps(Scanner, Space, kit.Store, kit.Scripts, DataScripts, kit.Names, batch);
+        Data = new GroupDataOps(Scanner, Space, kit.Store, kit.Scripts, DataScripts, kit.Names, batch, checkEvery: checkEvery);
         Inventory = new KeyInventory(Scanner, Space, kit.Store, kit.Db, prefix, kit.Time);
     }
 
@@ -41,10 +41,10 @@ internal sealed class DataOpsKit : IAsyncDisposable
 
     public string Group => Kit.Group;
 
-    public static async Task<DataOpsKit> StandaloneAsync(RedisContainerFixture fixture, bool useScripts, string prefix = "", int batch = 128, bool started = true)
+    public static async Task<DataOpsKit> StandaloneAsync(RedisContainerFixture fixture, bool useScripts, string prefix = "", int batch = 128, bool started = true, int checkEvery = 2000)
     {
         var kit = await StateKit.StandaloneAsync(fixture, useScripts, prefix: prefix);
-        var data = new DataOpsKit(kit, prefix, batch, started);
+        var data = new DataOpsKit(kit, prefix, batch, started, checkEvery);
         await data.StartAsync();
         return data;
     }
