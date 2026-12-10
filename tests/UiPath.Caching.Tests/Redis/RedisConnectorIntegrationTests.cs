@@ -109,6 +109,23 @@ public class RedisConnectorIntegrationTests(RedisContainerFixture fixture)
         metrics.AwaitingResponseCount.Should().BeGreaterThanOrEqualTo(0);
     }
 
+    [Fact]
+    public async Task GetMasterPhysicalConnectionMetrics_ReturnsNull_OnAConnectionClosedUnderTheScan()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+
+        using var connector = NewConnector();
+        var multiplexer = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        await multiplexer.GetDatabase().PingAsync();
+        await multiplexer.CloseAsync();
+        await multiplexer.DisposeAsync();
+        multiplexer.GetEndPoints().Should().NotBeEmpty("a closed multiplexer still lists the endpoints it no longer holds");
+
+        var metrics = connector.GetMasterPhysicalConnectionMetrics(multiplexer);
+
+        metrics.Should().BeNull();
+    }
+
     /// <summary>Server-side count of CLUSTER commands, which the client only ever sends from its handshake.</summary>
     private static async Task<long> ClusterCommandCallsAsync(ConnectionMultiplexer observer)
     {
