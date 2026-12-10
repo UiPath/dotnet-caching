@@ -26,7 +26,10 @@ internal sealed class GroupRemoval(
             return RemoveOutcome.NoState;
         }
 
-        var terminal = state.State == KeyMoveStates.Off ? state.Field(StateFields.ColdStart).Length == 0 : state.State == KeyMoveStates.Done && state.Swept == state.Id;
+        // An Off group whose destination sweep is pending still has keys a reverse exit left behind.
+        var terminal = state.State == KeyMoveStates.Off
+            ? state.Field(StateFields.ColdStart).Length == 0 && state.Field(StateFields.DestinationSweepPending) != state.Id
+            : state.State == KeyMoveStates.Done && state.Swept == state.Id;
         if (!state.Durable || !terminal)
         {
             return RemoveOutcome.NotApplicable;

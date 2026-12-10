@@ -26,6 +26,12 @@ internal static partial class StepPlanner
 
     private static async Task<StepPlan> FromOffAsync(StepInput i, StageDriverOptions options, StepSide side)
     {
+        // A reverse exit leaves destination keys behind, swept whatever the flags say; no move starts until the pending field is cleared.
+        if (side.Hold is null && i.State.Field(StateFields.DestinationSweepPending) == i.State.Id)
+        {
+            return new StepPlan(StepKind.SweepDestination);
+        }
+
         if (FlagBlocks(i, 3) is { } blocked)
         {
             return blocked;

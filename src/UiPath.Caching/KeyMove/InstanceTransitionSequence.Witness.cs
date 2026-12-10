@@ -9,11 +9,6 @@ internal sealed partial class InstanceTransitionSequence
 
     public TransitionResult? CheckPreparation(StateRecord state, string target, string direction)
     {
-        if (IsWitnessExit(target, direction, state.State, state.Direction))
-        {
-            return StagedExitBlocked();
-        }
-
         return InstanceWitness.IsCheckpointEntry(target, direction, state.State, state.Direction) ? CheckpointTopologyFailure() : null;
     }
 
@@ -209,13 +204,6 @@ internal sealed partial class InstanceTransitionSequence
         var unproven = target.UnprovenWitnessExit ||
             (target.Recovery && stored is null && target.Prev.EndsWith(":0", StringComparison.Ordinal));
         return WitnessExitBlocked(target.State, target.Direction, target.Prev, unproven, stored);
-    }
-
-    private TransitionResult StagedExitBlocked()
-    {
-        const string detail = "the two-copy exit is disabled pending a staged witness gate";
-        report?.Invoke(BarrierStuckAlert, detail);
-        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: detail);
     }
 
     private TransitionResult? WitnessExitBlocked(string target, string direction, string previous, bool unproven, StateRecord? stored = null)

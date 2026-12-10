@@ -114,7 +114,30 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         state = paused;
 
-        // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed.
+        await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
+        var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        var plan = await StepPlanner.DecideAsync(input, options).ConfigureAwait(false);
+        if (plan.Kind != StepKind.ColdStart)
+        {
+            await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        }
+
+        RaiseAlerts(group, memory, plan.AlertList);
+        var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
+        // The destination sweep records its own wait, so the step does not clear it first.
+        if (!attemptingTransition && plan.Kind != StepKind.SweepDestination)
+        {
+            await RecordBlockedAsync(group, state, plan).ConfigureAwait(false);
+        }
+
+        var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
+        await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
+        return new StepOutcome(plan, result);
+    }
+
+    // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed.
+    private async Task RetireSweepAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
         if (!state.HasContractHold && !state.ContractJournalUnavailable && services.Sweeper is { } sweeper && MarkerSweeper.Applies(state, SweepMode.Retire))
         {
             try
@@ -126,24 +149,6 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
                 Notify(group, "retire_sweep_failed", ex.Message);
             }
         }
-
-        var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
-        var plan = await StepPlanner.DecideAsync(input, options).ConfigureAwait(false);
-        if (plan.Kind != StepKind.ColdStart)
-        {
-            await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
-        }
-
-        RaiseAlerts(group, memory, plan.AlertList);
-        var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
-        if (!attemptingTransition)
-        {
-            await RecordBlockedAsync(group, state, plan).ConfigureAwait(false);
-        }
-
-        var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
-        await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
-        return new StepOutcome(plan, result);
     }
 
     private ValueTask ForgetPauseAsync(string group) => services.Pause?.ForgetAsync(group) ?? ValueTask.CompletedTask;

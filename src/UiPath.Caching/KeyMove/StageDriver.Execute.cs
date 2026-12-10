@@ -9,6 +9,8 @@ internal sealed partial class StageDriver
     internal const string ClaimRefused = "the move claim refused to open";
 
     private const string StartBlockedAlert = "start_blocked";
+    private const string StagePending = "stage_pending";
+    private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
 
@@ -70,6 +72,7 @@ internal sealed partial class StageDriver
             StepKind.ColdStart => await ColdStartAsync(group, state, input, cancellationToken).ConfigureAwait(false),
             StepKind.RebuildCaches => await RebuildCachesAsync(group, state, plan, cancellationToken).ConfigureAwait(false),
             StepKind.DiscardSets => await DiscardSetsAsync(group, state, plan).ConfigureAwait(false),
+            StepKind.SweepDestination => await SweepDestinationAsync(group, state, cancellationToken).ConfigureAwait(false),
             _ => null,
         };
     }
@@ -245,7 +248,7 @@ internal sealed partial class StageDriver
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
     private async Task<TransitionResult> RunTransitAsync(string group, StateRecord state, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
     {
-        if (services.Sequence is not IStagedExitSequence exits || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) || InstanceWitness.IsTwoCopyStage(target.State, target.Direction))
+        if (services.Sequence is not IStagedExitSequence exits || !IsStagedExit(state, target.State, target.Direction))
         {
             return await services.Sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequence, cancellationToken).ConfigureAwait(false);
         }
@@ -254,6 +257,32 @@ internal sealed partial class StageDriver
         return IsCleanExitSettle(published)
             ? await exits.ConfirmExitAsync(group, sequence, cancellationToken).ConfigureAwait(false)
             : published;
+    }
+
+    private bool IsStagedExit(StateRecord state, string target, string direction) =>
+        services.Sequence is IStagedExitSequence && InstanceWitness.IsTwoCopyStage(state.State, state.Direction) && !InstanceWitness.IsTwoCopyStage(target, direction);
+
+    // The sweep after a reverse exit runs again on the next step until one destination generation covers it.
+    private async Task<TransitionResult?> SweepDestinationAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (services.Sequence is not IStagedExitSequence exits || await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (!await exits.SweepDestinationAsync(group, state.Id, ct => services.Data.PurgeStandardAsync(group, guard, ct), guard.Fence, cancellationToken).ConfigureAwait(false))
+            {
+                await RecordGateAsync(group, state, StagePending, DestinationSweepAgain).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is PurgeRefusedException or RedisException or TimeoutException)
+        {
+            await RecordGateAsync(group, state, StagePending, $"destination_sweep:{ex.Message}").ConfigureAwait(false);
+        }
+
+        return null;
     }
 
     private async Task<string?> AcquireClaimAsync(string group, StateRecord state, CancellationToken cancellationToken)
@@ -402,7 +431,8 @@ internal sealed partial class StageDriver
     // The inventory and the sweep that come before a transition; false when the step must wait. A purge runs only while the state still holds the identity it was decided under and this node still holds the lease.
     private async Task<bool> PrepareAsync(string group, StateRecord state, TransitionSpec spec, CancellationToken cancellationToken)
     {
-        if (spec.Pre == PreStep.SweepStandard)
+        // A staged exit keeps the destination keys until Off, so their sweep runs after it.
+        if (spec.Pre == PreStep.SweepStandard && !IsStagedExit(state, spec.State, spec.Direction))
         {
             if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } sweep)
             {

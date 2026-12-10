@@ -109,6 +109,19 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task An_S0_group_whose_destination_sweep_is_pending_is_not_removed_until_it_clears()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var state = await Walk(kit, ("S1", "fwd", 0), ("S0", "none", 0));
+        await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.DestinationSweepPending, state.Id)], []);
+
+        (await Removal(kit).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.NotApplicable);
+
+        await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [], [StateFields.DestinationSweepPending]);
+        (await Removal(kit).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.Removed);
+    }
+
+    [Fact]
     public async Task A_record_of_a_newer_epoch_survives_and_keeps_the_state_so_the_command_can_be_repeated()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
