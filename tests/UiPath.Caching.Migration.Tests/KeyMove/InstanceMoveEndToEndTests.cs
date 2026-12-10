@@ -12,8 +12,6 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const int Copied = 4;
     private const string GateRefused = "instance_gate_refused";
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
-    private const string BarrierStuck = "barrier_stuck";
-    private const string TwoCopyExitDisabled = "the two-copy exit is disabled pending a staged witness gate";
 
     private static readonly (string Stage, int Flag)[] Forward =
     [
@@ -95,12 +93,12 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         history.Violations.Should().BeEmpty();
     }
 
-    // From a two-copy stage the way back stops at its exit, which is staged behind a witness gate not delivered yet; those rows turn red when it is.
+    // From a two-copy stage the way back ends with the reverse exit, and the destination sweep after Off clears its pending field.
     [Theory]
-    [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Off)]
-    [InlineData(KeyMoveStates.Copying, KeyMoveStates.Copied)]
-    [InlineData(KeyMoveStates.Copied, KeyMoveStates.Copied)]
-    public async Task A_lowered_flag_takes_the_move_back_toward_the_source_and_the_app_keeps_its_values(string from, string backTo)
+    [InlineData(KeyMoveStates.Preparing)]
+    [InlineData(KeyMoveStates.Copying)]
+    [InlineData(KeyMoveStates.Copied)]
+    public async Task A_lowered_flag_takes_the_move_back_toward_the_source_and_the_app_keeps_its_values(string from)
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
         var history = new InstanceMoveHistory();
@@ -127,22 +125,29 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
 
         await fleet.SetFlagAsync(InstanceMoveFleet.Off);
-        await fleet.AdvanceAsync(backTo, MoverPasses.Reverse);
-        if (backTo != KeyMoveStates.Off)
-        {
-            await fleet.StepUntilAsync(_ => fleet.Alerts.Any(IsExitRefusal));
-            fleet.Alerts.Should().Contain(alert => IsExitRefusal(alert), fleet.Diagnostics());
-            (await fleet.StateAsync()).Should().Match<StateRecord>(state => state.State == backTo && state.Direction == MoverPasses.Reverse && state.Durable);
-        }
+        await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse);
+        await SweptAsync(fleet);
 
-        await load.StageAsync("back at " + backTo);
+        await load.StageAsync("back at " + KeyMoveStates.Off);
         history.Violations.Should().BeEmpty();
     }
 
     private static async Task SourceDrainedAsync(InstanceMoveFleet fleet) =>
         (await fleet.SourceDataKeysAsync()).Should().BeEmpty("the drain moved every data key off the source");
 
-    private static bool IsExitRefusal(KeyMoveAlert alert) => alert.Code == BarrierStuck && alert.Detail == TwoCopyExitDisabled;
+    private static async Task SweptAsync(InstanceMoveFleet fleet)
+    {
+        for (var step = 0; step < 10 && await PendingSweepAsync(fleet); step++)
+        {
+            await fleet.StepAsync();
+        }
+
+        (await PendingSweepAsync(fleet)).Should().BeFalse(fleet.Diagnostics());
+        (await fleet.StateAsync()).Should().Match<StateRecord>(state => state.State == KeyMoveStates.Off && state.Durable);
+    }
+
+    private static async Task<bool> PendingSweepAsync(InstanceMoveFleet fleet) =>
+        (await fleet.StateAsync()) is var state && state.Field(StateFields.DestinationSweepPending) == state.Id;
 
     // Each stage writes keys of its own once through one node and removes one key of the stage before, then both nodes read every key written so far.
     private sealed class Load(InstanceMoveFleet fleet, InstanceMoveHistory history)

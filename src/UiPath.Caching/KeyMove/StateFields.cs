@@ -37,6 +37,7 @@ internal static class StateFields
     public const string CacheSet = "cs";
     public const string AllAck = "allAck";
     public const string Swept = "lswept";
+    public const string DestinationSweepPending = "swn";
     public const string Claim = "ct";
     public const string PendToken = "pt";
     public const string PendUncertain = "ptu";

@@ -12,6 +12,9 @@ internal sealed partial class InstanceWitness
             ? scripts(RecordSide.Dst).ExitReleaseAsync(placement.State(group).Key, lease, keys.Control, settle, settle.KeptGeneration, keptEntered)
             : Task.FromResult(MoveScripts.ExpectationFailed);
 
+    internal async Task<bool> ClearDestinationSweepAsync(string group, string id, LeaseFence? lease) =>
+        await scripts(RecordSide.Dst).FieldsAsync(placement.State(group).Key, id, [], [StateFields.DestinationSweepPending], lease).ConfigureAwait(false) == MoveScripts.Written;
+
     /// <summary>Opens the settle of a released exit again on its confirmed generation, so the next pass adopts a new one or stops, under the id and the lease.</summary>
     internal async Task<bool> ReopenExitSettleAsync(string group, string id, LeaseFence lease) =>
         await scripts(RecordSide.Dst).FieldsAsync(

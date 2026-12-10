@@ -6,4 +6,7 @@ internal interface IStagedExitSequence
     Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken);
 
     Task<TransitionResult> ConfirmExitAsync(string group, SequenceOptions sequence, CancellationToken cancellationToken);
+
+    /// <summary>Runs the purge under one destination generation and then clears the pending sweep of the Off state; false when it must run again.</summary>
+    Task<bool> SweepDestinationAsync(string group, string id, Func<CancellationToken, Task> purge, LeaseFence? fence, CancellationToken cancellationToken);
 }

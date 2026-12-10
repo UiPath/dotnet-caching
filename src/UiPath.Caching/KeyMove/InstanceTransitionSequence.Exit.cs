@@ -74,6 +74,9 @@ internal sealed partial class InstanceTransitionSequence
 
     private static bool IsHeld(StateRecord stored) => stored.Field(StateFields.HoldOp).Length > 0 || stored.Field(StateFields.HoldAuto).Length > 0;
 
+    // A reverse exit keeps the source, so the destination keys are swept after Off.
+    private static (string, string)[] DestinationSweep(RecordSide kept, string id) => kept == RecordSide.Src ? [(StateFields.DestinationSweepPending, id)] : [];
+
     private static TransitionResult ExitNotPublished(string? detail) => new(TransitionOutcome.ExitNotPublished, Detail: detail);
 
     // The lift and the automatic abandon are transitions of their own, so the claim, commit and marker hooks of the exit never run for them.
@@ -110,7 +113,7 @@ internal sealed partial class InstanceTransitionSequence
         var prepared = RecordWitnessRequirements(target, attempt.Stored);
         prepared = prepared with
         {
-            Set = [.. prepared.Set ?? [], .. exit.SettleFields(target.Id), .. episode.Approval is null ? [] : new[] { (StateFields.GatedTransit, target.Id) }],
+            Set = [.. prepared.Set ?? [], .. exit.SettleFields(target.Id), .. episode.Approval is null ? [] : new[] { (StateFields.GatedTransit, target.Id) }, .. DestinationSweep(attempt.Kept, target.Id)],
         };
         var key = placement.State(group).Key;
         var write = await WriteStateAsync(episode, gate => MoveScripts.ExitTransitOp(key, attempt.Control, attempt.Expected, prepared, attempt.Fence, exit, gate), cancellationToken).ConfigureAwait(false);

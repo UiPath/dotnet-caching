@@ -21,4 +21,7 @@ internal enum StepKind
 
     /// <summary>Deletes the sets an approved discard covers on the side a step leaves behind.</summary>
     DiscardSets,
+
+    /// <summary>Deletes the destination keys a reverse exit left behind, after Off.</summary>
+    SweepDestination,
 }

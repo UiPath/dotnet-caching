@@ -11,7 +11,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     private static readonly TimeSpan Ten = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task A_blocked_instance_exit_never_purges_standard_data()
+    public async Task An_instance_exit_purges_no_standard_data_before_it_reaches_off()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var kit = await DriverKit.CreateAsync(fixture);
@@ -28,7 +28,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         {
             var result = await driver.StepAsync(kit.Group, ct);
 
-            result!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+            result!.Result!.Outcome.Should().NotBe(TransitionOutcome.Completed);
             kit.Data.Calls.Should().NotContain("purge_n");
             kit.Data.Standard.Should().Be(1);
             (await kit.StateAsync()).Id.Should().Be(state.Id);

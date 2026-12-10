@@ -19,6 +19,9 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
 
     public TransitionResult? Abandon { get; set; }
 
+    /// <summary>Clears the pending sweep field of the Off state with this id; the sweep reports it ran under one generation when set.</summary>
+    public Func<string, Task>? ClearSweep { get; set; }
+
     public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
         inner.CanActivateClaimAsync(group, bindPublication, cancellationToken);
 
@@ -59,6 +62,11 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
             return publication;
         }
 
+        if (target.State == KeyMoveStates.Off)
+        {
+            target = target with { Set = [.. target.Set ?? [], (StateFields.DestinationSweepPending, target.Id)] };
+        }
+
         var stopped = sequence with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(Published) };
         (await inner.RunAsync(group, StateExpectation.Holding(copied.Ep, copied.Id, 1), target, stopped, cancellationToken)).Should().Be(Published);
         return Settle;
@@ -68,5 +76,18 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     {
         Calls.Add("confirm");
         return inner.ResumeAsync(group, sequence, cancellationToken);
+    }
+
+    public async Task<bool> SweepDestinationAsync(string group, string id, Func<CancellationToken, Task> purge, LeaseFence? fence, CancellationToken cancellationToken)
+    {
+        Calls.Add("sweep");
+        await purge(cancellationToken);
+        if (ClearSweep is not { } clear)
+        {
+            return false;
+        }
+
+        await clear(id);
+        return true;
     }
 }
