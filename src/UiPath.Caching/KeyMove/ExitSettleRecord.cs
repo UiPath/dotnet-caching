@@ -10,9 +10,18 @@ internal sealed record ExitSettleRecord(string Id, string CopiedId, long CopiedE
     public string DroppedFenced => Dropped == RecordSide.Src ? SourceFenced : DestinationFenced;
 
     /// <summary>The open settle of the stored state, or null when it has none or its record is malformed.</summary>
-    public static ExitSettleRecord? Of(StateRecord state)
+    public static ExitSettleRecord? Of(StateRecord state) => state.Field(StateFields.ExitSettle) == state.Id ? Parse(state) : null;
+
+    /// <summary>The released settle of the stored state: closed, with a confirmed generation that names the state.</summary>
+    public static ExitSettleRecord? Released(StateRecord state) =>
+        state.Field(StateFields.ExitSettle).Length == 0 && ConfirmedGeneration(state) is not null ? Parse(state) : null;
+
+    public static string? ConfirmedGeneration(StateRecord state) =>
+        state.Field(StateFields.ExitSettleConfirmed).Split('|', 2) is [var id, var generation] && id == state.Id && generation.Length > 0 ? generation : null;
+
+    private static ExitSettleRecord? Parse(StateRecord state)
     {
-        if (state.Durable || state.Field(StateFields.ExitSettle) != state.Id ||
+        if (state.Durable ||
             Receipt(state.Field(StateFields.ExitSettleSource)) is not { } source ||
             Receipt(state.Field(StateFields.ExitSettleDestination)) is not { } destination ||
             source.Ep != state.Ep - 1 || destination.Ep != source.Ep || source.Id != destination.Id)

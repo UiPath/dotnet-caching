@@ -5,9 +5,9 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class InstanceTransitionSequence
 {
     internal const string ExitSettleClean = "the exit settle is clean and waits for its confirmation";
+    internal const string ExitSettleOpen = "the exit settle is open and runs again";
     private const string ExitShapeRefused = "the target is not the exit of the stored durable Copied state";
     private const string ExitHeld = "the group is held, so the exit is not fenced";
-    private const string ExitSettleOpen = "the exit settle is open and runs again";
     private const string ExitSettleBothRolled = "both sides changed generation since their exit fences";
     private const string ExitSettleCheckpointRolled = "a checkpoint lacks tokens its peer witnessed, so the exit settle stops";
 
