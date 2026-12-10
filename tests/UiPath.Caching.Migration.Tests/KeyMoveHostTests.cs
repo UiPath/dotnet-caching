@@ -170,6 +170,64 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_operations_release_a_router_claim_only_by_its_exact_value_and_find_no_end_to_certify_it_with()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true, routerClaim: true);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var key = new MoveKeyNames(string.Empty, Library, cluster: false).Claim(Group);
+        var field = "rt:" + Group;
+        const string Open = "open|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|";
+        try
+        {
+            await Db.HashSetAsync(key, field, Open);
+
+            (await operations.ReadClaimAsync(Group, Ct)).Should().Be(Open, "the operator reads the exact value the commands expect");
+            (await operations.ReleaseClaimAsync(Group, "open|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|rt|", KeyMoveClaimConfirmations.Release, Ct)).Should().Be(KeyMoveClaimResult.Changed);
+            (await operations.CertifyClaimAsync(Group, Open, KeyMoveClaimConfirmations.Certify, Ct)).Should().Be(KeyMoveClaimResult.NoEvidence, "the group has no state and no record that shows an end");
+            (await operations.ReleaseClaimAsync(Group, Open, KeyMoveClaimConfirmations.Release, Ct)).Should().Be(KeyMoveClaimResult.Done);
+            (await Db.HashExistsAsync(key, field)).Should().BeFalse();
+            (await operations.ReadClaimAsync(Group, Ct)).Should().BeNull();
+        }
+        finally
+        {
+            await Db.KeyDeleteAsync(key);
+        }
+    }
+
+    [Fact]
+    public async Task A_router_with_no_claim_key_refuses_the_claim_commands()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+        (await operations.ReleaseClaimAsync(Group, "open|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|", KeyMoveClaimConfirmations.Release, Ct)).Should().Be(KeyMoveClaimResult.Refused);
+        (await operations.CertifyClaimAsync(Group, "open|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|", KeyMoveClaimConfirmations.Certify, Ct)).Should().Be(KeyMoveClaimResult.Refused);
+        (await operations.ReadClaimAsync(Group, Ct)).Should().BeNull("a router with no claim key keeps no claim to read");
+    }
+
+    [Fact]
+    public async Task The_claim_commands_need_both_texts_and_a_started_library()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var provider = Provider(keyMove: true, bypass: _ => new(true));
+        var operations = provider.GetRequiredService<IKeyMoveOperations>();
+        const string Open = "open|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|";
+
+        await FluentActions.Awaiting(() => operations.ReleaseClaimAsync(Group, string.Empty, KeyMoveClaimConfirmations.Release, Ct)).Should().ThrowAsync<ArgumentException>();
+        await FluentActions.Awaiting(() => operations.CertifyClaimAsync(Group, Open, " ", Ct)).Should().ThrowAsync<ArgumentException>();
+        await FluentActions.Awaiting(() => operations.ReleaseClaimAsync(Group, Open, "yes", Ct)).Should().ThrowAsync<ArgumentException>("only the exact text confirms a release");
+        await FluentActions.Awaiting(() => operations.CertifyClaimAsync(Group, Open, KeyMoveClaimConfirmations.Release, Ct)).Should().ThrowAsync<ArgumentException>("the release text does not confirm a certify");
+        await FluentActions.Awaiting(() => operations.ReleaseClaimAsync(Group, Open, KeyMoveClaimConfirmations.Release, Ct)).Should().ThrowAsync<InvalidOperationException>("with no library there is no claim to release");
+        await FluentActions.Awaiting(() => operations.ReadClaimAsync(Group, Ct)).Should().ThrowAsync<InvalidOperationException>("with no library there is no claim to read");
+    }
+
+    [Fact]
     public async Task A_group_with_a_cache_registered_with_no_source_refuses_to_initialize()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);

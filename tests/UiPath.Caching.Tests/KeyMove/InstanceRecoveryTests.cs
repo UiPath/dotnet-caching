@@ -171,6 +171,39 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData("absent", true)]
+    [InlineData("off", true)]
+    [InlineData("done", true)]
+    [InlineData("absent", false)]
+    [InlineData("done", false)]
+    [InlineData("other", true)]
+    public async Task A_certified_closed_source_with_no_mirror_that_no_state_names_is_settled_history(string shown, bool certified)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var moved = await rk.MoveToS1Async();
+        var src = $"closed|{InstanceRecoveryKit.Token}|inst|{(certified ? $"{moved.Ep}:S5" : string.Empty)}";
+
+        // An operator dropped the mirror of a finished move; its state is lost, names no claim, or names another move.
+        await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + kit.Group, src);
+        await kit.RawDst.HashDeleteAsync(rk.DstClaimKey, "imd:" + kit.Group);
+        var state = shown switch
+        {
+            "absent" => null,
+            "off" => moved with { State = KeyMoveStates.Off, Direction = "none", Claim = string.Empty },
+            "other" => moved with { State = KeyMoveStates.Off, Direction = "none", Claim = MoveScripts.NewNonce() },
+            _ => moved with { State = KeyMoveStates.Done, Claim = string.Empty },
+        };
+
+        await rk.Recovery.RefreshAsync(kit.Group, state, TestContext.Current.CancellationToken);
+        await rk.Recovery.RefreshAsync(kit.Group, state, TestContext.Current.CancellationToken);
+
+        (await rk.SrcFieldAsync()).Should().Be(src);
+        (await rk.MirrorFieldAsync()).Should().BeNull();
+        rk.Alerts.Any(a => a.Code == "claim_conflict").Should().Be(!certified || shown == "other", "a closed source with no certificate, or one a state of another move contradicts, is a conflict");
+    }
+
+    [Theory]
     [InlineData("unswept")]
     [InlineData("swept")]
     [InlineData("other-token")]

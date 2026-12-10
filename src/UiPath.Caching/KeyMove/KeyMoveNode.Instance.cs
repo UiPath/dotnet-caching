@@ -48,6 +48,7 @@ internal sealed partial class KeyMoveNode
         var store = new StateStore(database, dstNames, stateScripts, sampler, _time, _setup.ContractJournal, sequence);
         var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);
         var dstClaim = connections.Claim(RecordSide.Dst, placement, dstCaps);
+        _claims = new InstanceMirrorCommands(srcClaim.ReadAsync, dstClaim);
         var tokens = new StateAcquisitionTokens(stateScripts, database, group => dstNames.State(group));
         var claim = new InstanceMoveClaim(srcClaim, dstClaim, generations, _time, state, HoldsLease, Alert, tokens);
         var baselines = new RedisAdmissionBaselines(database, dstNames, stateScripts);
@@ -114,6 +115,7 @@ internal sealed partial class KeyMoveNode
     {
         var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
         var sequence = new TransitionSequence(topology, names, _setup.State, _time, report);
+        _claims = claim is RouterMoveClaim router ? new RouterClaimCommands(new ClaimOperator(router.Store, new RouterClaimEvidence(records, store.ReadAsync)), router.Store) : null;
         return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, _setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
     }
 

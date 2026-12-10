@@ -74,6 +74,27 @@ public class KeyMoveOperationsTests
         kinds.Should().BeEquivalentTo(ApprovalKinds.ForceReverse, ApprovalKinds.Abandon, ApprovalKinds.DrainDiscard);
     }
 
+    [Theory]
+    [InlineData("Done", KeyMoveClaimResult.Done)]
+    [InlineData("DoneUnconfirmed", KeyMoveClaimResult.DoneNotReplicated)]
+    [InlineData("Live", KeyMoveClaimResult.Refused)]
+    [InlineData("NotRemovable", KeyMoveClaimResult.Refused)]
+    [InlineData("Changed", KeyMoveClaimResult.Changed)]
+    [InlineData("NeedsCertify", KeyMoveClaimResult.NeedsCertify)]
+    [InlineData("NoEvidence", KeyMoveClaimResult.NoEvidence)]
+    [InlineData("Refused", KeyMoveClaimResult.Refused)]
+    [InlineData("Unknown", KeyMoveClaimResult.Unknown)]
+    public void Each_claim_command_outcome_maps_to_its_public_result(string outcome, KeyMoveClaimResult result)
+    {
+        KeyMoveOperations.ResultOf(Enum.Parse<ClaimCommandOutcome>(outcome)).Should().Be(result);
+    }
+
+    [Fact]
+    public void The_default_claim_result_is_not_a_success()
+    {
+        default(KeyMoveClaimResult).Should().Be(KeyMoveClaimResult.Unknown);
+    }
+
     [Fact]
     public void Without_UseKeyMove_the_operations_are_not_registered()
     {

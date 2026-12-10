@@ -23,6 +23,8 @@ internal sealed class RouterMoveClaim(
 
     public bool BindsPublication => instance is not null;
 
+    internal ClaimStore Store => store;
+
     public async Task<string?> AcquireTokenAsync(string group, LeaseFence? fence, CancellationToken cancellationToken)
     {
         if (fence is null)
@@ -305,9 +307,10 @@ internal sealed class RouterMoveClaim(
         }
     }
 
+    internal static string Field(string group) => $"{Descriptor}:{group}";
+
     private static ClaimOutcome Map(long code) => InstanceMoveClaim.Map(new ClaimResult(code, ClaimDurability.NoReplica));
 
-    private static string Field(string group) => $"{Descriptor}:{group}";
 
     private static bool Unavailable(Exception exception) =>
         exception is RedisException or RedisCommandException or TimeoutException or ObjectDisposedException or ClaimNotAppliedException;

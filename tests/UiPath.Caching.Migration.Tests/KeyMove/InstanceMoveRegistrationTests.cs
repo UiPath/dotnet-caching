@@ -23,6 +23,24 @@ public sealed class InstanceMoveRegistrationTests
         builder.InstanceMove.Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void The_durable_and_hard_expiry_traits_of_a_cache_registration_reach_its_move_cache_and_binding(bool durable, bool hardExpiry)
+    {
+        var builder = new RouterBuilder().Add(Cache("items", Group));
+
+        var setup = builder.UseInstanceMove(Options(Group), moves => Groups(moves, durable, hardExpiry, Group)).BuildKeyMove()!;
+
+        var cache = setup.Caches.Should().ContainSingle().Subject;
+        cache.Durable.Should().Be(durable);
+        cache.HardExpiry.Should().Be(hardExpiry);
+        var binding = new KeyMoveBinder(null!, null!, setup.Caches).Bind<Item>("items")!;
+        binding.Durable.Should().Be(durable, "the instance move's durable rule reads the binding");
+        binding.HardExpiry.Should().Be(hardExpiry, "the instance move refuses a hard expiry cache from the binding");
+    }
+
     [Fact]
     public void A_key_move_registers_no_instance_move()
     {
@@ -121,7 +139,9 @@ public sealed class InstanceMoveRegistrationTests
         }
     }
 
-    private static void Groups(KeyMoveBuilder moves, params string[] groups)
+    private static void Groups(KeyMoveBuilder moves, params string[] groups) => Groups(moves, durable: false, hardExpiry: false, groups);
+
+    private static void Groups(KeyMoveBuilder moves, bool durable, bool hardExpiry, params string[] groups)
     {
         moves.UseLibraryKeyPrefix("lib:");
         foreach (var group in groups)
@@ -134,6 +154,8 @@ public sealed class InstanceMoveRegistrationTests
                 InPlacePattern = name + ":*",
                 ParseInPlaceKey = key => key,
                 StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", name),
+                Durable = durable,
+                HardExpiry = hardExpiry,
             });
         }
     }

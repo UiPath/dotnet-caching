@@ -50,4 +50,32 @@ public interface IKeyMoveOperations
     /// <param name="cancellationToken">Cancels the scan.</param>
     /// <exception cref="InvalidOperationException">The router's library has not started, or the group has no state.</exception>
     Task<KeyMoveDryRun> RunDryRunAsync(string group, bool reverse = false, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes the group's move claim field while it still holds <paramref name="expected"/>, after a move left it behind.</summary>
+    /// <remarks>In place the field is the router claim. In an instance move it is the destination mirror, dropped only while the source claim of the same move is idle, or closed with a certificate.</remarks>
+    /// <param name="group">The group.</param>
+    /// <param name="expected">The exact value the field holds, as <see cref="ReadClaimAsync"/> returns it.</param>
+    /// <param name="confirm">The exact text <see cref="KeyMoveClaimConfirmations.Release"/>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <exception cref="ArgumentException">The confirm text is not the one the command needs, or a text is empty.</exception>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<KeyMoveClaimResult> ReleaseClaimAsync(string group, string expected, string confirm, CancellationToken cancellationToken = default);
+
+    /// <summary>Settles the group's open router claim once its move ended: it writes the end as the claim's certificate, then idles it after a step back or closes it after a finished move.</summary>
+    /// <remarks>In place only. An instance move settles its own claim, so the call is refused there.</remarks>
+    /// <param name="group">The group.</param>
+    /// <param name="expected">The exact value the field holds, as <see cref="ReadClaimAsync"/> returns it.</param>
+    /// <param name="confirm">The exact text <see cref="KeyMoveClaimConfirmations.Certify"/>.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <exception cref="ArgumentException">The confirm text is not the one the command needs, or a text is empty.</exception>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<KeyMoveClaimResult> CertifyClaimAsync(string group, string expected, string confirm, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the group's move claim field that <see cref="ReleaseClaimAsync"/> and <see cref="CertifyClaimAsync"/> act on: the router claim in place, the destination mirror in an instance move.</summary>
+    /// <remarks>It answers after a lost state record too, when <see cref="GetStatusAsync"/> returns null.</remarks>
+    /// <param name="group">The group.</param>
+    /// <param name="cancellationToken">Not observed: the read is one bounded Redis call.</param>
+    /// <returns>The field's exact value, or null when the field is absent or the router keeps no claim for the group.</returns>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<string?> ReadClaimAsync(string group, CancellationToken cancellationToken = default);
 }
