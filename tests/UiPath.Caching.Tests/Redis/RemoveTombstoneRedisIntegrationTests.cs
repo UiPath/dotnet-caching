@@ -489,6 +489,58 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     }
 
     [Theory]
+    [InlineData(false, "missing", true)]
+    [InlineData(true, "missing", true)]
+    [InlineData(false, "tombstone", true)]
+    [InlineData(true, "tombstone", true)]
+    [InlineData(false, "value", false)]
+    [InlineData(true, "value", false)]
+    [InlineData(false, "empty", false)]
+    [InlineData(true, "empty", false)]
+    [InlineData(false, "hash", false)]
+    [InlineData(true, "hash", false)]
+    public async Task A_try_add_takes_a_missing_or_removed_key_and_leaves_any_other(bool scripts, string held, bool added)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = (await Node("a", scripts, Grace)).Cache;
+        var key = $"it-{Guid.NewGuid():N}";
+        await cache.SetAsync(key, "old", Ttl, Ct);
+        var redisKey = Find(key);
+        switch (held)
+        {
+            case "missing":
+                await Raw.KeyDeleteAsync(redisKey);
+                break;
+            case "tombstone":
+                await cache.RemoveAsync<string>(key, Ct);
+                break;
+            case "empty":
+                await Raw.StringSetAsync(redisKey, RedisValue.EmptyString);
+                break;
+            case "hash":
+                await Raw.KeyDeleteAsync(redisKey);
+                await Raw.HashSetAsync(redisKey, "f", "v");
+                break;
+        }
+
+        (await cache.TryAddAsync<string>(key, "new", Ttl, null, Ct)).Should().Be(added);
+
+        if (added)
+        {
+            (await cache.GetAsync<string>(key, Ct)).Should().Be("new");
+            (await Raw.KeyTimeToLiveAsync(redisKey))!.Value.Should().BeGreaterThan(Ttl - TimeSpan.FromMinutes(1));
+        }
+        else
+        {
+            (await Raw.KeyTypeAsync(redisKey)).Should().Be(held == "hash" ? RedisType.Hash : RedisType.String);
+            if (held == "value")
+            {
+                (await cache.GetAsync<string>(key, Ct)).Should().Be("old");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("persist", true)]
     [InlineData("shorter", true)]
     [InlineData("longer", true)]

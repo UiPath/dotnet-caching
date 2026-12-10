@@ -45,6 +45,26 @@ public class EntryFrameGateTests
         gate.WithPreciseFrameWrite(precise => precise).Should().BeFalse();
     }
 
+    [Fact]
+    public void A_frame_rule_with_the_option_off_advertises_frames_and_the_removal_grace_and_negotiates()
+    {
+        using var node = Build(enabled: false, frames: new LibraryFrameRule(_ => true, TimeSpan.FromSeconds(30)));
+
+        var negotiation = node.GetRequiredService<FormatNegotiation>();
+
+        negotiation.Advertisement!.ValueReads.Should().Equal("json", NodeAdvertisement.Frame1, NodeAdvertisement.PreciseFrame, NodeAdvertisement.StampFrame, NodeAdvertisement.RemovalStamp(30_000));
+        negotiation.Negotiator.Should().NotBeNull();
+        negotiation.Store!.StampClock.Should().NotBeNull("the node stamps the writes the rule frames");
+    }
+
+    [Fact]
+    public void With_neither_the_option_nor_a_frame_rule_a_node_advertises_no_frames()
+    {
+        using var node = Build(enabled: false);
+
+        node.GetRequiredService<FormatNegotiation>().Advertisement.Should().BeNull();
+    }
+
     [Theory]
     [InlineData(FormatNegotiationMode.Force, false, true, 1)]
     [InlineData(FormatNegotiationMode.Auto, true, true, 1)]
@@ -126,7 +146,8 @@ public class EntryFrameGateTests
         bool connector = true,
         IFormatWriteGate? gate = null,
         RecordedLogger? logger = null,
-        bool registerSerializer = false)
+        bool registerSerializer = false,
+        LibraryFrameRule? frames = null)
     {
         var services = new ServiceCollection();
         if (gate is not null)
@@ -152,6 +173,7 @@ public class EntryFrameGateTests
                     b.AddRedis(o =>
                     {
                         o.EntryMetadataEnabled = enabled;
+                        o.LibraryFrames = frames;
                         o.FormatNegotiation.Mode = mode;
                         o.FormatNegotiation.AssumeAllNodesCanRead = attested;
                     });

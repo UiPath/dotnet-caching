@@ -21,7 +21,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     private static readonly string[] Defaults =
     [
         "Redis.AwaitRefresh=false", "Redis.CacheKeyStrategy=none", "Redis.CacheNullValues=false", "Redis.ConnectionMonitorEnabled=none",
-        "Redis.DefaultExpiration=01:00:00", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions", "Redis.FrameClock=Server",
+        "Redis.DefaultExpiration=01:00:00", "Redis.DisconnectedWriteReplayLimit=0", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions", "Redis.FrameClock=Server",
         "Redis.HashFieldBatchSize=1000", "Redis.KeyFormat=none", "Redis.KeyPrefix=", "Redis.KeyReadTelemetryEnabled=false", "Redis.MasterReadWindow=00:00:01",
         "Redis.ReadFrom=Master", "Redis.ReadScriptsEnabled=false", "Redis.RedisKeyStrategyFactory=none", "Redis.RemoveTombstone=none", "Redis.RemoveUnreadable=true", "Redis.WriteStamp=false",
         "Redis.FormatNegotiation.AdvertiseInterval=00:00:15", "Redis.FormatNegotiation.AssumeAllNodesCanRead=false", "Redis.FormatNegotiation.LivenessWindow=00:02:00",
@@ -69,6 +69,82 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var act = () => RegistrationValidator.ThrowIfInvalid(new CacheOptions(), stack);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*Redis.EntryMetadataEnabled*");
+    }
+
+    [Fact]
+    public void A_stack_wide_stamp_or_tombstone_is_refused_since_the_router_frames_per_call()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack);
+        stack.WriteStamp = true;
+        stack.RemoveTombstone = TimeSpan.FromSeconds(30);
+
+        var violations = RegistrationValidator.Violations(new CacheOptions(), stack);
+
+        violations.Should().HaveCount(2);
+        violations.Should().ContainSingle(v => v.Contains(nameof(RedisCacheOptions.WriteStamp), StringComparison.Ordinal));
+        violations.Should().ContainSingle(v => v.Contains(nameof(RedisCacheOptions.RemoveTombstone), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_replay_limit_gives_the_stack_frames_only_for_a_group_that_writes_the_library_format()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack, replayLimit: 3, groupsCanCutOver: true);
+
+        stack.DisconnectedWriteReplayLimit.Should().Be(3);
+        stack.LibraryFrames.Should().NotBeNull();
+        stack.LibraryFrames!.When(WriteFormats.MessagePackPolicy).Should().BeTrue();
+        stack.LibraryFrames.When(WriteFormats.Envelope).Should().BeFalse("a group before its cutover writes the source's bytes");
+        stack.LibraryFrames.When(null).Should().BeFalse();
+        stack.LibraryFrames.When(new CachePolicy()).Should().BeFalse();
+        stack.EntryMetadataEnabled.Should().BeFalse("nothing is framed for the whole stack");
+        stack.WriteStamp.Should().BeFalse();
+        stack.RemoveTombstone.Should().BeNull();
+        RegistrationValidator.Violations(new CacheOptions(), stack).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    public void With_the_limit_off_the_stack_has_no_frame_rule_and_so_no_cost(int limit, bool groupsCanCutOver)
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack, limit, groupsCanCutOver);
+
+        stack.LibraryFrames.Should().BeNull();
+        stack.FramesInUse.Should().BeFalse();
+        RegistrationValidator.Violations(new CacheOptions(), stack).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_replay_limit_with_no_group_that_can_write_the_library_format_is_refused()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack, replayLimit: 3, groupsCanCutOver: false);
+
+        RegistrationValidator.Violations(new CacheOptions(), stack).Should().ContainSingle()
+            .Which.Should().Contain(nameof(RedisCacheOptions.DisconnectedWriteReplayLimit)).And.Contain("UseWriteFormatWhen");
+    }
+
+    [Fact]
+    public void A_negative_replay_limit_is_refused()
+    {
+        var stack = new RedisCacheOptions();
+        RouterServiceCollectionExtensions.ConfigureStackRedis(stack, replayLimit: -1, groupsCanCutOver: true);
+
+        RegistrationValidator.Violations(new CacheOptions(), stack).Should().ContainSingle()
+            .Which.Should().Contain(nameof(RedisCacheOptions.DisconnectedWriteReplayLimit)).And.Contain("0 (off) or more");
+    }
+
+    [Fact]
+    public async Task A_router_with_the_replay_limit_set_and_no_write_format_fails_creation()
+    {
+        await using var provider = Build(("Caching:Redis:DisconnectedWriteReplayLimit", "3"));
+
+        var act = () => provider.GetRequiredService<IRouter>();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*DisconnectedWriteReplayLimit*UseWriteFormatWhen*");
     }
 
     [Fact]

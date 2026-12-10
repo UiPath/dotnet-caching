@@ -78,7 +78,7 @@ internal sealed partial class RedisCache
     /// <summary>The frame a write under <paramref name="policy"/> takes: none when the option is off, the gate is closed or nothing is left to say.</summary>
     internal FrameSpec FrameFor(CachePolicy? policy, EntryValidators? validators = null)
     {
-        if (!EntryMetadataEnabled || !FrameWrites.Allowed)
+        if (!(EntryMetadataEnabled || FramesUnder(policy)) || !FrameWrites.Allowed)
         {
             return default;
         }

@@ -11,7 +11,12 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     // Asked once: a library cache that keeps no bounds may hand up an entry it built anew from a windowed frame.
     private readonly bool _keepsBounds = FrameTiers.KeepsBounds(store);
     private readonly SnapshotReadForm _pointReadForm = PointReadFormFor(store, tierless, usesSourceEnvelope);
+    private readonly RedisCache? _framed = store is RedisCache { FramesLibraryWrites: true } redis ? redis : null;
+
+    // The cache that keeps a noted write: the Redis cache only when the router frames its groups' writes, since it then keeps none.
+    private readonly IWriteNotes? _notes = NotesOf(store);
     private ILibraryBatch<T>? _batch;
+    private Func<WriteHold>? _hold;
 
     public LibraryPathClient(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, TimeSpan settleWithin)
         : this(store, connection, redisKey, () => settleWithin)
@@ -20,6 +25,9 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
 
     /// <summary>A stored null reads as found, for a registration with <see cref="RouterCacheRegistration{T}.CacheNulls"/>.</summary>
     public bool CacheNulls { get; init; }
+
+    /// <summary>Tells the peers that a key written again after an outage has landed.</summary>
+    public Func<string, ValueTask>? Landed { get; init; }
 
     public TimeSpan? SettleWithin => settleWithin();
 
@@ -107,7 +115,8 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         var cache = Cache ?? throw new NotSupportedException("The library cache is not available for a compare-and-swap.");
         if (!connection.IsConnected)
         {
-            return new SwapResult<T>(default, WriteOutcome.NotSent);
+            // The compare cannot be made while the tier is down, so the library notes the value as a plain set.
+            return new SwapResult<T>(default, TryNoteDown(key, value, deadline, remove: false, cancellationToken, out var noted) ? noted : WriteOutcome.NotSent);
         }
 
         var bound = settleWithin();
@@ -275,6 +284,23 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         }
     }
 
+    private static IWriteNotes? NotesOf(IMigrationCache store)
+    {
+        if (store is RedisCache cache)
+        {
+            return cache.FramesLibraryWrites ? cache : null;
+        }
+
+        return store as IWriteNotes;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private static async ValueTask<StoreOutcome> DeleteLeasedAsync(RedisCache framed, Func<WriteLease> policy, CacheKey cacheKey, CancellationToken cancellationToken)
+    {
+        using var lease = policy();
+        return await framed.DeleteAsync<T>(cacheKey, lease.Policy, cancellationToken).ConfigureAwait(false);
+    }
+
     private static SnapshotReadForm PointReadFormFor(IMigrationCache store, bool tierless, bool usesSourceEnvelope)
     {
         if (!tierless || store is not RedisCache redis)
@@ -325,6 +351,50 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         return await store.TryCreateAsync<T>(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, cancellationToken).ConfigureAwait(false);
     }
 
+    // A write made while the connection is down is kept by the library cache, when it keeps any, for the replay after the restore. It is then unknown, not unsent: the router must not write it through the other client as well, since the replay could land over that write. Only a group that writes the library's format is kept, and only that cache asks the group's policy again at each send.
+    private bool TryNoteDown(string key, T? value, DateTimeOffset? deadline, bool remove, CancellationToken cancellationToken, out WriteResult result)
+    {
+        result = WriteOutcome.NotSent;
+        if (_notes is not { } notes || writePolicy is null || cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        try
+        {
+            var cacheKey = CacheKey.Verbatim(redisKey(key));
+            using var lease = writePolicy();
+            var current = _hold ??= HoldNow;
+            var window = remove
+                ? notes.NoteRemoval<T>(cacheKey, lease.Policy, current, LandedOf(key), cancellationToken)
+                : notes.NoteWrite(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, current, LandedOf(key), cancellationToken);
+            if (window is not { } kept)
+            {
+                return false;
+            }
+
+            result = WriteResult.UnknownWithin(kept + settleWithin());
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private Func<ValueTask>? LandedOf(string key) => Landed is { } landed ? () => landed(key) : null;
+
+    private WriteHold HoldNow()
+    {
+        var lease = writePolicy!();
+        return new WriteHold(lease.Policy, lease);
+    }
+
+    private ValueTask<StoreOutcome> DeleteValueAsync(CacheKey key, CancellationToken cancellationToken) =>
+        _framed is not null && writePolicy is not null
+            ? DeleteLeasedAsync(_framed, writePolicy, key, cancellationToken)
+            : store.DeleteAsync<T>(key, cancellationToken);
+
     private ValueTask<StoreOutcome> WriteValueAsync(CacheKey key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
         writePolicy is null
             ? store.WriteAsync<T>(key, value, deadline ?? DateTimeOffset.MaxValue, null, cancellationToken)
@@ -340,9 +410,14 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<WriteResult> WriteAsync(string key, T? value, DateTimeOffset? deadline, bool remove, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested || !connection.IsConnected)
+        if (cancellationToken.IsCancellationRequested)
         {
             return WriteOutcome.NotSent;
+        }
+
+        if (!connection.IsConnected)
+        {
+            return TryNoteDown(key, value, deadline, remove, cancellationToken, out var noted) ? noted : WriteOutcome.NotSent;
         }
 
         CacheKey cacheKey;
@@ -359,12 +434,12 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
         try
         {
             var write = remove
-                ? await store.DeleteAsync<T>(cacheKey, cancellationToken).ConfigureAwait(false)
+                ? await DeleteValueAsync(cacheKey, cancellationToken).ConfigureAwait(false)
                 : await WriteValueAsync(cacheKey, value!, deadline, cancellationToken).ConfigureAwait(false);
             return write switch
             {
                 StoreOutcome.Committed => WriteOutcome.Committed,
-                StoreOutcome.NotSent => WriteOutcome.NotSent,
+                StoreOutcome.NotSent => !connection.IsConnected && TryNoteDown(key, value, deadline, remove, cancellationToken, out var noted) ? noted : WriteOutcome.NotSent,
                 _ => WriteResult.UnknownWithin(bound),
             };
         }

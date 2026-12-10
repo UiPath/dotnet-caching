@@ -58,6 +58,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         if (disposing)
         {
             Volatile.Read(ref _staleReadMeter)?.Flush();
+            _replayEngine?.Detach();
         }
 
         base.Dispose(disposing);

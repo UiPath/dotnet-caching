@@ -29,6 +29,8 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     private bool _readScriptWorked;
     // Set when scripts are off, and for good once the server refuses the rewrite script; a rewrite then sends the transaction.
     private bool _noRewriteScript;
+
+    private bool _noReplayScript;
     private bool _disposed;
 
     protected RedisCacheBase(
@@ -57,6 +59,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
         KeyReadTelemetryEnabled = redisCacheOptions.KeyReadTelemetryEnabled;
         _noReadScript = !redisCacheOptions.ReadScriptsEnabled;
         _noRewriteScript = !redisCacheOptions.ReadScriptsEnabled;
+        _noReplayScript = !(redisCacheOptions.ReadScriptsEnabled || redisCacheOptions.DisconnectedWriteReplayLimit > 0);
         _serializerMetrics = Telemetry is not NullTelemetryProvider;
         if (redisCacheOptions.MasterReadWindow <= TimeSpan.Zero)
         {
@@ -100,6 +103,9 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     internal RecentTouches? RecentTouches => _recentTouches;
 
     internal bool RewriteScriptsOn => !Volatile.Read(ref _noRewriteScript);
+
+    /// <summary>Whether the replay script may be sent: on with the read scripts, and on with the router's replay limit, which leaves the read scripts as they are.</summary>
+    internal bool ReplayScriptsOn => !Volatile.Read(ref _noReplayScript);
 
     /// <summary>Whether a serializer metric goes anywhere; a call site asks first, so it looks up no format name for a provider that discards them.</summary>
     internal bool SerializerMetricsOn => _serializerMetrics;
@@ -146,7 +152,13 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
 
     internal void NoteAllInvalidated() => _recentTouches?.TouchAll();
 
-    internal void RewriteScriptRefused() => Volatile.Write(ref _noRewriteScript, true);
+    internal void RewriteScriptRefused()
+    {
+        Volatile.Write(ref _noRewriteScript, true);
+        ReplayScriptRefused();
+    }
+
+    internal void ReplayScriptRefused() => Volatile.Write(ref _noReplayScript, true);
 
     /// <summary>Values read or written, by the format they were in.</summary>
     internal void TrackSerializer(string metric, string format, string cacheName, int count = 1)

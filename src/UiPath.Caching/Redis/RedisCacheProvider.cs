@@ -229,7 +229,7 @@ public sealed class RedisCacheProvider : ICacheProvider
         _valueSerializers.ValidateWriteNames(_policyFactory);
         CachePolicyFactoryValidator.ValidateDistributedFailSafe(_policyFactory, _redisCacheOptions.EntryMetadataEnabled);
         FailSafeLifetimeWarning.LogRedisWindows(_loggerFactory.CreateLogger(Name), _policyFactory);
-        return new(
+        var cache = new RedisCache(
             _redis,
             _serializerProxy,
             _resiliencePipelineProvider,
@@ -246,6 +246,8 @@ public sealed class RedisCacheProvider : ICacheProvider
             Migration = _migration,
             FrameWrites = _frameWrites,
         };
+        cache.StartReplay();
+        return cache;
     }
 
     private RedisHashCache BuildHashCache()

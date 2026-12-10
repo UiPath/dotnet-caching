@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
@@ -17,6 +18,8 @@ namespace UiPath.Caching.Migration.Tests;
 [Trait("Category", "Integration")]
 public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 {
+    private const long WriteBudget = 1500;
+    private const long RemovalBudget = 450;
     private const string Skip = "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.";
     private static readonly TimeSpan ViewInterval = TimeSpan.FromMilliseconds(411);
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
@@ -24,6 +27,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     private readonly string _cacheName = $"Wf{Guid.NewGuid():N}"[..12];
     private readonly string _app = $"wf{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _nodes = [];
+    private readonly List<ManualTimeProvider> _clocks = [];
     private readonly HashSet<ServiceProvider> _formatViewsArmed = [];
     private ConnectionMultiplexer? _redis;
     private DateTimeOffset _serverTime;
@@ -43,9 +47,16 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
+        // A node's stop waits on timers of its clock, which only moves when the test moves it, so a row that failed half way does not hang here.
         foreach (var node in _nodes)
         {
-            await node.DisposeAsync();
+            var stopped = node.DisposeAsync().AsTask();
+            await WaitAsync(() => stopped.IsCompleted, () =>
+            {
+                _clocks.ForEach(clock => clock.Advance(TimeSpan.FromSeconds(1)));
+                return Task.CompletedTask;
+            });
+            await stopped;
         }
 
         if (_redis is not null)
@@ -72,6 +83,203 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
             await _redis.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task The_stack_cache_of_a_router_with_the_replay_limit_frames_the_cut_over_groups_writes_and_keeps_them_and_one_without_the_limit_does_not()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var on = (Router)NewNode("keep", () => true, () => "messagepack", replayLimit: 3).GetRequiredService<IRouter>();
+        var off = (Router)NewNode("none", () => true, () => "messagepack").GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(on, Ct);
+        await RouterTestBase.WaitForLibraryAsync(off, Ct);
+
+        var kept = (RedisCache)on.Core.StartedParts!.Store;
+        var bare = (RedisCache)off.Core.StartedParts!.Store;
+
+        kept.FramesLibraryWrites.Should().BeTrue();
+        kept.Should().BeAssignableTo<IWriteNotes>();
+        kept.KeepsNotes.Should().BeTrue("the provider starts the replay once the frame writes are set");
+        bare.KeepsNotes.Should().BeFalse();
+        bare.FramesLibraryWrites.Should().BeFalse("with the limit at zero the router's path is what it was: no frames, no stamps, no tombstones");
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(0, false)]
+    public async Task A_removal_of_a_cut_over_group_leaves_a_stamped_tombstone_only_with_the_limit_set(int limit, bool tombstone)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var clock = new ManualTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var node = NewNode($"tomb{limit}", () => true, () => "messagepack", clock: clock, replayLimit: limit);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        var cache = Cache(node);
+        List<long> value = [1];
+        await cache.SetAsync("early", value, Lifetime, Ct);
+        (await cache.RemoveAsync("early", Ct)).Should().BeTrue();
+        (await Db.KeyExistsAsync(RedisKeyOf("early"))).Should().BeFalse("before the switch the source's key is deleted as before");
+
+        await UseSwitchedFormatAsync(router, clock);
+        await cache.SetAsync("late", value, Lifetime, Ct);
+        (await cache.RemoveAsync("late", Ct)).Should().BeTrue();
+
+        var stored = await Db.StringGetAsync(RedisKeyOf("late"));
+        stored.IsNull.Should().Be(!tombstone);
+        if (tombstone)
+        {
+            TombstoneValue.Is(stored).Should().BeTrue();
+            (await cache.ContainsAsync("late", Ct)).Should().BeFalse("a tombstone reads as a miss");
+            (await cache.GetAsync("late", Ct)).Should().BeNull();
+            (await Db.KeyTimeToLiveAsync(RedisKeyOf("late")))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(10));
+        }
+    }
+
+    [Fact]
+    public async Task After_a_removal_the_origin_runs_once_for_the_next_reads_and_the_value_it_made_is_kept()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var (cache, _, _) = await RemovedKeyAsync("fill");
+        var runs = 0;
+        Task<List<long>?> Factory(CancellationToken token)
+        {
+            runs++;
+            return Task.FromResult<List<long>?>([9]);
+        }
+
+        (await cache.GetOrAddAsync("late", Factory, Ct)).Should().Equal(9);
+        (await cache.GetOrAddAsync("late", Factory, Ct)).Should().Equal(9);
+
+        runs.Should().Be(1, "the origin ran after the removal, so its value replaces the tombstone and the second read finds it");
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("late"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Writes_made_through_the_router_while_redis_is_down_reach_redis_after_it_is_back()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        using var proxy = new ToggleProxy(fixture.ConnectionString);
+
+        var (node, router, cache, store, clock) = await StampedNodeAsync("outage", proxy.Endpoint);
+        List<long> before = [1];
+        await cache.SetAsync("gone", before, Lifetime, Ct);
+
+        // A set replaces a stored value only when it is stamped more than the guard later, so the first value carries a stamp from before.
+        var older = new CachePolicy { Serializer = new SerializerPolicy { Write = "messagepack" } };
+        var olderStamp = (await ServerNowAsync()).ToUnixTimeMilliseconds() - 5000;
+        (await ((IReplayTier)store).ReplaySetAsync(CacheKey.Verbatim(RedisKeyOf("late")), before, DateTimeOffset.MaxValue, older, olderStamp, Ct)).Should().Be(ReplayAnswer.Written);
+        EntryFrame.TryReadWriteStamp((await Bytes("late"))!, out _).Should().BeTrue("the group has cut over, so its writes are framed and stamped");
+
+        proxy.Cut();
+        await WaitAsync(() => !store.IsConnected);
+        List<long> after = [2];
+        await cache.RemoveAsync("gone", Ct);
+        await cache.SetAsync("late", after, Lifetime, Ct);
+        await cache.SetAsync("fresh", after, Lifetime, Ct);
+        store.ReplayQueued.Should().Be(3, "each write made while Redis was down was kept");
+
+        proxy.Restore();
+        // The clock is moved only while connected: the format service retries a failed tick without pause on a clock that does not move.
+        await WaitAsync(() => store.IsConnected);
+        var negotiation = router.Core.StartedParts!.Started.OfType<FormatNegotiationService>().Single();
+        await CatchUpAsync(clock);
+        clock.Advance(TimeSpan.FromMilliseconds(10));
+        await WaitAsync(() => store.ReplayQueued == 0, async () =>
+        {
+            await CatchUpAsync(clock);
+            await negotiation.TickAsync(Ct);
+        });
+
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("gone"))).Should().BeTrue("the removal made while down landed as a tombstone");
+        (await ReadStoredAsync(store, "late")).Should().Equal(after, "the set made while down replaced the older value");
+        (await ReadStoredAsync(store, "fresh")).Should().Equal(after);
+
+        // The node's stop waits on timers of the clock that only the test moves.
+        var stopped = node.DisposeAsync().AsTask();
+        await WaitAsync(() => stopped.IsCompleted, () =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task A_write_and_a_removal_through_the_library_path_with_the_limit_off_stay_within_their_budget()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var node = NewNode("pin", () => true, () => "messagepack");
+        var store = (RedisCache)((Router)node.GetRequiredService<IRouter>()).Core.StartedParts!.Store;
+        var client = new LibraryPathClient<List<long>>(store, new FakeConnection(), RedisKeyOf, TimeSpan.FromSeconds(1));
+        List<long> value = [1];
+
+        var write = await SmallestAsync(() => client.SetAsync("pin", value, null, Ct));
+        var removal = await SmallestAsync(() => client.RemoveAsync("pin", Ct));
+
+        write.Should().BeLessThanOrEqualTo(WriteBudget);
+        removal.Should().BeLessThanOrEqualTo(RemovalBudget);
+    }
+
+    [Fact]
+    public async Task A_removed_key_has_no_life_and_a_create_or_add_over_its_tombstone_writes_the_value()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var (cache, store, clock) = await RemovedKeyAsync("absent");
+
+        (await cache.TimeToLiveAsync("late", Ct)).Should().BeNull("a tombstone has no life to report");
+        (await cache.ExpireTimeAsync("late", Ct)).Should().BeNull();
+        var read = await store.ReadSnapshotAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf("late")), null, Ct);
+        read.Outcome.Should().Be(SnapshotOutcome.Absent, "a tombstone is a miss, not bytes no serializer owns");
+        (await RunAsync(cache.TryAddAsync("late", [1], Lifetime, Ct), clock)).Should().BeTrue("the key is absent, so an add writes it");
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("late"))).Should().BeFalse();
+
+        (await cache.RemoveAsync("late", Ct)).Should().BeTrue();
+        (await RunAsync(((RoutedCache<List<long>>)cache).TryCreateAsync("late", [2], default, Ct), clock)).Should().Be(AddOutcome.Added, "a create over a tombstone is a create");
+    }
+
+    [Fact]
+    public async Task A_batch_removal_leaves_a_tombstone_for_every_key()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var (cache, _, _) = await RemovedKeyAsync("batch");
+        List<long> value = [1];
+        await cache.SetAsync("one", value, Lifetime, Ct);
+        await cache.SetAsync("two", value, Lifetime, Ct);
+
+        await cache.RemoveAsync(new CacheKey[] { "one", "two" }, Ct);
+
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("one"))).Should().BeTrue("a removal in a batch is a removal, and leaves the same mark");
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("two"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_batch_that_writes_or_removes_a_key_forgets_the_note_of_that_key()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var (_, _, cache, store, _) = await StampedNodeAsync("forget");
+        var policy = new CachePolicy { Serializer = new SerializerPolicy { Write = "messagepack" } };
+        List<long> value = [1];
+        var notes = (IWriteNotes)store;
+
+        // A note is sent the moment it is taken while the connection is up, so its send waits here and the notes stay counted.
+        using var release = new ManualResetEventSlim();
+        WriteHold Current()
+        {
+            release.Wait(Ct);
+            return new WriteHold(policy, null);
+        }
+
+        foreach (var key in new[] { "a", "b", "c" })
+        {
+            notes.NoteWrite(CacheKey.Verbatim(RedisKeyOf(key)), value, DateTimeOffset.MaxValue, policy, Current, null, Ct).Should().NotBeNull();
+        }
+
+        store.ReplayQueued.Should().Be(3);
+
+        await cache.SetAsync([new KeyValuePair<CacheKey, List<long>?>("a", value)], Lifetime, Ct);
+        store.ReplayQueued.Should().Be(2, "a batch that writes a key may have landed, so the older note of that key must not be sent over it");
+
+        await cache.RemoveAsync(new CacheKey[] { "b" }, Ct);
+        store.ReplayQueued.Should().Be(1, "a batch that removes a key does the same");
+        release.Set();
     }
 
     [Fact]
@@ -314,9 +522,97 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         down.Calls.Should().Be(0);
     }
 
+    // The smallest allocation of many calls, counted on this thread until each call first waits: the share that no collection or growth landed in.
+    private static async Task<long> SmallestAsync<T>(Func<ValueTask<T>> call)
+    {
+        for (var index = 0; index < 400; index++)
+        {
+            await call();
+        }
+
+        var smallest = long.MaxValue;
+        for (var index = 0; index < 100; index++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var pending = call();
+            smallest = Math.Min(smallest, GC.GetAllocatedBytesForCurrentThread() - before);
+            await pending;
+        }
+
+        return smallest;
+    }
+
+    // The reconnect of the client takes the time it takes, so the wait is on the state and not on a delay; the limit only ends a test that would never finish.
+    private static async Task WaitAsync(Func<bool> done, Func<Task>? step = null)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        while (!done())
+        {
+            await (step?.Invoke() ?? Task.CompletedTask);
+            await Task.Yield();
+            limit.Token.ThrowIfCancellationRequested();
+        }
+    }
+
     private static ICache<List<long>> Cache(ServiceProvider node) => node.GetRequiredService<IRouter>().Get<List<long>>("lists");
 
     private static Task PollFormatAsync(Router router) => router.Core.Cutovers!.WriteFormat!.RefreshAsync(Ct).AsTask();
+
+    // A call that waits on a timer of the fake clock ends when the clock moves, so a regression in it fails the assertion after it and does not hang.
+    private static async Task<T> RunAsync<T>(ValueTask<T> call, ManualTimeProvider clock)
+    {
+        var pending = call.AsTask();
+        await WaitAsync(() => pending.IsCompleted, () =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            return Task.CompletedTask;
+        });
+        return await pending;
+    }
+
+    // A stamp needs a clock within a second of the server's, and the switch advances the clock by 4 seconds, so it starts that far behind.
+    private async Task<(ServiceProvider Node, Router Router, ICache<List<long>> Cache, RedisCache Store, ManualTimeProvider Clock)> StampedNodeAsync(string name, string? libraryEndpoint = null)
+    {
+        var clock = new ManualTimeProvider(await ServerNowAsync() - TimeSpan.FromSeconds(4));
+        var node = NewNode(name, () => true, () => "messagepack", clock: clock, replayLimit: 3, libraryEndpoint: libraryEndpoint);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        await UseSwitchedFormatAsync(router, clock);
+        await CatchUpAsync(clock);
+        await router.Core.StartedParts!.Started.OfType<FormatNegotiationService>().Single().TickAsync(Ct);
+        return (node, router, Cache(node), (RedisCache)router.Core.StartedParts!.Store, clock);
+    }
+
+    private async Task<(ICache<List<long>> Cache, RedisCache Store, ManualTimeProvider Clock)> RemovedKeyAsync(string name)
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var node = NewNode(name, () => true, () => "messagepack", clock: clock, replayLimit: 3);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        var cache = Cache(node);
+        await UseSwitchedFormatAsync(router, clock);
+        List<long> value = [1];
+        await cache.SetAsync("late", value, Lifetime, Ct);
+        (await cache.RemoveAsync("late", Ct)).Should().BeTrue();
+        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("late"))).Should().BeTrue("the removal of a cut-over group's key leaves a tombstone");
+        return (cache, (RedisCache)router.Core.StartedParts!.Store, clock);
+    }
+
+    // The router holds a key whose write was unknown for the window, so the stored value is read from the cache that holds it.
+    private async Task<List<long>?> ReadStoredAsync(RedisCache store, string key) =>
+        (await store.ReadSnapshotAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf(key)), null, Ct)).Entry?.Value;
+
+    private async Task<DateTimeOffset> ServerNowAsync() => await _redis!.GetServer(_redis.GetEndPoints()[0]).TimeAsync();
+
+    // The clock of the node runs only when the test advances it, so it is brought up to the server's, the way a clock that runs keeps near it.
+    private async Task CatchUpAsync(ManualTimeProvider clock)
+    {
+        var gap = await ServerNowAsync() - clock.GetUtcNow();
+        if (gap > TimeSpan.Zero)
+        {
+            clock.Advance(gap);
+        }
+    }
 
     private async Task RefreshFormatsAsync(ServiceProvider node, TimeSpan by)
     {
@@ -361,14 +657,20 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false)
+    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false, int replayLimit = 0, string? libraryEndpoint = null)
     {
+        if (clock is ManualTimeProvider manual)
+        {
+            _clocks.Add(manual);
+        }
+
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["Caching:Redis:DisconnectedWriteReplayLimit"] = replayLimit > 0 ? replayLimit.ToString(CultureInfo.InvariantCulture) : null,
             ["Caching:KeyNamespace"] = _app,
             ["Caching:SourceUri"] = $"urn:router-{name}-{_app}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
-            ["Caching:Connections:Redis:ConnectionString"] = deadLibrary ? "127.0.0.1:1" : $"{fixture.ConnectionString},name=wf{name}",
+            ["Caching:Connections:Redis:ConnectionString"] = deadLibrary ? "127.0.0.1:1" : $"{libraryEndpoint ?? fixture.ConnectionString},name=wf{name}",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
             ["Caching:Redis:FormatNegotiation:AdvertiseInterval"] = "00:00:01",

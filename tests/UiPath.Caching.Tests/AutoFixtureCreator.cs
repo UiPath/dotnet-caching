@@ -1,5 +1,6 @@
 using AutoFixture.Kernel;
 using UiPath.Caching.Config;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
@@ -13,6 +14,8 @@ public static class AutoFixtureCreator
     {
         var fixture = new Fixture()
             .Customize(customization);
+        // A random limit above zero needs a write stamp, so the cache would refuse to build.
+        fixture.Customize<RedisCacheOptions>(composer => composer.With(options => options.DisconnectedWriteReplayLimit, 0));
         fixture.Customizations.Add(new CollectionPropertyOmitter());
         fixture.Customizations.Add(new MultilayerCacheOptionsCustomization());
         fixture.Customizations.Add(new TelemetryProviderCustomization());

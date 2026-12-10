@@ -90,7 +90,7 @@ internal sealed partial class RedisCache
     }
 
     private static ValueTask<FillRaw?> ReadWinnerAsync(RedisCache self, RedisKey key, FillFence fence) =>
-        self._tombstoneGrace is null ? ReadPlainWinnerAsync(self, key) : ReadFencedWinnerAsync(self, key, fence);
+        !self._readsTombstones ? ReadPlainWinnerAsync(self, key) : ReadFencedWinnerAsync(self, key, fence);
 
     private static async ValueTask<FillRaw?> ReadPlainWinnerAsync(RedisCache self, RedisKey key)
     {
@@ -200,7 +200,7 @@ internal sealed partial class RedisCache
                 var ttl = (long)parts[1];
                 var stored = (RedisValue)parts[0];
                 TimeSpan? left = ttl < 0 ? null : TimeSpan.FromMilliseconds(ttl);
-                return self._tombstoneGrace is not null && TombstoneValue.TryRead(stored, out var grace)
+                return self._readsTombstones && TombstoneValue.TryRead(stored, out var grace)
                     ? JudgeTombstone(self, stored, grace, left, fence)
                     : Winner(self, stored, self.Clock.ToDateTimeOffset(left));
             }
@@ -225,7 +225,7 @@ internal sealed partial class RedisCache
         return await ReadWinnerAsync(self, key, fence).ConfigureAwait(false);
     }
 
-    private FillFence NewFence(TimeSpan generatorElapsed) => _tombstoneGrace is null ? default : new FillFence(generatorElapsed, Clock.GetTimestamp(), true);
+    private FillFence NewFence(TimeSpan generatorElapsed) => !_readsTombstones ? default : new FillFence(generatorElapsed, Clock.GetTimestamp(), true);
 
     private ValueTask<FillResult<T>> TryFillCoreAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset deadline, CachePolicy? policy, FillFence fence, CancellationToken token, WriteAnchor anchor = default, EntryValidators? validators = null)
     {
@@ -674,7 +674,7 @@ internal sealed partial class RedisCache
     }
 
     private ChangeOutcome ChangeWriteOutcome(in RedisValue held, bool expired) =>
-        held.IsNull || expired || (_tombstoneGrace is not null && TombstoneValue.Is(held))
+        held.IsNull || expired || (_readsTombstones && TombstoneValue.Is(held))
             ? ChangeOutcome.Filled
             : ChangeOutcome.Replaced;
 

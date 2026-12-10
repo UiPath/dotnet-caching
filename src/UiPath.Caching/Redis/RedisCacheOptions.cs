@@ -94,7 +94,20 @@ public class RedisCacheOptions : ICacheOptions
     /// <summary>Enables entry frame writes when format negotiation allows them. Off by default.</summary>
     public bool EntryMetadataEnabled { get; set; }
 
+    /// <summary>How many keys the Redis-only cache holds of the sets and removals the router's library path made while Redis was down, to send them again once it is back. Zero or less (the default) keeps none.</summary>
+    /// <remarks>
+    /// Needs <see cref="WriteStamp"/>, or the router's own rule that frames only the writes of a group that has cut over to the library's format: it throws at the first build without either. Only the router's library path keeps writes on this cache; the cache's own writes report failure as before.
+    /// A replay is one script per key on the server: a set wins only when its stamp is more than 2 seconds above the stored stamp, or the key is gone, and a removal writes its tombstone when the stored stamp is not newer. A stored value with no stamp is never overwritten.
+    /// </remarks>
+    public int DisconnectedWriteReplayLimit { get; set; }
+
     public FormatNegotiationOptions FormatNegotiation { get; set; } = new();
+
+    /// <summary>Set by the router in code, never bound from configuration.</summary>
+    internal LibraryFrameRule? LibraryFrames { get; set; }
+
+    /// <summary>Whether any write of this stack may be framed: the option is on, or the router frames the writes of its cut-over groups.</summary>
+    internal bool FramesInUse => EntryMetadataEnabled || LibraryFrames is not null;
 
     internal InstanceMoveOptions? InstanceMove { get; set; }
 

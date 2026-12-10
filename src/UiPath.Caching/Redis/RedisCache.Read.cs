@@ -286,7 +286,7 @@ internal sealed partial class RedisCache
     {
         undecoded = false;
         frame = default;
-        if (value.IsNull || (_tombstoneGrace is not null && TombstoneValue.Is(value)))
+        if (value.IsNull || (_readsTombstones && TombstoneValue.Is(value)))
         {
             return (false, default, 0);
         }

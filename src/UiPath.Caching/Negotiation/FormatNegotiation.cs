@@ -48,13 +48,13 @@ internal sealed class FormatNegotiation
         var options = redisOptions.FormatNegotiation;
         var registry = services.GetRequiredService<ValueSerializerRegistry>();
         var events = services.GetService<EventFormatRegistry>();
-        if (registry.IsEmpty && events is null && !redisOptions.EntryMetadataEnabled)
+        if (registry.IsEmpty && events is null && !redisOptions.FramesInUse)
         {
             return Inactive;
         }
 
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger<FormatNegotiationService>();
-        if (redisOptions.EntryMetadataEnabled && (options.Mode == FormatNegotiationMode.Force || options.AssumeAllNodesCanRead))
+        if (redisOptions.FramesInUse && (options.Mode == FormatNegotiationMode.Force || options.AssumeAllNodesCanRead))
         {
             logger.LogWarning(
                 "EntryMetadataEnabled with Force or AssumeAllNodesCanRead relies on every reader supporting entry frames. A 3.1.x reader on the same key space misses every frame with the default JSON proxy and can return the frame bytes as the value with RawByteSerializerProxy or a custom serializer.");
@@ -62,7 +62,7 @@ internal sealed class FormatNegotiation
 
         if (services.GetService<IRedisConnector>() is not { } connector)
         {
-            return events?.WriteToken is not null || redisOptions.EntryMetadataEnabled
+            return events?.WriteToken is not null || redisOptions.FramesInUse
                 ? WithoutNodeList(services, redisOptions, events?.WriteToken, logger)
                 : Inactive;
         }
@@ -91,7 +91,7 @@ internal sealed class FormatNegotiation
 
     public IEntryFrameWrites FrameWrites(RedisCacheOptions options)
     {
-        if (!options.EntryMetadataEnabled)
+        if (!options.FramesInUse)
         {
             return GatedFrameWrites.Never;
         }
@@ -124,7 +124,7 @@ internal sealed class FormatNegotiation
         WarnForcedPolicies(options, policies, logger);
 
         IReadOnlyList<string>? eventTokens = events?.WriteToken is { } writeToken ? [writeToken] : null;
-        IReadOnlyList<string>? frameTokens = redisOptions.EntryMetadataEnabled ? [NodeAdvertisement.Frame1] : null;
+        IReadOnlyList<string>? frameTokens = redisOptions.FramesInUse ? [NodeAdvertisement.Frame1] : null;
         var decides = options.Mode != FormatNegotiationMode.Force &&
             (!registry.IsEmpty || eventTokens is not null || frameTokens is not null);
         IReadOnlyList<string>? preciseFrameTokens = decides && frameTokens is not null ? [NodeAdvertisement.PreciseFrame] : null;
@@ -155,7 +155,7 @@ internal sealed class FormatNegotiation
                 new ValueReader(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry),
                 library,
                 eventTokens: events?.ReadTokens,
-                entryMetadataEnabled: redisOptions.EntryMetadataEnabled,
+                entryMetadataEnabled: redisOptions.FramesInUse,
                 removalToken: removalToken),
             NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),
             Store = new NodeListStore(connector, NodeListStore.KeyFor(cacheOptions, redisOptions)) { StampClock = stamps },
@@ -173,12 +173,12 @@ internal sealed class FormatNegotiation
     // The clock that stamps writes and the token that says how long a removal's tombstone lives, only for a node that negotiates frames and has the option on.
     private static (WriteStampClock? Stamps, string? RemovalToken) StampsOf(RedisCacheOptions redisOptions, FormatNegotiationOptions options, TimeProvider clock, bool negotiatesFrames)
     {
-        if (!negotiatesFrames || !redisOptions.WriteStamp)
+        if (!negotiatesFrames || (!redisOptions.WriteStamp && redisOptions.LibraryFrames is null))
         {
             return (null, null);
         }
 
-        var removalToken = redisOptions.RemoveTombstone is { } grace ? NodeAdvertisement.RemovalStamp(Math.Max(1, (long)Math.Ceiling(grace.TotalMilliseconds))) : null;
+        var removalToken = (redisOptions.RemoveTombstone ?? redisOptions.LibraryFrames?.RemovalGrace) is { } grace ? NodeAdvertisement.RemovalStamp(Math.Max(1, (long)Math.Ceiling(grace.TotalMilliseconds))) : null;
         return (new WriteStampClock(clock, options.AdvertiseInterval * 2), removalToken);
     }
 
@@ -216,7 +216,7 @@ internal sealed class FormatNegotiation
         options.Validate();
         var clock = services.GetRequiredService<TimeProvider>();
         var loggers = services.GetRequiredService<ILoggerFactory>();
-        var writeGate = redisOptions.EntryMetadataEnabled ? services.GetService<IFormatWriteGate>() : null;
+        var writeGate = redisOptions.FramesInUse ? services.GetService<IFormatWriteGate>() : null;
         return new()
         {
             Negotiator = options.Mode == FormatNegotiationMode.Force || writeToken is null
