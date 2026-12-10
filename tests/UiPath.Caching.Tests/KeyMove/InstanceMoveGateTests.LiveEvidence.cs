@@ -84,6 +84,31 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(0L, null, 1, "one:1:capacity_unavailable")]
+    [InlineData(0L, 1000L, 1, null)]
+    [InlineData(300L, 1000L, 1, null)]
+    [InlineData(1000L, 300L, 1, "insufficient_capacity:per primary:source_bytes=250,available_bytes=300")]
+    [InlineData(0L, 800L, 15, "hot_slot=1,keys=15,capacity=800")]
+    public void The_configured_memory_is_the_limit_of_each_destination_primary_whatever_its_maxmemory(long maxBytes, long? capacityBytes, int slotKeys, string? reason)
+    {
+        var endpoint = new System.Net.DnsEndPoint("one", 1);
+        var source = new InstanceMemoryReading(RecordSide.Src, DateTimeOffset.UnixEpoch, new PrimaryMemory(endpoint, 0, 1000)) { DatasetBytes = 250, DatasetKeys = 25 };
+        var destination = new InstanceMemoryReading(RecordSide.Dst, DateTimeOffset.UnixEpoch, new PrimaryMemory(endpoint, 0, maxBytes));
+
+        var failures = InstanceMoveCapacity.Check(
+            new InstanceMoveGateSettings(CapacityReserveBytes: 0), [source], [destination], Inventory(slots: new Dictionary<int, long> { [1] = slotKeys }), slotEnforced: true, capacityBytes).ToArray();
+
+        if (reason is null)
+        {
+            failures.Should().BeEmpty();
+        }
+        else
+        {
+            failures.Should().ContainSingle().Which.Reason.Should().Contain(reason);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_generation_change_after_inventory_refuses_on_each_side(bool destination)
