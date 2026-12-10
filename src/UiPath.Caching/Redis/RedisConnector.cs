@@ -362,7 +362,8 @@ public sealed partial class RedisConnector : IRedisConnector
     [ExcludeFromCodeCoverage(Justification = "Reflects into StackExchange.Redis private fields (server/interactive/physical) — values only exist on a live multiplexer with established physical connections.")]
     internal ReadWriteStatus? GetMasterPhysicalConnectionMetrics(IConnectionMultiplexer multiplexer)
     {
-        if (multiplexer.GetEndPoints().Select(x => multiplexer.GetServer(x)).FirstOrDefault(x => !x.IsReplica && x.IsConnected) is not IServer master)
+        // GetServers, not GetServer per endpoint: a closed multiplexer still lists its endpoints but no longer holds their servers.
+        if (multiplexer.GetServers().FirstOrDefault(x => !x.IsReplica && x.IsConnected) is not IServer master)
         {
             return null;
         }
