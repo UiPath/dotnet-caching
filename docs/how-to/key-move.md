@@ -90,6 +90,8 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 
 `RouterBuilder.UseInstanceMove(InstanceMoveOptions, configure)` registers the groups and caches of a move from another Redis instance to the router's own connection, with the same `KeyMoveBuilder` calls as `UseKeyMove`. A router runs one of them. The source connector's key prefix must be one hash tag and a colon, such as `{app}:`, so the move's records share the slot of the app's keys. The start refuses any other prefix, and the error names the prefix it found. `InstanceMoveOptions` takes the source connection, the stage source, the groups and `ClockRegressionBound`, which has no default. Set `SlotIndependent` only when no code of the app relies on two keys of the moved caches sharing a hash slot, such as a script, transaction or multi-key command: the start gate needs that promise from every node. With broadcast off (`Caching:BroadcastEnabled` false) a group holds and drains no stream, and its caches move as plain caches. Broadcast must then be off for the source too: off on one side only fails `instance.broadcast_durability`. The pause settings live under `KeyMove:Pause`. See [the instance move pause settings](../reference/settings.md#router-instance-move-pause).
 
+A cache registered with `Version` (a versioned cache) cannot be part of an instance move: building its client throws `NotSupportedException`. An app that versions a cache by hand in its name, such as a `-v1` suffix, should keep that suffix in the cache name and not map it to the router's `Version` part if the cache must move between instances.
+
 ### Review an instance move’s foreign source key listing
 
 These settings describe what the start gates of an instance move read.
