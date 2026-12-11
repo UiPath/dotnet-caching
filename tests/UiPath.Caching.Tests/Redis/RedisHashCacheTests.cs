@@ -2401,37 +2401,6 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
-#pragma warning disable S4144 // Kept as a separate case for the cacheKey overload.
-    [Fact]
-    public async Task Remove_cacheKey_works_as_expected()
-    {
-        var actionCalled = false;
-        var expected = _fixture.Create<bool>();
-        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster)
-            .Returns(c =>
-            {
-                actionCalled = true;
-                return expected;
-            });
-
-        var actual = await Sut.RemoveAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        actionCalled.Should().BeTrue();
-        actual.Should().Be(expected);
-    }
-#pragma warning restore S4144
-
-#pragma warning disable S4144 // Kept as a separate case for the cacheKey overload.
-    [Fact]
-    public async Task Remove_cacheKey_redis_exception()
-    {
-        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster)
-            .ThrowsAsync<Exception>();
-
-        var actual = await Sut.RemoveAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        actual.Should().BeFalse();
-    }
-#pragma warning restore S4144
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

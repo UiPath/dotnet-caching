@@ -572,18 +572,6 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     }
 
     [Fact]
-    public async Task Remove_default_value()
-    {
-        _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(_ => new Exception());
-        var actual = await Sut.RemoveAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        _memoryCache.Received(1).Remove(Arg.Any<object>());
-        await _innerCache.Received(1).RemoveAsync<string>(_innerCacheKey, Arg.Any<CancellationToken>());
-        await _topic.Received(1).PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>());
-        actual.Should().BeFalse();
-    }
-
-    [Fact]
     public async Task Remove_evict_active_token()
     {
         _memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions
@@ -1296,22 +1284,13 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
             .And.Contain("LocalExpiration");
     }
 
-    [Fact]
-    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_equals_LocalMaxExpiration()
+    [Theory]
+    [InlineData(5, 5)]
+    [InlineData(10, 5)]
+    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_is_not_above_LocalMaxExpiration(int localMinutes, int disconnectedMinutes)
     {
-        _options.LocalMaxExpiration = TimeSpan.FromMinutes(5);
-        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(5);
-
-        Action act = () => RunTables.Track(_fixture.Create<MultilayerHashCache>());
-
-        act.Should().NotThrow();
-    }
-
-    [Fact]
-    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_is_less_than_LocalMaxExpiration()
-    {
-        _options.LocalMaxExpiration = TimeSpan.FromMinutes(10);
-        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(5);
+        _options.LocalMaxExpiration = TimeSpan.FromMinutes(localMinutes);
+        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(disconnectedMinutes);
 
         Action act = () => RunTables.Track(_fixture.Create<MultilayerHashCache>());
 

@@ -1422,22 +1422,13 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
             .And.Contain("LocalExpiration");
     }
 
-    [Fact]
-    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_equals_LocalMaxExpiration()
+    [Theory]
+    [InlineData(5, 5)]
+    [InlineData(10, 5)]
+    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_is_not_above_LocalMaxExpiration(int localMinutes, int disconnectedMinutes)
     {
-        _options.LocalMaxExpiration = TimeSpan.FromMinutes(5);
-        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(5);
-
-        Action act = () => RunTables.Track(_fixture.Create<MultilayerCache>());
-
-        act.Should().NotThrow();
-    }
-
-    [Fact]
-    public void Constructor_does_not_throw_when_LocalMaxExpirationDisconnected_is_less_than_LocalMaxExpiration()
-    {
-        _options.LocalMaxExpiration = TimeSpan.FromMinutes(10);
-        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(5);
+        _options.LocalMaxExpiration = TimeSpan.FromMinutes(localMinutes);
+        _options.LocalMaxExpirationDisconnected = TimeSpan.FromMinutes(disconnectedMinutes);
 
         Action act = () => RunTables.Track(_fixture.Create<MultilayerCache>());
 
