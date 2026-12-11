@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Redis;
@@ -9,6 +10,8 @@ namespace UiPath.Caching.KeyMove;
 /// <remarks>The advert tokens exist from construction; everything that needs Redis starts with <c>StartAsync</c> and is rebuilt when the connection is replaced, which also restarts the driver, so its view and stability waits begin again and a <c>Runtime</c> an app kept goes stale. A setup with no group runs nothing.</remarks>
 internal sealed partial class KeyMoveNode
 {
+    internal const string UnmirroredPrefixMessage = "The connector's database applies a key prefix that RedisCacheOptions.KeyPrefix does not mirror; set KeyPrefix to the same prefix.";
+
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
 
@@ -144,6 +147,11 @@ internal sealed partial class KeyMoveNode
         _ownScope = ownScope;
         _recycle = _setup.RecycleConnections ?? connector.ForceReconnect;
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        if (InstanceParts is null && ConnectorKeyPrefix.TryRead(connector.Database, out var applied) && Encoding.UTF8.GetString(applied) != connectorPrefix)
+        {
+            throw new InvalidOperationException(UnmirroredPrefixMessage);
+        }
+
         var wiring = await StartWiringAsync(cancellationToken).ConfigureAwait(false);
         _instanceRun = InstanceRunOf();
         if (_versions.Any && adverts is null)
@@ -383,10 +391,10 @@ internal sealed partial class KeyMoveNode
         var connector = _connector!;
         var instance = InstanceParts;
 
-        // An instance move's views already carry the destination prefix, so the scanners and the inventory take the raw database and that prefix, and the versions the Dst view.
+        // The connector's view may already apply the prefix, so every view starts from the raw database: the scanners and the inventory add the prefix to each key, and the control view applies it once.
         var prefix = instance?.Views.DestinationPrefix ?? _connectorPrefix;
-        database = instance is null ? database : database.Multiplexer.GetDatabase(database.Database);
-        var control = prefix.Length == 0 ? database : database.WithKeyPrefix(prefix);
+        database = SideConnections.Raw(database);
+        var control = SideConnections.Prefixed(database, prefix);
         var cluster = database.Multiplexer.GetServers().Any(s => s.ServerType == ServerType.Cluster);
         var state = _setup.State;
         var names = instance?.Placement.Names(RecordSide.Dst) ?? new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);

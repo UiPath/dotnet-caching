@@ -342,6 +342,43 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task A_connector_that_prefixes_its_database_gets_the_prefix_once_on_the_control_view_and_none_on_the_state()
+    {
+        await using var run = await VersionRun.CreateAsync(fixture);
+        var prefix = $"p{run.Kit.Unique}:";
+        var node = new KeyMoveNode(run.Setup with { Alert = run.Alerts.Enqueue }, run.Clock);
+        await node.StartAsync(new PrefixingConnector(run.Kit.Mux, prefix), prefix, null, null, Ct);
+        try
+        {
+            var state = await node.ReadStateAsync(run.Kit.Group, Ct);
+            await node.DataAccess!.Db.StringSetAsync("probe", "1");
+
+            state.Should().NotBeNull("the state is read where the state channel writes it, without the prefix");
+            state!.Id.Should().Be(run.Kit.Id);
+            (await run.Kit.Db.KeyExistsAsync(prefix + "probe")).Should().BeTrue();
+            (await run.Kit.Db.KeyExistsAsync(prefix + prefix + "probe")).Should().BeFalse();
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("p:", "")]
+    [InlineData("p:", "other:")]
+    [InlineData("", "x:")]
+    public async Task A_connector_prefix_that_the_key_prefix_does_not_mirror_is_refused_at_start(string connectorPrefix, string keyPrefix)
+    {
+        await using var run = await VersionRun.CreateAsync(fixture);
+        var node = new KeyMoveNode(run.Setup, run.Clock);
+
+        var start = () => node.StartAsync(new PrefixingConnector(run.Kit.Mux, connectorPrefix), keyPrefix, null, null, Ct);
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage(KeyMoveNode.UnmirroredPrefixMessage);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
