@@ -55,6 +55,14 @@ internal sealed partial class StageDriver
     private static bool IsCleanExitSettle(TransitionResult result) =>
         result is { Outcome: TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean };
 
+    private static string DryRunPausedGate(string detail) => $"{KeyMoveGateIds.StartDryRun}:paused:{detail}";
+
+    // A start dry run that stopped on a failed health read stays the reason the start waits until a dry run finishes.
+    private static StepPlan WithDryRunPause(StepPlan plan, StateRecord state, GroupMemory memory) =>
+        plan.Kind == StepKind.RunDryRun && memory.DryRunPause is { } paused && paused.Id == state.Id
+            ? plan with { Alerts = [new StageAlert(StartBlockedAlert, DryRunPausedGate(paused.Detail))] }
+            : plan;
+
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
         await SideEffectsAsync(group, state, plan, cancellationToken).ConfigureAwait(false);
@@ -112,6 +120,12 @@ internal sealed partial class StageDriver
         try
         {
             await dryRun(services.Store, group, state.Id, fence, cancellationToken).ConfigureAwait(false);
+            memory.DryRunPause = null;
+        }
+        catch (DryRunPausedException ex)
+        {
+            memory.DryRunPause = (state.Id, ex.Message);
+            await RecordGateAsync(group, state, StartBlockedAlert, DryRunPausedGate(ex.Message)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

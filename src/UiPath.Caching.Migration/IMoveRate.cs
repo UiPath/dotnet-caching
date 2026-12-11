@@ -6,6 +6,9 @@ internal interface IMoveRate
     /// <summary>Null when the unit may go on, or the reason it must wait (<c>red</c>, <c>schedule</c>, <c>oom_backoff</c> or a memory rule).</summary>
     ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken);
 
+    /// <summary>Why the health read failed, while that failure is what holds the unit; null for any other pause.</summary>
+    string? PauseDetail(string unit);
+
     /// <summary>Charges keys and bytes against the unit's rate and the cap, and returns how long to wait before the next key is captured.</summary>
     TimeSpan Reserve(string unit, int keys, long bytes);
 

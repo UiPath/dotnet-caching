@@ -181,6 +181,79 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task A_start_dry_run_that_stops_at_a_pause_records_why_and_runs_again_after_the_retry(bool useScripts)
+    {
+        const string Paused = "red: health unavailable: INFO could not be read: admin mode is not enabled";
+        const string Gate = "start_blocked:start.dry_run:paused:" + Paused;
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts);
+        var off = await kit.Kit.InitAsync("a");
+        await kit.SetLeaseFenceAsync();
+        kit.DryRunPause = () => Paused;
+
+        (await kit.StepAsync())!.Plan.Kind.Should().Be(StepKind.RunDryRun);
+        var stopped = await kit.StateAsync();
+        stopped.Field(StateFields.Blocked).Should().Be(Gate);
+        stopped.Field(StateFields.DryRun).Should().BeEmpty();
+        kit.Alerts.Should().Contain(("start_blocked", "start.dry_run:paused:" + Paused));
+
+        await kit.StepAsync(kit.Options.DryRunRetry);
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().Be(Gate, "the wait for the retry keeps the reason the dry run stopped");
+        kit.DryRuns.Should().Be(1);
+
+        kit.DryRunPause = () => null;
+        await kit.StepAsync();
+        var stamped = await kit.StateAsync();
+        kit.DryRuns.Should().Be(2);
+        DryRunStamp.TryParse(stamped.Field(StateFields.DryRun))!.LeaderStateId.Should().Be(off.Id);
+
+        await kit.StepAsync();
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().NotContain("paused", "the step after a finished dry run no longer waits on the pause");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_finished_dry_run_drops_the_paused_reason_from_the_next_wait(bool useScripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts);
+        await kit.Kit.InitAsync("a");
+        await kit.SetLeaseFenceAsync();
+        kit.DryRunPause = () => "red: health unavailable: INFO could not be read";
+        await kit.StepAsync(kit.Options.DryRunRetry);
+
+        kit.DryRunPause = () => null;
+        kit.DryRunSummary = () => "blocked=1";
+        await kit.StepAsync(kit.Options.DryRunRetry);
+        await kit.StepAsync(kit.Options.DryRunRetry);
+
+        var waiting = (await kit.StateAsync()).Field(StateFields.Blocked);
+        waiting.Should().Contain("start.unsettled_keys:blocked=1");
+        waiting.Should().NotContain("paused", "the dry run that finished cleared the pause it had met");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_paused_dry_run_of_an_earlier_identity_does_not_block_the_new_one(bool useScripts)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, useScripts);
+        var first = await kit.Kit.InitAsync("a");
+        await kit.SetLeaseFenceAsync();
+        kit.DryRunPause = () => "red: health unavailable: INFO could not be read";
+        await kit.StepAsync();
+
+        await kit.Kit.Db.KeyDeleteAsync(kit.Kit.StateKey);
+        var second = await kit.Kit.InitAsync("a");
+        second.Id.Should().NotBe(first.Id, "a group initialized again has a new identity");
+        kit.DryRunPause = () => null;
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).Field(StateFields.Blocked).Should().NotContain("paused", "the pause belongs to the identity whose dry run met it");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Only_the_leader_stores_a_dry_run_and_retries_unsettled_inventory_on_fake_time(bool useScripts)
     {
         await using var kit = await DriverKit.CreateAsync(fixture, useScripts);

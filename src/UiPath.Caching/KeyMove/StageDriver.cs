@@ -116,7 +116,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
-        var plan = await StepPlanner.DecideAsync(input, options).ConfigureAwait(false);
+        var plan = WithDryRunPause(await StepPlanner.DecideAsync(input, options).ConfigureAwait(false), state, memory);
         if (plan.Kind != StepKind.ColdStart)
         {
             await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
@@ -443,6 +443,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         public Dictionary<string, long> Alerted { get; set; } = [];
 
         public (string Id, long Timestamp)? LastDryRun { get; set; }
+
+        public (string Id, string Detail)? DryRunPause { get; set; }
 
         public string? ConfirmedSweep { get; set; }
 

@@ -11,6 +11,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public sealed class DryRunTests(RedisFixture fixture)
 {
     private const string DryUnit = "dry:";
+    private const string InfoRefused = "INFO could not be read: This operation is not available unless admin mode is enabled: INFO";
 
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
 
@@ -427,6 +428,97 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_leader_run_stops_at_once_when_the_health_read_fails_and_says_why()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new InvalidOperationException(InfoRefused) };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+
+        // A run that waited instead would park on the poll timer, and the read would return rather than throw.
+        var parked = () => kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        (await parked.Should().ThrowAsync<DryRunPausedException>()).Which.Message.Should().Be("red: health unavailable: " + InfoRefused);
+        alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new { Code = "dry_run_paused", Detail = "red: health unavailable: " + InfoRefused });
+    }
+
+    [Fact]
+    public async Task The_leader_dry_run_of_the_service_stops_on_a_failed_health_read()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new InvalidOperationException(InfoRefused) };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), kit.Kit.Clock);
+        var service = new DryRunService(null!, null!, (_, _) => Runner(kit, rate: rate), kit.Kit.Clock);
+
+        // The run ends before the store is touched, so the service needs neither a store nor a fence.
+        var run = service.RunBeforeStartAsync(null!, kit.Kit.Group, "id", null!, Ct);
+
+        var parked = () => kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        await parked.Should().ThrowAsync<DryRunPausedException>();
+    }
+
+    [Fact]
+    public async Task A_leader_run_waits_out_a_red_reading_and_alerts_once_however_its_text_changes()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var rates = new KeyMoveMoverOptions();
+        var reads = 0;
+        var health = new MoveRateTests.FakeHealth { Next = () => new KeyMoveHealth(KeyMoveHealthState.Red, $"cpu {90 + ++reads}% on u1") };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(rates), kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+        var poll = rates.EvaluationInterval > MoverKit.Quick.MoverPollInterval ? rates.EvaluationInterval : MoverKit.Quick.MoverPollInterval;
+
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        for (var read = 1; read <= 3; read++)
+        {
+            health.Reads.Should().Be(read);
+            kit.Kit.Time.Advance(poll);
+            await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        }
+
+        health.Next = null;
+        kit.Kit.Time.Advance(poll);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+
+        (await run).Caches[kit.Kit.Cid].Movable.Should().Be(1);
+        alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new { Code = "dry_run_paused", Detail = "red" });
+    }
+
+    [Fact]
+    public async Task A_diagnostic_run_alerts_once_while_the_health_read_fails_and_finishes_once_it_reads()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var rates = new KeyMoveMoverOptions();
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new InvalidOperationException(InfoRefused) };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(rates), kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+
+        var poll = rates.EvaluationInterval > MoverKit.Quick.MoverPollInterval ? rates.EvaluationInterval : MoverKit.Quick.MoverPollInterval;
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        for (var reads = 1; reads <= 3; reads++)
+        {
+            health.Reads.Should().Be(reads);
+            kit.Kit.Time.Advance(poll);
+            await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        }
+
+        run.IsCompleted.Should().BeFalse();
+        health.Next = null;
+        kit.Kit.Time.Advance(poll);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+
+        (await run).Caches[kit.Kit.Cid].Movable.Should().Be(1);
+        alerts.Where(a => a.Code == "dry_run_paused").Should().ContainSingle().Which.Detail.Should().Be("red: health unavailable: " + InfoRefused);
+    }
+
+    [Fact]
     public async Task A_run_after_an_amber_reading_starts_again_at_the_starting_rate()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
@@ -661,7 +753,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await run;
     }
 
-    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null) =>
+    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null, Action<KeyMoveAlert>? alert = null) =>
         new(
             kit.Kit.Group,
             kit.Kit.Plane,
@@ -673,7 +765,8 @@ public sealed class DryRunTests(RedisFixture fixture)
             kit.Kit.Clock,
             moverOptions ?? MoverKit.Quick,
             options,
-            rates);
+            rates,
+            alert: alert);
 
     // Pauses for the first calls and charges a wait for every key, and keeps the bytes it was asked to reserve.
     private sealed class SlowRate(int pauses, TimeSpan wait) : IMoveRate
@@ -686,6 +779,8 @@ public sealed class DryRunTests(RedisFixture fixture)
 
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) =>
             ValueTask.FromResult<string?>(Interlocked.Increment(ref _pauseCalls) <= pauses ? "red" : null);
+
+        public string? PauseDetail(string unit) => null;
 
         public TimeSpan Reserve(string unit, int keys, long bytes)
         {

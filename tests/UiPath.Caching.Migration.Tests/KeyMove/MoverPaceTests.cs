@@ -739,6 +739,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     {
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(name, cancellationToken);
 
+        public string? PauseDetail(string unit) => inner.PauseDetail(name);
+
         public TimeSpan Reserve(string unit, int keys, long bytes) => inner.Reserve(name, keys, bytes);
 
         public void Owe(string unit, long bytes) => inner.Owe(name, bytes);
@@ -787,6 +789,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
             Interlocked.Increment(ref _pauseChecks);
             return ValueTask.FromResult<string?>(null);
         }
+
+        public string? PauseDetail(string unit) => null;
 
         public TimeSpan Reserve(string unit, int keys, long bytes)
         {
