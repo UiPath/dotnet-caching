@@ -99,6 +99,14 @@ internal sealed partial class InstanceTransitionSequence
     private static bool RecoveryTargetOrAbsent(StateRecord target, IReadOnlyDictionary<string, string> fields) =>
         fields.Count == 0 || IsRecoveryTarget(target, fields);
 
+    // An admission under unchanged generations holds past the marker, or while it matches the stored digest directly or through the receipts.
+    private static bool KeepsAdmission(StateRecord state, Episode episode, RecoveryAdmission captured)
+    {
+        var stored = state.Field(StateFields.RecoveryAdmission);
+        var matched = episode.MatchedAdmission is { } match && ReferenceEquals(match.Admission, captured) && match.Digest == stored;
+        return episode.PastMarker || matched || captured.Digest() == stored;
+    }
+
     private static bool MatchesPendingAdmission(
         StateRecord state, IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> live, RecoveryAdmission admission)
     {
@@ -205,7 +213,7 @@ internal sealed partial class InstanceTransitionSequence
 
         if (episode.Admission is { } captured && live == captured.Generations)
         {
-            return episode.PastMarker || captured.Digest() == state.Field(StateFields.RecoveryAdmission) ? null : AdmissionChanged();
+            return KeepsAdmission(state, episode, captured) ? null : AdmissionChanged();
         }
 
         if (live is not { } before || episode.Admission is not null && !episode.PastMarker)
@@ -219,7 +227,9 @@ internal sealed partial class InstanceTransitionSequence
             return AdmissionChanged();
         }
 
+        // The live controls already carry this transition's writes, so the digest only matches through their receipts.
         episode.Admission = refreshed;
+        episode.MatchedAdmission = (refreshed, state.Field(StateFields.RecoveryAdmission));
         return null;
     }
 
