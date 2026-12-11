@@ -2334,6 +2334,18 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         result.Failures.Any(failure => failure.Code is "source_layout_invalid" or "source_layout_requires_scripts").Should().Be(!valid);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_library_adds_its_own_expiry_command_only_for_a_source_whose_write_does_not_set_the_expiry(bool writeSetsExpiry)
+    {
+        await using var kit = await OpenAsync();
+
+        var side = new InPlaceMoveSide<Item>(kit.Plane, kit.Group, kit.L, ItemCodec.Instance, null, kit.Clock, new ForeignHash(kit) { MoveWriteSetsExpiry = writeSetsExpiry });
+
+        side.Layout!.Set.Contains("redis.call('PEXPIRE', key, px)", StringComparison.Ordinal).Should().Be(!writeSetsExpiry);
+    }
+
     private static async Task<(bool B, bool A)> WritePeerBatchInOrderAsync(ICache<Item> cache)
     {
         var b = await cache.SetAsync("b", new Item("new b"), Ct);
@@ -2552,7 +2564,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         }
     }
 
-    private sealed class ForeignHash(KeyMoveKit kit) : IClearableKeyMoveSource<Item>
+    private sealed class ForeignHash(KeyMoveKit kit) : IClearableKeyMoveSource<Item>, IKeyMoveSourceExpiry
     {
         private readonly WriteFence _clearFence = new();
 
@@ -2583,6 +2595,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         public RedisType MoveKeyType { get; init; } = RedisType.Hash;
 
         public string? WriteOverride { get; init; }
+
+        public bool MoveWriteSetsExpiry { get; init; }
 
         public int BatchReads { get; private set; }
 

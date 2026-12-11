@@ -91,7 +91,7 @@ internal sealed partial class MoveScripts
     internal readonly record struct ReverseCreate(RedisValue Value, long TtlMs, string Nonce, long FenceTtlMs, ReverseCreateObservation Observation);
 
     // Only the data command varies. All control, gate, deadline and fence logic is shared with the string layout.
-    internal sealed class SourceLayout(string write, string matches)
+    internal sealed class SourceLayout(string write, string matches, bool writeSetsExpiry = false)
     {
         private const string MissingStorageCommand = "The move script has no matching data command.";
         private const string SourceSet = "if ARGV[3] == '-1' then redis.call('SET', KEYS[1], ARGV[2]) else redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]) end";
@@ -105,13 +105,20 @@ internal sealed partial class MoveScripts
 
             """;
 
-        public string Set { get; } = ReplaceStorage(write + "\n" + RelativeWrite, SrcSetScript, SourceSet, "write_relative(KEYS[1], ARGV[2], ARGV[3])");
-        public string Bump { get; } = ReplaceStorage(write + "\n" + RelativeWrite, BumpScript, BumpSet, "write_relative(KEYS[2], ARGV[3], ARGV[4])");
-        public string BumpIf { get; } = ReplaceStorage(write + "\n" + RelativeWrite, BumpIfScript, BumpSet, "write_relative(KEYS[2], ARGV[3], ARGV[4])");
-        public string Fill { get; } = ReplaceStorage(write + "\n" + RelativeWrite, FillScript, FillSet, "write_relative(KEYS[2], ARGV[1], ARGV[2])");
+        private const string ExpiringWrite = """
+            local function write_relative(key, payload, px)
+                write_move(key, payload, tonumber(px))
+            end
+
+            """;
+
+        public string Set { get; } = ReplaceStorage(write + "\n" + Relative(writeSetsExpiry), SrcSetScript, SourceSet, "write_relative(KEYS[1], ARGV[2], ARGV[3])");
+        public string Bump { get; } = ReplaceStorage(write + "\n" + Relative(writeSetsExpiry), BumpScript, BumpSet, "write_relative(KEYS[2], ARGV[3], ARGV[4])");
+        public string BumpIf { get; } = ReplaceStorage(write + "\n" + Relative(writeSetsExpiry), BumpIfScript, BumpSet, "write_relative(KEYS[2], ARGV[3], ARGV[4])");
+        public string Fill { get; } = ReplaceStorage(write + "\n" + Relative(writeSetsExpiry), FillScript, FillSet, "write_relative(KEYS[2], ARGV[1], ARGV[2])");
 
         public string CheckedFill { get; } = ReplaceStorage(
-            matches + "\n" + write + "\n" + RelativeWrite,
+            matches + "\n" + write + "\n" + Relative(writeSetsExpiry),
             FillScript.Replace(FillAbsent, FillCompared, StringComparison.Ordinal),
             FillSet,
             "write_relative(KEYS[2], ARGV[1], ARGV[2])");
@@ -154,6 +161,9 @@ internal sealed partial class MoveScripts
 
         public static string ValidationScript(string write, string matches) => write + "\n" + matches + "\n" +
             "return type(write_move) == 'function' and type(matches_move) == 'function' and 1 or 0";
+
+        // An adapter whose write sets the expiry gets no second expiry command.
+        private static string Relative(bool writeSetsExpiry) => writeSetsExpiry ? ExpiringWrite : RelativeWrite;
 
         private static string ReplaceStorage(string prefix, string script, string native, string adapted)
         {

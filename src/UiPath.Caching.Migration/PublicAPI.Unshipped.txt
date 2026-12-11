@@ -432,6 +432,8 @@ override UiPath.Caching.Migration.SourceSnapshot<T>.GetHashCode() -> int
 ~static UiPath.Caching.Migration.SourceSnapshot<T>.operator !=(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
 ~static UiPath.Caching.Migration.SourceSnapshot<T>.operator ==(UiPath.Caching.Migration.SourceSnapshot<T> left, UiPath.Caching.Migration.SourceSnapshot<T> right) -> bool
 UiPath.Caching.Migration.IKeyMoveSource<T>
+UiPath.Caching.Migration.IKeyMoveSourceExpiry
+UiPath.Caching.Migration.IKeyMoveSourceExpiry.MoveWriteSetsExpiry.get -> bool
 UiPath.Caching.Migration.IKeyMoveSource<T>.MoveKeyType.get -> StackExchange.Redis.RedisType
 UiPath.Caching.Migration.IKeyMoveSource<T>.OwnsMoveKey(string! redisKey) -> bool
 UiPath.Caching.Migration.IKeyMoveSource<T>.ReadMoveSnapshotAsync(string! key, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceSnapshot<T!>>
