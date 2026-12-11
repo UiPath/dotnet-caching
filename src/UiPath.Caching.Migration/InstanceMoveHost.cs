@@ -298,7 +298,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
         public IConnectionMultiplexer Dst => dst;
 
-        /// <param name="barrier">The state options of the effects, whose replica WAIT needs a command timeout above the barrier wait; null for the reads, which keep the connector's timeouts.</param>
+        /// <summary>Opens both instances; <paramref name="barrier"/> is null for the reads, which keep the connector's timeouts, and set for the effects, whose replica WAIT needs a longer timeout.</summary>
         public static async Task<Connections> OpenPairAsync(IRedisConnector source, IRedisConnector destination, MoveViews views, KeyMoveStateOptions? barrier, CancellationToken cancellationToken)
         {
             var srcMux = await ConnectAsync(source, barrier, cancellationToken).ConfigureAwait(false);

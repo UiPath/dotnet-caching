@@ -185,8 +185,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>How long ago the node last read the state.</summary>
     public TimeSpan? SinceStateRead(int node) => _nodes[node].KeyMove!.Monitor.SnapshotAge();
 
-    /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced.</summary>
-    /// <param name="previousId">The identity the pending state names as the one it leaves; by default the stored one.</param>
+    /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced. <paramref name="previousId"/> defaults to the stored identity.</summary>
     public async Task<HashEntry[]> StorePendingAsync(string next, string direction, string? previousId = null)
     {
         var state = await StateAsync();
