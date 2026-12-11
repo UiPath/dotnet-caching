@@ -10,6 +10,7 @@ public sealed class GeneratedStorageFramedIntegrationTests(RedisContainerFixture
     private static readonly CachePolicy Policy = FrameWriteRig.Windowed();
     private static readonly TimeSpan RouteLife = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan NotFoundLife = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
     private readonly FrameWriteRig _rig = new(fixture);
 
@@ -197,13 +198,19 @@ public sealed class GeneratedStorageFramedIntegrationTests(RedisContainerFixture
         var layered = (MultilayerCacheBase)node.Layered;
         var noted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         layered.StaleDropNoted = _ => noted.TrySetResult();
-        _rig.Pipelines.BeforeWrite = async () => await leaving.CancelAsync();
+        var callerLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _rig.Pipelines.BeforeWrite = async () =>
+        {
+            await leaving.CancelAsync();
+            await callerLeft.Task.WaitAsync(WaitBound, Ct);
+        };
 
         var act = async () => await node.Layered.GetOrAddWithExpirationAsync<string>(key, _ => Task.FromResult(new GeneratedValue<string>("v", Now + NotFoundLife) { Storage = GeneratedStorage.None, SkipFailSafe = true }), Policy, leaving.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>("the caller that cancelled leaves the call");
+        callerLeft.SetResult();
         // The run outlives the caller that left, and makes the note when its removal ends.
-        await noted.Task.WaitAsync(Ct);
+        await noted.Task.WaitAsync(WaitBound, Ct);
 
         (await _rig.Db.KeyExistsAsync(raw)).Should().BeTrue("the cancelled removal left the expired copy in Redis");
         logs.Failures.Should().HaveCount(before, "a cancellation is not a failure of Redis");

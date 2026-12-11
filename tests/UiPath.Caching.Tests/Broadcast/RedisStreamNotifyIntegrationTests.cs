@@ -475,6 +475,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         var (a, _) = Topic("urn:a", Poll);
         var (b, received) = Topic("urn:b", Poll, connector: denied, logger: log, configure: o => o.NotifiedPollInterval = FarPoll);
         await ReadyAsync();
+        await DeniedAsync(b, log);
         log.Records.Should().Contain(r => r.Message.Contains("polls only"));
 
         (await a.PublishAsync(Event("urn:a", "1"), TestContext.Current.CancellationToken)).Should().BeTrue();
@@ -670,6 +671,25 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
             await SubscribeAsync(topic);
             await SubscribeAsync(topic);
             await _runs[topic].Reader.ReadAsync();
+        }
+    }
+
+    /// <summary>Runs the topic's subscribe attempts and their retries on its clock until the server has refused the doorbell.</summary>
+    private async Task DeniedAsync(RedisStreamsTopic<ICacheEvent> topic, RecordingLogger log)
+    {
+        var run = _runs[topic];
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        bound.CancelAfter(WaitBound);
+        while (!log.Records.Any(r => r.Message.Contains("polls only")))
+        {
+            bound.Token.ThrowIfCancellationRequested();
+            if (SubscribeDue(topic) is { } due)
+            {
+                await SubscribeAsync(topic, due);
+                continue;
+            }
+
+            await run.Clock.WhenTimerAsync(() => SubscribeDue(topic) is not null).WaitAsync(bound.Token);
         }
     }
 

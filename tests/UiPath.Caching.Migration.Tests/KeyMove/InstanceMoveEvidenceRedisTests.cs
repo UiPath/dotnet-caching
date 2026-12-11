@@ -232,6 +232,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     public async Task A_router_node_advertises_each_registration_fact_and_the_readiness_of_the_two_copy_state_it_acts_on()
     {
         var router = await StartAsync(withoutSource: true, slotIndependent: true);
+        await ReceivingAsync(router, CacheName, _clock!);
         var acting = await ActAsync(router, Group, KeyMoveStates.Preparing);
 
         Tokens(router).Should().Contain(
@@ -319,6 +320,30 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         while (next != due)
         {
             next = await clock.NextTimerAsync(Ct).AsTask().WaitAsync(WaitBound, Ct);
+        }
+    }
+
+    private static async Task ReceivingAsync(Router router, string cache, ManualTimeProvider clock)
+    {
+        var routed = (RoutedCache<Item>)router.Get<Item>(cache);
+        var receiving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check()
+        {
+            if (routed.ReceivesOnDestination)
+            {
+                receiving.TrySetResult();
+            }
+        }
+
+        clock.TimersChanged += Check;
+        try
+        {
+            Check();
+            await receiving.Task.WaitAsync(WaitBound, Ct);
+        }
+        finally
+        {
+            clock.TimersChanged -= Check;
         }
     }
 

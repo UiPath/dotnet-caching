@@ -11,6 +11,8 @@ namespace UiPath.Caching.Migration.Tests;
 
 public sealed class RouterHostTests
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -22,6 +24,7 @@ public sealed class RouterHostTests
         await new RouterHostedService(provider).StartAsync(Ct);
 
         var router = provider.GetRequiredService<IRouter>();
+        await FirstStartFailureAsync(router);
         router.Mode.Should().Be(RouterMode.BypassLibrary);
         router.ModeReason.Should().Be(RouterModeReason.LibraryUnavailable);
         var cache = router.Get<Item>("items");
@@ -167,6 +170,25 @@ public sealed class RouterHostTests
 
     private static Uri SourceOf(ServiceProvider provider) =>
         provider.GetRequiredKeyedService<IOptions<CacheOptions>>(RouterServiceCollectionExtensions.StackName).Value.SourceUri!;
+
+    private static async Task FirstStartFailureAsync(IRouter router)
+    {
+        var core = ((Router)router).Core;
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Failed(Exception exception) => failed.TrySetResult();
+        core.StartFailed += Failed;
+        try
+        {
+            if (core.LastStartFailure is null)
+            {
+                await failed.Task.WaitAsync(WaitBound, Ct);
+            }
+        }
+        finally
+        {
+            core.StartFailed -= Failed;
+        }
+    }
 
     private static ServiceProvider Build(bool connector, string? identity, CapturedLogs? logs = null) => Register(connector, identity, logs).BuildServiceProvider();
 
