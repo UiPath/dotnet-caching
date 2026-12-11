@@ -81,6 +81,8 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         return new InstanceRecoveryKit(kit, kit.Time);
     }
 
+    public static InstanceRecoveryKit Over(TwoServerKit kit) => new(kit, kit.Time);
+
     /// <summary>A move that ran to S1: the claim pended and opened with <see cref="Token"/>, the state at S1 <c>dur=1</c> carrying <c>ct</c> and <c>mv</c>, and the records on both servers.</summary>
     public async Task<StateRecord> MoveToS1Async()
     {

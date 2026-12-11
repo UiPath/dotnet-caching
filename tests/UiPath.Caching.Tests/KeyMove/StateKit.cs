@@ -9,12 +9,16 @@ internal sealed class StateKit : IAsyncDisposable
 {
     public const string Library = "lib:";
 
-    private StateKit(ConnectionMultiplexer mux, MoveKeyNames names, KeyMoveStateOptions options, bool useScripts, Version version, string prefix)
+    private readonly bool _ownsConnection;
+
+    private StateKit(ConnectionMultiplexer mux, MoveKeyNames names, KeyMoveStateOptions options, bool useScripts, Version version, string prefix, string? group = null)
     {
         Mux = mux;
+        Db = mux.GetDatabase();
         Names = names;
         Options = options;
-        Group = "g" + Guid.NewGuid().ToString("N")[..12];
+        _ownsConnection = group is null;
+        Group = group ?? "g" + Guid.NewGuid().ToString("N")[..12];
         var database = mux.GetDatabase();
         ControlDb = prefix.Length == 0 ? database : StackExchange.Redis.KeyspaceIsolation.DatabaseExtensions.WithKeyPrefix(database, prefix);
         Scripts = new MoveScripts(database, useScripts, version);
@@ -38,7 +42,7 @@ internal sealed class StateKit : IAsyncDisposable
 
     public string Group { get; }
 
-    public IDatabase Db => Mux.GetDatabase();
+    public IDatabase Db { get; }
 
     public IDatabase ControlDb { get; }
 
@@ -79,6 +83,10 @@ internal sealed class StateKit : IAsyncDisposable
         return new StateKit(mux, new MoveKeyNames(prefix, Library, cluster: false), options ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0 }, useScripts, fixture.ServerVersion, prefix);
     }
 
+    /// <summary>The in-place move of a group over the source of a two-server kit, with its state raw and its control records under the connection's key prefix, as the application's node keeps them.</summary>
+    public static StateKit OverSource(TwoServerKit two) =>
+        new(two.SrcMux, two.Placement.Names(RecordSide.Src), new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" }, true, two.SrcCapabilities.Version, two.SrcPrefix, two.Group);
+
     public static async Task<StateKit> ClusterAsync(bool useScripts, KeyMoveStateOptions? options = null, string prefix = "")
     {
         var connectionString = Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING");
@@ -115,7 +123,10 @@ internal sealed class StateKit : IAsyncDisposable
         }
         finally
         {
-            await Mux.DisposeAsync();
+            if (_ownsConnection)
+            {
+                await Mux.DisposeAsync();
+            }
         }
     }
     private void Report(string kind, string detail)

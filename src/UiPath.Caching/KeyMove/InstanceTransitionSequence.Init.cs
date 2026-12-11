@@ -11,6 +11,9 @@ internal sealed partial class InstanceTransitionSequence
     // A forced Off whose state drop was sent but not yet seen gone, by group, so the send that sees it gone reports it.
     private readonly ConcurrentDictionary<string, (string Id, long Ep)> _droppedOffs = new(StringComparer.Ordinal);
 
+    // The reason of the last refused enable alerted, by group.
+    private readonly ConcurrentDictionary<string, string> _enableRefusals = new(StringComparer.Ordinal);
+
     internal async Task<InitResult> InitAsync(string group, string caches, string cacheSet, MoveScripts stateScripts, CancellationToken cancellationToken)
     {
         if (InstanceRegistration(group) is null)
@@ -91,6 +94,10 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var held = await BootstrapHeldAsync(group, caches, cacheSet, stateScripts, approval, createEnrollment, lease, cancellationToken).ConfigureAwait(false);
+            if (held.Code == MoveScripts.StateCreated)
+            {
+                _enableRefusals.TryRemove(group, out _);
+            }
 
             // A refusal after another node took the lease over is that node's to finish, so the caller sends the command again.
             return held.Code == MoveScripts.StateNotInitial && !await lease.TryHoldAsync().ConfigureAwait(false)
@@ -119,16 +126,17 @@ internal sealed partial class InstanceTransitionSequence
 
         var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease) { ForcedFloor = floor };
         var episode = StartEpisode(group, sequence);
-        var (settled, dropped) = await SettlePendingBootstrapAsync(group, cacheSet, approval, floor, episode, cancellationToken).ConfigureAwait(false);
+        var (settled, dropped) = await SettlePendingBootstrapAsync(group, cacheSet, approval, createEnrollment, floor, episode, cancellationToken).ConfigureAwait(false);
         if (settled is { } done)
         {
             return done;
         }
 
+        await ClearFinishedFormatMoveAsync(group, episode, cancellationToken).ConfigureAwait(false);
         var (admitted, refusal) = await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false);
         if (admitted is not { } bootstrap)
         {
-            return ForceRefused(group, approval, refusal);
+            return Refused(group, approval, createEnrollment, refusal);
         }
 
         // A forced epoch is above the floor and never below the server's clock, as an ordinary bootstrap's, which covers a node the list no longer shows.
@@ -149,7 +157,7 @@ internal sealed partial class InstanceTransitionSequence
 
     // A null result leaves no pending state, so a fresh bootstrap follows above the epoch of an Off it dropped.
     private async Task<(InitResult? Done, long DroppedEp)> SettlePendingBootstrapAsync(
-        string group, string cacheSet, ForcedInitialization? approval, long? floor, Episode episode, CancellationToken cancellationToken)
+        string group, string cacheSet, ForcedInitialization? approval, bool enable, long? floor, Episode episode, CancellationToken cancellationToken)
     {
         if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } pending)
         {
@@ -159,14 +167,14 @@ internal sealed partial class InstanceTransitionSequence
 
         _droppedOffs.TryRemove(group, out _);
         if (!ReplacesPending(pending, cacheSet, approval, floor) &&
-            await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false) is { } resumed)
+            await ResumeBootstrapAsync(group, cacheSet, approval, enable, floor, pending, episode, cancellationToken).ConfigureAwait(false) is { } resumed)
         {
             return (resumed, 0);
         }
 
         if (await DropPendingBootstrapAsync(group, pending, episode, cancellationToken).ConfigureAwait(false) is { } kept)
         {
-            return (ForceRefused(group, approval, kept), 0);
+            return (Refused(group, approval, enable && !pending.Durable, kept), 0);
         }
 
         _droppedOffs.TryRemove(group, out _);
@@ -177,6 +185,23 @@ internal sealed partial class InstanceTransitionSequence
     {
         report?.Invoke(ForceInitReplacedAlert, $"{group}: {dropped.Id}");
         return dropped.Ep;
+    }
+
+    private InitResult Refused(string group, ForcedInitialization? approval, bool enable, string reason)
+    {
+        if (!enable || approval is not null)
+        {
+            return ForceRefused(group, approval, reason);
+        }
+
+        // One alert per group and reason, so a resend that is refused again for the same reason stays quiet until an enable succeeds.
+        if (!_enableRefusals.TryGetValue(group, out var last) || last != reason)
+        {
+            _enableRefusals[group] = reason;
+            report?.Invoke(EnableRefusedAlert, $"{group}: {reason}");
+        }
+
+        return InitRefused();
     }
 
     // A refused force init names its reason; a null reason was already alerted by the floor source.
@@ -224,11 +249,11 @@ internal sealed partial class InstanceTransitionSequence
 
     // Null when a forced Off stopped before its commit marker on a changed admission, which only a fresh bootstrap gets past.
     private async Task<InitResult?> ResumeBootstrapAsync(
-        string group, string cacheSet, ForcedInitialization? approval, long? floor, StateRecord pending, Episode episode, CancellationToken cancellationToken)
+        string group, string cacheSet, ForcedInitialization? approval, bool enable, long? floor, StateRecord pending, Episode episode, CancellationToken cancellationToken)
     {
         if (!IsPendingBootstrap(pending, cacheSet) || !MatchesBootstrapApproval(pending, approval, floor))
         {
-            return ForceRefused(group, approval, pending.Ep <= floor && MatchesBootstrapApproval(pending, approval, 0) ? "floor_above_pending" : "pending_mismatch");
+            return Refused(group, approval, enable && !pending.Durable, pending.Ep <= floor && MatchesBootstrapApproval(pending, approval, 0) ? "floor_above_pending" : "pending_mismatch");
         }
 
         var resumed = await CompleteAsync(group, episode, pending.Id, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
