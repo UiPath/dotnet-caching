@@ -36,4 +36,8 @@
     <ProjectReference Include="..\..\src\UiPath.Caching.MessagePack\UiPath.Caching.MessagePack.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <ProjectReference Include="..\..\samples\UiPath.Caching.Sample\UiPath.Caching.Sample.csproj" />
+  </ItemGroup>
+
 </Project>
