@@ -31,6 +31,7 @@ internal sealed partial class InstanceTransitionSequence(
     private const string GenerationChanged = "generation_changed";
     private const string RedisUnavailable = "redis_unavailable";
     private const string BarrierStuckAlert = "barrier_stuck";
+    private const string GuardedActivationDetail = "the destination cannot guard claim activation with EVAL";
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
     private FinalVerification? _lastFinal;
@@ -1060,17 +1061,11 @@ internal sealed partial class InstanceTransitionSequence(
         report?.Invoke("wait_skipped", what);
     }
 
-    private TransitionResult ActivationStuck(string detail)
-    {
-        report?.Invoke(BarrierStuckAlert, detail);
-        return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: detail);
-    }
+    private TransitionResult ActivationStuck(string detail) =>
+        SequenceFailures.ActivationStuck(report, BarrierStuckAlert, detail);
 
-    private TransitionResult GuardedActivationUnavailable()
-    {
-        report?.Invoke(KeyMoveGateIds.GuardedActivationUnavailable, "the destination cannot guard claim activation with EVAL");
-        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: KeyMoveGateIds.GuardedActivationUnavailable);
-    }
+    private TransitionResult GuardedActivationUnavailable() =>
+        SequenceFailures.GuardedActivationUnavailable(report, GuardedActivationDetail);
 
     private async Task<TransitionResult?> CheckStartAsync(string group, Episode episode, CancellationToken cancellationToken)
     {

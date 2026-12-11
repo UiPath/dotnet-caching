@@ -5,9 +5,10 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>Polls the stage source on its own loop, every 2 seconds in off to copied and every 60 otherwise; a null or failed read keeps the last view and each call is bounded by one interval.</summary>
 internal sealed class StageFlagPoller(IMigrationStageSource source, Func<string, bool> isActive, KeyMoveStateOptions options, TimeProvider time)
 {
+    private const string AlreadyRunning = "The poller is already running; stop it before it is started again.";
+
     private readonly ConcurrentDictionary<string, int> _views = new(StringComparer.Ordinal);
-    private CancellationTokenSource? _stop;
-    private Task[] _loops = [];
+    private readonly GroupLoops _loops = new();
 
     internal Action<Task>? PollScheduled { get; init; }
 
@@ -26,32 +27,10 @@ internal sealed class StageFlagPoller(IMigrationStageSource source, Func<string,
         }
     }
 
-    public void Start(IEnumerable<string> groups, CancellationToken cancellationToken)
-    {
-        if (_stop is not null)
-        {
-            throw new InvalidOperationException("The poller is already running; stop it before it is started again.");
-        }
+    public void Start(IEnumerable<string> groups, CancellationToken cancellationToken) =>
+        _loops.Start(groups, RunAsync, AlreadyRunning, cancellationToken);
 
-        // The groups and the token are taken now: a caller that changes its collection or stops this poller later must not reach into the loops.
-        var snapshot = groups.Distinct(StringComparer.Ordinal).ToArray();
-        var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _stop = stop;
-        _loops = [.. snapshot.Select(g => Task.Run(() => RunAsync(g, stop.Token), CancellationToken.None))];
-    }
-
-    public async Task StopAsync()
-    {
-        if (_stop is null)
-        {
-            return;
-        }
-
-        await _stop.CancelAsync().ConfigureAwait(false);
-        await Task.WhenAll(_loops).ConfigureAwait(false);
-        _stop.Dispose();
-        _stop = null;
-    }
+    public Task StopAsync() => _loops.StopAsync();
 
     /// <summary>One read, bounded by the group's poll interval; true when it produced a value.</summary>
     public async Task<bool> StepAsync(string group, CancellationToken cancellationToken)

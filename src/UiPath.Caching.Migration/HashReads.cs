@@ -134,24 +134,8 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
         }
     }
 
-    public async ValueTask<bool?> ExistsAsync(KeyMoveData? data, string key, SchedulePointStep step, CancellationToken cancellationToken, bool propagateFailures = false)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (data is null || !data.IsConnected())
-        {
-            return null;
-        }
-
-        await At(step).ConfigureAwait(false);
-        try
-        {
-            return await data.Db.KeyExistsAsync(key, Master).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
-        {
-            return null;
-        }
-    }
+    public ValueTask<bool?> ExistsAsync(KeyMoveData? data, string key, SchedulePointStep step, CancellationToken cancellationToken, bool propagateFailures = false) =>
+        KeyExistence.ExistsAsync(null, data, key, parts.Schedule, step, propagateFailures, cancellationToken);
 
     /// <summary>N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.</summary>
     public async ValueTask<HashReadStep<T>> ReadUnionAsync(string key, bool withSource, string[]? fields, CancellationToken cancellationToken)

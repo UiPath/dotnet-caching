@@ -984,16 +984,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     // Two racing callers may each build a topic, but GetOrAdd hands both the one it stored; building one only sets fields, and its retrier starts no worker before a report, so the other is dropped unused.
     private VersionTopic TopicOf(string version) => _versionTopics.GetOrAdd(version, v => new VersionTopic(this, v));
 
-    private DateTimeOffset? Deadline(CacheExpiry expiry)
-    {
-        if (expiry.Deadline is { } absolute)
-        {
-            return absolute == DateTimeOffset.MaxValue ? null : absolute;
-        }
-
-        var deadline = _core.Clock.ToDateTimeOffset(expiry.Relative ?? _registration.DefaultExpiry);
-        return deadline == DateTimeOffset.MaxValue ? null : deadline;
-    }
+    private DateTimeOffset? Deadline(CacheExpiry expiry) =>
+        ExpiryDeadline.Of(expiry, _core.Clock, _registration.DefaultExpiry);
 
     private ValueTask<WriteOutcome> MutateAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken) =>
         MutateAsync(key, route, command, static (client, send, token) => send(client, token), setDeadline, guard, fill, cancellationToken);

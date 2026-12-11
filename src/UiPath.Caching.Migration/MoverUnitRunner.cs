@@ -597,24 +597,8 @@ internal sealed class MoverUnitRunner
             reply = await ExecuteScanAsync(server, data, at, patterns, cancellationToken).ConfigureAwait(false);
         }
 
-        var (cursor, keys) = ReadScanReply(reply);
+        var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out var cursor);
         return (cursor == "0" ? at with { Pattern = at.Pattern + 1, Cursor = "0" } : at with { Cursor = cursor }, keys, patterns[at.Pattern].Kind);
-    }
-
-    // The next cursor and the keys of one SCAN reply, with the connector prefix taken off; a key without the prefix is not the mover's.
-    private (string Cursor, List<string> Keys) ReadScanReply(RedisResult reply)
-    {
-        var parts = ((RedisResult[]?)reply)!;
-        var keys = new List<string>();
-        foreach (var raw in ((RedisResult[]?)parts[1])!)
-        {
-            if ((string?)raw is { } text && text.StartsWith(_connectorPrefix, StringComparison.Ordinal))
-            {
-                keys.Add(text[_connectorPrefix.Length..]);
-            }
-        }
-
-        return (((string?)parts[0])!, keys);
     }
 
     private Task<RedisResult> ExecuteScanAsync(IServer server, KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)

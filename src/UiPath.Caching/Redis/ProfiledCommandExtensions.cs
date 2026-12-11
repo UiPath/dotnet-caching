@@ -45,8 +45,8 @@ public static class ProfiledCommandExtensions
             var messageProperty = profiledCommandType.GetField("Message", BindingFlags.NonPublic | BindingFlags.Instance);
             if (commandAndKey != null && messageProperty != null)
             {
-                var _messageFetcher = BuildFieldGetter(profiledCommandType, messageProperty);
-                var _commandAndKeyFetcher = BuildPropertyGetter(messageType, commandAndKey);
+                var _messageFetcher = BuildGetter(profiledCommandType, messageProperty);
+                var _commandAndKeyFetcher = BuildGetter(messageType, commandAndKey);
                 return new RedisProfileFetcher
                 {
                     Message = _messageFetcher,
@@ -59,22 +59,12 @@ public static class ProfiledCommandExtensions
         return new RedisProfileFetcher();
     }
 
-    /// <summary>Builds a delegate to get a field from an object, with the object and the returned field cast to <see cref="Object"/>.</summary>
-    private static Func<object, object> BuildFieldGetter(Type type, FieldInfo fieldInfo)
+    /// <summary>Builds a delegate to get a field or property from an object, with the object and the returned member cast to <see cref="Object"/>.</summary>
+    private static Func<object, object> BuildGetter(Type type, MemberInfo member)
     {
         var parameterExpression = Expression.Parameter(typeof(object), "value");
         var parameterCastExpression = Expression.Convert(parameterExpression, type);
-        var memberExpression = Expression.Field(parameterCastExpression, fieldInfo);
-        var returnCastExpression = Expression.Convert(memberExpression, typeof(object));
-        return Expression.Lambda<Func<object, object>>(returnCastExpression, parameterExpression).Compile();
-    }
-
-    /// <summary>Builds a delegate to get a property from an object, with the object and the returned property cast to <see cref="Object"/>.</summary>
-    private static Func<object, object> BuildPropertyGetter(Type type, PropertyInfo propertyInfo)
-    {
-        var parameterExpression = Expression.Parameter(typeof(object), "value");
-        var parameterCastExpression = Expression.Convert(parameterExpression, type);
-        var memberExpression = Expression.Property(parameterCastExpression, propertyInfo);
+        var memberExpression = Expression.MakeMemberAccess(parameterCastExpression, member);
         var returnCastExpression = Expression.Convert(memberExpression, typeof(object));
         return Expression.Lambda<Func<object, object>>(returnCastExpression, parameterExpression).Compile();
     }

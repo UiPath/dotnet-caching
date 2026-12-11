@@ -62,6 +62,23 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         return escaped.ToString();
     }
 
+    /// <summary>The next cursor and the keys of one SCAN reply with the connector prefix taken off; a key without the prefix is not the mover's.</summary>
+    internal static List<string> ReadScanReply(RedisResult reply, string connectorPrefix, out string cursor)
+    {
+        var parts = ((RedisResult[]?)reply)!;
+        cursor = ((string?)parts[0])!;
+        var keys = new List<string>();
+        foreach (var raw in ((RedisResult[]?)parts[1])!)
+        {
+            if ((string?)raw is { } text && text.StartsWith(connectorPrefix, StringComparison.Ordinal))
+            {
+                keys.Add(text[connectorPrefix.Length..]);
+            }
+        }
+
+        return keys;
+    }
+
     /// <summary>Waits the pace before a page that continues <paramref name="cursor"/>; the first page of a cursor does not wait.</summary>
     internal ValueTask PaceAsync(string cursor, CancellationToken cancellationToken) =>
         cursor != "0" && pace is not null ? pace.WaitAsync(cancellationToken) : ValueTask.CompletedTask;

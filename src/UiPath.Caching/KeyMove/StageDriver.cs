@@ -7,14 +7,15 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The leader's loop for each group: reads the state and the fresh adverts, asks the step logic for the next step, and runs it, checking the lease before every write.</summary>
 internal sealed partial class StageDriver(StageDriverServices services, StageDriverOptions options, KeyMoveStateOptions stateOptions, FlagViews flags, ViewStability stability, TimeProvider time)
 {
+    private const string AlreadyRunning = "The driver is already running; stop it before it is started again.";
+
     private static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
 
     private readonly ConcurrentDictionary<string, GroupMemory> _memory = new(StringComparer.Ordinal);
     private readonly StandardInventoryFlights _standard = new(services.Data, time);
     private readonly ConcurrentDictionary<string, long> _notified = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _waitedOnInventory = new(StringComparer.Ordinal);
-    private CancellationTokenSource? _stop;
-    private Task[] _loops = [];
+    private readonly GroupLoops _loops = new();
 
     internal Action<StepOutcome?>? Stepped { get; init; }
 
@@ -24,31 +25,10 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return () => task ??= read(cancellationToken);
     }
 
-    public void Start(IEnumerable<string> groups, CancellationToken cancellationToken)
-    {
-        if (_stop is not null)
-        {
-            throw new InvalidOperationException("The driver is already running; stop it before it is started again.");
-        }
+    public void Start(IEnumerable<string> groups, CancellationToken cancellationToken) =>
+        _loops.Start(groups, RunAsync, AlreadyRunning, cancellationToken);
 
-        var snapshot = groups.Distinct(StringComparer.Ordinal).ToArray();
-        var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _stop = stop;
-        _loops = [.. snapshot.Select(g => Task.Run(() => RunAsync(g, stop.Token), CancellationToken.None))];
-    }
-
-    public async Task StopAsync()
-    {
-        if (_stop is null)
-        {
-            return;
-        }
-
-        await _stop.CancelAsync().ConfigureAwait(false);
-        await Task.WhenAll(_loops).ConfigureAwait(false);
-        _stop.Dispose();
-        _stop = null;
-    }
+    public Task StopAsync() => _loops.StopAsync();
 
     /// <summary>One step for one group; null when this node does not lead the group or the group has no state.</summary>
     public async Task<StepOutcome?> StepAsync(string group, CancellationToken cancellationToken)

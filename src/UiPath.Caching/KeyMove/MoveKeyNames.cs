@@ -16,6 +16,10 @@ internal sealed class MoveKeyNames
 
     private const string KeyRecordStart = "key:";
     private const string MarkerSuffix = ":marker";
+    private const string VersionsInfix = "vers";
+    private const string VersionAnchorsInfix = "vers-anchor";
+    private const string VersionSeedInfix = "vers-seed";
+    private const string ClearLockInfix = "clrlock";
 
     private static readonly char[] ForbiddenNameCharacters = ['+', '@', '=', '{', '}'];
 
@@ -198,36 +202,20 @@ internal sealed class MoveKeyNames
     }
 
     /// <summary>The durable version set of a versioned cache: each version with the Unix time in milliseconds it was last seen, in the slot of the group's state hash.</summary>
-    public RedisKey Versions(string group, string cacheId)
-    {
-        ValidateName(group, nameof(group));
-        ValidateName(cacheId, nameof(cacheId));
-        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers:{cacheId}";
-    }
+    public RedisKey Versions(string group, string cacheId) =>
+        GroupCacheKey(group, cacheId, VersionsInfix);
 
     /// <summary>The durable standard-key anchor of each version of a cache, in the slot of its version set.</summary>
-    public RedisKey VersionAnchors(string group, string cacheId)
-    {
-        ValidateName(group, nameof(group));
-        ValidateName(cacheId, nameof(cacheId));
-        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers-anchor:{cacheId}";
-    }
+    public RedisKey VersionAnchors(string group, string cacheId) =>
+        GroupCacheKey(group, cacheId, VersionAnchorsInfix);
 
     /// <summary>The previous version last seeded into <see cref="Versions"/>, so a pruned previous version is not seeded again; under its own prefix, so no cache name ends on it.</summary>
-    public RedisKey VersionSeed(string group, string cacheId)
-    {
-        ValidateName(group, nameof(group));
-        ValidateName(cacheId, nameof(cacheId));
-        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:vers-seed:{cacheId}";
-    }
+    public RedisKey VersionSeed(string group, string cacheId) =>
+        GroupCacheKey(group, cacheId, VersionSeedInfix);
 
     /// <summary>The lock of one Clear at a time for a cache, in the slot of the group's state hash.</summary>
-    public RedisKey ClearLock(string group, string cacheId)
-    {
-        ValidateName(group, nameof(group));
-        ValidateName(cacheId, nameof(cacheId));
-        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:clrlock:{cacheId}";
-    }
+    public RedisKey ClearLock(string group, string cacheId) =>
+        GroupCacheKey(group, cacheId, ClearLockInfix);
 
     /// <summary>The field of the supersession marker of an in-place key in the control record of its standard key's slot: <c>sm:</c> and the key's physical text.</summary>
     public string MarkerField(string inPlaceKey) => "sm:" + ConnectorPrefix + inPlaceKey;
@@ -399,6 +387,13 @@ internal sealed class MoveKeyNames
         Span<byte> digest = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(key), digest);
         return Convert.ToBase64String(digest[..8]).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    private string GroupCacheKey(string group, string cacheId, string infix)
+    {
+        ValidateName(group, nameof(group));
+        ValidateName(cacheId, nameof(cacheId));
+        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:{infix}:{cacheId}";
     }
 
     private string UnitPrefix(string group, string unit)
