@@ -33,10 +33,10 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         }
     }
 
-    public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack, PromotionRoster? roster = null)
+    public Task<RecordWrite> RunAsync(RecordOp op, bool wayBack, PromotionNodeList? nodeList = null)
     {
         ArgumentNullException.ThrowIfNull(op);
-        return _useScripts ? ScriptAsync([op], wayBack, many: false, roster: roster) : RunConditionAsync(op, wayBack, roster: roster);
+        return _useScripts ? ScriptAsync([op], wayBack, many: false, nodeList: nodeList) : RunConditionAsync(op, wayBack, nodeList: nodeList);
     }
 
     public Task<RecordWrite> RunFencedAsync(RecordOp op, Func<IServer, Task<bool>> verifyOwner)
@@ -165,7 +165,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return Combine(outcome, codes, uncertain, 1);
     }
 
-    private async Task<RecordWrite> ScriptAsync(IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, PromotionRoster? roster = null)
+    private async Task<RecordWrite> ScriptAsync(IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
         var replies = new Task<RedisResult>?[ops.Count];
         var attempts = 0;
@@ -185,7 +185,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         }
 
         var before = barrier.LastError;
-        var outcome = await WriteAsync(queues, wayBack, many, verifyOwner, roster).ConfigureAwait(false);
+        var outcome = await WriteAsync(queues, wayBack, many, verifyOwner, nodeList).ConfigureAwait(false);
         var codes = new long[ops.Count];
         for (var i = 0; i < codes.Length; i++)
         {
@@ -195,7 +195,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         return Combine(outcome, codes, UncertainSince(before), Volatile.Read(ref attempts)) with { Proof = barrier.LastProof };
     }
 
-    private async Task<BarrierOutcome> WriteAsync(IReadOnlyList<KeyedWrite> queues, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner, PromotionRoster? roster)
+    private async Task<BarrierOutcome> WriteAsync(IReadOnlyList<KeyedWrite> queues, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
     {
         if (verifyOwner is not null)
         {
@@ -204,20 +204,20 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
 
         return many
             ? await barrier.WriteManyByKeyAndWaitAsync(queues, wayBack).ConfigureAwait(false)
-            : await barrier.WriteAndWaitAsync(queues[0].Queue, wayBack, roster).ConfigureAwait(false);
+            : await barrier.WriteAndWaitAsync(queues[0].Queue, wayBack, nodeList).ConfigureAwait(false);
     }
 
-    private async Task<RecordWrite> RunConditionAsync(RecordOp op, bool wayBack, Func<IServer, Task<bool>>? verifyOwner = null, PromotionRoster? roster = null)
+    private async Task<RecordWrite> RunConditionAsync(RecordOp op, bool wayBack, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
         if (op.Deadline == 0)
         {
-            return await ConditionAsync([op], wayBack, many: false, verifyOwner, roster: roster).ConfigureAwait(false);
+            return await ConditionAsync([op], wayBack, many: false, verifyOwner, nodeList: nodeList).ConfigureAwait(false);
         }
 
         var key = MoveKeyNames.WriteDeadline(op.Key);
         try
         {
-            return await ConditionAsync([op], wayBack, many: false, verifyOwner, key, roster).ConfigureAwait(false);
+            return await ConditionAsync([op], wayBack, many: false, verifyOwner, key, nodeList).ConfigureAwait(false);
         }
         finally
         {
@@ -245,7 +245,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
     }
 
     private async Task<RecordWrite> ConditionAsync(
-        IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, RedisKey? deadlineKey = null, PromotionRoster? roster = null)
+        IReadOnlyList<RecordOp> ops, bool wayBack, bool many, Func<IServer, Task<bool>>? verifyOwner = null, RedisKey? deadlineKey = null, PromotionNodeList? nodeList = null)
     {
         var before = barrier.LastError;
         var outcome = BarrierOutcome.NotConfirmed;
@@ -270,7 +270,7 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
             }
 
             var queues = ConditionQueues(ops, plans, deadlineKey);
-            outcome = await WriteAsync(queues, wayBack, many, verifyOwner, roster).ConfigureAwait(false);
+            outcome = await WriteAsync(queues, wayBack, many, verifyOwner, nodeList).ConfigureAwait(false);
             var codes = plans.Select(static p => p.Code).ToArray();
             if (outcome is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica)
             {

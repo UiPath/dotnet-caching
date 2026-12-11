@@ -305,13 +305,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
         true,
         ["c1"],
         InstanceMove: true,
-        SrcPromotionTargets: TestRoster(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas),
+        SrcPromotionTargets: TestNodeList(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas),
         DstPromotionTargets: DstTargets(kit, dst));
 
     // A primary promoted from the registered nodes is still listed among them.
     private static System.Net.DnsEndPoint[]? DstTargets(KitOptions kit, ConnectionMultiplexer dst)
     {
-        var targets = TestRoster(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas);
+        var targets = TestNodeList(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas);
         if (!kit.DstPrimaryRegistered)
         {
             return targets;
@@ -325,7 +325,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return [.. targets ?? [], primary];
     }
 
-    private static System.Net.DnsEndPoint[]? TestRoster(int? count) => count is { } replicas
+    private static System.Net.DnsEndPoint[]? TestNodeList(int? count) => count is { } replicas
         ? Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port)).ToArray()
         : null;
 

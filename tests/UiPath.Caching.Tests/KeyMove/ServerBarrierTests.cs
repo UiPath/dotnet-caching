@@ -49,27 +49,27 @@ public sealed class ServerBarrierTests
     [InlineData(99L, nameof(BarrierOutcome.NotConfirmed))]
     public async Task A_promoted_registered_replica_is_not_expected_among_its_own_replicas(long replicaOffset, string expected)
     {
-        var roster = new PromotionRoster([new DnsEndPoint("r", 6380), new DnsEndPoint("a", 6379)]);
+        var nodeList = new PromotionNodeList([new DnsEndPoint("r", 6380), new DnsEndPoint("a", 6379)]);
         var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(100, (6380, replicaOffset))) };
 
-        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, roster)).ToString().Should().Be(expected);
+        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, nodeList)).ToString().Should().Be(expected);
     }
 
     [Theory]
     [InlineData(true, nameof(BarrierOutcome.NoReplica))]
-    [InlineData(false, nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    [InlineData(false, nameof(BarrierOutcome.ReplicaNodeListMismatch))]
     public async Task A_promoted_sole_registered_replica_confirms_only_under_the_replica_free_rule(bool replicaFree, string expected)
     {
-        var roster = new PromotionRoster([new DnsEndPoint("a", 6379)]);
+        var nodeList = new PromotionNodeList([new DnsEndPoint("a", 6379)]);
         var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(0)) };
 
-        (await fake.Barrier(retries: 1, replicaFree).WriteAndWaitAsync(Fake.Write, wayBack: false, roster)).ToString().Should().Be(expected);
+        (await fake.Barrier(retries: 1, replicaFree).WriteAndWaitAsync(Fake.Write, wayBack: false, nodeList)).ToString().Should().Be(expected);
     }
 
     [Theory]
-    [InlineData("host-name-primary", nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    [InlineData("host-name-primary", nameof(BarrierOutcome.ReplicaNodeListMismatch))]
     [InlineData("same-port-target", nameof(BarrierOutcome.Confirmed))]
-    [InlineData("same-host-target", nameof(BarrierOutcome.ReplicaRosterMismatch))]
+    [InlineData("same-host-target", nameof(BarrierOutcome.ReplicaNodeListMismatch))]
     [InlineData("ip-primary", nameof(BarrierOutcome.Confirmed))]
     public async Task Only_the_exact_address_of_the_primary_written_to_leaves_the_expected_replicas(string shape, string expected)
     {
@@ -83,7 +83,7 @@ public sealed class ServerBarrierTests
         };
         var fake = new Fake { Identify = _ => primary, Role = _ => Task.FromResult(FakeRoles.Master(100, (replica, 100L))) };
 
-        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, new PromotionRoster(targets))).ToString().Should().Be(expected);
+        (await fake.Barrier(retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, new PromotionNodeList(targets))).ToString().Should().Be(expected);
     }
 
     [Fact]

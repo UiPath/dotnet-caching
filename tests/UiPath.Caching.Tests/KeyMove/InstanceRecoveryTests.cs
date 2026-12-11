@@ -927,7 +927,7 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
 
         await rk.Recovery.RefreshAsync(rk.Kit.Group, moved, TestContext.Current.CancellationToken);
 
-        rk.Alerts.Should().Contain(a => a.Code == "claim_orphan" && a.Detail == "the done certificate lacks matching durable S5 sweep evidence");
+        rk.Alerts.Should().Contain(a => a.Code == "claim_orphan" && a.Detail == "the done certificate lacks matching durable done sweep evidence");
         (await rk.SrcFieldAsync()).Should().StartWith("open|");
 
         var done = moved with { State = KeyMoveStates.Done, Swept = moved.Id };

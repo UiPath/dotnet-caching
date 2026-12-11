@@ -333,14 +333,14 @@ public sealed partial class InstanceWitnessTests
             var lease = kit.Placement.CreateLeaderLease(kit.Group, kit.Options, kit.Time);
             (await lease.TryHoldAsync()).Should().BeTrue();
             var resumed = await kit.Sequence.ResumeAsync(kit.Group, new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease), Ct);
-            resumed.Detail.Should().Contain("Src pending bootstrap promotion roster");
+            resumed.Detail.Should().Contain("Src pending bootstrap promotion node list");
         }
 
         Role SourceRole() => lagging ? FakeRoles.Master(100, (6380, 100), (6381, 99)) : FakeRoles.Master(100, (6380, 100), (6382, 100));
     }
 
     [Fact]
-    public async Task Enrollment_can_confirm_different_promotion_rosters_on_each_instance_without_a_global_count()
+    public async Task Enrollment_can_confirm_different_promotion_node_lists_on_each_instance_without_a_global_count()
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcEnrollmentReplicas: 1, DstEnrollmentReplicas: 2));
         var kit = recovery.Kit;

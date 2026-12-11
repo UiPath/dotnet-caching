@@ -3,4 +3,4 @@ using System.Net;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The registered ROLE addresses eligible for promotion. An unspecified list requires a configured replica-free deployment.</summary>
-internal readonly record struct PromotionRoster(IReadOnlyList<DnsEndPoint>? Targets);
+internal readonly record struct PromotionNodeList(IReadOnlyList<DnsEndPoint>? Targets);

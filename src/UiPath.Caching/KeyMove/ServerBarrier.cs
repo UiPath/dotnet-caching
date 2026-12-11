@@ -52,8 +52,8 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
 
     /// <summary>Runs the writes in a transaction on the owner's master and returns once WAIT proves them on a replica, or the retries are spent.</summary>
-    public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionRoster? roster = null) =>
-        RunAsync([queueWrites], owner, wayBack, new Tally(), roster: roster);
+    public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionNodeList? nodeList = null) =>
+        RunAsync([queueWrites], owner, wayBack, new Tally(), nodeList: nodeList);
 
     public async Task<DateTimeOffset?> ReadOwnerTimeAsync(CancellationToken cancellationToken)
     {
@@ -193,14 +193,14 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     // A registered replica that was promoted is the primary itself, so it is not among its own replicas.
-    private static PromotionRoster Eligible(PromotionRoster roster, EndPoint primary)
+    private static PromotionNodeList Eligible(PromotionNodeList nodeList, EndPoint primary)
     {
-        if (roster.Targets is not { Count: > 0 } targets || !targets.Any(target => SameAddress(target, primary)))
+        if (nodeList.Targets is not { Count: > 0 } targets || !targets.Any(target => SameAddress(target, primary)))
         {
-            return roster;
+            return nodeList;
         }
 
-        return new PromotionRoster([.. targets.Where(target => !SameAddress(target, primary))]);
+        return new PromotionNodeList([.. targets.Where(target => !SameAddress(target, primary))]);
     }
 
     private static bool SameAddress(System.Net.DnsEndPoint target, EndPoint endpoint) => endpoint switch
@@ -294,7 +294,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             : null;
     }
 
-    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionRoster? roster = null)
+    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
         SetProof(null);
         var failedAt = Interlocked.Read(ref _failedAt);
@@ -319,7 +319,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         var attempt = 0;
         while (true)
         {
-            if (await AttemptAsync(writes, at, tally, verifyOwner, roster).ConfigureAwait(false) is { } outcome)
+            if (await AttemptAsync(writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false) is { } outcome)
             {
                 if (outcome == BarrierOutcome.NotConfirmed)
                 {
@@ -392,7 +392,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
     }
 
-    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionRoster? roster)
+    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
     {
         try
         {
@@ -406,9 +406,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 return BarrierOutcome.OwnerChanged;
             }
 
-            if (roster is { } registered && !MatchesRoster(target.MasterRole, Eligible(registered, target.Server.EndPoint)))
+            if (nodeList is { } registered && !MatchesNodeList(target.MasterRole, Eligible(registered, target.Server.EndPoint)))
             {
-                return BarrierOutcome.ReplicaRosterMismatch;
+                return BarrierOutcome.ReplicaNodeListMismatch;
             }
 
             var (sent, error) = await WriteAsync(writes, tally).ConfigureAwait(false);
@@ -425,7 +425,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             }
 
             var endpoint = await database.IdentifyEndpointAsync(at, Master).ConfigureAwait(false);
-            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(target, proven, roster).ConfigureAwait(false) : null;
+            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(target, proven, nodeList).ConfigureAwait(false) : null;
             if (confirmed is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica)
             {
                 SetProof(proven.Proof);
@@ -570,11 +570,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return (sent, failure);
     }
 
-    private async Task<BarrierOutcome?> ConfirmAsync(Target target, Proven sent, PromotionRoster? roster)
+    private async Task<BarrierOutcome?> ConfirmAsync(Target target, Proven sent, PromotionNodeList? nodeList)
     {
-        if (roster is { } fixedRoster)
+        if (nodeList is { } fixedNodeList)
         {
-            return await ConfirmRosterAsync(target, sent, Eligible(fixedRoster, target.Server.EndPoint)).ConfigureAwait(false);
+            return await ConfirmNodeListAsync(target, sent, Eligible(fixedNodeList, target.Server.EndPoint)).ConfigureAwait(false);
         }
 
         var replicas = target.MasterRole?.Replicas.Count;
@@ -603,22 +603,22 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.Confirmed : null;
     }
 
-    private bool MatchesRoster(Role.Master? master, PromotionRoster roster) => master is not null &&
-        (roster.Targets is { Count: > 0 } targets
+    private bool MatchesNodeList(Role.Master? master, PromotionNodeList nodeList) => master is not null &&
+        (nodeList.Targets is { Count: > 0 } targets
             ? CoversTargets(master, targets)
             : replicaFree && master.Replicas.Count == 0 && Volatile.Read(ref _sawReplicas) == 0);
 
-    private async Task<BarrierOutcome?> ConfirmRosterAsync(Target target, Proven sent, PromotionRoster roster)
+    private async Task<BarrierOutcome?> ConfirmNodeListAsync(Target target, Proven sent, PromotionNodeList nodeList)
     {
         // Take the primary offset after EXEC. WAIT can count ineligible replicas, so ROLE must confirm the offset for each eligible address.
-        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master written || !MatchesRoster(written, roster))
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master written || !MatchesNodeList(written, nodeList))
         {
-            return BarrierOutcome.ReplicaRosterMismatch;
+            return BarrierOutcome.ReplicaNodeListMismatch;
         }
 
-        if (roster.Targets is not { Count: > 0 } targets)
+        if (nodeList.Targets is not { Count: > 0 } targets)
         {
-            return await StillBoundAsync(target, sent, master => MatchesRoster(master, roster)).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
+            return await StillBoundAsync(target, sent, master => MatchesNodeList(master, nodeList)).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
         }
 
         Volatile.Write(ref _sawReplicas, 1);
@@ -627,9 +627,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             return null;
         }
 
-        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master acknowledged || !MatchesRoster(acknowledged, roster))
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master acknowledged || !MatchesNodeList(acknowledged, nodeList))
         {
-            return BarrierOutcome.ReplicaRosterMismatch;
+            return BarrierOutcome.ReplicaNodeListMismatch;
         }
 
         return CoversTargets(acknowledged, targets, written.ReplicationOffset) &&
