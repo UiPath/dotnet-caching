@@ -345,7 +345,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
-    // Every node runs its own lease loop and may take the free lease first; the others give it up so the leader is the one that steps.
+    // The lease loops are stopped, so only the explicit holds below take the lease; the other nodes give it up so the leader is the one that steps.
     private async Task LeadAsync()
     {
         for (var attempt = 0; attempt < 3; attempt++)
@@ -419,10 +419,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var router = (Router)provider.GetRequiredService<IRouter>();
         await RouterTestBase.WaitForLibraryAsync(router, Ct);
 
-        // The test steps each loop itself, so no step of the driver, the monitor or the flag poll runs beside its own.
+        // The test steps each loop itself, so no step of the driver, the monitor, the flag poll or the lease loop runs beside its own.
         await router.KeyMove!.Runtime!.Driver!.StopAsync();
         await router.KeyMove.Monitor.StopAsync();
         await router.KeyMove.Stages.StopAsync();
+        await router.KeyMove.StopLeasesAsync();
         return router;
     }
 

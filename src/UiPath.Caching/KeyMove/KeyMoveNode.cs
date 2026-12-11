@@ -31,6 +31,8 @@ internal sealed partial class KeyMoveNode
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
     private Task[] _loops = [];
+    private CancellationTokenSource? _leaseStop;
+    private Task _leaseLoop = Task.CompletedTask;
     private StageDriver? _driver;
     private IRedisConnector? _connector;
     private string _connectorPrefix = string.Empty;
@@ -165,10 +167,13 @@ internal sealed partial class KeyMoveNode
         _monitor.Start(_setup.Groups, token);
         _poller.Start(names, token);
         var acks = new AckCoordinator(_monitor, _gate, _setup.Driver, _time, BeforeAck);
+        _leaseStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var leaseToken = _leaseStop.Token;
+        _leaseLoop = Task.Run(() => RunLeasesAsync(leaseToken), CancellationToken.None);
         var loops = new List<Task>
         {
             Task.Run(() => acks.RunAsync(names, token), CancellationToken.None),
-            Task.Run(() => RunLeasesAsync(token), CancellationToken.None),
+            _leaseLoop,
             Task.Run(() => RunRewireAsync(names, token), CancellationToken.None),
         };
         if (_skew is not null)
@@ -226,6 +231,9 @@ internal sealed partial class KeyMoveNode
                 {
                     stop.Dispose();
                     _stop = null;
+                    _leaseStop?.Dispose();
+                    _leaseStop = null;
+                    _leaseLoop = Task.CompletedTask;
                     _driver = null;
                     _loops = [];
                     Runtime = null;
@@ -249,6 +257,28 @@ internal sealed partial class KeyMoveNode
     /// <summary>The stored state of <paramref name="group"/>, for the mover; null before the node is started or when none is stored.</summary>
     internal Task<StateRecord?> ReadStateAsync(string group, CancellationToken cancellationToken) =>
         _wiring is { } wiring ? wiring.Store.ReadAsync(group, cancellationToken) : Task.FromResult<StateRecord?>(null);
+
+    /// <summary>Stops the lease loop alone and waits for it; a no-op before the node starts or once it is stopped.</summary>
+    internal async Task StopLeasesAsync()
+    {
+        var stop = _leaseStop;
+        var loop = _leaseLoop;
+        if (stop is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        await loop.ConfigureAwait(false);
+    }
 
     internal Task<bool> HoldLeaseAsync(string group) => _leases[group].TryHoldAsync();
 

@@ -426,6 +426,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         await routed.KeyMove!.Runtime!.Driver!.StopAsync();
         await routed.KeyMove.Monitor.StopAsync();
         await routed.KeyMove.Stages.StopAsync();
+        await routed.KeyMove.StopLeasesAsync();
         return routed;
     }
 
