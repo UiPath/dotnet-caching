@@ -126,6 +126,63 @@ public sealed partial class InstanceWitnessTests
         (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task A_watched_control_sync_for_a_fresh_slot_is_refused_while_a_control_is_held()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: false, DstScripts: false));
+        var held = new ControlRecord(4, "id4", "S1", "fwd", "0", "S0", "none", "0", "1", "prev", [("c1", "n1")]);
+        (await kit.DstMaster.RunAsync(MoveScripts.ControlSyncOp(kit.DstRecord, held), false)).Code.Should().Be(MoveScripts.Written);
+
+        var fresh = held with { Ep = 5, Id = "id5", RequireFreshSlot = true };
+        var write = await kit.DstMaster.RunAsync(MoveScripts.ControlSyncOp(kit.DstRecord, fresh), false);
+
+        write.Code.Should().Be(MoveScripts.IdentityConflict);
+        (await kit.RecordAsync(RecordSide.Dst))["id"].Should().Be("id4", "a fresh slot never overwrites a held control");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_resumed_first_enable_whose_held_control_vanished_is_refused_and_the_next_send_finishes(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        if (!scripts)
+        {
+            kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        }
+
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, scripts ? "CMT" : "cmt", TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        var pending = (await kit.ReadStateAsync())!;
+        kit.Cuts.Clear();
+        var deleted = false;
+
+        // The resume admitted the Src control as held; it vanishes while the Dst control is installed.
+        kit.BeforeExecAsync = async step =>
+        {
+            if (step == "dst:ctlsync" && !deleted)
+            {
+                deleted = true;
+                await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+            }
+        };
+
+        var refused = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        deleted.Should().BeTrue();
+        refused.Code.Should().Be(MoveScripts.StateNotInitial, "a held control that vanished fails its admission, on either write path");
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+        kit.BeforeExecAsync = null;
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        result.Id.Should().Be(pending.Id);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]

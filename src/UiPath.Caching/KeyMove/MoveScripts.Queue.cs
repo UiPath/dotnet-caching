@@ -328,11 +328,17 @@ internal sealed partial class MoveScripts
         return new ConditionPlan(Written, [], t => QueueControlSync(t, control, record, previous, []));
     }
 
-    private static bool MatchesQueuedControlAdmission(ControlRecord record, Dictionary<string, RedisValue> fields) =>
-        record.RequireFreshSlot || record.RecoveryExpectation is { Present: false }
-            ? fields.Count == 0
-            : record.RecoveryExpectation is not { } admission ||
-                RecoveryControlFields.Select(field => (string?)fields.GetValueOrDefault(field.ToString())).SequenceEqual(admission.Fields());
+    // As the script: a fresh slot must be empty, and a held expectation must still match after it.
+    private static bool MatchesQueuedControlAdmission(ControlRecord record, Dictionary<string, RedisValue> fields)
+    {
+        if ((record.RequireFreshSlot || record.RecoveryExpectation is { Present: false }) && fields.Count != 0)
+        {
+            return false;
+        }
+
+        return record.RecoveryExpectation is not { Present: true } admission ||
+            RecoveryControlFields.Select(field => (string?)fields.GetValueOrDefault(field.ToString())).SequenceEqual(admission.Fields());
+    }
 
     private static ConditionPlan PlanControlCommit(RedisKey control, HashEntry[] held, long ep, string id)
     {
