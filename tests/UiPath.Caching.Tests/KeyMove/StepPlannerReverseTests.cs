@@ -3,7 +3,7 @@ using static UiPath.Caching.Tests.KeyMove.PlannerKit;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// X6 to X10, the reverse gates, and the flag direction rules (reverse_blocked).
+// The abort, the turn back and the steps back to off, the reverse gates, and the flag direction rules (reverse_blocked).
 public class StepPlannerReverseTests
 {
     private static readonly StateRecord Preparing = State("S1", ep: 11, prev: "S0:none:0:10:id10");
@@ -112,7 +112,7 @@ public class StepPlannerReverseTests
         Takes(await DecideAsync(Input(Returning, flag: Verdict(min: 5))), "X8", "S3", "rev", 1);
         Takes(await DecideAsync(Input(CopyingBack, flag: Verdict(min: 5), mover: mover)), "X9", "S4", "rev", 1);
 
-        // A further lowering during the reverse is the same plan, and X6 never runs in reverse.
+        // A further lowering during the reverse is the same plan, and the abort never runs in reverse.
         var lowered = Verdict(min: 3, lowered: 0);
         Takes(await DecideAsync(Input(Returning, flag: lowered)), "X8", "S3", "rev", 1);
         Takes(await DecideAsync(Input(CopyingBack, flag: lowered, mover: mover)), "X9", "S4", "rev", 1);

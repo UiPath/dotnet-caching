@@ -20,12 +20,7 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    /// <summary>
-    /// BUMPIF: the retry of a BUMP set or delete. It writes only while the fence equals <paramref name="nonce"/> (what the first attempt set) or <paramref name="observed"/>
-    /// (the token seen just before it), and leaves the fence at <paramref name="nonce"/>. An absent fence is superseded: it expires, so absence proves nothing.
-    /// </summary>
-    /// <param name="markerField">For a delete, the marker field the delete also removes.</param>
-    /// <returns>-1 identity, -6 superseded, for a delete the delete count, otherwise 1.</returns>
+    /// <summary>BUMPIF: the retry of a BUMP set or delete. It writes only while the fence equals <paramref name="nonce"/> (what the first attempt set) or <paramref name="observed"/> (the token seen just before it), and leaves the fence at <paramref name="nonce"/>. An absent fence is superseded: it expires, so absence proves nothing.</summary>
     public async Task<long> BumpIfFenceAsync(FencedKeys keys, string id, string nonce, string? observed, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
@@ -80,7 +75,6 @@ internal sealed partial class MoveScripts
         {
             queued.Add(transaction.StringSetAsync(keys.Data, value, px == NoExpiry ? null : TimeSpan.FromMilliseconds(px), When.Always, Master));
         }
-
 
         // On a watch abort the next pass distinguishes an identity change from a fence change.
         if (!await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))

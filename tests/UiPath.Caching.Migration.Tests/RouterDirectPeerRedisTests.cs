@@ -330,7 +330,6 @@ public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLif
         return provider;
     }
 
-    /// <param name="keepKeyCase">Keys keep their case, as the router's do; by default a direct cache lowercases them.</param>
     private ServiceProvider DirectNode(string transport, bool keepKeyCase)
     {
         var settings = Settings(transport, "direct-host");

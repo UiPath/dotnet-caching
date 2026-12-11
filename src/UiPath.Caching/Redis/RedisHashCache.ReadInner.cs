@@ -291,7 +291,6 @@ internal sealed partial class RedisHashCache
             token).ConfigureAwait(false);
     }
 
-    /// <param name="atomic">Reads the fields and the remaining lifetime in one transaction on the primary, and lets a failure through instead of answering a miss.</param>
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetInnerCacheEntryAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, bool atomic = false)
         where TFormat : struct, IValueFormat
     {

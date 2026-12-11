@@ -18,11 +18,6 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
         CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
 
-    /// <param name="replicasOnly">The step only uses the replication verdict.</param>
-    /// <param name="readMemoryLimit">Whether to query Redis for the limit when the step uses the memory verdict.</param>
-    /// <param name="cancellationToken">Cancels the primary checks.</param>
-    /// <param name="sourceLayoutScripts">The source layout validation scripts for this move group.</param>
-    /// <param name="drainCaches">The group holds set caches, which switch sides only through scripts.</param>
     public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false)
     {
         var failures = new List<PreflightFailure>();

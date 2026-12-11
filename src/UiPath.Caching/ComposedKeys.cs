@@ -63,7 +63,6 @@ internal class ComposedKeys<TItem>(IEnumerable<TItem> source, Func<TItem, CacheK
     internal List<CacheKey> Originals() => source.Select(keyOf).ToList();
 
     /// <summary>The caller's keys behind one chunk's failed keys; a key the chunk folded gives back each caller key folded into it.</summary>
-    /// <remarks>Two caller keys that compose to one stored key in different chunks are told apart here, where the chunk is still known.</remarks>
     internal List<CacheKey>? RestoreChunk(List<CacheKey>? failed, TItem[] chunk, CacheKey[] originals, int count)
     {
         if (failed is null || failed.Count == 0)

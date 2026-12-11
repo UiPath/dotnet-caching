@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// FU3: the forward NoOrigin write sets a supersession marker with its first step, deletes L, and has the marker removed later and without a guarantee.
+// The forward NoOrigin write sets a supersession marker with its first step, deletes the in-place key, and has the marker removed later and without a guarantee.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
@@ -123,7 +123,7 @@ public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
     [InlineData(false)]
     public async Task In_S4_N_lost_inside_a_write_shows_the_older_copy_only_until_the_write_is_acknowledged(bool scripts)
     {
-        // S4 has no promoter: a union reader may see the older copy inside the write, and nothing publishes it, so after the acknowledgement the key is a miss.
+        // The copied state has no promoter: a union reader may see the older copy inside the write, and nothing publishes it, so after the acknowledgement the key is a miss.
         await using var kit = await KeyMoveKit.CreateAsync(fixture, scripts, noOrigin: true);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S4");

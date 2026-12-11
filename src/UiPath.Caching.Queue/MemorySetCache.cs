@@ -196,12 +196,7 @@ internal sealed class MemorySetCache(
         return new ValueTask<IReadOnlyCollection<T?>>(Deserialize<T>(picked));
     }
 
-    /// <summary>
-    /// A passthrough serializer such as <see cref="RawByteSerializerProxy"/> hands back the caller's
-    /// own array. The snapshot hashes its members, so a caller mutating that array afterwards would
-    /// change an element's hash while it sits in the set. Only the paths that store need this; the
-    /// lookup paths may compare against the caller's array directly.
-    /// </summary>
+    /// <summary>Copies the array a passthrough serializer such as <see cref="RawByteSerializerProxy"/> hands back, since the snapshot hashes its members and a later mutation by the caller would change a hash while it sits in the set. Only the storing paths need it.</summary>
     private static byte[] Owned(byte[] value) => value.Length == 0 ? value : (byte[])value.Clone();
 
     private bool TryGetSnapshot(string key, [NotNullWhen(true)] out Snapshot? snapshot) =>

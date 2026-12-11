@@ -28,12 +28,7 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider 
         return [.. servers.Select(s => s.EndPoint)];
     }
 
-    /// <summary>
-    /// Subscribes to a channel nobody else knows and sums <c>PUBSUB NUMSUB</c> for it over every server: a count of clients says one. More than one is a server
-    /// that answers for others, as Azure Managed Redis does. A reliable or an unreliable verdict is kept for the life of the source, an inconclusive one is asked again.
-    /// More than one latches only when the check before it, one that came to a count, said so too: after a dropped connection StackExchange.Redis can restore one
-    /// subscription on two cluster nodes, and a healthy cluster then counts two once.
-    /// </summary>
+    /// <summary>Subscribes to a channel nobody else knows and sums <c>PUBSUB NUMSUB</c> for it over every server: a count of clients says one, and more than one is a server that answers for others, as Azure Managed Redis does. A reliable or an unreliable verdict is kept for the life of the source, an inconclusive one is asked again. More than one latches only when the check before it also said so, since after a dropped connection StackExchange.Redis can restore one subscription on two cluster nodes and a healthy cluster then counts two once.</summary>
     public async Task<NumsubCheck> CheckCountsAsync(CancellationToken cancellationToken)
     {
         if (_verdict is { } known)

@@ -1,9 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// The get-or-add and result calls of a layered cache whose shared tier takes the anchor: twins of the miss path that carry the anchor of the call's deadline beside its options, in the type of
-/// the generator where the run's frames take it, and hand it to the tier at the store. A hit takes the path of today, and a rehydrate takes its own anchor where it makes its fresh deadline.
-/// </summary>
+/// <summary>The get-or-add and result calls of a layered cache whose shared tier takes the anchor: twins of the miss path that carry the anchor of the call's deadline beside its options and hand it to the tier at the store. A hit takes the existing path, and a rehydrate makes its own anchor where it makes its fresh deadline.</summary>
 internal sealed partial class MultilayerCache
 {
     private ValueTask<T?> GetOrAddInternalAnchoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan effectiveDuration, CachePolicy policy, long seen, bool localMissed, CancellationToken token)

@@ -56,7 +56,6 @@ internal sealed partial class KeyMoveHashClient<T>
     }
 
     /// <summary>The steps of a write form for a state, in the order they run; null where the cache is closed.</summary>
-    /// <param name="residue">For a field delete in copied: L holds the hash, so its field goes first.</param>
     internal HashWriteStep[]? StepsFor(KeyMovePlan plan, HashWriteKind kind, bool residue = false)
     {
         var src = kind switch

@@ -25,9 +25,6 @@ internal sealed class ClaimStore
     private int _sawReplicas;
     private int _proofDenied;
 
-    /// <param name="db">A database on a connection used for nothing else, since WAIT blocks it, with allowAdmin so a WAIT can be proven (INFO); without it no step is confirmed.</param>
-    /// <param name="key">The claim key, from <see cref="MoveKeyNames.Claim"/>.</param>
-    /// <param name="serverVersion">The oldest server version; the fallback needs 6.0.9 or later and never runs when this is unknown.</param>
     public ClaimStore(IDatabase db, RedisKey key, bool useScripts, Version? serverVersion)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -66,8 +63,6 @@ internal sealed class ClaimStore
     public async Task<string> ReadPendRevisionAsync(CancellationToken cancellationToken) =>
         await ReadFieldAsync(ClaimGrammar.PendRevision, cancellationToken).ConfigureAwait(false) ?? ClaimGrammar.NoPointer;
 
-    /// <param name="expectedPointer">For <c>fm</c>, the exact <c>cur:fm</c> value the gate read, or <c>-</c> when it was absent; empty for every other kind.</param>
-    /// <param name="touchRevision">Written to <c>pend:rev</c> when <paramref name="pendRevision"/> is empty, so an earlier owner's retire refuses.</param>
     public Task<long> PendAsync(string field, string token, string descriptor, string expectedPointer, string pendRevision = "", string touchRevision = "") =>
         RunAsync(
             ClaimScripts.Pend,
@@ -94,11 +89,9 @@ internal sealed class ClaimStore
     public Task<ClaimResult> CertifyAsync(string field, string token, long epoch, bool swept, bool confirm = true) =>
         ReleaseAsync(field, token, "cert", epoch.ToString(System.Globalization.CultureInfo.InvariantCulture), swept ? KeyMoveStates.Done : KeyMoveStates.Off, confirm);
 
-    /// <param name="expectedRevision">The <c>pend:rev</c> read before the caller's ownership check; empty for none.</param>
     public Task<ClaimResult> IdleAsync(string field, string token, bool confirm = true, string expectedRevision = "") =>
         ReleaseAsync(field, token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, pendRevision: RetirementRevision(field), expectedRevision: expectedRevision);
 
-    /// <param name="expectedRevision">The <c>pend:rev</c> read before the caller's ownership check; empty for none.</param>
     public Task<ClaimResult> IdleIfAsync(string field, ClaimValue expected, bool confirm = false, string expectedRevision = "") =>
         ReleaseAsync(field, expected.Token, ClaimGrammar.Idle, string.Empty, string.Empty, confirm, expected.Text, pendRevision: RetirementRevision(field), expectedRevision: expectedRevision);
 
@@ -145,7 +138,6 @@ internal sealed class ClaimStore
 
     private static bool Aborted(Exception ex) => ex is RedisServerException && ex.Message.StartsWith("EXECABORT", StringComparison.Ordinal);
 
-    /// <returns>The repeat when it rewrote the field; null when it failed and may be tried again; a code other than done when it no longer succeeds.</returns>
     private static async Task<ClaimStep?> RepeatAsync(Func<Task<ClaimStep>> step)
     {
         try
@@ -189,7 +181,6 @@ internal sealed class ClaimStore
     }
 
     /// <summary>A step, then WAIT on the connection its write went through; anything short of a confirmation repeats the whole write and WAIT, up to <see cref="BarrierRetries"/> times.</summary>
-    /// <remarks>A repeat returns 2 and rewrites the field. After a success, a repeat that throws or no longer succeeds leaves the first code, not confirmed.</remarks>
     private async Task<ClaimResult> DurableAsync(Func<Task<ClaimStep>> step)
     {
         long? first = null;
@@ -252,11 +243,6 @@ internal sealed class ClaimStore
     }
 
     /// <summary>Confirmed or NoReplica only when the server proves the WAIT ran on the connection that sent the write; null, which is not confirmed, otherwise.</summary>
-    /// <remarks>
-    /// The write's transaction returned its client id and the server's run id. After the WAIT both are read again on the same server, with ROLE: equal ids, the
-    /// same run id and a master mean the same physical connection to the same process, whatever events the client has or has not delivered yet.
-    /// A master whose replicas dropped to 0 after this store saw one is not confirmed, so the caller raises <c>wait_skipped{claim}</c>.
-    /// </remarks>
     private async Task<ClaimDurability?> BarrierAsync((IServer Server, int Replicas)? target, ConnectionProof? proof)
     {
         if (target is not { } master || proof is not { } sent)
@@ -314,11 +300,6 @@ internal sealed class ClaimStore
         (await RunAsync(script, args, decide, bound: false).ConfigureAwait(false)).Code;
 
     /// <summary>The script, or once scripts are refused the same predicates over a snapshot and a watched transaction of the same writes.</summary>
-    /// <remarks>
-    /// <paramref name="bound"/> runs the write in one transaction with <c>CLIENT ID</c> and <c>INFO</c>, sent only to the master the client resolved
-    /// (no redirect), so the step returns the proof of the connection that carried it. INFO needs a connection with allowAdmin; without it nothing is bound and
-    /// the step is never confirmed.
-    /// </remarks>
     private async Task<ClaimStep> RunAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound)
     {
         bound &= _provable && Volatile.Read(ref _proofDenied) == 0;
@@ -451,7 +432,6 @@ internal sealed class ClaimStore
     }
 
     /// <summary>Why a bound transaction was discarded: each part it queued is sent alone, once, to find the one the server refuses.</summary>
-    /// <remarks>EXECABORT carries no cause and the client hides the queued command's error. Only a proof refused for good means no step can be proven, from now on.</remarks>
     private async Task<AbortCause> AbortCauseAsync(bool scripts, Exception abort)
     {
         try

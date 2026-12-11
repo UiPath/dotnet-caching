@@ -16,7 +16,6 @@ internal static class KnownFieldNames
     public const string TagsKey = "_tags_";
 
     /// <summary>Peer-update event property: the fields a write changed, each as the bytes Redis holds, in base64.</summary>
-    /// <remarks>The peer-update properties are read only by a node that applies the update; any other node drops its copy, as it would for a plain set.</remarks>
     public const string PeerFieldsKey = CacheEventPropertyNames.PeerFields;
 
     /// <summary>Peer-update event property: the write's expiry. Not <see cref="ExpirationKey"/>, which a node acts on by keeping its copy.</summary>

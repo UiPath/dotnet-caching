@@ -281,7 +281,6 @@ internal sealed class FrameHarness : IAsyncDisposable
         private ICache _target = null!;
         private bool _rebuild;
 
-        /// <param name="rebuild">Copies the value and the expiration of each entry it reads into a new entry of <see cref="CacheEntryFactory"/>.</param>
         public static ICache Wrap(ICache target, bool rebuild = false)
         {
             var proxy = Create<ICache, Forwarder>();

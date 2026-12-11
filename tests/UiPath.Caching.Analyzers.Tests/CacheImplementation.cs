@@ -16,7 +16,6 @@ internal static class CacheImplementation
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
 
     /// <summary>`public abstract class {declaration} : {interface}` with the interface's abstract members and <paramref name="members"/>.</summary>
-    /// <remarks>An interface method whose signature one of <paramref name="members"/> declares is implemented explicitly, so the class sees only its own.</remarks>
     public static string Abstract(string interfaceMetadataName, string declaration, string members)
     {
         var compilation = CSharpCompilation.Create("probe", references: Verify.RuntimeReferences);

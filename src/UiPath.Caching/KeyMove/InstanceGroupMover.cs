@@ -1,7 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The leader's mover and sweeper of one instance group, one step at a time; a node that stops leading drops the pass.</summary>
-/// <param name="build">Builds a new mover and its sweeper, at the start and after a step failed with an error the mover does not handle.</param>
 internal sealed class InstanceGroupMover(string group, Func<(InstanceMover Mover, InstanceSweeper Sweeper)> build, Action<string, string>? report = null) : IDisposable
 {
     internal const string FailedAlert = "instance_mover_failed";

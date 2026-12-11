@@ -2,12 +2,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// Turns what the node list shows into which serializers, events and frames are written now, whatever policy asks for them. A format
-/// is written only while every advertisement lists it and no live node is unaccounted for, and only after that has held for
-/// <see cref="FormatNegotiationOptions.UpgradeHold"/> since the reading nodes last gained a member. The first node that cannot read it stops the
-/// writes at once; a node that leaves never does.
-/// </summary>
+/// <summary>Turns what the node list shows into which serializers, events and frames are written now. A format is written only while every advertisement lists it and no live node is unaccounted for, and only after that has held for <see cref="FormatNegotiationOptions.UpgradeHold"/> since the reading nodes last gained a member. The first node that cannot read it stops the writes at once; a node that leaves never does.</summary>
 internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryFrameWrites
 {
     public const string ReasonUnaccountedGroup = "unaccounted_group";

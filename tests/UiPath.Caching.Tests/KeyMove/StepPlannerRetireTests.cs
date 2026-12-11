@@ -3,7 +3,7 @@ using static UiPath.Caching.Tests.KeyMove.PlannerKit;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// The retire gate and the step out of S1 as the step logic decides it from what the gate saw.
+// The retire gate and the step out of preparing as the step logic decides it from what the gate saw.
 public class StepPlannerRetireTests
 {
     private static readonly StateRecord Reverse = State("S1", "rev", ep: 15, nPop: 1, prev: "S4:fwd:1:14:id14").With((StateFields.Rg, "gen-a"));

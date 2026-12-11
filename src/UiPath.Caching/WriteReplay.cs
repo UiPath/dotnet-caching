@@ -122,8 +122,6 @@ internal sealed class WriteReplay(int limit)
         return all;
     }
 
-    /// <param name="Born">The monotonic timestamp of the note, which its age is read from.</param>
-    /// <param name="Random">The random bits of the tombstone a removal note writes, so a second try writes the same bytes.</param>
     internal readonly record struct Note(long Sequence, long Stamp, long Born, ushort Random, Replayer Replay);
 
     /// <summary>A write's place in the order of the calls, taken when it is made: its stamp, a sequence number and the monotonic timestamp its age is read from. A zero stamp is no ticket.</summary>

@@ -5,9 +5,7 @@ namespace UiPath.Caching.Telemetry;
 
 /// <summary>The properties or metrics of one telemetry call: up to nine held inline, as many as any call in the library sends, more in one array.</summary>
 /// <remarks>
-/// <para>A struct rather than a <c>ReadOnlySpan&lt;KeyValuePair&lt;string, TValue&gt;&gt;</c> so <see cref="ICachingTelemetryProvider"/>
-/// can be mocked: a proxy generator emits invalid IL for a method that takes a span, and an argument matcher cannot
-/// read one.</para>
+/// <para>A struct rather than a <c>ReadOnlySpan&lt;KeyValuePair&lt;string, TValue&gt;&gt;</c> so <see cref="ICachingTelemetryProvider"/> can be mocked: a proxy generator emits invalid IL for a span parameter.</para>
 /// <para>A collection expression builds it, <c>[new("key", value)]</c>, and so does a span or an array, implicitly; each is copied.</para>
 /// </remarks>
 [CollectionBuilder(typeof(TelemetryTagsBuilder), nameof(TelemetryTagsBuilder.Create))]

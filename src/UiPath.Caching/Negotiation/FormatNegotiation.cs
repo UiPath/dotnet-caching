@@ -70,10 +70,7 @@ internal sealed class FormatNegotiation
         return WithNodeList(services, redisOptions, options, registry, events, connector, logger);
     }
 
-    /// <summary>
-    /// Whether this node writes its event format: never when it is not set to, as configured in <see cref="FormatNegotiationMode.Force"/>, as the node list allows
-    /// in <see cref="FormatNegotiationMode.Auto"/>, and with no node list to ask only on the operator's word.
-    /// </summary>
+    /// <summary>Whether this node writes its event format: never when it is not set to, as configured in <see cref="FormatNegotiationMode.Force"/>, as the node list allows in <see cref="FormatNegotiationMode.Auto"/>, and with no node list to ask only on the operator's word.</summary>
     public IEventWrites EventWrites(EventFormatRegistry registry)
     {
         if (registry.Writer is null)

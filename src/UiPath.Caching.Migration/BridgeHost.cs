@@ -2,11 +2,7 @@ using Microsoft.Extensions.Logging;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>
-/// The router's side of the bridge. No adapter failure reaches a caller or the host: a subscribe that throws is retried in the background, a publish
-/// runs off the caller's thread and is cancelled at the source timeout, at most <see cref="MaxPending"/> publishes are in flight (more are dropped and
-/// counted), and the local cap bounds how long a peer serves its copy. A received message only evicts; one carrying this node's identity is dropped.
-/// </summary>
+/// <summary>The router's side of the bridge: no adapter failure reaches a caller or the host, at most <see cref="MaxPending"/> publishes are in flight, and a received message only evicts.</summary>
 internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCore core, ILogger logger)
 {
     public const int DefaultMaxPending = 16;

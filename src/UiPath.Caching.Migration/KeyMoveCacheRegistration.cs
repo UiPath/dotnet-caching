@@ -17,7 +17,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The cache holds claims that two creators must not both win across the flip, so it is treated as <see cref="NoOrigin"/>; the runbook also holds its claim traffic during a reverse.</summary>
     public bool AtMostOnce { get; init; }
 
-    /// <summary>The app refills what is lost: it consents to the cold start of X11 (which purges N and the L residue), and accepts that a late standard write can leave a stale standard key or delete an in-place key.</summary>
+    /// <summary>The app refills what is lost: it consents to the cold start of the abandon from done to off (which purges the standard keys and the in-place residue), and accepts that a late standard write can leave a stale standard key or delete an in-place key.</summary>
     public bool AcceptRefill { get; init; }
 
     /// <summary>The longest life of a value the old client wrote, which bounds the canary and the soak before done; null when unknown.</summary>

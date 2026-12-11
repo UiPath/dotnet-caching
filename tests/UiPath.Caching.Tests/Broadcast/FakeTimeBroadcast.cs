@@ -14,10 +14,7 @@ internal static class FakeTimeBroadcast
     public static void Listen(this ServiceProvider node, params Type[] types) =>
         Task.Run(() => node.ListenAsync(types)).GetAwaiter().GetResult();
 
-    /// <summary>
-    /// Creates the node's topic for each value type (<see cref="string"/> when none is given) and waits until it hears its peers:
-    /// the Pub/Sub subscription is in place, or the stream's group exists and its doorbell is live. The clock does not move.
-    /// </summary>
+    /// <summary>Creates the node's topic for each value type (<see cref="string"/> when none is given) and waits until it hears its peers (the Pub/Sub subscription is in place, or the stream's group exists and its doorbell is live); the clock does not move.</summary>
     public static async Task ListenAsync(this ServiceProvider node, params Type[] types)
     {
         var clock = (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
@@ -41,10 +38,7 @@ internal static class FakeTimeBroadcast
         }
     }
 
-    /// <summary>
-    /// Waits until the node's subscription connection is up. A subscribe that finds it down is tried again a timer period later,
-    /// which a stopped clock never reaches.
-    /// </summary>
+    /// <summary>Waits until the node's subscription connection is up; a subscribe that finds it down is retried a timer period later, which a stopped clock never reaches.</summary>
     public static async Task SubscriptionConnectedAsync(this ServiceProvider node)
     {
         var token = TestContext.Current.CancellationToken;

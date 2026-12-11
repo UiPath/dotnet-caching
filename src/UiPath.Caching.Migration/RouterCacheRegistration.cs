@@ -7,26 +7,13 @@ public sealed class RouterCacheRegistration<T>
 
     public required string Group { get; init; }
 
-    /// <summary>
-    /// An <see cref="IInPlaceSourceCache{T}"/> also supplies the library route's storage while the keys stay in place. Null registers no source, which needs <see cref="WithoutSource"/>, for a group
-    /// whose keys have moved. The library route of a cache of a key move group then attaches only once the group is Done and swept: until then the start fails with a message
-    /// that names the cache and the group, and the router stays in bypass. A call that takes the source path (bypass, a predicate that says false) finds the source unavailable:
-    /// a read misses, and a write returns <c>NotSent</c> in bypass. While the library is up, a write outside bypass is resent on the library and commits there, as for a source
-    /// that is down. <see cref="IRouter.ClearAsync"/> throws <see cref="NotSupportedException"/> for such a cache, as the router clears keys only through its source.
-    /// </summary>
+    /// <summary>Also supplies the library route's storage while the keys stay in place (<see cref="IInPlaceSourceCache{T}"/>). Null registers no source, which needs <see cref="WithoutSource"/>, for a group whose keys have moved: the library route of a key move group's cache then attaches only once the group is Done and swept, and until then the start fails with a message naming the cache and the group and the router stays in bypass. A call that takes the source path finds the source unavailable: a read misses, and a write returns <c>NotSent</c> in bypass. <see cref="IRouter.ClearAsync"/> throws <see cref="NotSupportedException"/> for such a cache, as the router clears keys only through its source.</summary>
     public ISourceCache<T>? Source { get; init; }
 
-    /// <summary>
-    /// Registers the cache with no <see cref="Source"/>, on purpose: set it with a null source, for a group whose keys have moved. A null source without it, or the flag with a
-    /// source, is refused when the cache is added, so a forgotten source does not become a cache that misses on every source path. A key move cannot be started on a group that
-    /// has such a cache, since a node that restarted during it could not attach the cache.
-    /// </summary>
+    /// <summary>Registers the cache with no <see cref="Source"/>, on purpose, for a group whose keys have moved. A null source without it, or the flag with a source, is refused when the cache is added, so a forgotten source does not become a cache that misses on every source path. A key move cannot be started on a group that has such a cache, since a node that restarted during it could not attach the cache.</summary>
     public bool WithoutSource { get; init; }
 
-    /// <summary>The fail-safe policy for expired snapshots from an in-place source. Factory fallback requires
-    /// <see cref="CachePolicy.FailSafeEnabled"/> and <see cref="CachePolicy.FailSafeDistributedEnabled"/>.
-    /// Plain reads also require <see cref="CachePolicy.FailSafeAllowStaleReads"/>.
-    /// Factory timeouts from this policy apply to single-key calls that observed a stale candidate.</summary>
+    /// <summary>The fail-safe policy for expired snapshots from an in-place source. Factory fallback requires <see cref="CachePolicy.FailSafeEnabled"/> and <see cref="CachePolicy.FailSafeDistributedEnabled"/>, plain reads also <see cref="CachePolicy.FailSafeAllowStaleReads"/>, and factory timeouts from this policy apply to single-key calls that observed a stale candidate.</summary>
     public CachePolicy? SourcePolicy { get; init; }
 
     /// <summary>The caller key to the full Redis key text, used verbatim on the library path.</summary>
@@ -41,11 +28,7 @@ public sealed class RouterCacheRegistration<T>
     /// <summary>The lifetime of a write that names none; null means no expiry.</summary>
     public TimeSpan? DefaultExpiry { get; init; }
 
-    /// <summary>
-    /// For a cache whose older client puts a type version in its keys: the version of this process. The key map writes it into the key as the older
-    /// client does; the router's events and topic take the name <c>{Name}@{version}</c>, so a peer on another version does not hear them. The group,
-    /// the predicate and the telemetry keep <see cref="Name"/>. Read once, when the router is built.
-    /// </summary>
+    /// <summary>For a cache whose older client puts a type version in its keys: the version of this process, read once when the router is built. The key map writes it into the key as the older client does; the router's events and topic take the name <c>{Name}@{version}</c>, so a peer on another version does not hear them, while the group, the predicate and the telemetry keep <see cref="Name"/>.</summary>
     public Func<string>? Version { get; init; }
 
     /// <summary>The format for standard keys in the application namespace, without the connector prefix.</summary>

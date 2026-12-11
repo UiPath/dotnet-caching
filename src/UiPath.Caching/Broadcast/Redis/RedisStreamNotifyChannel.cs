@@ -414,11 +414,7 @@ internal sealed partial class RedisStreamNotifyChannel : IDisposable
         }
     }
 
-    /// <summary>
-    /// Whether the channel's subscription connection is up and so is each server a failure named. The channel alone is not enough:
-    /// in a cluster a channel with no current server is answered for by any connected primary.
-    /// </summary>
-    /// <remarks>Asked of the multiplexer that raised the event, never of the connector, whose subscriber can block until it connects.</remarks>
+    /// <summary>Whether the channel's subscription connection and each server a failure named are up; in a cluster a channel with no current server is answered for by any connected primary.</summary>
     private bool UpAgain(object? sender, IEnumerable<EndPoint?> endPoints)
     {
         if (sender is not IConnectionMultiplexer multiplexer)

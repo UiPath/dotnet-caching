@@ -5,7 +5,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Scans the two instances of a move for one cache's string keys, through each side's view, and keeps a key only when the group's key space names that cache as its one owner.</summary>
-/// <remarks>A failover, a restart or a reconnect of either instance during the scan voids it: a cursor has no coverage on another server.</remarks>
 internal sealed class InstanceKeyScan(InstanceMoverSides sides, IGroupKeySpace space, int count = 512) : IInstanceKeyScan
 {
     private const string NoPattern = "The cache '{0}' has no standard key pattern in the group '{1}', so its keys cannot be cleared.";

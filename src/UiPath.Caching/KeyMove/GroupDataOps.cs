@@ -3,11 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary><c>PurgeData</c> and the owned-key inventory, every delete checked by the control record of its key's slot.</summary>
-/// <remarks>The state identity and the lease are checked again before the run and before each batch, and a purge ends with a pass on the masters that finds no owned key.</remarks>
-/// <param name="scanner">The masters, through the view that adds the connector prefix to the pattern.</param>
-/// <param name="stateScripts">The scripts over the view of the state hash, which carries no connector prefix.</param>
-/// <param name="dataScripts">The scripts over the view that names data keys and control records, with the connector prefix.</param>
-/// <param name="checkEvery">The keys between two reads of the state hash, about four scan pages, at which a forward walk stops for a hold or another identity.</param>
 internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null, int checkEvery = 2000) : IGroupDataOps
 {
     public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
@@ -39,7 +34,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 
         try
         {
-            // A missing record is repaired, not purged around, unless the group provably never started: no X1 ever stamped moveId.
+            // A missing record is repaired, not purged around, unless the group provably never started: no start ever stamped moveId.
             await PurgeAsync(group, MoveSide.Standard, new DataGuard(state.Id, null, AllowNoRecord: state.MoveId is null), cancellationToken).ConfigureAwait(false);
             return PurgeOutcome.Purged;
         }

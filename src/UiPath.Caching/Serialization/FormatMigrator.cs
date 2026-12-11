@@ -115,10 +115,7 @@ internal sealed partial class FormatMigrator : IDisposable
     /// <summary>How many keys are held back as lossy; for a test of the bookkeeping.</summary>
     internal int LossyKeys => Volatile.Read(ref _lossyKeys);
 
-    /// <summary>
-    /// Whether <paramref name="start"/> was called, and its job queued. It is called only for a key not offered within the window, while the rate, the queue
-    /// and the byte budget allow, so a refused offer allocates nothing and makes no copy.
-    /// </summary>
+    /// <summary>Whether <paramref name="start"/> was called, and its job queued. It is called only for a key not offered within the window, while the rate, the queue and the byte budget allow, so a refused offer allocates nothing and makes no copy.</summary>
     public bool TryEnqueue<TState>(object owner, RedisKey key, string cache, int bytes, TState state, Func<TState, Func<CancellationToken, ValueTask<RewriteTally>>> start)
     {
         if (TryClaim(owner, key, cache, bytes) != ClaimResult.Claimed)
@@ -199,14 +196,7 @@ internal sealed partial class FormatMigrator : IDisposable
         return ClaimResult.Claimed;
     }
 
-    /// <summary>
-    /// Admits one value for a caller that does the work itself, as a sweep does: not offered within the window, and within the byte budget, but with no share of
-    /// the read rate or the queue, which the caller paces for itself. A claim is given back with <see cref="Finish"/>.
-    /// </summary>
-    /// <param name="owner">What the key belongs to, the same object a read offers it under, so a read and a sweep do not both rewrite it within a window.</param>
-    /// <param name="key">The key as the cache holds it.</param>
-    /// <param name="bytes">What the value weighs, counted against the byte budget until <see cref="Finish"/>.</param>
-    /// <param name="lossy">Set when the value is refused as <see cref="ClaimResult.Recent"/> because it was found lossy lately.</param>
+    /// <summary>Admits one value for a caller that does the work itself, as a sweep does: not offered within the window, and within the byte budget, but with no share of the read rate or the queue, which the caller paces for itself. A claim is given back with <see cref="Finish"/>.</summary>
     public ClaimResult TryClaimDirect(object owner, RedisKey key, int bytes, out bool lossy)
     {
         var offer = new OfferKey(owner, key);

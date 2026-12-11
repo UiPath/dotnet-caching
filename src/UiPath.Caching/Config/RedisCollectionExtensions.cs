@@ -60,11 +60,7 @@ public static class RedisCollectionExtensions
         return builder.AddRedisConnection(redisConnectionOptions);
     }
 
-    /// <summary>
-    /// Registers a custom <see cref="IRedisConfigurationOptionsProvider"/> built by <paramref name="factory"/>,
-    /// replacing the default <see cref="RedisConfigurationOptionsProvider"/>. Can be called before or after
-    /// <c>AddRedisConnection</c> — the supplied factory always wins.
-    /// </summary>
+    /// <summary>Registers a custom <see cref="IRedisConfigurationOptionsProvider"/> built by <paramref name="factory"/>, replacing the default <see cref="RedisConfigurationOptionsProvider"/>; the supplied factory wins whether this is called before or after <c>AddRedisConnection</c>.</summary>
     public static ICachingBuilder AddRedisConfigurationOptionsProvider(
         this ICachingBuilder builder,
         Func<IServiceProvider, IRedisConfigurationOptionsProvider> factory)

@@ -8,11 +8,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>
-/// Writes without fail-safe, of distinct keys from many threads, on a memory-only cache where another policy has used fail-safe: each such
-/// write looks for a value kept for its key and finds none. Run with DOTNET_TieredCompilation=0 and DOTNET_gcServer=1, or allocation hides the
-/// locks; prints the median writes per second of three runs.
-/// </summary>
+/// <summary>Writes of distinct keys without fail-safe from many threads on a memory-only cache where another policy used fail-safe. Run with DOTNET_TieredCompilation=0 and DOTNET_gcServer=1, or allocation hides the locks.</summary>
 internal static class FailSafeWriteHarness
 {
     private const int KeysPerThread = 4096;

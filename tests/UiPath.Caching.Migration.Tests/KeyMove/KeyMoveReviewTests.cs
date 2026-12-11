@@ -23,7 +23,7 @@ public sealed class KeyMoveReviewTests(RedisFixture fixture)
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S1", nPop: 0);
 
-        // The gate and the records already hold the S3 identity; the rules of the node do not, yet.
+        // The gate and the records already hold the copying identity; the rules of the node do not, yet.
         await kit.MoveGateAsync();
         var write = kit.Client.SetAsync("k", new Item("v1"), null, Ct).AsTask();
         var admission = await kit.Time.NextTimerWhileRunningAsync(write, Ct);

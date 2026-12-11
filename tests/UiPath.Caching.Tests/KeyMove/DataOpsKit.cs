@@ -4,7 +4,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// A group in S1 over a real connection with managed caches a and b, a key space of unique prefixes, and the purge and inventory over them.
+// A group in preparing over a real connection with managed caches a and b, a key space of unique prefixes, and the purge and inventory over them.
 internal sealed class DataOpsKit : IAsyncDisposable
 {
     private readonly List<string> _made = [];

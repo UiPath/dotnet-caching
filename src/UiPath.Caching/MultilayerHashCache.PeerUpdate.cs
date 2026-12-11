@@ -145,7 +145,6 @@ internal sealed partial class MultilayerHashCache
     }
 
     /// <summary>A copy a peer's write is refreshing lacks that write, so fields are not merged over it: it is dropped, as it was before refreshes, and the next read takes the hash whole.</summary>
-    /// <remarks>Outside the merge lock: removing an entry disposes its change token.</remarks>
     private void DropAwaitingRefresh(string name)
     {
         if (_memoryCache.TryGetValue(name, out object? held) && held is not null && _awaitingRefresh.TryGetValue(held, out _))
@@ -169,7 +168,6 @@ internal sealed partial class MultilayerHashCache
     }
 
     /// <summary>Marks the copy this node is about to drop, so a peer's update that read it before it went does not put it back with its fields merged in.</summary>
-    /// <remarks>Without the merge lock, which that update holds: it checks the mark once it has written.</remarks>
     private void MarkDropped(string name)
     {
         if (_versioned is null)

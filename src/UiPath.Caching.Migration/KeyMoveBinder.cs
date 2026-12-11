@@ -3,7 +3,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Binds each registered key move cache to a codec per side.</summary>
-/// <param name="inPlaceKeepsSystemFields">Whether the hashes of the in-place side keep the system fields of the library's format (the metadata, the write count and the empty marker). False where the in-place side is the older client's format, which reads none of them.</param>
 internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache standard, IReadOnlyList<KeyMoveCache> caches, KeyMoveOptions? options = null, KeyMoveValueClasses? classes = null, IByteHashCodecCache? inPlaceHash = null, IByteHashCodecCache? standardHash = null, bool inPlaceKeepsSystemFields = false, Func<string, WriteLease>? inPlacePolicy = null)
 {
     private readonly KeyMoveOptions _options = options ?? new();
@@ -32,7 +31,6 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
     }
 
     /// <summary>The hash binding of the cache named <paramref name="name"/>, or null when it is not a key move cache.</summary>
-    /// <param name="maxHashFields">The registration's field cap, or null for the option's default.</param>
     /// <exception cref="InvalidOperationException">The cache is a key move cache and the host has no hash cache to take the codecs from: the startup of the key move fails, as it does for a missing string codec cache.</exception>
     public KeyMoveHashBinding<T>? BindHash<T>(string name, int? maxHashFields = null)
         where T : class

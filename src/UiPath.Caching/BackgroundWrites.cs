@@ -136,7 +136,6 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         RunCore(key, state, local, work, true, false, dropped, null);
 
     /// <summary>As <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> for a write that is only part of the key's value, which every write of the key must reach the inner tier.</summary>
-    /// <param name="overtaken">Runs in place of <paramref name="local"/> when a write of the key issued later was the first to write locally: what that one kept was built without this write.</param>
     public bool RunAppending<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Func<TState, bool> overtaken, Action<TState>? dropped = null, bool fill = false) =>
         // Its place is never reserved past the limit, so it is never refused; a fill is no change of the key.
         RunCore(key, state, local, work, false, !fill, dropped, overtaken) ?? false;

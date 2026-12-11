@@ -3,7 +3,6 @@ using UiPath.Caching.Negotiation;
 namespace UiPath.Caching.Broadcast.Redis;
 
 /// <summary>Whose consumer groups belong to nodes that left, judged from one read of the node list per maintainer pass.</summary>
-/// <remarks>A group is named for its node, so the owner is the entry of the same name. Anything that cannot be judged is kept.</remarks>
 internal sealed class DepartedOwners
 {
     private readonly Dictionary<string, StoredAdvertisement> _byNode;
@@ -43,7 +42,6 @@ internal sealed class DepartedOwners
     }
 
     /// <summary>Some node advertises.</summary>
-    /// <remarks>Without that an absent owner cannot be judged, so nothing more is read for it.</remarks>
     public bool AnyFresh => _anyFresh;
 
     /// <summary>Null when the node list could not be read: then nothing is judged departed.</summary>
@@ -75,7 +73,6 @@ internal sealed class DepartedOwners
     }
 
     /// <summary>The verdict from the node list alone.</summary>
-    /// <remarks>An absent owner needs <see cref="JudgeAbsent"/>.</remarks>
     public Verdict Judge(string group)
     {
         if (!_byNode.TryGetValue(group, out var entry))
@@ -98,17 +95,12 @@ internal sealed class DepartedOwners
     }
 
     /// <summary>The nodes whose entry left or went stale, or null when no node advertises and so nothing can be judged departed.</summary>
-    /// <remarks>A name with no entry is not departed here: only the maintainer's idle proof and quarantine may delete its group.</remarks>
     public IReadOnlyCollection<string>? DepartedNodes() =>
         _anyFresh ? [.. _byNode.Keys.Where(node => Judge(node) is Verdict.Left or Verdict.Stale)] : null;
 
     public bool IsAbsent(string group) => !_byNode.ContainsKey(group);
 
     /// <summary>The verdict for an owner with no entry.</summary>
-    /// <remarks>
-    /// Departed only when the fleet advertises, the server's idle time counts read attempts (Redis 7.2 and later), and every consumer of the group has
-    /// been idle past the horizon. A live consumer polls, so its idle time stays short even on a quiet stream.
-    /// </remarks>
     public Verdict JudgeAbsent(IReadOnlyCollection<StreamConsumerInfo> consumers, bool idleCountsAttempts) =>
         _anyFresh && idleCountsAttempts && consumers.Count > 0 && consumers.All(c => c.IdleTimeInMilliseconds > _idle.TotalMilliseconds)
             ? Verdict.AbsentIdle

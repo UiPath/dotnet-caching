@@ -2,11 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The source breaker of an instance move. Closed, it admits every source command. It opens after <see cref="InstanceSourceBreakerOptions.SrcDownBreaker"/>
-/// source failures within the window and stays open for <see cref="InstanceSourceBreakerOptions.SrcDownOpenFor"/>. Then one probe runs, half open:
-/// success closes it, failure opens it again. Open or half open, no source command is admitted except the probe, and origin loads are capped.
-/// </summary>
+/// <summary>The source breaker of an instance move. Closed, it admits every source command; it opens after <see cref="InstanceSourceBreakerOptions.SrcDownBreaker"/> source failures within the window and stays open for <see cref="InstanceSourceBreakerOptions.SrcDownOpenFor"/>, then runs one half-open probe: success closes it, failure opens it again. Open or half open, only the probe is admitted and origin loads are capped.</summary>
 internal sealed class InstanceSourceBreaker
 {
     private const string ReadOnlyReply = "READONLY";
@@ -25,8 +21,6 @@ internal sealed class InstanceSourceBreaker
     private int _origins;
     private volatile SourceBreakerState _state;
 
-    /// <param name="probe">One source command; it closes the breaker when it completes and opens it again when it fails.</param>
-    /// <param name="connected">Whether the source connection is connected; a disconnected source is unhealthy whatever the breaker shows.</param>
     internal InstanceSourceBreaker(InstanceSourceBreakerOptions options, TimeProvider time, Func<CancellationToken, Task> probe, Func<bool>? connected = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -102,7 +96,6 @@ internal sealed class InstanceSourceBreaker
     }
 
     /// <summary>Takes one origin load; false when <see cref="InstanceSourceBreakerOptions.SrcDownOriginCap"/> are running.</summary>
-    /// <remarks>The cap counts whenever it is called: a read takes it only while the breaker is not closed. A true answer must be followed by <see cref="ExitOrigin"/>.</remarks>
     internal bool TryEnterOrigin()
     {
         if (Interlocked.Increment(ref _origins) <= _options.SrcDownOriginCap)

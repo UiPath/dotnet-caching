@@ -104,7 +104,6 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private WriteResult Typed(WriteOutcome failed) => failed == WriteOutcome.Unknown ? WriteResult.UnknownWithin(_p.SettleWithin()) : failed;
 
-    /// <returns>The unit, or null when none can be admitted; Replan when the gate holds another identity than the rules the caller planned under, in which case the whole operation is built again.</returns>
     private (AdmittedUnit? Unit, bool Replan) Admit(bool promotion, string? expectedId)
     {
         var unit = _p.Plane.Enter(_p.Group, promotion);

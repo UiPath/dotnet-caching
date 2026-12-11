@@ -39,9 +39,6 @@ internal sealed partial class MoveScripts
     private readonly bool _allowFallback;
     private int _useScripts;
 
-    /// <param name="serverVersion">The oldest server version of the deployment; the fallback runs only on 6.0.9 or later, and never when this is unknown.</param>
-    /// <param name="scriptRefused">Told once, when the server first refuses a script.</param>
-    /// <param name="allowFallback">Whether a script refusal may switch this instance to the watched path. Instance moves keep their preflight selection.</param>
     public MoveScripts(IDatabase db, bool useScripts, Version? serverVersion, Action<Exception>? scriptRefused = null, bool allowFallback = true)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));

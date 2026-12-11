@@ -1,6 +1,5 @@
 namespace UiPath.Caching.Migration;
 
-/// <param name="Uncached">Served but not for the local tier: a promotion that was abandoned, a value that came out of a frame with a window, or a read from a cache that keeps no bounds.</param>
 internal readonly record struct PathRead<T>(ReadOutcome Kind, T? Value, DateTimeOffset? Expiration, bool Uncached = false)
     where T : class
 {

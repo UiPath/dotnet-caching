@@ -96,7 +96,6 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 
     private bool AnnouncedWindowOpen => _clock.GetTimestamp() < Volatile.Read(ref _openUntil);
 
-
     public Task StartAsync(CancellationToken cancellationToken)
     {
         // Built at start rather than at construction, so resolving the hosted service does not validate the options,
@@ -285,10 +284,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
         }
     }
 
-    /// <summary>
-    /// Cancels and frees the source as one step, so a concurrent <see cref="Cancel"/> cannot still be inside it.
-    /// Cancelling here too covers the case where this path won: the loser returns without cancelling.
-    /// </summary>
+    /// <summary>Cancels and frees the source as one step, so a concurrent <see cref="Cancel"/> cannot still be inside it. Cancelling here too covers the case where this path won: the loser returns without cancelling.</summary>
     private void DisposeCancellation()
     {
         lock (_cancelLock)

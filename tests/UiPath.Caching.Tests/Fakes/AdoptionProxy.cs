@@ -3,10 +3,7 @@ using System.Runtime.ExceptionServices;
 
 namespace UiPath.Caching.Tests.Fakes;
 
-/// <summary>
-/// An inner cache, as a proxy, that also offers a snapshot read for adoption.
-/// Over a target it forwards every call, and answers a read for adoption with the target's own read; otherwise <see cref="Answer"/> and <see cref="Adoption"/> answer.
-/// </summary>
+/// <summary>An inner cache, as a proxy, that also offers a snapshot read for adoption. Over a target it forwards every call, and answers a read for adoption with the target's own read; otherwise <see cref="Answer"/> and <see cref="Adoption"/> answer.</summary>
 internal abstract class AdoptionProxyBase : DispatchProxy, IFrameTier
 {
     private readonly List<string> _calls = [];

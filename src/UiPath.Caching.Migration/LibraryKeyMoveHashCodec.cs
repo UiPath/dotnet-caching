@@ -3,8 +3,6 @@ using System.Text;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The hash key move codec of one side, over a hash cache's own write and read code.</summary>
-/// <param name="systemFields">False for the in-place side, whose hashes hold no metadata, write count or empty marker.</param>
-/// <param name="policy">The write policy of each encode, read at that encode; null writes the cache's default format.</param>
 internal sealed class LibraryKeyMoveHashCodec<T>(IByteHashCodecCache cache, int maxValueBytes, int maxHashFields, bool systemFields, Func<WriteLease>? policy = null) : IKeyMoveHashCodec<T>
     where T : class
 {

@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace UiPath.Caching.Tests.KeyMove.Harness;
 
-// Models writers and deleters for one key, including their S5 forms. Each actor runs its commands in the order required by the node's snapshot state.
+// Models writers and deleters for one key, including their done-state forms. Each actor runs its commands in the order required by the node's snapshot state.
 // A script that answers -1 sends the unit back to re-read the state and start again under the new identity.
 internal sealed record WriteActor(string Name, int Node, int Key, ImmutableArray<WriterOp> Ops, string Needs = "") : Actor(Name, Node)
 {
@@ -114,7 +114,7 @@ internal sealed record WriteActor(string Name, int Node, int Key, ImmutableArray
         var del = op.IsDelete;
         if (unit.St is "S1" or "S2")
         {
-            // S2 and S1(rev) close every write of a no-origin cache.
+            // Switching and returning close every write of a no-origin cache.
             if (spec.NoOrigin && (unit.Reverse || unit.St == "S2"))
             {
                 return string.Empty;

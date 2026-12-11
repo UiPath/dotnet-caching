@@ -45,10 +45,6 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>The clock each node's inner tier reports as its observed clock and measures the bounds of expired copies on; plain copies when null.</summary>
     public TimeProvider? StaleClock { get; set; }
 
-    /// <param name="clock">The cache's clock; a manual clock when null.</param>
-    /// <param name="localClock">The local tier's clock; the cache's clock when null.</param>
-    /// <param name="tokens">Wraps the node's change token factory, as a custom factory would.</param>
-    /// <param name="shared">False builds the node over no inner tier, as the InMemory provider does: the bus is all it shares.</param>
     public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? tokens = null, bool shared = true, ILogger? logger = null)
     {
         clock ??= defaultClock ?? new ManualTimeProvider(localClock?.GetUtcNow() ?? DateTimeOffset.UnixEpoch);

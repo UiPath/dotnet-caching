@@ -281,7 +281,6 @@ internal sealed partial class MoveScripts
             _ => false,
         };
 
-    /// <param name="proven">When given, a present token joins this set of proven tokens in the same step.</param>
     internal async Task<long> CheckWitnessTokenResultAsync(RedisKey control, RedisKey tokens, string id, RedisValue token, RedisKey proven = default)
     {
         RedisKey[] keys = proven == default(RedisKey) ? [control, tokens] : [control, tokens, proven];

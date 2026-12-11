@@ -28,7 +28,6 @@ internal readonly struct SerializedPayload : IDisposable
     public ReadOnlyMemory<byte> Memory { get; }
 
     /// <summary>The count of bytes directly before <see cref="Memory"/>, in the same array, that the payload owns and nobody else reads. Zero for memory the caller keeps, whatever lies before it.</summary>
-    /// <remarks>A frame completed in this room is valid only until the payload is framed again or disposed.</remarks>
     public int HeadRoom => _owner is not null && MemoryMarshal.TryGetArray(Memory, out var segment) ? segment.Offset : 0;
 
     public void Dispose()
@@ -40,7 +39,6 @@ internal readonly struct SerializedPayload : IDisposable
     }
 
     /// <summary>Pooled for the built-in JSON serializer itself; a subclass, like any other serializer, lends its own memory.</summary>
-    /// <remarks>Only the pooled branch keeps <paramref name="headRoom"/>: memory a serializer lends has no room, since the bytes before it are not ours to write.</remarks>
     internal static SerializedPayload Serialize<T>(IMemorySerializerProxy serializer, T? value, int headRoom = 0) =>
         serializer is SystemJsonByteSerializerProxy json && json.GetType() == typeof(SystemJsonByteSerializerProxy)
             ? PooledJsonWriter.Serialize(value, json.Options, headRoom)

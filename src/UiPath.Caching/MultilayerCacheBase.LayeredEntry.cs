@@ -66,7 +66,6 @@ public abstract partial class MultilayerCacheBase
                 : RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct);
 
         /// <summary>Reads the inner tier and keeps a hit locally; concurrent reads of one key share one inner read. The null inner tier has nothing to share or keep.</summary>
-        /// <remarks>Reads that can adopt a Redis copy ask for it and use a separate single-flight table.</remarks>
         public ValueTask<ICacheEntry<TValue>> FetchInnerAsync(TOptions options, CachePolicy policy)
         {
             if (shape.InnerIsNull)
@@ -87,8 +86,6 @@ public abstract partial class MultilayerCacheBase
             return FetchSharedInnerAsync(options, policy);
         }
 
-        /// <param name="written">Whether the value is this node's own write that the inner tier took, which keeps the write cap; otherwise a read copy, which keeps the read cap.</param>
-        /// <returns>Whether the value was kept locally; a fill an inner read lost the race for is not.</returns>
         public bool FillFromInnerRead(TOptions options, long mark, TValue value, CachePolicy policy, bool advance = false, bool written = false)
         {
             var state = (Cache: cache, Shape: shape, Options: options, Value: value, Max: written ? cache.WriteLifetime(policy) : cache.ReadLifetime(policy), Policy: policy);
@@ -104,7 +101,6 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>The twin of <see cref="FillFromInnerRead"/> that only an observed entry enters: the local item is built with its bounds.</summary>
-        /// <returns>Whether the value was kept locally.</returns>
         public bool FillObserved(TOptions options, long mark, ICacheEntry<TValue> fetched, CachePolicy policy, bool advance = false)
         {
             var observed = ((ObservedEntry)fetched).Observed;
@@ -121,7 +117,6 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>The one adoption decision for an entry read from the inner tier: an observed entry is kept with its bounds, any other through <see cref="FillFromInnerRead"/>, and none when the cache does not keep it.</summary>
-        /// <returns>False when no local copy is made.</returns>
         public bool KeepFetched(TOptions options, long mark, ICacheEntry<TValue> fetched, CachePolicy policy, bool advance = false)
         {
             if (!cache.Keeps(fetched))
@@ -147,7 +142,6 @@ public abstract partial class MultilayerCacheBase
             return written && await PublishSetAsync(options, counted).ConfigureAwait(false) && kept;
         }
 
-        /// <param name="entry">The entry to keep locally, when the caller already built one for <paramref name="value"/>.</param>
         public async ValueTask<bool> InternalSetAsync(TOptions options, TValue value, bool disconnected, CachePolicy policy, bool keepRefused = false, ICacheEntry<TValue>? entry = null) =>
             (await SetInnerAsync(options, value, disconnected, policy, keepRefused, entry).ConfigureAwait(false)).Kept;
 
@@ -242,7 +236,6 @@ public abstract partial class MultilayerCacheBase
                 : FetchThroughRunAsync(options, policy);
 
         /// <summary>As <see cref="FetchAndKeepAsync"/>, run by the reader that started the read, which ends the run itself before its own task completes: out of the table and settled for the readers that joined.</summary>
-        /// <remarks>Only for a token that cannot cancel: the reader never leaves, so the run needs no token of its own and its commit always runs. That reader awaits this one task, with no task of the run between and no cast of its result.</remarks>
         private async ValueTask<ICacheEntry<TValue>> FetchAndEndAsync(TOptions options, CachePolicy policy, IInFlightEnd<object?> run)
         {
             ICacheEntry<TValue> fetched;

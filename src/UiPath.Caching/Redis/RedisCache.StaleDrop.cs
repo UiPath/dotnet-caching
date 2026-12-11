@@ -32,10 +32,7 @@ internal sealed partial class RedisCache
     [LoggerMessage(Level = LogLevel.Debug, Message = "The removal of an expired copy was given up by the resilience pipeline, so the copy may stay.")]
     private partial void LogStaleCopyRemovalUnanswered();
 
-    /// <summary>
-    /// Removes the key's copy while it is in its stale window, so no fallback adopts it again: read on the master, then deleted only if the key still
-    /// holds the same bytes. A fresh value, a value with no window and a key that changed since the read stay. A failure is thrown, and so is a read or a removal the resilience pipeline gave up.
-    /// </summary>
+    /// <summary>Removes the key's copy while it is in its stale window, so no fallback adopts it again: read on the master, then deleted only if the key still holds the same bytes. A fresh value, a value with no window and a key that changed since the read stay. A failure is thrown, and so is a read or a removal the resilience pipeline gave up.</summary>
     private async ValueTask RemoveStaleCopyAsync<T>(RedisKey redisKey, CancellationToken token)
     {
         var (value, life) = await ReadAtomicAsync(redisKey, token, onMaster: true).ConfigureAwait(false);

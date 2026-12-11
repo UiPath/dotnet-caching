@@ -24,7 +24,7 @@ internal interface IMoveClaim
     /// <summary>CLAIMOPEN before COMMIT; <paramref name="restore"/> recreates a missing field of a live move.</summary>
     Task<ClaimOutcome> OpenAsync(string group, string token, bool restore, LeaseFence? fence, CancellationToken cancellationToken);
 
-    /// <summary>CLAIMREOPEN: the first step of X11, closed to open.</summary>
+    /// <summary>Reopens a closed claim, the first step of the abandon from done to off.</summary>
     Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken);
 
     /// <summary>CLAIMREL with the certificate (<paramref name="ep"/>, <paramref name="terminal"/>).</summary>
@@ -35,7 +35,7 @@ internal interface IMoveClaim
 
     Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken);
 
-    /// <summary>Restores the surviving claim before abandoning an unpublished X1.</summary>
+    /// <summary>Restores the surviving claim before abandoning an unpublished start.</summary>
     Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) => Task.FromResult(false);
 
     /// <summary>Deletes this move's own pend of <paramref name="token"/> after a gate refused the start it was taken for.</summary>

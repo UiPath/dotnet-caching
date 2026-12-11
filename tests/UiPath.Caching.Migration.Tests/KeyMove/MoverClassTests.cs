@@ -2,7 +2,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// T-B15, the class part: what the mover moves and what it leaves, with exact counters, on the real scripts.
+// The class part: what the mover moves and what it leaves, with exact counters, on the real scripts.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class MoverClassTests(RedisFixture fixture)

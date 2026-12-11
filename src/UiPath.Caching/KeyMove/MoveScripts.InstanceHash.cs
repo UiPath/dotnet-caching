@@ -187,10 +187,7 @@ internal sealed partial class MoveScripts
     /// <summary>Whether a hash unit's value read over the field limit: it carries no digest, so no compare may rest on it.</summary>
     internal static bool IsOverLimit(RedisValue value) => value.StartsWith(OverLimitPrefix);
 
-    /// <summary>
-    /// SNAP of a hash: <see cref="InstanceSnapshotAsync"/> with the fields of the hash as raw bytes and its digest as the value. A hash over
-    /// <paramref name="maxFields"/>, one with a field TTL, or a key of another type is refused with no fields; null when the identity refuses.
-    /// </summary>
+    /// <summary>SNAP of a hash: <see cref="InstanceSnapshotAsync"/> with the fields of the hash as raw bytes and its digest as the value. A hash over <paramref name="maxFields"/>, one with a field TTL, or a key of another type is refused with no fields; null when the identity refuses.</summary>
     internal async Task<InstanceHashSnapshot?> InstanceHashSnapshotAsync(InstanceWitnessKeys keys, string id, int maxFields)
     {
         if (!UsesScripts)

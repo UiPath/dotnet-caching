@@ -353,7 +353,6 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The fill when its plain NX lost, or when scripts are on and the script decides: the stored value is the answer.</summary>
-    /// <param name="reread">False once a fresh frame was read again: a second one fails the fill.</param>
     private async ValueTask<FillResult<T>> FillAfterNxAsync<T, TFormat, TDeadline>(CacheKey cacheKey, RedisKey redisKey, RedisValue serialized, TDeadline deadline, bool lost, TFormat format, FillFence fence, CancellationToken token, bool reread = true)
         where TFormat : struct, IValueFormat
         where TDeadline : struct, IWriteDeadline

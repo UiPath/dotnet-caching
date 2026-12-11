@@ -9,7 +9,7 @@ internal static class ConformanceScenarios
 
     private static readonly ScriptCall Setup = new(CtlSync) { Nonce = "g1" };
 
-    // The record of a core build at S3: a limit, and the identity as the binding.
+    // The record of a core build while copying: a limit, and the identity as the binding.
     private static readonly ScriptCall Limited = new(CtlSync) { Nonce = "g1", Limit = 100 };
 
     // A record that names the forward generation as its binding.

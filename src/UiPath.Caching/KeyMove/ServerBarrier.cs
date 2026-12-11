@@ -4,36 +4,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The barrier on the master that holds one owner key: it sends the writes and proves on the server that its WAIT ran on the connection that carried them.</summary>
-/// <remarks>
-/// <para>
-/// Each attempt resolves the owner's master and its ROLE, then runs the writes in one transaction that begins with <c>CLIENT ID</c> and <c>INFO</c>,
-/// sent to that master only (no redirect). WAIT, then <c>CLIENT ID</c>, <c>INFO</c> and ROLE run on the same server object afterwards. The
-/// attempt is confirmed only for the same client id, the same run id, the same replication id and a master: WAIT counts the offset of the connection it
-/// runs on, so a reconnect, a restart, or a demotion that resyncs and promotes again between the write and the WAIT shows in the proof, whatever events
-/// the client has or has not delivered yet.
-/// </para>
-/// <para>
-/// Anything short of that (an owner that moved, a failure, a MOVED or ASK answer, a WAIT of 0, a different proof) is not confirmed, and the next attempt
-/// sends the whole transaction and WAIT again, up to <see cref="Retries"/> times with no extra backoff; a repeat must rewrite what it confirms. An attempt
-/// repeats whole in two cases. Either it certainly applied nothing: an EXECABORT, a redirect, a connection error before EXEC was sent, or a transaction
-/// whose conditions failed. Or every transaction committed and the proof or the WAIT failed afterwards: the writes applied and are sent again by design,
-/// which is why queued writes must be safe to repeat. An EXEC whose reply never arrived (a dropped connection, a timeout after sending) is uncertain: the outcome is <c>NotConfirmed</c>, the writes are
-/// never replayed, and <see cref="LastError"/> holds the error. Once EXEC succeeded, a queued command that fails at run time means the transaction was partly applied: the outcome is <c>NotConfirmed</c>, the
-/// writes are never replayed, and <see cref="LastError"/> holds the command's error. Every queued command is observed by the barrier, and all must
-/// succeed before the outcome is confirmed. A way-back transition sends its writes once without a WAIT for a master that failed within <see cref="Episode"/>.
-/// </para>
-/// <para>
-/// <c>NoReplica</c> needs four facts: the deployment is configured without replicas, ROLE shows none, this instance never saw one, and the proof matches.
-/// A ROLE that is denied leaves the replicas unknown: WAIT of 1 or more with a matching proof confirms, and it is never <c>NoReplica</c>; the master check
-/// then reads <c>role:master</c> from the INFO of the write's transaction and from the INFO after the WAIT. INFO needs a
-/// connection with allowAdmin, and is sent without sections, since Redis 6 refuses more than one. Without allowAdmin nothing can be proven, so the
-/// writes run once, unbound, and the outcome is <c>NotConfirmed</c>; their errors are handled as above, never thrown.
-/// </para>
-/// </remarks>
-/// <param name="database">The view the owner key is routed through; WAIT runs on the master's own server connection.</param>
-/// <param name="owner">A key routed to the server the barrier covers, for example a control record.</param>
-/// <param name="clock">The monotonic clock of the episode.</param>
-/// <param name="replicaFree">Configured: the deployment runs without replicas. Never inferred from ROLE.</param>
 internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
 {
     private const string ClientCommand = "CLIENT";
@@ -82,18 +52,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
 
     /// <summary>Runs the writes in a transaction on the owner's master and returns once WAIT proves them on a replica, or the retries are spent.</summary>
-    /// <param name="queueWrites">
-    /// Queues the writes on the transaction it is given, without awaiting them: the barrier records the task of every command queued on it and observes each
-    /// one after the transaction ran. It runs again on every attempt, on a new transaction, so the queued writes must be safe to repeat: an attempt that
-    /// failed after some of its commands applied (a lost reply, a failed proof) is sent again whole.
-    /// </param>
-    /// <param name="wayBack">A way-back transition (X6, X7 to X10, an abandon).</param>
-    /// <param name="roster">The fixed promotion targets for writes that must survive promotion to any eligible replica.</param>
-    /// <remarks>
-    /// A batch whose transactions span masters goes through <see cref="WriteManyByKeyAndWaitAsync"/>, which splits it by master.
-    /// An error of the writes themselves (a refused command, a lost connection, a redirect, an EXECABORT, a queued command that failed at run time) makes the
-    /// attempt not confirmed and is never thrown. A run-time failure of a queued command after EXEC succeeded is not repeated, and is in <see cref="LastError"/>.
-    /// </remarks>
     public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionRoster? roster = null) =>
         RunAsync([queueWrites], owner, wayBack, new Tally(), roster: roster);
 
@@ -118,17 +76,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         RunAsync([queueWrites], owner, wayBack: false, new Tally(), verifyOwner);
 
     /// <summary>Runs several transactions on the owner's master, each carrying keys of one slot, and returns once one WAIT proves all of them on a replica, or the retries are spent.</summary>
-    /// <param name="writes">
-    /// One transaction each, queued as in <see cref="WriteAndWaitAsync"/>. Every key of every transaction must be routed to the master of the owner key: the
-    /// proof compares the client id of each transaction with the first one, so a transaction that ran on another connection shows as a different proof.
-    /// </param>
-    /// <param name="wayBack">A way-back transition (X6, X7 to X10, an abandon).</param>
-    /// <remarks>
-    /// The rules are those of <see cref="WriteAndWaitAsync"/>: every transaction begins with <c>CLIENT ID</c> and a plain <c>INFO</c>, all are sent to
-    /// the pinned master, one WAIT follows, and the proof (client id of every transaction, run id, replication id, role master) is read again after it. An
-    /// uncertain EXEC in any transaction is never replayed; a partly applied set is never replayed. A set repeats whole when it certainly applied nothing, or when
-    /// every transaction committed and the proof or the WAIT failed afterwards; the writes must be safe to repeat, since that repeat sends every committed transaction again.
-    /// </remarks>
     public Task<BarrierOutcome> WriteManyAndWaitAsync(IReadOnlyList<Action<ITransaction>> writes, bool wayBack)
     {
         ArgumentNullException.ThrowIfNull(writes);
@@ -141,15 +88,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     /// <summary>Runs several transactions, each carrying keys of one slot, and returns once every master that holds them proved its part on a replica, or the retries are spent.</summary>
-    /// <param name="writes">One keyed transaction each; the key says which master the transaction goes to, and is resolved when the call starts.</param>
-    /// <param name="wayBack">A way-back transition (X6, X7 to X10, an abandon).</param>
-    /// <remarks>
-    /// The transactions are split by the master that owns their key: each master gets its own batch, its own WAIT and its own proof, and retries on its own with the rules of
-    /// <see cref="WriteManyAndWaitAsync(IReadOnlyList{Action{ITransaction}}, bool)"/>. A key that cannot be resolved is sent through the client's routing and never confirms. The result is
-    /// <c>Confirmed</c> only when every master's part is confirmed (<c>NoReplica</c> when every part is), <c>NotConfirmed</c> when any part is not.
-    /// When one master committed a transaction of its part and another committed none, the batch is partly applied: the result is <c>NotConfirmed</c>,
-    /// <see cref="LastError"/> holds the error, and the caller must never send the batch again, since that would replay the committed part.
-    /// </remarks>
     public async Task<BarrierOutcome> WriteManyByKeyAndWaitAsync(IReadOnlyList<KeyedWrite> writes, bool wayBack)
     {
         ArgumentNullException.ThrowIfNull(writes);
@@ -402,7 +340,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     /// <summary>The writes in their transactions with no proof and no WAIT, for a connection that cannot prove one or a master that failed within the episode.</summary>
-    /// <remarks>An error is kept in <see cref="LastError"/>, never thrown: the outcome of these paths does not depend on it.</remarks>
     private async Task WriteOnceAsync(IReadOnlyList<Action<ITransaction>> writes, Tally tally)
     {
         var applied = 0;
@@ -576,13 +513,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     /// <summary>The proof of the connection the writes ran on, null when a transaction did not commit or ran elsewhere; or the first error of a queued write that ran, of an EXEC that may have applied, or of a partly applied set.</summary>
-    /// <remarks>
-    /// CLIENT ID and INFO are queued first in every transaction, so they run with the writes: the connection that answers them is the one that wrote. The public client
-    /// cannot pin a transaction to a chosen connection, so the batch holds by three facts: the endpoint resolved before and again after the writes, <c>NoRedirect</c> on every
-    /// EXEC, and the full proof (client id, run id, replication id, role) of every transaction compared with the first one's and, after the WAIT, with the proof of the server.
-    /// A set that certainly applied nothing repeats; one that committed while another failed or did not commit is partly applied, and is an error. A set that
-    /// fully committed returns its proof, and the caller repeats it whole when that proof or the WAIT fails.
-    /// </remarks>
     private async Task<(Proven? Proof, Exception? Error)> WriteAsync(IReadOnlyList<Action<ITransaction>> writes, Tally tally)
     {
         var (sent, failure) = DispatchWrites(writes);

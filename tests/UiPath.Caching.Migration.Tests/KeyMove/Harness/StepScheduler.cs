@@ -27,7 +27,6 @@ internal sealed class StepScheduler
         return go.Task;
     }
 
-    /// <returns>For each decision, the option chosen and how many there were.</returns>
     public async Task<List<(int Chosen, int Options)>> RunAsync(IReadOnlyList<Func<Task>> actors, Func<int, int, int> choose)
     {
         var tasks = StartActors(actors);

@@ -84,7 +84,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
 
     internal static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    // MB1, MB3, MB4: the reviewer's case.
+    // The reviewer's case.
     [Theory]
     [MemberData(nameof(AllReads))]
     public async Task After_adoption_a_UTC_step_back_keeps_no_frame_past_its_logical_life(Reading read, Scripts scripts)
@@ -143,7 +143,6 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         freshRead.Should().NotBeEmpty("the frame is read from the inner tier even while it is fresh");
     }
 
-    // MB4
     [Theory]
     [MemberData(nameof(BothScripts))]
     public async Task After_adoption_the_TTL_commands_answer_from_the_bound(Scripts scripts)
@@ -173,7 +172,6 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         h.TakeLog().Should().NotBeEmpty("after the bound the expiration asks Redis");
     }
 
-    // MB3
     [Theory]
     [MemberData(nameof(AllRoads))]
     public async Task A_copy_adopted_on_every_road_carries_its_bounds(Road road, Scripts scripts)
@@ -233,7 +231,6 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         await ShouldMissAsync(h, cache, Reading.Get, key);
     }
 
-    // MB3, LS1 to LS4
     [Theory]
     [MemberData(nameof(AllAnswers))]
     public async Task After_a_windowed_frame_an_Existed_or_Unchanged_answer_keeps_no_local_copy(Answer answer, Scripts scripts)
@@ -323,7 +320,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
 
         h.ClearLog();
         (await cache.GetAsync<string>(key, null, Ct)).Should().Be("A");
-        // Today's read first; the anchored read follows only when that one cannot end the frame (Task 2.3, G3).
+        // Today's read first; the anchored read follows only when that one cannot end the frame.
         FrameHarness.ReadSends(h.TakeLog()).Should().BeInRange(1, 2, "the next read sends one entry read");
         node.Entry(key).Should().BeAssignableTo<ObservedEntry>("and adopts with bounds");
 
@@ -332,7 +329,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         await ShouldMissAsync(h, cache, Reading.Get, key);
     }
 
-    // MB3, KT1, the control
+    // The control.
     [Theory]
     [MemberData(nameof(BothScripts))]
     public async Task Before_any_windowed_frame_an_Existed_answer_is_adopted_as_today(Scripts scripts)
@@ -354,7 +351,6 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         h.TakeLog().Should().BeEmpty();
     }
 
-    // MB2, OD37
     [Theory]
     [MemberData(nameof(AllFactories))]
     public async Task With_a_custom_entry_factory_a_windowed_frame_still_gets_the_librarys_entry(FactoryOn on, Scripts scripts)
@@ -384,7 +380,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         factory.Created.Should().BeGreaterThan(0, "a plain value still gets the factory's entry");
     }
 
-    // MB9, DA17, the control
+    // The control.
     [Theory]
     [MemberData(nameof(AllPlains))]
     public async Task A_plain_value_after_adoption_behaves_as_today(Plain plain, Scripts scripts)
@@ -406,7 +402,6 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         h.TakeLog().Should().BeEmpty();
     }
 
-    // MB8, OW3
     [Theory]
     [MemberData(nameof(AllGenerated))]
     public async Task A_rehydrate_of_an_observed_entry_writes_only_its_generators_value(Generated generated, Scripts scripts)
@@ -655,7 +650,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
 
         got.Found.Should().BeFalse("the key has 56 seconds left, inside the window");
         got.Generated.Should().Be(read is Reading.Probe or Reading.BatchProbe);
-        // Today's read first; the anchored read follows only when that one cannot end the frame (Task 2.3, G3).
+        // Today's read first; the anchored read follows only when that one cannot end the frame.
         FrameHarness.ReadSends(log).Should().BeInRange(1, 2, "the local entry was not a hit: {0}", string.Join(",", log));
     }
 

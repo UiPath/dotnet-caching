@@ -2,11 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The control-checked scripts of the drain switch for set caches and streams. Each takes its data key and the control record of that key's slot, so it
-/// runs on one slot of one server. They have no transaction fallback: a server that refuses scripts gets <see cref="DrainScriptsRequiredException"/>.
-/// Each refuses with <see cref="ExitFenced"/> on a control fenced for an exit.
-/// </summary>
+/// <summary>The control-checked scripts of the drain switch for set caches and streams. Each takes its data key and the control record of that key's slot, so it runs on one slot of one server. There is no transaction fallback: a server that refuses scripts gets <see cref="DrainScriptsRequiredException"/>. Each refuses with <see cref="ExitFenced"/> on a control fenced for an exit.</summary>
 internal sealed partial class MoveScripts
 {
     internal const long DrainSideMismatch = -2;
@@ -209,8 +205,6 @@ internal sealed partial class MoveScripts
     private static readonly int MaxDrainMarkField = int.Parse(MaxDrainMarkBytes, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>SPRESENT: tests the member on the other side and refreshes that side's life in the same step.</summary>
-    /// <returns>The code, 1 present, 0 absent from an existing set, 2 no set, or -1 identity, -3 not durable, -2 the side is the target, -8 a bad px;
-    /// and the set's remaining life after the refresh, as PTTL gives it.</returns>
     public async Task<DrainPresence> SetPresentAsync(RedisKey set, RedisKey control, string id, string side, RedisValue member, long px)
     {
         var reply = await DrainEvaluateAsync(SetPresentScript, [set, control], [id, side, member, px]).ConfigureAwait(false);
@@ -218,18 +212,14 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SADDC: adds the member on the target side.</summary>
-    /// <param name="otherMayExist">Whether the other side may still exist; while it may, the target's life is only extended.</param>
-    /// <returns>1 added, 0 already a member; -1 identity, -3 not durable, -2 the side is not the target.</returns>
     public Task<long> SetAddAsync(RedisKey set, RedisKey control, string id, string side, RedisValue member, long px, bool otherMayExist) =>
         DrainLongAsync(SetAddScript, set, control, [id, side, member, px, Mode(otherMayExist)]);
 
     /// <summary>SEXPC: refreshes the life of a set on either side.</summary>
-    /// <returns>1 refreshed, 0 no set; -1 identity, -3 not durable.</returns>
     public Task<long> SetExpireAsync(RedisKey set, RedisKey control, string id, string side, long px, bool otherMayExist) =>
         DrainLongAsync(SetExpireScript, set, control, [id, side, px, Mode(otherMayExist)]);
 
     /// <summary>SREMC: removes members on either side.</summary>
-    /// <returns>The number removed; -1 identity, -3 not durable.</returns>
     public Task<long> SetRemoveAsync(RedisKey set, RedisKey control, string id, string side, IReadOnlyList<RedisValue> members)
     {
         ArgumentNullException.ThrowIfNull(members);
@@ -239,12 +229,10 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SDELD: deletes the other side's set when it still holds the approved number of members.</summary>
-    /// <returns>1 deleted, 0 no set; -4 the count changed; -1 identity, -3 not durable, -2 the side is the target.</returns>
     public Task<long> SetDiscardAsync(RedisKey set, RedisKey control, string id, string side, long approvedCount) =>
         DrainLongAsync(SetDiscardScript, set, control, [id, side, approvedCount]);
 
     /// <summary>XADDC: publishes on the target side only.</summary>
-    /// <returns>The new entry id, or the refusal: -1 identity, -3 not durable, -2 the side is not the target, -8 a bound that is not a whole number.</returns>
     public async Task<DrainPublish> StreamAddAsync(RedisKey stream, RedisKey control, string id, string side, long? maxLength, bool approximate, IReadOnlyList<NameValueEntry> fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
@@ -271,9 +259,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>STREAMRETIRE: deletes the other side's stream once drained, or once an approved discard still matches.</summary>
-    /// <param name="discard">The approved entry count (XLEN) and pending total, or null for the drain test.</param>
-    /// <param name="abandoned">Groups whose abandon is approved, each with the last-delivered id it was approved at; they are skipped by the drain test and the pending total only while they stay there.</param>
-    /// <returns>1 deleted, 2 already absent, 0 not drained; -4 the approved counts changed; -1 identity, -3 not durable, -2 the side is the target.</returns>
     public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
     {
         ArgumentNullException.ThrowIfNull(abandoned);
@@ -285,7 +270,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>STREAMGRPDEL: destroys groups of the other side's stream, under the control record's identity.</summary>
-    /// <returns>The number of groups destroyed; -1 identity, -3 not durable, -2 the side is the target.</returns>
     public Task<long> StreamGroupsDestroyAsync(RedisKey stream, RedisKey control, string id, string side, IReadOnlyList<string> groups)
     {
         ArgumentNullException.ThrowIfNull(groups);
@@ -295,8 +279,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>
-    /// <param name="cleanup">A cleanup retire after a way back to off; only then may the state's <c>nPop</c> be 0.</param>
-    /// <returns>1 set, 2 this move already has a mark and it is kept; -1 identity changed or not durable, -2 move or direction changed, -8 a bad field or <c>nPop</c> 0 without cleanup.</returns>
     public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup)
     {
         var field = CheckDrainMarkField(stream, side);

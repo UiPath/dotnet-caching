@@ -4,13 +4,7 @@ public static class ReservedRedisKeyspaceExtensions
 {
     private const string DistributedCacheOwner = "AddDistributedCache";
 
-    /// <summary>
-    /// Declares a keyspace this package occupies; call it from the package's own builder extension. The
-    /// keyspace is one segment of letters and digits. A different owner already on it is rejected, a repeat
-    /// by the same owner is ignored so a package can reserve from several registration methods, and keyspace
-    /// comparison is case-insensitive because the key strategy lowercases. <paramref name="owner"/> is
-    /// matched exactly, so qualify it with the package name.
-    /// </summary>
+    /// <summary>Declares a keyspace this package occupies; call it from the package's own builder extension. The keyspace is one segment of letters and digits. A different owner already on it is rejected, a repeat by the same owner is ignored, and comparison is case-insensitive because the key strategy lowercases. <paramref name="owner"/> is matched exactly, so qualify it with the package name.</summary>
     public static IServiceCollection ReserveRedisKeyspace(this IServiceCollection services, string keyspace, string owner)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -19,17 +13,11 @@ public static class ReservedRedisKeyspaceExtensions
         return services.Reserve(new ReservedRedisKeyspace(keyspace, owner));
     }
 
-    /// <summary>
-    /// Reserves the keyspace <c>AddDistributedCache</c> takes with its differentiator. The reservation is
-    /// marked by type rather than by owner, which is display text a caller could imitate.
-    /// </summary>
+    /// <summary>Reserves the keyspace <c>AddDistributedCache</c> takes with its differentiator, marked by type rather than by owner, which is display text a caller could imitate.</summary>
     internal static IServiceCollection ReserveDistributedCacheRedisKeyspace(this IServiceCollection services, string differentiator) =>
         services.Reserve(new ReservedRedisKeyspace(differentiator, DistributedCacheOwner, isDistributedCache: true));
 
-    /// <summary>
-    /// The declarations made so far. Only instance registrations are visible before the container exists,
-    /// so a reservation added any other way would be enforced at resolution but not at registration.
-    /// </summary>
+    /// <summary>The declarations made so far. Only instance registrations are visible before the container exists, so a reservation added any other way would be enforced at resolution but not at registration.</summary>
     internal static IEnumerable<IReservedRedisKeyspace> ReservedRedisKeyspaces(this IServiceCollection services)
     {
         foreach (var descriptor in services.Where(d => d.ServiceType == typeof(IReservedRedisKeyspace)))
@@ -42,11 +30,7 @@ public static class ReservedRedisKeyspaceExtensions
     internal static IEnumerable<IReservedRedisKeyspace> Validated(this IEnumerable<IReservedRedisKeyspace> reserved) =>
         reserved.Select(r => r as ReservedRedisKeyspace ?? throw Unsupported());
 
-    /// <summary>
-    /// The separator is only known once options bind, so this is where one keyspace containing another is
-    /// caught: with separator <c>'x'</c>, <c>"a"</c> and <c>"axb"</c> render the same key from <c>"bxk"</c>
-    /// and <c>"k"</c>.
-    /// </summary>
+    /// <summary>The separator is only known once options bind, so this is where one keyspace containing another is caught: with separator <c>'x'</c>, <c>"a"</c> and <c>"axb"</c> render the same key from <c>"bxk"</c> and <c>"k"</c>.</summary>
     internal static IReadOnlyList<IReservedRedisKeyspace> ValidatedFor(
         this IEnumerable<IReservedRedisKeyspace> reserved, char separator)
     {

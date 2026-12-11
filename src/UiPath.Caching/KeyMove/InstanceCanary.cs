@@ -2,13 +2,7 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The close canary of an instance group: in the forward copied state, a pass over the source for owned keys of the group, which the copy left none
-/// of. A key found there was written after the copy, so the close waits. The pass counts only when no instance changed while it ran.
-/// </summary>
-/// <remarks>A completed pass is reused for <paramref name="reuseFor"/> while the identity and the generations stay, since the gate reads it on every authorization.</remarks>
-/// <param name="reuseFor">Shorter than the gate's advert freshness, so reused evidence is never expired at the gate.</param>
-/// <param name="ownership">The key ownership of a group, as its mover sees it: a key only other groups own is not counted.</param>
+/// <summary>The close canary of an instance group: in the forward copied state, a pass over the source for owned keys of the group, which the copy left none of. A key found there was written after the copy, so the close waits; the pass counts only when no instance changed while it ran.</summary>
 internal sealed class InstanceCanary(
     InstanceMoverSides sides,
     Func<string, IReadOnlyList<MoveScan>> scans,

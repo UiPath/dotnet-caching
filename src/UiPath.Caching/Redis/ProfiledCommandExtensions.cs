@@ -9,7 +9,6 @@ namespace UiPath.Caching.Redis;
 [ExcludeFromCodeCoverage]
 public static class ProfiledCommandExtensions
 {
-
     internal static Lazy<RedisProfileFetcher> FetcherLazy { get; set; } = new(FetcherFactory);
     public static string GetCommandName(this IProfiledCommand profiledCommand)
     {
@@ -60,10 +59,7 @@ public static class ProfiledCommandExtensions
         return new RedisProfileFetcher();
     }
 
-    /// <summary>
-    /// Builds a delegate to get a property from an object. <paramref name="type"/> is cast to <see cref="Object"/>,
-    /// with the returned property cast to <see cref="Object"/>.
-    /// </summary>
+    /// <summary>Builds a delegate to get a field from an object, with the object and the returned field cast to <see cref="Object"/>.</summary>
     private static Func<object, object> BuildFieldGetter(Type type, FieldInfo fieldInfo)
     {
         var parameterExpression = Expression.Parameter(typeof(object), "value");
@@ -73,10 +69,7 @@ public static class ProfiledCommandExtensions
         return Expression.Lambda<Func<object, object>>(returnCastExpression, parameterExpression).Compile();
     }
 
-    /// <summary>
-    /// Builds a delegate to get a property from an object. <paramref name="type"/> is cast to <see cref="Object"/>,
-    /// with the returned property cast to <see cref="Object"/>.
-    /// </summary>
+    /// <summary>Builds a delegate to get a property from an object, with the object and the returned property cast to <see cref="Object"/>.</summary>
     private static Func<object, object> BuildPropertyGetter(Type type, PropertyInfo propertyInfo)
     {
         var parameterExpression = Expression.Parameter(typeof(object), "value");

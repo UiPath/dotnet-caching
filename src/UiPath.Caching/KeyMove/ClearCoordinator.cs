@@ -3,9 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Clear of one cache: the lock, the gate closed on every slot, the sweep, the check that no transition replaced the gates, and the reopen of its own close.</summary>
-/// <remarks>In off and done, and for a group with no state, it is the plain sweep with the two events.</remarks>
-/// <param name="stateScripts">The scripts over the view of the state hash, which holds the lock.</param>
-/// <param name="controlScripts">The scripts over the view that names control records.</param>
 internal sealed class ClearCoordinator(StateStore store, MoveScripts stateScripts, MoveScripts controlScripts, ControlRecordReader records, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time)
 {
     private const int Batch = 512;

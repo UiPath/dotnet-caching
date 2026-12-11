@@ -20,7 +20,5 @@ internal interface IKeyMoveHashCodec<T>
         return EncodeFields(fields, metadata);
     }
 
-    /// <param name="stored">The stored fields, system fields included.</param>
-    /// <param name="capped">False reads the hash whatever its size, as a read that serves it does; true applies the caps of a promotion.</param>
     DecodedHash<T> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true);
 }

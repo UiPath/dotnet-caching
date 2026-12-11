@@ -44,7 +44,6 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
 
     public static TheoryData<Scripts> BothScripts => [Scripts.Off, Scripts.On];
 
-    // MB3, KT4, LS1 to LS4
     [Theory]
     [MemberData(nameof(AllLost))]
     public async Task A_forwarding_tier_leaves_no_unbounded_copy_of_a_windowed_frame(Lost lost, Scripts scripts)
@@ -66,7 +65,6 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
         await ShouldMissAsync(h, node.Cache, Reading.Get, key);
     }
 
-    // Q14
     [Theory]
     [MemberData(nameof(BothScripts))]
     public async Task A_forwarding_tier_cannot_establish_an_observed_entrys_clock(Scripts scripts)
@@ -87,7 +85,6 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
         await ShouldMissAsync(h, node.Cache, Reading.Get, key);
     }
 
-    // KT4, AD3, OD36, OD38
     [Theory]
     [MemberData(nameof(AllLost))]
     public async Task A_forwarding_tier_pays_an_inner_read_for_every_read_of_a_plain_value(Lost lost, Scripts scripts)
@@ -113,14 +110,14 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
             node.Holds(key).Should().BeFalse();
         }
 
-        // A value this node writes keeps its copy (DA9).
+        // A value this node writes keeps its copy.
         var (written, _) = await h.KeyAsync();
         (await node.Cache.SetAsync(written, "w", FrameHarness.Long, Ct)).Should().BeTrue();
         h.ClearLog();
         (await node.Cache.GetAsync<string>(written, null, Ct)).Should().Be("w");
         h.TakeLog().Should().BeEmpty();
 
-        // On a RedisCache tier the same call keeps the copy at once (KT1, AD2).
+        // On a RedisCache tier the same call keeps the copy at once.
         var (ownKey, ownRaw) = await h.KeyAsync();
         await LoseAsync(h, own, lost, ownKey, ownRaw, windowed: false);
         own.Holds(ownKey).Should().BeTrue();
@@ -132,7 +129,7 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
         }
     }
 
-    // KT2, the nested control
+    // The nested control.
     [Theory]
     [MemberData(nameof(BothScripts))]
     public async Task A_nested_layered_cache_answers_for_its_inner_tier(Scripts scripts)
@@ -177,7 +174,7 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
         wrapped.Holds(plainKey).Should().BeFalse();
     }
 
-    // AD3, KT4: the entry rebuilt by the wrapper is not kept.
+    // The entry rebuilt by the wrapper is not kept.
     [Theory]
     [MemberData(nameof(AllRebuilt))]
     public async Task A_rebuilt_entry_from_an_unknown_tier_is_not_kept(RebuiltRead read, Scripts scripts)

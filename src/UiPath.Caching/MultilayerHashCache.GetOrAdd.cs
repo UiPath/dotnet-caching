@@ -27,13 +27,7 @@ internal sealed partial class MultilayerHashCache
         return GetOrAddInternalAsync(cacheKey, generator, writeExpiration, duration, rehydrateJitter: null, HashCacheSetOption.KeyReplace, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
     }
 
-    /// <summary>
-    /// Never returns <c>null</c>. A cache hit (real data or cached-empty marker) returns the stored
-    /// dictionary or an empty one; a cache miss invokes the generator and returns its result. The inner
-    /// cache may legally return <c>Found=true</c> with <c>Value=null</c> when only the
-    /// <c>_metadata_</c>-as-empty-marker is present; we collapse that to <see cref="Empty{T}"/> for the
-    /// caller, who can always iterate the result without a null check.
-    /// </summary>
+    /// <summary>Never returns <c>null</c>: a hit returns the stored dictionary or an empty one, and a miss invokes the generator and returns its result. The inner cache may return <c>Found=true</c> with <c>Value=null</c> when only the <c>_metadata_</c> empty marker is present; that collapses to <see cref="Empty{T}"/> so the caller can iterate without a null check.</summary>
     [OverloadResolutionPriority(1)]
     public ValueTask<IDictionary<string, T?>> GetOrAddAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, DateTimeOffset expiration, HashCacheSetOption? setOption, CachePolicy? policy, CancellationToken token = default)
     {
@@ -197,9 +191,6 @@ internal sealed partial class MultilayerHashCache
         return GetOrAddCoreAsync(cacheKey, StatefulCacheExtensions.BindHash(state, generator), expiration, effectiveDuration, rehydrateJitter, setOption, policy, seen, localMissed, token);
     }
 
-    /// <param name="expiration">The caller's write deadline, or null for a policy write, whose jittered deadline the miss path draws.</param>
-    /// <param name="seen">The local writes counter, read before the caller's first read of the local tier.</param>
-    /// <param name="localMissed">True when that read found nothing under the key, so the miss path need not read it again.</param>
     private ValueTask<IDictionary<string, T?>> GetOrAddInternalAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, DateTimeOffset? expiration, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, HashCacheSetOption setOption, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         // Not async: the miss path's lock delegates capture these parameters, and an async method would build that closure on a hit too.

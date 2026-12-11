@@ -2,10 +2,7 @@ using System.Xml.Linq;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// Guards the per-TFM dependency floors in Directory.Packages.props. Dependabot does not evaluate the
-/// $(TargetFramework) conditions, so a bump can land on the wrong floor while restore still succeeds.
-/// </summary>
+/// <summary>Guards the per-TFM dependency floors in Directory.Packages.props. Dependabot does not evaluate the $(TargetFramework) conditions, so a bump can land on the wrong floor while restore still succeeds.</summary>
 public class PackageVersionFloorTests
 {
     [Theory]
@@ -50,11 +47,7 @@ public class PackageVersionFloorTests
             "a package pinned both conditionally and unconditionally is ambiguous, which is what lets a bump land on the wrong line");
     }
 
-    /// <summary>
-    /// A floor only reaches a consumer through a shipped project, so that is what this checks: every
-    /// Microsoft.Extensions.* package a src project references has to be floored per TFM.
-    /// Packages only samples or tests reference are not in the published dependency groups at all.
-    /// </summary>
+    /// <summary>A floor only reaches a consumer through a shipped project, so every Microsoft.Extensions.* package a src project references has to be floored per TFM.</summary>
     [Fact]
     public void EveryShippedExtensionsPackageIsFloored()
     {

@@ -2,15 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The final-stage delete of an instance move: the mover's passes sweep L on the source, and a drained sweep stores <c>lswept</c> on the destination,
-/// only after every effect on either instance, the sweep's deletes included, is witnessed on the other, none is rolled, and the move's records are
-/// retired on both. There is no override.
-/// </summary>
-/// <remarks>
-/// A destination failover that loses <c>lswept</c> reopens the sweep state: the mover sweeps again, witnesses and retires whatever it deletes, and
-/// the sweeper stores it again. The host runs one step at a time.
-/// </remarks>
+/// <summary>The final-stage delete of an instance move: the mover's passes sweep the in-place keys on the source, and a drained sweep stores <c>lswept</c> on the destination only after every effect on either instance, the sweep's deletes included, is witnessed on the other, none is rolled, and the move's records are retired on both. There is no override.</summary>
 internal sealed class InstanceSweeper(
     string group,
     InstanceMover mover,

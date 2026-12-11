@@ -1,14 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The operator's report on whether the source of an instance move may be stopped (<c>src_retired</c>): <c>lswept</c> and <c>rel</c> stored, every fresh
-/// advert retired from the source for the whole soak, a source census with no set and no stream key, and no dependency without another destination.
-/// </summary>
-/// <remarks>
-/// A report, not a gate: nothing in the library acts on it. The soak starts again whenever a fresh advert is not retired, none is fresh, or the state's
-/// id changes, so a node that adopts late or lapses before it retires holds the stop back. A gap between two readings longer than the observe gap also
-/// starts it again, since nothing was sampled in between. The operator stops the source and never empties it.
-/// </remarks>
+/// <summary>The operator's report on whether the source of an instance move may be stopped (<c>src_retired</c>): <c>lswept</c> and <c>rel</c> stored, every fresh advert retired from the source for the whole soak, a source inventory with no set and no stream key, and no dependency without another destination.</summary>
 internal sealed class InstanceDecommission
 {
     internal const string NotSwept = "lswept";
@@ -28,7 +20,6 @@ internal sealed class InstanceDecommission
     private long _since;
     private long? _last;
 
-    /// <param name="observeGap">The longest time between two readings that the soak spans; default <see cref="DefaultObserveGap"/>.</param>
     public InstanceDecommission(string group, TimeSpan retireSoak, TimeProvider time, TimeSpan? observeGap = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
@@ -47,10 +38,6 @@ internal sealed class InstanceDecommission
     public static TimeSpan DefaultObserveGap { get; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Reads one round of evidence and reports what still holds the stop back; an empty list is <c>src_retired</c>.</summary>
-    /// <param name="state">The group's state on the destination; null when there is none.</param>
-    /// <param name="fresh">Every fresh node advert of the deployment.</param>
-    /// <param name="census">The source census of the group's database.</param>
-    /// <param name="blocking">The dependency inventory's keys and clients that have no other approved destination.</param>
     public InstanceDecommissionReport Observe(StateRecord? state, IReadOnlyList<NodeAdvert> fresh, InstanceInventory census, IReadOnlyList<string> blocking)
     {
         ArgumentNullException.ThrowIfNull(fresh);

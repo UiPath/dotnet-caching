@@ -3,13 +3,6 @@ using System.Net;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What one master of a side can do, as probed.</summary>
-/// <param name="EndPoint">The master the probe ran on.</param>
-/// <param name="Scripts">One script of the control record's hash commands ran.</param>
-/// <param name="Transactions">A watched transaction of the same commands executed.</param>
-/// <param name="Hashes">The hash commands of the control records ran outside a script.</param>
-/// <param name="Wait">A replica acknowledged a probe write.</param>
-/// <param name="Replicas">Null when the server refused ROLE.</param>
-/// <param name="EvictionPolicy">Null when the server refused to tell.</param>
 internal sealed record MasterCapabilities(
     EndPoint EndPoint,
     Version Version,

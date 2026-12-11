@@ -6,11 +6,7 @@ using UiPath.Caching.Tests.Broadcast;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// The memory cache registers on an entry's tokens, and detaches from them, under the entry's lock. A refresh event replaces
-/// the entry from inside the token's change callback, so a token that runs callbacks under the lock a registration takes
-/// deadlocks with a write committing the same key.
-/// </summary>
+/// <summary>A refresh event replaces the entry from inside the token's change callback, so a token that runs callbacks under the lock a registration takes deadlocks with a write committing the same key.</summary>
 public class MemoryCacheSetterDeadlockTests
 {
     private const string Key = "hot";

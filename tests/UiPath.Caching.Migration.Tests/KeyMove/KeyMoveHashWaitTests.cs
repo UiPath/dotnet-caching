@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// A write that starts while the group is held, and goes on in S1 or S2 once it is let through, is judged by the capability of L in the state it lands in, not in the one it started in.
+// A write that starts while the group is held, and goes on while preparing or switching once it is let through, is judged by the capability of L in the state it lands in, not in the one it started in.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveHashWaitTests(RedisFixture fixture)

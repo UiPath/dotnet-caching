@@ -71,10 +71,7 @@ internal sealed partial class RedisCache
         return StoreGeneratedUntilAsync(cacheKey, redisKey, value, until, anchor, format, run, token);
     }
 
-    /// <summary>
-    /// A store that holds an instant: <paramref name="until"/> is the frame expiration, the bound of every send and the run's expiration.
-    /// Each send takes the remainder of <paramref name="anchor"/> on both clocks plus the window of its form, and sends nothing once that remainder is not positive.
-    /// </summary>
+    /// <summary>A store that holds an instant: <paramref name="until"/> is the frame expiration, the bound of every send and the run's expiration. Each send takes the remainder of <paramref name="anchor"/> on both clocks plus the window of its form, and sends nothing once that remainder is not positive.</summary>
     private async ValueTask<bool> StoreGeneratedUntilAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, DateTimeOffset until, WriteAnchor anchor, TFormat format, IInFlightEnd<T?>? run, CancellationToken token)
         where TFormat : struct, IValueFormat
     {

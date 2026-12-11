@@ -24,9 +24,6 @@ internal sealed class ReadableFormats
 
     public static ReadableFormats AnyMigratingTo(ICacheValueSerializer migrateTo) => new(true, null, migrateTo);
 
-    /// <param name="write">The format the policy writes, always readable; null for JSON.</param>
-    /// <param name="jsonFallback">The write may turn into JSON while the node list holds the format back, so JSON stays readable.</param>
-    /// <param name="migrateTo">The format reads are rewritten into, or null for no migration.</param>
     public static ReadableFormats Resolve(ValueSerializerRegistry registry, IReadOnlyList<string> read, ICacheValueSerializer? write, bool jsonFallback, ICacheValueSerializer? migrateTo = null)
     {
         var json = write is null || jsonFallback;

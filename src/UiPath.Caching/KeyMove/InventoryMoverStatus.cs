@@ -4,10 +4,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What the leader reads from the inventory: the residue and the canary, with a successful drain requiring a finished mover pass.</summary>
-/// <remarks>The inventory runs off the step, one at a time per group, and the step reads the last one finished; a new one starts <see cref="ReuseFor"/> after the end of the last, or once a pending confirmation can be taken. A failed inventory is no evidence.</remarks>
-/// <param name="moverEvidence">When given, it replaces <paramref name="moverFinishedPass"/>: null for no finished pass, else the evidence the passes rest on (the identity and the unit topology), which the confirmation window is bound to.</param>
-/// <param name="confirmAfter">How long after it first saw the mover's passes clean the leader waits before it takes the primary inventory that proves them (the replica lag bound); null takes it at once.</param>
-/// <param name="moverFinishedPass">Whether the mover's own pass for the group finished after the acknowledgement of copying; null when there is no mover.</param>
 internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider time, Func<string, string, CancellationToken, Task<bool>>? moverFinishedPass = null, TimeSpan? confirmAfter = null, Func<string, string, CancellationToken, Task<string?>>? moverEvidence = null) : IMoverStatus
 {
     public static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(30);
@@ -20,7 +16,7 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
     {
         var direction = state.Direction;
 
-        // Before the copying acknowledgement a forward inventory has no canary count, so it cannot report. A reverse scan begun before its state's acknowledgement is no evidence once T3 is stamped.
+        // Before the copying acknowledgement a forward inventory has no canary count, so it cannot report. A reverse scan begun before its state's acknowledgement is no evidence once the copying state is acknowledged.
         if (BeforeAcknowledgement(state))
         {
             return null;

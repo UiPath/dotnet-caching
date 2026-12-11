@@ -8,7 +8,6 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
 
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
 
-    /// <param name="registeredCaches">The caches the nodes registered (<c>ca</c>), used only for off; preparing to done take the set from the surviving records.</param>
     public async Task<RecoveryResult> RecreateAsync(string group, IReadOnlyList<PeerIdentity> peers, IReadOnlyList<string> registeredCaches, ClaimFields? claim, CancellationToken cancellationToken, SequenceOptions? sequenceOptions = null)
     {
         if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not null)

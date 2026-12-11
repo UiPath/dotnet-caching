@@ -5,9 +5,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>A transition (TRANSIT, EPSYNC, barrier 1 with slot-map verification, COMMIT, barrier 2, DURABLE): each step is idempotent, so a run that stopped anywhere is resumed from the stored state.</summary>
-/// <remarks>Barriers use the dedicated writer connection. A possibly applied transaction is retried only by a later resume.</remarks>
-/// <param name="report">Told of <c>no_replica</c>, <c>barrier_failed</c>, <c>barrier_stuck</c> and <c>wait_skipped</c> with a detail text.</param>
-/// <param name="time">The clock of the barriers.</param>
 internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : ITransitionSequence
 {
     private const int SlotBatch = 256;
@@ -77,7 +74,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         return await CompleteAsync(group, episode, target.Id, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>X12 toward the last committed state (<c>prev</c>), legal only before the commit: refused when the state is durable, a node acknowledged it, or any record at its <c>ep</c> shows <c>dur=1</c>. Nothing was acted on, so the barriers are skipped at once.</summary>
+    /// <summary>The repair toward the last committed state (<c>prev</c>), legal only before the commit: refused when the state is durable, a node acknowledged it, or any record at its <c>ep</c> shows <c>dur=1</c>. Nothing was acted on, so the barriers are skipped at once.</summary>
     public async Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
         await using var probe = new Episode(topology, new SequenceOptions());

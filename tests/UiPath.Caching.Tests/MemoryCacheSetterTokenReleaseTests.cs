@@ -4,11 +4,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// A local entry's change token must leave the topic as soon as the entry is gone, before the write that displaced it
-/// returns. Left to the eviction callback, which runs on the thread pool, a rewritten key piles up dead tokens that
-/// every event fans out to, and that the pool only drains once the writers let it.
-/// </summary>
+/// <summary>A local entry's change token must leave the topic as soon as the entry is gone, before the write that displaced it returns. Left to the eviction callback on the thread pool, a rewritten key piles up dead tokens that every event fans out to.</summary>
 public class MemoryCacheSetterTokenReleaseTests
 {
 

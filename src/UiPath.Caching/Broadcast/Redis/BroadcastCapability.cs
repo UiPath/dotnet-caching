@@ -104,7 +104,6 @@ internal sealed partial class BroadcastCapability
     }
 
     /// <summary>A command of a topic was refused: the server does not run Streams, or this node may not.</summary>
-    /// <returns>Whether the refusal switched the state to Unsupported.</returns>
     public bool Refused(Exception exception) => RedisUtils.IsServerRefusal(exception) && Latch(StreamsState.Unsupported, $"a Streams command was refused: {Describe(exception)}");
 
     /// <summary>Pub/Sub was refused too, so a topic on the fallback has nowhere to go.</summary>
@@ -137,7 +136,6 @@ internal sealed partial class BroadcastCapability
     }
 
     /// <summary>SPUBLISH or SSUBSCRIBE was refused; the first one of the connector is logged, whichever topic met it.</summary>
-    /// <returns>Whether it was a refusal, so the caller switches to the literal channel.</returns>
     public bool ShardedPubSubRefused(Exception exception, ILogger logger)
     {
         if (!RedisUtils.IsServerRefusal(exception))
@@ -290,7 +288,6 @@ internal sealed partial class BroadcastCapability
         }
     }
 
-    /// <returns>Whether the probe decided.</returns>
     private async Task<bool> AttemptAsync(StreamsProbeSettings settings, RedisKey probeKey, CancellationToken stopToken)
     {
         await _connector.ConnectAsync(stopToken).ConfigureAwait(false);

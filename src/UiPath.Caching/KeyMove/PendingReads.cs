@@ -31,10 +31,8 @@ internal sealed class PendingReads
         }
     }
 
-    /// <returns>The read it started, or null when the previous read of <paramref name="key"/> has not finished.</returns>
     public Task<T>? TryStart<T>(EndPoint key, Func<Task<T>> start) => Begin(key, start, join: false);
 
-    /// <returns>The read of <paramref name="key"/> that is still out, so every caller gets its one result, or a new one.</returns>
     public Task<T> StartOrJoin<T>(EndPoint key, Func<Task<T>> start) => Begin(key, start, join: true)!;
 
     // Once per read, when it starts: whatever a read that nobody waits for any longer throws is taken, so it never surfaces as an unobserved exception.

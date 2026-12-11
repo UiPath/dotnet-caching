@@ -2,7 +2,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
 
-// L1 to L5: the life a moved value may have, from the key's TTL and the frame of the value.
+// The life a moved value may have, from the key's TTL and the frame of the value.
 public sealed class MovedLifeTests
 {
     private static readonly DateTimeOffset At = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);

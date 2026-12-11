@@ -4,10 +4,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What one side of a move can do, as probed on each of its masters; each side picks script or fallback alone.</summary>
-/// <param name="Masters">Every primary the side's view reaches, each probed alone: one older or restricted master decides for the side.</param>
-/// <param name="SlotEnforced">A cross-slot two-key script is refused, so the side uses per-slot records and the tag table whatever its server type says.</param>
-/// <param name="Denied">Command refusals reported for the operator, each as <c>command@endpoint</c>.</param>
-/// <param name="Unreachable">Primaries the view lists that were not connected; each is a failure, never dropped from the probe or the scan.</param>
 internal sealed record SideCapabilities(
     IReadOnlyList<MasterCapabilities> Masters,
     ScanMode Scan,
@@ -36,7 +32,7 @@ internal sealed record SideCapabilities(
     /// <summary>Every master accepts <c>XADD</c> and <c>XREADGROUP</c>.</summary>
     public bool Streams => Masters.All(static m => m.Streams);
 
-    /// <summary>Every master has Redis append-only file persistence enabled, as required by the T3 durability preflight.</summary>
+    /// <summary>Every master has Redis append-only file persistence enabled, as the durability preflight requires.</summary>
     public bool AppendOnlyPersistence => Masters.All(static m => m.AppendOnlyPersistence == true);
 
     /// <summary>The side's routed subscriber accepted <c>PUBLISH</c> and <c>SUBSCRIBE</c> on the probe channel.</summary>
@@ -84,12 +80,10 @@ internal sealed record SideCapabilities(
     }
 
     /// <summary>Reports preflight failures with the server side that failed.</summary>
-    /// <remarks>WAIT and the commands that can prove it are optional for the default tier.</remarks>
     public static IReadOnlyList<string> Gate(SideCapabilities source, SideCapabilities destination) =>
         [.. source.Failures("src"), .. destination.Failures("dst")];
 
     /// <summary>Every reason this side fails the gate, named by side.</summary>
-    /// <remarks>A side that does not use scripts (any master lacks them) takes the fallback on every master, so each needs it, not only the one without scripts.</remarks>
     public IEnumerable<string> Failures(string side)
     {
         foreach (var endpoint in Unreachable)

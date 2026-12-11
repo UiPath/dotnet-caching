@@ -24,10 +24,8 @@ internal interface IPathClient<T>
 
     ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken);
 
-    /// <param name="deadline">Null means no expiry.</param>
     ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken);
 
-    /// <param name="deadline">Null means no expiry.</param>
     ValueTask<AddResult> TryCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken);
 
     ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken);

@@ -20,10 +20,7 @@ public static class MessagePackCachingBuilderExtensions
     }
 
     /// <summary>Reads MessagePack and JSON events; <paramref name="write"/> true writes MessagePack once every live node can read it, false always writes JSON.</summary>
-    /// <remarks>
-    /// Registers the event format through <see cref="EventFormatBuilderExtensions.AddEventFormat"/>, which keeps the JSON decoder and wraps the JSON formatter whether
-    /// <c>AddCloudEvents</c> is called before or after it. A second call throws; so does a call beside another event format that writes.
-    /// </remarks>
+    /// <remarks>Works whether <c>AddCloudEvents</c> is called before or after it. A second call throws; so does a call beside another event format that writes.</remarks>
     public static ICachingBuilder AddMessagePackEvents(this ICachingBuilder builder, bool write)
     {
         ArgumentNullException.ThrowIfNull(builder);

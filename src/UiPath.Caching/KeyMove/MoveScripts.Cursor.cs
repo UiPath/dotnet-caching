@@ -17,9 +17,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>Stores a scan unit's cursor and, when its pass has finished, the pass record, only while <paramref name="token"/> holds the unit's lease, and extends that lease.</summary>
-    /// <param name="cursor">The cursor to keep; empty deletes it, which is how a finished pass leaves no cursor.</param>
-    /// <param name="pass">The pass record to store; empty stores none.</param>
-    /// <returns><see cref="UnitStepWritten"/>, or <see cref="UnitLeaseLost"/> when another runner holds the lease or it lapsed.</returns>
     public async Task<long> UnitStepAsync(RedisKey lease, RedisKey cursorKey, RedisKey passKey, string token, long leaseMilliseconds, string cursor, string pass, long cursorMilliseconds, long passMilliseconds)
     {
         var reply = await EvaluateAsync(UnitStepScript, [lease, cursorKey, passKey], [token, leaseMilliseconds, cursor, pass, cursorMilliseconds, passMilliseconds]).ConfigureAwait(false);

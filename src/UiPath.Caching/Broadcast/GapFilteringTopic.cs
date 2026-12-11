@@ -1,9 +1,6 @@
 namespace UiPath.Caching.Broadcast;
 
-/// <summary>
-/// The topic a custom change token factory is handed for a cache that keeps its entries over a subscription gap: its
-/// observers hear a known loss but not a gap, which that factory has no other way to learn the cache chose.
-/// </summary>
+/// <summary>The topic a custom change token factory gets for a cache that keeps its entries over a subscription gap: observers hear a known loss but not a gap.</summary>
 internal sealed class GapFilteringTopic(ITopic<ICacheEvent> inner) : ITopic<ICacheEvent>, ITopicSubscriptionState
 {
     event Action<Exception>? ITopic<ICacheEvent>.Refused

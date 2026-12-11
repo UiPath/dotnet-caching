@@ -13,12 +13,7 @@ internal sealed class ValueRewriter(ISerializerProxy<byte[]> json, ValueSerializ
     /// <summary>Whether a headerless value can be checked at all; with an unmarked custom proxy none can.</summary>
     public bool ComparesHeaderless => _proxyIsHeaderFree;
 
-    /// <summary>
-    /// False, with an empty <paramref name="payload"/>, for a value that is not one to rewrite or that would change; otherwise the value in the target's format,
-    /// which the caller disposes after the write has completed. The value is read from <paramref name="original"/> here, so the caller's own object is never touched,
-    /// and the payload is read back and checked too, so a target that cannot carry the type is found out.
-    /// </summary>
-    /// <remarks>Throws what the target serializer throws.</remarks>
+    /// <summary>False, with an empty <paramref name="payload"/>, for a value that is not one to rewrite or that would change; otherwise the value in the target's format, which the caller disposes after the write has completed. The value is read from <paramref name="original"/> here, so the caller's own object is never touched, and the payload is read back and checked too, so a target that cannot carry the type is found out.</summary>
     public bool TryReencode<T>(byte[] original, ICacheValueSerializer target, out SerializedPayload payload)
     {
         payload = default;

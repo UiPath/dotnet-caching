@@ -6,7 +6,6 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
-/// <param name="topicNames">The topics the node must hear before it is ready; the first one's doorbell is the one <see cref="BarrierAsync"/> rings for the node.</param>
 internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true)
 {
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -27,7 +26,6 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
         ["Caching:Broadcast:RedisPubSub:SubscriberDueTime"] = "00:00:00",
     };
 
-    /// <param name="own">The node's signals when it is both publisher and subscriber: it does not answer its own doorbell, so another's is rung for it.</param>
     public static async Task BarrierAsync(ITopic<ICacheEvent> publisher, ITopic<ICacheEvent> subscriber, CancellationToken token, RedisTopicSignals? own = null)
     {
         var id = Guid.NewGuid().ToString("N");

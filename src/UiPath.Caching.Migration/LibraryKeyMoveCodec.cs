@@ -1,7 +1,6 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>The key move codec of one side, over a cache's own write and read code.</summary>
-/// <param name="policy">The write policy of each encode, read at that encode; null writes the cache's default format.</param>
 internal sealed class LibraryKeyMoveCodec<T>(IByteCodecCache cache, int maxValueBytes, Func<WriteLease>? policy = null) : IKeyMoveCodec<T>
     where T : class
 {

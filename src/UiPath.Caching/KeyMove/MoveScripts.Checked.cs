@@ -146,7 +146,6 @@ internal sealed partial class MoveScripts
         return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, tokenLifetime, journal, null, cancellationToken);
     }
 
-    /// <param name="owned">Checked before the script and before each watched attempt; false ends the effect with <see cref="OwnershipLostException"/>.</param>
     internal Task<CheckedMoveResult> PersistentCheckedEffectAsync(
         CheckedMoveKeys keys,
         CheckedMoveExpectation expected,
@@ -256,8 +255,6 @@ internal sealed partial class MoveScripts
     internal async Task<bool> WriteLeavesSideUnansweredAsync(RedisKey key, bool memoryBound = true) => await WriteRefusalAsync(key, memoryBound).ConfigureAwait(false) is not null;
 
     /// <summary>The error a write of nothing to <paramref name="key"/> gets when the primary cannot serve it, else null; the write leaves any value, life or absence as it is.</summary>
-    /// <param name="memoryBound">True when the discarded transaction stores data, so the server also refuses it for memory: the probe is then <c>SETRANGE</c>, and so it is below Redis 7.4, where a full memory discards every transaction. Otherwise it is <c>HDEL</c> of a field that is never there, which Redis does not refuse for memory, so a full memory is not blamed for a discard of deletes alone. That holds for Redis from 7.4 and Valkey from 8.1, picked by product (<see cref="QueuesDeletes(ProductVariant, string?, Version?)"/>).</param>
-    /// <remarks>A user without the grant for the probe command gets <c>NOPERM</c>, which is no refusal to serve, so a queue-time refusal stays unblamed for that user.</remarks>
     internal async Task<Exception?> WriteRefusalAsync(RedisKey key, bool memoryBound = true)
     {
         try

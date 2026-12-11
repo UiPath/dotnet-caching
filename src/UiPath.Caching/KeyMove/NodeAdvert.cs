@@ -57,7 +57,6 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     }
 
     /// <summary>The token of a node that has never read a durable state of the group; it reads as no identity, as <c>&lt;g&gt;@0</c> does.</summary>
-    /// <remarks>A node that adopted a source sample without a durable read also shows it; the force init epoch's server clock term stays above that node's epoch.</remarks>
     public static string NoState(string group) => $"{group}@-";
 
     /// <summary>The token of a node that stopped every use of the source of the group's instance move.</summary>

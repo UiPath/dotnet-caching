@@ -94,8 +94,7 @@ public class QueueCacheCollectionExtensionsTests
         services.Should().Contain(d =>
             d.ServiceType == typeof(IQueueCacheProvider) &&
             d.ImplementationType == typeof(InMemoryRedisQueueCacheProvider));
-        // The multilayer provider resolves its Redis L2 through the factory, so the Redis backing
-        // is co-registered.
+        // The multilayer provider resolves its Redis L2 through the factory, so the Redis backing is co-registered.
         services.Should().Contain(d =>
             d.ServiceType == typeof(IQueueCacheProvider) &&
             d.ImplementationType == typeof(RedisQueueCacheProvider));

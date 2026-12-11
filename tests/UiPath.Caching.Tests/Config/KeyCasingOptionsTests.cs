@@ -11,10 +11,7 @@ public class CacheKeyDefaultCasingCollection;
 [Collection("CacheKeyDefaultCasing")]
 public class KeyCasingOptionsTests
 {
-    /// <summary>
-    /// The section-only overload must bind <see cref="CacheOptions"/>; passing the binder positionally made it
-    /// land on the builder parameter, leaving the section unread and the casing silently at its default.
-    /// </summary>
+    /// <summary>The section-only overload must bind <see cref="CacheOptions"/>; passing the binder positionally made it land on the builder parameter, leaving the section unread and the casing silently at its default.</summary>
     [Fact]
     public void Section_only_overload_binds_key_casing()
     {
@@ -38,10 +35,7 @@ public class KeyCasingOptionsTests
         }
     }
 
-    /// <summary>
-    /// Configuration binds enums numerically without validating them, and treating an unknown value as
-    /// sensitive would silently stop lowercasing and relocate every key.
-    /// </summary>
+    /// <summary>Configuration binds enums numerically without validating them, and treating an unknown value as sensitive would silently stop lowercasing and relocate every key.</summary>
     [Fact]
     public void Unsupported_key_casing_value_fails_fast()
     {
@@ -76,10 +70,7 @@ public class KeyCasingOptionsTests
         CacheKey.DefaultCasing.Should().Be(CacheKeyCasing.Insensitive);
     }
 
-    /// <summary>
-    /// Options registered after AddCaching bypass the eager seed and reach only the PostConfigure callback, so
-    /// that callback validates too — otherwise resolving options succeeds and the next key built throws.
-    /// </summary>
+    /// <summary>Options registered after AddCaching bypass the eager seed and reach only the PostConfigure callback, so that callback validates too; otherwise resolving options succeeds and the next key built throws.</summary>
     [Fact]
     public void Unsupported_key_casing_configured_after_AddCaching_fails_fast()
     {
@@ -93,10 +84,7 @@ public class KeyCasingOptionsTests
         act.Should().Throw<OptionsValidationException>().WithMessage("*KeyCasing*unsupported value 3*");
     }
 
-    /// <summary>
-    /// Post-configure callbacks run in registration order, so seeding from one would leave the global default
-    /// at whatever was seeded first while the resolved options reported the consumer's later value.
-    /// </summary>
+    /// <summary>Post-configure callbacks run in registration order, so seeding from one would leave the global default at whatever was seeded first while the resolved options reported the consumer's later value.</summary>
     [Fact]
     public void Casing_post_configured_after_AddCaching_still_reaches_the_global_default()
     {

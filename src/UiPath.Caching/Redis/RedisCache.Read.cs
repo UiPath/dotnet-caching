@@ -272,15 +272,7 @@ internal sealed partial class RedisCache
     private static KeyValuePair<CacheKey, T?>[] GetDefaultValues<T>(CacheKey[] keys) =>
         [.. keys.Select(k => new KeyValuePair<CacheKey, T?>(k, default))];
 
-    /// <summary>
-    /// Tri-state read: <c>IsNull</c> -> miss; <c>Length == 0</c> -> cached-null hit (only honored when
-    /// <c>CacheNullValues</c> is on); non-empty -> deserialize. Legacy round-trip to <c>default(T)</c>
-    /// is also treated as a miss when the option is off. A frame is judged by <paramref name="life"/>: null, then a tombstone, then the frame, then the inner value.
-    /// </summary>
-    /// <param name="undecoded">Stored bytes were present but gave no value.</param>
-    /// <param name="frame">What the read learned from a frame; see <see cref="FrameRead"/>.</param>
-    /// <param name="offerRewrite">False for bytes that were never read from <paramref name="key"/>, which no rewrite may be queued for.</param>
-    /// <param name="quiet">True for a decode that is not a read: a miss is not logged or counted, and no serializer read is counted.</param>
+    /// <summary>Tri-state read: <c>IsNull</c> is a miss; <c>Length == 0</c> is a cached-null hit (only honored when <c>CacheNullValues</c> is on); non-empty is deserialized. A legacy round-trip to <c>default(T)</c> is also a miss when the option is off. A frame is judged by <paramref name="life"/>: null, then a tombstone, then the frame, then the inner value.</summary>
     private (bool Found, T? Value, int Unreadable) InterpretReadResult<T, TFormat>(RedisKey key, RedisValue value, KeyLife life, TFormat format, out bool undecoded, out FrameRead frame, bool offerRewrite = true, bool quiet = false)
         where TFormat : struct, IValueFormat
     {
@@ -493,7 +485,6 @@ internal sealed partial class RedisCache
     }
 
     // GenerateAndStoreAsync carries an inlined copy of this read; a change to one goes in both.
-    /// <returns>Windowed: the value came out of a frame with a window, which a run reports with no deadline.</returns>
     private async ValueTask<(bool Found, T? Value, bool Windowed)> ReadGetOrAddProbeAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {

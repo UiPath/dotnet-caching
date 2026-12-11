@@ -2,11 +2,7 @@ namespace UiPath.Caching.Redis;
 
 internal static partial class FrameScripts
 {
-    /// <summary>
-    /// The read of the key commands, in one step and without a write. KEYS[1] is the key. It answers the class of the value
-    /// (0 no key, 1 any value that is no frame with a window, 2 a frame with a window by the whole grammar, 3 a tombstone), the first 15 bytes of a frame of class 2
-    /// (its frame expiration and window) and the PTTL. A key of another type is class 1; any other error of the read raises.
-    /// </summary>
+    /// <summary>The read of the key commands, in one step and without a write; KEYS[1] is the key. It answers the class of the value (0 no key, 1 any value that is no frame with a window, 2 a frame with a window by the whole grammar, 3 a tombstone), the first 15 bytes of a class 2 frame (its frame expiration and window) and the PTTL. A key of another type is class 1; any other error of the read raises.</summary>
     internal const string KeyRead = """
         local t = redis.call('PTTL', KEYS[1])
         if t == -2 then return {0, '', t} end

@@ -1,7 +1,6 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>The versions a delete of a versioned cache reaches besides the node's own: the previous version and the durable set of its group.</summary>
-/// <remarks>Read on every delete: while the durable set does not change, the same array comes back and nothing is allocated.</remarks>
 internal sealed class VersionUnion
 {
     private readonly string _own;

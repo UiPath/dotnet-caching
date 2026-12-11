@@ -8,7 +8,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>A router Clear of a versioned cache with no key move, on a real server: v2 is the own version, v1 the previous one, v9 a dead one, and another cache shares the scan pattern.</summary>
-/// <param name="connectorPrefix">The connection's key prefix, which every key of the library path carries; the source's own keys do not.</param>
 internal sealed class VersionClearScenario(string connection, string connectorPrefix) : IAsyncDisposable
 {
     private readonly string _name = $"vc{Guid.NewGuid():N}"[..12];

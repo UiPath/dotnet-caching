@@ -90,7 +90,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Sets a hold field on an existing state hash and never creates the hash.</summary>
-    /// <returns>1 written (also a repeat); 0 when there is no hash; <see cref="LeaseNotHeld"/> when a fence is given and its lease is not the caller's.</returns>
     public async Task<long> HoldSetAsync(RedisKey state, string field, string reason, LeaseFence? fence = null)
     {
         var protect = field == StateFields.HoldAuto;
@@ -104,14 +103,12 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Deletes hold fields from an existing state hash; with a fence, only for the holder of the lease.</summary>
-    /// <returns>1 when the hash exists; 0 when there is none; <see cref="LeaseNotHeld"/> when the lease is not the caller's.</returns>
     public async Task<long> HoldClearAsync(RedisKey state, LeaseFence? fence, params string[] fields) =>
         (await HoldClearAsync(state, fence, protect: false, fields).ConfigureAwait(false)).Code;
 
     public async Task<long> HoldClearAutomaticAsync(RedisKey state, LeaseFence? fence) =>
         (await HoldClearAsync(state, fence, protect: true, [StateFields.HoldAuto]).ConfigureAwait(false)).Code;
 
-    /// <returns><see cref="LeaseAcquired"/>, <see cref="LeaseRenewed"/> or <see cref="LeaseHeldByAnother"/>.</returns>
     public async Task<long> LeaseAsync(RedisKey lease, string token, long ttlMilliseconds)
     {
         var reply = await EvaluateAsync(LeaseScript, [lease], [token, ttlMilliseconds]).ConfigureAwait(false);

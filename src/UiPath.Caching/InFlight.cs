@@ -4,7 +4,6 @@ using System.Runtime.ExceptionServices;
 namespace UiPath.Caching;
 
 /// <summary>One run of the work per key at a time: concurrent callers for the same key join the run in progress and share its result or its failure.</summary>
-/// <remarks>The shared work runs on its own token, cancelled once every caller still waiting has cancelled; a caller that cancels stops waiting without cancelling it for the others.</remarks>
 internal sealed class InFlight<TKey, TResult>
     where TKey : notnull
 {
@@ -72,7 +71,6 @@ internal sealed class InFlight<TKey, TResult>
     }
 
     /// <summary>As <see cref="TryReserve"/>, with a lookup of the key first, so a caller that finds a run allocates none. For a caller whose token cannot cancel and that runs the work itself.</summary>
-    /// <remarks>Nothing can cancel or abandon a reserved run, as for the starter of <see cref="RunAsync{TState}(TKey, TState, Func{TState, IInFlightRun, ValueTask{TResult}}, CancellationToken)"/> with such a token, who never leaves. The starter awaits its own work, so the run builds no task for it.</remarks>
     public bool TryStart(TKey key, [NotNullWhen(true)] out IInFlightEnd<TResult>? run)
     {
         if (_flights.ContainsKey(key))
@@ -199,7 +197,6 @@ internal sealed class InFlight<TKey, TResult>
         }
     }
 
-    /// <remarks>Locks on itself: the class is internal and sealed, reaches other code only through its interfaces, and nothing else locks a run, so a separate lock object would only cost an allocation per run.</remarks>
     internal sealed class Flight(InFlight<TKey, TResult> owner, TKey key, bool reserved = false, bool cancellable = true) : IInFlightEnd<TResult>, IDisposable
     {
         private readonly CancellationTokenSource? _cancellation = reserved || !cancellable ? null : new();
@@ -348,7 +345,6 @@ internal sealed class InFlight<TKey, TResult>
         void IInFlightEnd<TResult>.Fail(Exception failure) => Finish(default!, failure);
 
         /// <summary>Starts the work. One that succeeds before it first yields completes here, without the state machine an async method would build.</summary>
-        /// <param name="workEnds">The work ends the run itself before its task completes, so that task is the starter's; otherwise the run ends it when it completes.</param>
         public void Run<TState>(TState state, Func<TState, Flight, ValueTask<TResult>> work, bool workEnds)
         {
             ValueTask<TResult> pending;

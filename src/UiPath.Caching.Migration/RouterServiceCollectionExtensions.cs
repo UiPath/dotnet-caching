@@ -208,8 +208,6 @@ public static class RouterServiceCollectionExtensions
     }
 
     /// <summary>The stack's Redis options: set here only, never bound from configuration, so the validator can check them without building the stack.</summary>
-    /// <param name="replayLimit">The router section's <c>Redis:DisconnectedWriteReplayLimit</c>, the one stack setting it passes through.</param>
-    /// <param name="groupsCanCutOver">The router has a write format setting, so a group can write the library's format.</param>
     internal static void ConfigureStackRedis(RedisCacheOptions options, int replayLimit = 0, bool groupsCanCutOver = false)
     {
         options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
@@ -229,7 +227,6 @@ public static class RouterServiceCollectionExtensions
     internal static int ReadReplayLimit(IConfigurationSection router) => router.GetValue<int?>(ReplayLimitSetting) ?? 0;
 
     /// <summary>The topic is removed first, so its reader is gone before the group is, and cannot make it again.</summary>
-    /// <remarks>The connection is awaited, never read synchronously, so a Redis that cannot be reached leaves a task the caller's bound covers.</remarks>
     internal static async Task ReleaseTopicAsync(ITopicProvider topics, IRedisConnector connector, RedisKey stream, string group, TopicKey key, CancellationToken cancellationToken)
     {
         topics.Remove(key);

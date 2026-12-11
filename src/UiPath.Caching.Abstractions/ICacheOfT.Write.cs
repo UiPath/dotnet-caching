@@ -105,11 +105,7 @@ public partial interface ICache<T>
 
     ValueTask<bool> SetAsync(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CancellationToken token = default);
 
-    /// <summary>
-    /// Typed façade over
-    /// <see cref="ICache.TryAddAsync{T}(CacheKey, T, TimeSpan, CachePolicy, CancellationToken)"/>;
-    /// see that member for the contract. A successful add announces to peers.
-    /// </summary>
+    /// <summary>Typed façade over <see cref="ICache.TryAddAsync{T}(CacheKey, T, TimeSpan, CachePolicy, CancellationToken)"/>; see that member for the contract. A successful add announces to peers.</summary>
     ValueTask<bool> TryAddAsync(CacheKey cacheKey, T? value, CancellationToken token = default);
 
     /// <inheritdoc cref="TryAddAsync(CacheKey, T, CancellationToken)"/>
@@ -118,7 +114,6 @@ public partial interface ICache<T>
         TryAddAsync(cacheKey.ToCacheKey(), value, token);
 
     /// <inheritdoc cref="TryAddAsync(CacheKey, T, CancellationToken)"/>
-    /// <param name="expiration">Lifetime of the entry if it is created.</param>
     ValueTask<bool> TryAddAsync(CacheKey cacheKey, T? value, TimeSpan expiration, CancellationToken token = default);
 
     /// <inheritdoc cref="TryAddAsync(CacheKey, T, TimeSpan, CancellationToken)"/>

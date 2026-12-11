@@ -547,7 +547,6 @@ internal sealed class RouterMoveClaim(
         return outcome is ClaimOutcome.Done or ClaimOutcome.DoneUnconfirmed;
     }
 
-    /// <param name="retryRevision">True when a moved PEND revision means another PEND raced the read, so the next round reads again.</param>
     private async Task<ClaimOutcome> WriteAsync(LeaseFence? fence, Func<Task<ClaimResult>> write, CancellationToken cancellationToken, bool retryRevision = false)
     {
         try

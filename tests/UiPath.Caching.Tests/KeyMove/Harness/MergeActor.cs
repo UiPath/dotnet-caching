@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Tests.KeyMove.Harness;
 
-// A field merge on a hash in S1(rev). The specified protocol fails the merge closed. The HolderRule fault instead merges on the side holding the key and deletes the other copy.
+// A field merge on a hash while returning. The specified protocol fails the merge closed. The HolderRule fault instead merges on the side holding the key and deletes the other copy.
 internal sealed record MergeActor(string Name, int Node, int Key, string Field, string Value) : Actor(Name, Node)
 {
     private const string Control = ShardStore.ControlKey;

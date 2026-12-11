@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The registered scan patterns, ownership predicates and caller key mappings.</summary>
-/// <remarks>Ownership is judged across all registrations. A key claimed by two caches is ambiguous and never moved.</remarks>
 internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null) : IGroupKeySpace
 {
     internal const string UnownedKey = "unowned_source_key";

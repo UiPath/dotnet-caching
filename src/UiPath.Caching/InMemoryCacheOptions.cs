@@ -48,17 +48,7 @@ public class InMemoryCacheOptions : IMultilayerCacheOptions, IMemoryCacheOptions
 
     public TimeSpan? LocalSingleFlightTimeout { get; set; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>
-    /// The following five properties (<see cref="DistributedLockEnabled"/>,
-    /// <see cref="DistributedLockTimeout"/>, <see cref="DistributedLockExpiry"/>,
-    /// <see cref="DistributedLockSkipReread"/>, <see cref="LockKeyStrategy"/>) are inert for this provider's runtime behavior — the in-memory
-    /// cache has no cross-node lock to acquire. They exist only to satisfy the
-    /// <see cref="IMultilayerCacheOptions"/> contract; setting them does not change cache behavior.
-    /// Note: shape and cross-property validation still applies at registration time, so
-    /// out-of-range values (e.g. negative <see cref="DistributedLockTimeout"/>) and contradictory
-    /// combinations (<see cref="LocalSingleFlightEnabled"/>=false with <see cref="DistributedLockEnabled"/>=true)
-    /// will fail startup even though they would otherwise be no-ops here.
-    /// </summary>
+    /// <summary>The five lock properties (<see cref="DistributedLockEnabled"/>, <see cref="DistributedLockTimeout"/>, <see cref="DistributedLockExpiry"/>, <see cref="DistributedLockSkipReread"/>, <see cref="LockKeyStrategy"/>) are inert for this provider, which has no cross-node lock; they exist only to satisfy <see cref="IMultilayerCacheOptions"/>. Shape and cross-property validation still applies at registration, so out-of-range or contradictory values fail startup.</summary>
     public bool? DistributedLockEnabled { get; set; }
 
     public TimeSpan? DistributedLockTimeout { get; set; }
@@ -72,4 +62,3 @@ public class InMemoryCacheOptions : IMultilayerCacheOptions, IMemoryCacheOptions
     /// <summary>Member-wise copy, so a caller can vary one setting without mutating the DI singleton.</summary>
     internal InMemoryCacheOptions ShallowCopy() => (InMemoryCacheOptions)MemberwiseClone();
 }
-

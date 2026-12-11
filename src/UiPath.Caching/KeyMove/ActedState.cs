@@ -1,6 +1,5 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="Swept">The L sweep of a done identity completed (<c>lswept</c> equals the id).</param>
 internal sealed record ActedState(string State, string Direction, long Ep, string Id, int NPop, bool Swept)
 {
     /// <summary>The leader published acknowledgement of this identity after the nodes drained the previous epoch.</summary>

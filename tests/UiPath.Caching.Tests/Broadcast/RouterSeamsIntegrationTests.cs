@@ -206,10 +206,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         await BroadcastNodeSignals.ReadyAsync(topic, Clock(node), due);
     }
 
-    /// <summary>
-    /// One read of the topic's reader per call: the clock ends the wait it is in, at most the longest backoff, and the next wait
-    /// it begins ends the read. A new timer of the node is no sign of it: a late reconfigure of the client starts one of its own.
-    /// </summary>
+    /// <summary>One read of the topic's reader per call: the clock ends the wait it is in, at most the longest backoff, and the next wait it begins ends the read. A new timer of the node is no sign of it: a late reconfigure of the client starts one of its own.</summary>
     private static Func<Task> ReadsOf(ServiceProvider node, ITopic<ICacheEvent> topic)
     {
         var clock = Clock(node);

@@ -1,16 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>One registered cache of a key move group: its traits and the key map of each side, in logical names with no connector prefix.</summary>
-/// <param name="InPlacePattern">Glob that covers every in-place key of the cache.</param>
-/// <param name="FormatInPlace">the caller key to the in-place key.</param>
-/// <param name="ParseInPlace">the in-place key to the caller key, or null when the key is not one of the cache.</param>
-/// <param name="StandardPattern">Glob that covers every standard key of the cache.</param>
-/// <param name="FormatStandard">Maps the caller key to the standard key.</param>
-/// <param name="ParseStandard">Maps the standard key to the caller key or returns null if the cache does not own it.</param>
-/// <param name="OwnsInPlace">The ownership predicate for in-place keys; null accepts a key that <paramref name="ParseInPlace"/> reads.</param>
-/// <param name="OwnsStandard">The ownership predicate for standard keys; null accepts a key that <paramref name="ParseStandard"/> reads.</param>
-/// <param name="MoveMinTtl">The cache's own minimum remaining life for the mover; null follows the group's, which defaults to <see cref="IGroupKeySpace.DefaultMoveMinTtl"/>.</param>
-/// <param name="Kind">What the cache stores under each key.</param>
 internal sealed record KeyMoveCache(
     string Name,
     string Group,

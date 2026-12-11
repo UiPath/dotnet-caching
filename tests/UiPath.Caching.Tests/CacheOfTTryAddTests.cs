@@ -2,12 +2,7 @@ using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// The typed façade. <see cref="Cache{T}"/> owns two things the untyped surface does not: the key
-/// strategy that namespaces keys per type, and the policy snapshot taken at construction. Both must
-/// apply to a conditional add exactly as they do to <c>SetAsync</c>, or a caller electing a winner
-/// under <c>Cache&lt;A&gt;</c> would collide with one under <c>Cache&lt;B&gt;</c>.
-/// </summary>
+/// <summary>The typed façade: its per-type key strategy and construction-time policy snapshot must apply to a conditional add as they do to <c>SetAsync</c>, or winners under <c>Cache&lt;A&gt;</c> and <c>Cache&lt;B&gt;</c> would collide.</summary>
 public class CacheOfTTryAddTests(ITestContextAccessor testContextAccessor)
 {
     private CancellationToken Ct => testContextAccessor.Current.CancellationToken;

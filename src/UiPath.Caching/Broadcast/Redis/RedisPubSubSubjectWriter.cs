@@ -114,7 +114,6 @@ internal sealed partial class RedisPubSubSubjectWriter<T> : IDisposable
     }
 
     /// <summary>The topic is gaining an observer, whose entry a publication before the subscription is in place could leave stale.</summary>
-    /// <returns>A mark for <see cref="ActivatedSince"/>.</returns>
     internal int MarkSubscribed()
     {
         lock (_gate)
@@ -366,9 +365,7 @@ internal sealed partial class RedisPubSubSubjectWriter<T> : IDisposable
         }
     }
 
-    /// <summary>
-    /// Whether the payload is this node's and may be dropped unread: only while its two logs, which name the event id, are off.
-    /// </summary>
+    /// <summary>Whether the payload is this node's and may be dropped unread: only while its two logs, which name the event id, are off.</summary>
     private bool IsOwnUndecoded(ReadOnlyMemory<byte> payload) =>
         _ownSource is { } own
         && !_logger.IsEnabled(LogLevel.Debug)

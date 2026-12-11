@@ -6,7 +6,6 @@ namespace UiPath.Caching.Migration;
 internal static class CompatibleVersions
 {
     /// <summary>The version that names the standard keys of <paramref name="version"/>: the first member for the own version and each member until durable anchors are read, the version itself otherwise.</summary>
-    /// <param name="version">The own version from the parts, or null for standard keys that carry none.</param>
     /// <exception cref="InvalidOperationException">The set is empty, repeats a version, lists the own one, holds a value outside the part rule, or the standard keys carry no version.</exception>
     public static Func<string, string> NameOf(KeyMoveCacheRegistration cache, string? version)
     {

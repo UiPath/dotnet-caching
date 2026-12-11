@@ -36,8 +36,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>Whether the state still holds <paramref name="id"/> and the fence's lease is still the caller's; writes nothing.</summary>
-    /// <param name="neverStarted">Also requires the off state that no X1, X7 or X13 ever stamped with <c>moveId</c>, which is the durable evidence that no control record was ever written.</param>
-    /// <returns>1 when all hold; 0 when the id differs; <see cref="LeaseNotHeld"/> when the lease is not the caller's; <see cref="GroupStarted"/> when <paramref name="neverStarted"/> fails.</returns>
     public async Task<long> GuardAsync(RedisKey state, string id, LeaseFence? fence, bool neverStarted = false)
     {
         var reply = await EvaluateAsync(GuardScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, neverStarted ? "1" : "0"]).ConfigureAwait(false);
@@ -65,7 +63,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Sets and deletes plain fields of an existing state hash, only while its id is <paramref name="expectedId"/> when one is given; never creates the hash.</summary>
-    /// <returns>1 written; 0 when there is no hash; -1 when the stored id differs; <see cref="LeaseNotHeld"/> when a fence is given and its lease is not the caller's.</returns>
     public async Task<long> FieldsAsync(RedisKey state, string expectedId, IReadOnlyList<(string Field, string Value)> set, IReadOnlyList<string> delete, LeaseFence? fence = null)
     {
         RedisValue[] arguments = [expectedId, fence?.Token ?? string.Empty, set.Count, .. set.SelectMany(s => new RedisValue[] { s.Field, s.Value }), .. delete.Select(d => (RedisValue)d)];
@@ -107,7 +104,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Stores <c>lswept</c> under <paramref name="id"/>, only while the state holds that id, no hold is set and the fence's lease is the caller's.</summary>
-    /// <returns>1 written; -1 when the id differs or there is no state; <see cref="StateHeld"/> when a hold is set; <see cref="LeaseNotHeld"/> when the lease is not the caller's.</returns>
     public async Task<long> StoreSweptAsync(RedisKey state, string id, LeaseFence? fence)
     {
         var reply = await EvaluateAsync(SweptScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty]).ConfigureAwait(false);

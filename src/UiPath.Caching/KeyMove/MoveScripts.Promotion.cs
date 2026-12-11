@@ -139,7 +139,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>CAP: takes the fence token in force (creating it from <paramref name="nonce"/> when absent) and the capture time of the Dst server.</summary>
-    /// <param name="markerField">The marker field of the key's in-place copy: a marker bound to the record's binding value answers <see cref="LiveSupersession"/> with its value, before any token. Null for a direction that has none.</param>
     public async Task<Capture> CaptureAsync(FencedKeys keys, string id, string cid, string nonce, long fenceTtlMilliseconds, string? markerField = null, Func<bool>? owned = null)
     {
         var reply = await EvaluateAsync(CapScript, [keys.Fence, keys.Data, keys.Control], [fenceTtlMilliseconds, nonce, id, cid, markerField ?? string.Empty]).ConfigureAwait(false);
@@ -166,7 +165,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>PUB: publishes <paramref name="value"/> under the fence and the gate and replaces the fence; never past the deadline <c>tcap + px</c> of the Dst server.</summary>
-    /// <returns>-1 identity, -2 gate, 0 fence moved or gone, 2 destination exists, -3 past the deadline, 1 published.</returns>
     public async Task<long> PublishAsync(FencedKeys keys, string id, RedisValue value, Publication publication, Func<bool>? owned = null, SourceLayout? layout = null, bool allowWatchedFallback = true)
     {
         CheckLife(publication.Px, nameof(publication));
@@ -225,7 +223,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>PUBH: renames the staging hash over the destination under the fence and the gate, with the deadline rule of PUB.</summary>
-    /// <returns>As <see cref="PublishAsync"/>; a missing staging key is 0, and every result but 1 deletes the staging key.</returns>
     public async Task<long> PublishHashAsync(FencedKeys keys, RedisKey staging, string id, Publication publication, Func<bool>? owned = null)
     {
         CheckLife(publication.Px, nameof(publication));
@@ -272,8 +269,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>BUMP: replaces the fence in the same step as the writer's Dst write or delete.</summary>
-    /// <param name="markerField">For <see cref="BumpOperation.Delete"/> the marker field the delete also removes; empty for none.</param>
-    /// <returns>-1, the delete count for <see cref="BumpOperation.Delete"/>, otherwise 1; any value of 0 or more is committed.</returns>
     public async Task<long> BumpAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds, BumpOperation operation, RedisValue value = default, long px = NoExpiry, string? markerField = null, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
@@ -294,10 +289,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>BUMP setm: the set of <see cref="BumpAsync"/> and the supersession marker of the in-place key in the same step.</summary>
-    /// <param name="markerField">The field <c>sm:</c> and the in-place key's physical text.</param>
-    /// <param name="first">True only for the first attempt of a logical write: it is refused when the record is at its <c>lim</c>. A rerun is never refused for capacity.</param>
-    /// <param name="deadline">The absolute time on the server's clock in Unix milliseconds after which the script refuses the command with <see cref="Late"/>, or 0 for none. A server without scripts cannot enforce it.</param>
-    /// <returns><see cref="IdentityMismatch"/>, <see cref="RecordFull"/>, <see cref="Late"/> and <see cref="NoBinding"/> change nothing; otherwise code 1 with the record's field count and the marker written.</returns>
     public async Task<MarkedBump> BumpMarkedAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds, RedisValue value, long px, string markerField, bool first, long deadline)
     {
         CheckLife(px, nameof(px));
@@ -320,7 +311,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>FILL: creates the destination when absent and replaces the fence, so a captured promoter cannot overwrite the fill.</summary>
-    /// <returns>-1, 2 when the destination exists, 1.</returns>
     public async Task<long> FillAsync(FencedKeys keys, string id, RedisValue value, long px, string nonce, long fenceTtlMilliseconds, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
@@ -358,12 +348,10 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>FILLH: renames a filled staging hash over an absent destination with a relative life, and replaces the fence.</summary>
-    /// <returns>-1, 3 when staging is missing, 2 when the destination exists (staging is then deleted), 1.</returns>
     public Task<long> FillHashAsync(FencedKeys keys, RedisKey staging, string id, long px, string nonce, long fenceTtlMilliseconds) =>
         FillHashAsync(keys.Data, keys.Control, staging, id, px, new FenceBump(keys.Fence, nonce, fenceTtlMilliseconds));
 
     /// <summary>FILLH with an optional fence: with none it fills an in-place hash, which has no fence to replace.</summary>
-    /// <param name="fence">The fence to replace, or null for a destination that has none.</param>
     public async Task<long> FillHashAsync(RedisKey data, RedisKey control, RedisKey staging, string id, long px, FenceBump? fence)
     {
         CheckLife(px, nameof(px));
@@ -377,8 +365,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>FILLH with an absolute expiry: the deadline is kept to the publication, which a fill whose deadline has passed on the server's clock refuses with <see cref="Late"/> and changes nothing (the staging key is then deleted). A server without scripts cannot compare the clocks, so the expiry is set as an absolute time and a deadline that has passed removes the key in the same transaction.</summary>
-    /// <param name="expireAtMilliseconds">The absolute expiry in Unix milliseconds, or <see cref="NoExpiry"/>.</param>
-    /// <returns>-1, <see cref="Late"/>, 3 when staging is missing, 2 when the destination exists, 1.</returns>
     public async Task<long> FillHashUntilAsync(RedisKey data, RedisKey control, RedisKey staging, string id, long expireAtMilliseconds, FenceBump? fence)
     {
         var result = await FillHashCoreAsync(data, control, staging, id, expireAtMilliseconds, fence, absolute: true).ConfigureAwait(false);

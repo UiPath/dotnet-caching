@@ -2,20 +2,12 @@ using System.Text.Json;
 
 namespace UiPath.Caching;
 
-/// <summary>
-/// The default serializer: UTF-8 JSON for every value, byte payloads included, which means base64
-/// inside a JSON string. That is the wire format the library has always written, so entries survive
-/// an upgrade untouched. Use <see cref="RawByteSerializerProxy"/> to store byte payloads verbatim.
-/// </summary>
+/// <summary>The default serializer: UTF-8 JSON for every value, byte payloads included, which means base64 inside a JSON string. That is the wire format the library has always written, so entries survive an upgrade untouched. Use <see cref="RawByteSerializerProxy"/> to store byte payloads verbatim.</summary>
 public class SystemJsonByteSerializerProxy(JsonSerializerOptions? options = null) : IMemorySerializerProxy
 {
     internal JsonSerializerOptions? Options => options;
 
-    /// <summary>
-    /// Null goes through JSON like everything else, producing the four-byte <c>null</c> literal. A
-    /// null payload would reach StackExchange.Redis as <c>RedisValue.Null</c>, which throws on SADD
-    /// and on the multi-field HSET, and silently stores nothing on the single-value paths.
-    /// </summary>
+    /// <summary>Null goes through JSON like everything else, producing the four-byte <c>null</c> literal. A null payload would reach StackExchange.Redis as <c>RedisValue.Null</c>, which throws on SADD and on the multi-field HSET, and silently stores nothing on the single-value paths.</summary>
     public virtual byte[]? Serialize(object? value) =>
         JsonSerializer.SerializeToUtf8Bytes(value, options);
 

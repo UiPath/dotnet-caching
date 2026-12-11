@@ -4,7 +4,7 @@ using static UiPath.Caching.Tests.KeyMove.PlannerKit;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// A cache outside the stored set is unmanaged on the node, and the leader brings it in by X12 only in S1 and S2.
+// A cache outside the stored set is unmanaged on the node, and the leader brings it in by the repair only while preparing and switching.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class CacheDriftTests(RedisContainerFixture fixture)

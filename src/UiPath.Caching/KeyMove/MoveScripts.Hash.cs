@@ -73,9 +73,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>HSETC: a hash write under the identity; on the Dst side it also replaces the fence.</summary>
-    /// <param name="fence">The fence to replace on the Dst side; null on the Src side.</param>
-    /// <param name="retry">Makes it the retry form: the write lands only while the fence holds the nonce of <paramref name="fence"/> or the observed token. Needs <paramref name="fence"/>.</param>
-    /// <returns>-1, <see cref="Superseded"/> for a retry the fence refuses, the new version when counting (0 when the count could not move), otherwise 1.</returns>
     public async Task<long> HashWriteAsync(RedisKey key, RedisKey control, string id, ControlledHashWrite write, FenceBump? fence = null, FenceRetry? retry = null)
     {
         if (retry is not null && fence is null)
@@ -88,9 +85,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>HSETC setm: the whole replace of a Dst-side hash of a cache that has no origin, with the supersession marker of the in-place key set in the same step, as BUMP setm does for a string.</summary>
-    /// <param name="markerField">The field <c>sm:</c> and the in-place key's physical text.</param>
-    /// <param name="first">True only for the first attempt of a logical write: it is refused when the record is at its <c>lim</c>. A rerun is never refused for capacity.</param>
-    /// <param name="deadline">The absolute time on the server's clock in Unix milliseconds after which the script refuses the command with <see cref="Late"/>, or 0 for none. A server without scripts cannot enforce it.</param>
     public Task<MarkedHashWrite> HashWriteMarkedAsync(RedisKey key, RedisKey control, string id, ControlledHashWrite write, FenceBump fence, string markerField, bool first, long deadline)
     {
         if (write.Mode != HashCacheSetOption.KeyReplace)
@@ -103,8 +97,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>HDELC: deletes fields under the identity; on the Dst side it also replaces the fence. A hash left with only its count is removed.</summary>
-    /// <param name="retry">Makes it the retry form, as for <see cref="HashWriteAsync"/>. Needs <paramref name="fence"/>.</param>
-    /// <returns>-1, <see cref="Superseded"/> for a retry the fence refuses, otherwise 1.</returns>
     public async Task<long> HashDeleteFieldsAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<RedisValue> fields, string? versionField = null, long versionSeed = 0, FenceBump? fence = null, FenceRetry? retry = null)
     {
         if (retry is not null && fence is null)
@@ -141,8 +133,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>HEXPC: sets the absolute expiry of a hash that exists, or removes it with -1, under the identity, and with <paramref name="clear"/> clears its metadata in the same step; on the Dst side it also replaces the fence.</summary>
-    /// <param name="clear">What the refresh does to the metadata field, as the library's options refresh does with no metadata: <see cref="HashMetadataClear.Remove"/> deletes it, and <see cref="HashMetadataClear.Mark"/> sets the empty marker where the library caches nulls.</param>
-    /// <returns>-1, 0 when the hash is absent, 1.</returns>
     public async Task<long> HashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence = null, HashMetadataClear clear = HashMetadataClear.Keep)
     {
         var reply = await EvaluateAsync(

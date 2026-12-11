@@ -155,7 +155,7 @@ public class RetireGateTests(RedisContainerFixture fixture)
         await kit.StepUntilAsync("S3", "rev");
         var current = await kit.StateAsync();
 
-        // A reverse writer put a legitimate value at L; a unit that started in S3 holds the old identity, and one that read the state late holds the new one.
+        // A reverse writer put a legitimate value at L; a unit that started while copying holds the old identity, and one that read the state late holds the new one.
         await kit.Kit.ControlDb.StringSetAsync(l, "written-by-the-reverse");
         (await kit.Kit.Scripts.SourceDeleteGuardedAsync(l, record, fwd.Id, copied.ForwardGeneration)).Should().Be(MoveScripts.IdentityMismatch);
         (await kit.Kit.Scripts.SourceDeleteGuardedAsync(l, record, current.Id, copied.ForwardGeneration)).Should().Be(MoveScripts.BindingEnded);
@@ -171,7 +171,7 @@ public class RetireGateTests(RedisContainerFixture fixture)
         return new MarkerSweeper(kit.ControlDb, new MoveScripts(db, useScripts: true, version), kit.Names, kit.Options, kit.Time);
     }
 
-    // The group in S1(rev) with markers of the retiring generation, each with its copy of L.
+    // The group while returning with markers of the retiring generation, each with its copy of L.
     private static async Task<(string Generation, List<string> Ls)> ToReverseWithMarkersAsync(DriverKit kit, int markers)
     {
         var copied = await ToCopiedAsync(kit);

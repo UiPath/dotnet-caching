@@ -15,10 +15,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     private const string PolicySetting = "Router:KeyMove:EvictionPolicy";
     private const string SkewSetting = "Router:KeyMove:ClockSkewBound";
 
-    /// <summary>
-    /// Every option and default of the library that the router's stack inherits. A new option or a changed default fails here: decide whether
-    /// <see cref="RegistrationValidator"/> needs a rule for it, then update this list.
-    /// </summary>
+    /// <summary>Every option and default of the library that the router's stack inherits; a new option or a changed default fails here, so decide whether <see cref="RegistrationValidator"/> needs a rule for it, then update this list.</summary>
     private static readonly string[] Defaults =
     [
         "Redis.AwaitRefresh=false", "Redis.CacheKeyStrategy=none", "Redis.CacheNullValues=false", "Redis.ConnectionMonitorEnabled=none",

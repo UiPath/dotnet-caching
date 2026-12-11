@@ -1,9 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// <see cref="IQueueCacheProvider"/> for the Redis backing. Mirrors <c>RedisCacheProvider</c>;
-/// lazily builds a <see cref="Redis.RedisSetCache"/> over the shared Redis connection.
-/// </summary>
+/// <summary><see cref="IQueueCacheProvider"/> for the Redis backing; lazily builds a <see cref="Redis.RedisSetCache"/> over the shared Redis connection.</summary>
 public sealed class RedisQueueCacheProvider : IQueueCacheProvider
 {
     private readonly RedisCacheOptions _redisCacheOptions;

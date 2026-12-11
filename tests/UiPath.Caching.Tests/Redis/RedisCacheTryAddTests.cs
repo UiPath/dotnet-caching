@@ -8,11 +8,7 @@ using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
 
-/// <summary>
-/// Conditional add (<c>TryAddAsync</c>) on the Redis tier. The contract under test is narrow: one
-/// <c>SET … NX</c> command, the Redis reply is the answer, and every non-win — lost race,
-/// disconnected, thrown, unrepresentable value — reports <c>false</c> without a second round-trip.
-/// </summary>
+/// <summary>Conditional add (<c>TryAddAsync</c>) on the Redis tier. The contract under test is narrow: one <c>SET … NX</c> command, the Redis reply is the answer, and every non-win (lost race, disconnected, thrown, unrepresentable value) reports <c>false</c> without a second round-trip.</summary>
 public class RedisCacheTryAddTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
@@ -236,11 +232,7 @@ public class RedisCacheTryAddTests(ITestContextAccessor testContextAccessor) : I
         added.Should().BeFalse();
     }
 
-    /// <summary>
-    /// A non-positive lifetime used to return false, which is the same answer as "the key already
-    /// exists". With expiration non-nullable there is no third state to lean on, so the argument is
-    /// rejected rather than answered.
-    /// </summary>
+    /// <summary>A non-positive lifetime used to return false, which is the same answer as "the key already exists". With expiration non-nullable there is no third state to lean on, so the argument is rejected rather than answered.</summary>
     [Theory]
     [InlineData(0)]
     [InlineData(-5)]
@@ -301,10 +293,7 @@ public class RedisCacheTryAddTests(ITestContextAccessor testContextAccessor) : I
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>
-    /// Executes the callback once and counts it, so a test can say which named pipeline a command was
-    /// routed through without reaching into Polly.
-    /// </summary>
+    /// <summary>Executes the callback once and counts it, so a test can say which named pipeline a command was routed through without reaching into Polly.</summary>
     private sealed class CountingResiliencePipeline : IResiliencePipeline
     {
         private int _executions;

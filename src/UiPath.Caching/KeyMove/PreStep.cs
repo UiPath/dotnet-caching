@@ -4,9 +4,9 @@ internal enum PreStep
 {
     None,
 
-    /// <summary>The owned-N inventory, a purge of any key it finds, and the inventory again (X3).</summary>
+    /// <summary>The owned standard-key inventory, a purge of any key it finds, and the inventory again, before the switch to copying.</summary>
     StandardInventory,
 
-    /// <summary>Sweep N before the flip to off (X10).</summary>
+    /// <summary>Sweep the standard keys before the flip to off.</summary>
     SweepStandard,
 }

@@ -4,7 +4,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// A group in S3 with one managed cache over the real scripts, its key space, the mover's targets and host, and the readings the tests make.
+// A group in copying with one managed cache over the real scripts, its key space, the mover's targets and host, and the readings the tests make.
 internal sealed class MoverKit : IAsyncDisposable
 {
     public const long MoveId = 7;
@@ -89,7 +89,7 @@ internal sealed class MoverKit : IAsyncDisposable
         }
     }
 
-    /// <summary>Values by key; the keys get control records, then the group goes to S3.</summary>
+    /// <summary>Values by key; the keys get control records, then the group goes to copying.</summary>
     public async Task SeedAsync(IReadOnlyDictionary<string, (string Value, TimeSpan? Ttl)> keys)
     {
         await Kit.PrepareAsync([.. keys.Keys]);
@@ -109,7 +109,7 @@ internal sealed class MoverKit : IAsyncDisposable
 
     public Task SeedAsync(params string[] keys) => SeedAsync(keys.ToDictionary(k => k, k => ("v-" + k, (TimeSpan?)null)));
 
-    /// <summary>Values by key in N; the keys get control records, then the group goes to S3(rev).</summary>
+    /// <summary>Values by key in N; the keys get control records, then the group goes to copying back.</summary>
     public async Task SeedStandardAsync(IReadOnlyDictionary<string, (string Value, TimeSpan? Ttl)> keys)
     {
         await Kit.PrepareAsync([.. keys.Keys]);

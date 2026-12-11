@@ -30,17 +30,7 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
 
     public TimeSpan StatisticsFlushInterval { get; set; } = TimeSpan.FromMinutes(1);
 
-    /// <summary>
-    /// Publishes and consumes cross-node L1 invalidations for this provider. Set to <c>false</c> to run
-    /// L1+L2 with no broadcast traffic, which is what you want on a single node or against a Redis-compatible
-    /// store whose Streams support does not cover <c>XREADGROUP</c>. Defaults to <c>true</c>; note this is the
-    /// opposite of <see cref="InMemoryCacheOptions.BroadcastEnable"/>, which is opt-in.
-    /// <para>
-    /// This flag can only narrow the app-wide setting, never widen it. The effective behavior is
-    /// <see cref="CacheOptions.BroadcastEnabled"/> AND this property, so when broadcast is off app-wide
-    /// setting this to <c>true</c> has no effect.
-    /// </para>
-    /// </summary>
+    /// <summary>Publishes and consumes cross-node L1 invalidations for this provider. Set to <c>false</c> to run L1+L2 with no broadcast traffic, on a single node or against a Redis-compatible store without <c>XREADGROUP</c>. Defaults to <c>true</c>, the opposite of <see cref="InMemoryCacheOptions.BroadcastEnable"/>. It can only narrow <see cref="CacheOptions.BroadcastEnabled"/>, never widen it.</summary>
     public bool BroadcastEnable { get; set; } = true;
 
     public string? Topic { get; set; }
@@ -51,11 +41,7 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
 
     public bool? ConnectionMonitorEnabled { get; set; }
 
-    /// <summary>
-    /// Persists generator-returned nulls and empty hashes as sentinels. <c>AddInMemoryRedis</c> propagates
-    /// this flag to the inner <c>RedisCacheOptions.CacheNullValues</c>; custom <c>MultilayerCache</c>-over-
-    /// <c>RedisCache</c> compositions must keep both options in sync themselves.
-    /// </summary>
+    /// <summary>Persists generator-returned nulls and empty hashes as sentinels. <c>AddInMemoryRedis</c> propagates this flag to the inner <c>RedisCacheOptions.CacheNullValues</c>; custom <c>MultilayerCache</c>-over-<c>RedisCache</c> compositions must keep both in sync themselves.</summary>
     public bool CacheNullValues { get; set; }
 
     public TimeSpan? ConnectionMonitorPeriod { get; set; } = TimeSpan.FromSeconds(5);
@@ -122,4 +108,3 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
     /// <summary>Member-wise copy, so a caller can vary one setting without mutating the DI singleton.</summary>
     internal InMemoryRedisCacheOptions ShallowCopy() => (InMemoryRedisCacheOptions)MemberwiseClone();
 }
-

@@ -24,8 +24,6 @@ internal static class NegotiationPlan
         return desired;
     }
 
-    /// <param name="eventTokens">The tokens of the registered event formats; a node without any still lists the JSON events it reads.</param>
-    /// <param name="entryMetadataEnabled">Whether this node advertises frame support.</param>
     public static NodeAdvertisement Advertisement(
         ValueSerializerRegistry registry,
         ICachePolicyFactory policies,

@@ -1,6 +1,5 @@
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// The memory rules on readings of the primaries.
 public sealed class MemoryRulesTests
 {
     private const long Max = 1000 * 1024 * 1024;

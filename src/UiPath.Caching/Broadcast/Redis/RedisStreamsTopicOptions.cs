@@ -17,11 +17,7 @@ public class RedisStreamsTopicOptions : IBindsFromConfiguration
 
     private TimeSpan? _pollInterval;
 
-    /// <summary>
-    /// Enables or disables the Redis Streams topic provider for the whole app.
-    /// Per-topic overrides of this property in appsettings or via the builder API are ignored;
-    /// provider enablement is app-wide only.
-    /// </summary>
+    /// <summary>Enables or disables the Redis Streams topic provider for the whole app; per-topic overrides are ignored.</summary>
     public bool Enabled { get; set; } = true;
 
     /// <summary>Entries kept on the stream (<c>XADD MAXLEN ~</c>); <c>null</c> never trims.</summary>

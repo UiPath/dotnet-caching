@@ -1,11 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Provides the queue-package caches for one backing (InMemory, Redis or InMemoryRedis), mirroring
-/// <see cref="ICacheProvider"/> for the normal/hash caches: one provider per backing, one create
-/// method per collection kind (sets today; further kinds such as lists are added here). Registered
-/// providers are selected by name through <see cref="IQueueCacheFactory"/>.
-/// </summary>
+/// <summary>Provides the queue-package caches for one backing (InMemory, Redis or InMemoryRedis), with one create method per collection kind; the <see cref="IQueueCacheFactory"/> selects registered providers by name.</summary>
 public interface IQueueCacheProvider : IDisposable
 {
     /// <summary>The provider name, e.g. one of <see cref="KnownCacheProviderNames"/>.</summary>

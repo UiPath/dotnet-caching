@@ -9,11 +9,7 @@ public interface ICacheEntry
 
     object? Value { get; }
 
-    /// <summary>
-    /// True when the entry represents a cache hit (stored value or explicitly cached null). Default
-    /// implementation: <see cref="Expiration"/> &gt; <see cref="DateTimeOffset.MinValue"/>. Override
-    /// if your implementation populates a real expiration on miss.
-    /// </summary>
+    /// <summary>True when the entry is a cache hit (a stored value or an explicitly cached null); by default <see cref="Expiration"/> is after <see cref="DateTimeOffset.MinValue"/>. Override if a miss carries a real expiration.</summary>
     bool Found => Expiration > DateTimeOffset.MinValue;
 
     /// <summary>True when fail-safe returned this value in place of a live one.</summary>

@@ -575,10 +575,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         Volatile.Read(ref scripts).Should().Be(3);
     }
 
-    /// <summary>
-    /// The group at 1-0 (from the check before). A trim shows in the counts: a loss when more was added past 1-0 than the
-    /// stream holds. An XDEL of unread 2-0 shows in the newest id deleted, whatever the counts.
-    /// </summary>
+    /// <summary>The group at 1-0 (from the check before). A trim shows in the counts: a loss when more was added past 1-0 than the stream holds. An XDEL of unread 2-0 shows in the newest id deleted, whatever the counts.</summary>
     [Theory]
     [InlineData(3, 2, "3-0", "0-0", 0)]
     [InlineData(4, 2, "3-0", "0-0", 1)]
@@ -730,11 +727,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         _database.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == nameof(IDatabase.StreamInfoAsync), "a trim must not land between a check and the read it guards");
     }
 
-    /// <summary>
-    /// The first read goes out before a subscriber joins, and answers NOGROUP after it. Whether a group turns up decides:
-    /// one is there (BUSYGROUP), nothing was lost; the reader makes one at the head, what the subscriber cached since may be
-    /// stale, and with the head unknown it is told.
-    /// </summary>
+    /// <summary>The first read goes out before a subscriber joins, and answers NOGROUP after it. Whether a group turns up decides: one is there (BUSYGROUP) and nothing was lost, or the reader makes one at the head and what the subscriber cached since may be stale.</summary>
     [Theory]
     [InlineData(true, 0)]
     [InlineData(false, 1)]
@@ -826,10 +819,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             .Should().BeTrue("the subscribe ends the reader's wait rather than leaving the group to the next poll");
     }
 
-    /// <summary>
-    /// A subscriber joins before the group exists and the reader makes it at the head, with entries added since the join.
-    /// Only a valid entry from another node in what the group skipped could have left an entry stale.
-    /// </summary>
+    /// <summary>A subscriber joins before the group exists and the reader makes it at the head, with entries added since the join. Only a valid entry from another node in what the group skipped could have left an entry stale.</summary>
     [Theory]
     [InlineData("own", 0)]
     [InlineData("other", 1)]
@@ -2701,16 +2691,10 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         return condition();
     }
 
-    /// <summary>
-    /// Waits until the reader is back in its wait, with the group its read found known. A subscriber marked before that sees no
-    /// group and wakes one more read, so a signal after it brings two reads instead of one.
-    /// </summary>
+    /// <summary>Waits until the reader is back in its wait, with the group its read found known. A subscriber marked before that sees no group and wakes one more read, so a signal after it brings two reads instead of one.</summary>
     private async Task ReaderWaitsAsync() => (await WaitUntil(() => _clock.HasTimers)).Should().BeTrue("the reader waits after its read");
 
-    /// <summary>
-    /// Moves the clock from timer to timer until <paramref name="condition"/> holds. A step that met a timer let go before it fired
-    /// leaves the loop on one that is still pending, which a fixed count of steps never reaches.
-    /// </summary>
+    /// <summary>Moves the clock from timer to timer until <paramref name="condition"/> holds. A step that met a timer let go before it fired leaves the loop on one that is still pending, which a fixed count of steps never reaches.</summary>
     private async Task<bool> PollUntilAsync(Func<bool> condition)
     {
         for (var step = 0; step < 20; step++)

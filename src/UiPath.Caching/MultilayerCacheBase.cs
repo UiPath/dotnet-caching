@@ -235,10 +235,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     protected TimeSpan ResolveWriteDuration(CachePolicy policy, TimeSpan? callerExpiration = null) =>
         callerExpiration ?? ApplyJitter(ResolveDuration(policy), policy.JitterMaxDuration);
 
-    /// <summary>
-    /// The configured L2 lifetime, floored and unjittered: policy → options default → <see cref="CachePolicy.DefaultDistributedExpiration"/>.
-    /// The rehydrate threshold measures against this, so it cannot depend on a per-write draw.
-    /// </summary>
+    /// <summary>The configured L2 lifetime, floored and unjittered: policy, then options default, then <see cref="CachePolicy.DefaultDistributedExpiration"/>. The rehydrate threshold measures against this, so it cannot depend on a per-write draw.</summary>
     protected TimeSpan ResolveDuration(CachePolicy policy) =>
         policy.DistributedExpiration
         ?? _multiLayerCacheOptions.DefaultExpiration
@@ -352,10 +349,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected int NowSeconds() =>
         _systemClock ? (int)(Environment.TickCount64 / 1000) + 1 : (int)(_clock.GetTimestamp() / _clock.TimestampFrequency) + 1;
 
-    /// <summary>
-    /// How long a hit read from the inner tier stays local: <see cref="CachePolicy.LocalExpirationOnRead"/> when set, jittered, else the write cap.
-    /// While the tier reads as down, perhaps only its broadcast, the smaller of the disconnected cap and that read cap, unjittered.
-    /// </summary>
+    /// <summary>How long a hit read from the inner tier stays local: <see cref="CachePolicy.LocalExpirationOnRead"/> when set, jittered, else the write cap. While the tier reads as down, the smaller of the disconnected cap and that read cap, unjittered.</summary>
     private protected TimeSpan? ReadLifetime(CachePolicy policy)
     {
         // The read cap is what a shared inner read is keyed by, so every call that joins one keeps the same cap.
@@ -456,10 +450,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         DropKeptUnlessLive(name);
     }
 
-    /// <summary>
-    /// Drops the key's fail-safe value unless the local tier holds its entry. A value whose entry was replaced, removed or has expired is older
-    /// than whatever asks; one whose entry is live belongs to a write that came since, which this must not undo.
-    /// </summary>
+    /// <summary>Drops the key's fail-safe value unless the local tier holds its entry: a value whose entry was replaced, removed or has expired is older than whatever asks, while a live one belongs to a write since, which this must not undo.</summary>
     private protected void DropKeptUnlessLive(string name)
     {
         if (Volatile.Read(ref _stale) is not { } stale)
@@ -476,10 +467,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
     }
 
     /// <summary>Keeps <paramref name="entry"/>, just written locally, as the key's fail-safe value when <paramref name="policy"/> has fail-safe on; any other write drops the value kept before.</summary>
-    /// <param name="localDeadline">The deadline the local tier gave the entry: the stale age counts from when it stopped being served.</param>
-    /// <param name="size">The size the local tier charged the entry.</param>
-    /// <param name="epoch">What <see cref="KeepEpoch"/> returned before the entry was written locally.</param>
-    /// <param name="policy">The policy the write was kept under; null when it was not kept.</param>
     private protected void KeepStale(string name, TopicKey topic, ICacheEntry entry, DateTimeOffset localDeadline, long size, long epoch, long change, CachePolicy? policy)
     {
         if (policy?.FailSafeEnabled != true)
@@ -543,7 +530,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
     }
 
     /// <summary>Returns the key's fail-safe value in place of a generation, and starts its cooldown.</summary>
-    /// <param name="late">The generator's own answer when fail-safe stopped waiting for it, for a joined caller that did not opt in.</param>
     private protected ICacheEntry<T?> ServeStale<T>(LoggedKey key, StaleValue value, ICacheEntry<T?> entry, CachePolicy policy, string reason, Exception? failure, Task<ICacheEntry<T?>?>? late = null)
     {
         value.Cool(_clock, policy.FailSafeCooldown ?? StaleValues.DefaultCooldown);
@@ -551,8 +537,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
         LogFailSafeServed(failure, key, reason);
         return new StaleEntry<T>(value, entry, failure, late);
     }
-
-
 
     private protected TimeSpan? DisconnectedLifetime(CachePolicy policy) =>
         policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected;
@@ -669,11 +653,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected LoggedKeys LoggedComposed(IReadOnlyCollection<CacheKey> composed, Type? valueType = null) =>
         new(_masker, composed, valueType, composedOnly: true);
 
-    /// <summary>
-    /// Validates a caller-supplied duration and pairs it with the deadline it implies. The write path
-    /// needs both: the deadline for the entry options, the duration for the L1 cap and the rehydrate
-    /// trigger. Jitter is deliberately not applied — a caller-supplied lifetime is honored exactly.
-    /// </summary>
+    /// <summary>Validates a caller-supplied duration and pairs it with the deadline it implies, for the entry options and for the L1 cap and rehydrate trigger. No jitter: a caller-supplied lifetime is honored exactly.</summary>
     private protected (DateTimeOffset Expiration, TimeSpan Duration) CallerWrite(TimeSpan expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null)
     {
         var duration = CacheExpiration.ThrowIfNotPositive(expiration, paramName);
@@ -749,12 +729,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         return (deadline, anchor);
     }
 
-    /// <summary>
-    /// One place for the in-process policy: a per-call <see cref="LockProfile"/> wins over the
-    /// options. <c>Enabled</c> turns the shared run per key on; <c>Timeout</c> is how long a
-    /// <c>TryAddAsync</c> waits for a run that holds its key. It bypasses the options validators,
-    /// so the timeout falls back when out of range.
-    /// </summary>
+    /// <summary>One place for the in-process policy: a per-call <see cref="LockProfile"/> wins over the options. <c>Enabled</c> turns the shared run per key on; <c>Timeout</c> is how long a <c>TryAddAsync</c> waits for a run that holds its key. It bypasses the options validators, so the timeout falls back when out of range.</summary>
     private protected (bool Enabled, TimeSpan Timeout) ResolveLocalLock(LockProfile? policyLock) =>
         (policyLock?.LocalSingleFlightEnabled ?? _localLockEnabled,
          PositiveOrFallback(policyLock?.LocalSingleFlightTimeout, _localLockTimeout));

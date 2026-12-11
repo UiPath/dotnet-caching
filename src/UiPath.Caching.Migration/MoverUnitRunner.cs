@@ -41,7 +41,6 @@ internal sealed class MoverUnitRunner
     private long _renewedAt;
     private bool _alertedAmbiguity;
 
-    /// <param name="direction">Forward the pass scans L and moves to N; reverse it scans N and moves to L.</param>
     public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null, string? sweepPlan = null, IReadOnlySet<string>? sweepCaches = null)
     {
         _s3At = s3At;

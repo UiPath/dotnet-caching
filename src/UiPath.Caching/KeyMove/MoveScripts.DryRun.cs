@@ -15,7 +15,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>Stores a dry run report in place of the last one and, when there is a stamp, its stamp, while the state has the expected id.</summary>
-    /// <returns>1 written; 0 when the stored id differs or is absent.</returns>
     public async Task<long> DryRunStoreAsync(RedisKey state, RedisKey report, string id, string? stamp, IReadOnlyList<KeyValuePair<string, string>> fields, long ttlMilliseconds, LeaseFence? fence = null)
     {
         RedisValue[] args = [id, stamp is null ? "0" : "1", StateFields.DryRun, stamp ?? string.Empty, ttlMilliseconds, fence?.Token ?? string.Empty, .. fields.SelectMany(f => new RedisValue[] { f.Key, f.Value })];

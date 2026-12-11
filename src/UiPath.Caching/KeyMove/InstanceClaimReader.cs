@@ -7,7 +7,6 @@ internal sealed class InstanceClaimReader(ClaimStore src, ClaimStore dstMirror)
     private const string AuthorityKind = "im:";
     private const string MirrorKind = "imd:";
 
-    /// <param name="mirrorFirst">Reads the mirror before the Src, so a Src that still shows a claim proves no later move had settled on the mirror when it was read; a mirror repair from the read needs this order.</param>
     public async Task<InstanceClaims> ReadAsync(string group, CancellationToken cancellationToken, bool mirrorFirst = false)
     {
         var mirrorRead = mirrorFirst ? await TryReadMirrorAsync(cancellationToken).ConfigureAwait(false) : null;

@@ -11,7 +11,6 @@ internal static class StartGates
 
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
-    /// <param name="sidesOnInstances">The two sides are two instances, where a set cache keys the same on both, so the new-side check does not apply.</param>
     public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options, bool sidesOnInstances = false)
     {
         var failures = new List<GateFailure>();

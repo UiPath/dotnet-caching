@@ -91,11 +91,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     }
 
     /// <summary>Null when MessagePack writes may go ahead. Asking is what makes the cutover a switch: the state is written only once a format write is wanted.</summary>
-    /// <remarks>With a write format setting, the groups that asked for MessagePack, or are writing it, are the ones that count; otherwise every group does, from the first ask.</remarks>
     public string? Hold() => HoldFor(null);
 
     /// <summary><see cref="Hold"/>, and the writing group must itself be covered.</summary>
-    /// <remarks>The group about to write must be covered by the snapshot, acknowledged and durable. Checked for the writing group directly, so a concurrent answer that clears its wanted bit cannot drop it from the check.</remarks>
     public string? HoldFor(GroupCutover? writing)
     {
         if (WriteFormat is null && Volatile.Read(ref _wanted) == 0 && Interlocked.Exchange(ref _wanted, 1) == 0)

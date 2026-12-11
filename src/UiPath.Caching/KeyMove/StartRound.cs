@@ -17,8 +17,6 @@ internal static class StartRound
     }
 
     /// <summary>The holds of the two instance scans, which count as one member of the round.</summary>
-    /// <remarks>A finished side stays usable while the other side, begun before the reuse window after its end ran out, runs or is fresh.
-    /// A change of either side's generation or layout after a side began voids its hold.</remarks>
     public static (bool Src, bool Dst) Pair(ScanSpan? src, ScanSpan? dst, TimeProvider time)
     {
         var changed = Math.Max(src?.Changed ?? long.MinValue, dst?.Changed ?? long.MinValue);
@@ -26,7 +24,6 @@ internal static class StartRound
     }
 
     /// <summary>Whether a finished count stays usable past its own reuse window because the next count of the chain carries the round on.</summary>
-    /// <remarks>The next count must begin after this one ended and within the reuse window of its end, and still run, be fresh, or be held itself.</remarks>
     public static bool Holds(ScanSpan? member, ScanSpan? next, bool nextHeld, TimeProvider time)
     {
         if (member is not { Ended: { } ended } || next is not { } following || following.Began < ended || time.GetElapsedTime(ended, following.Began) >= InventoryMoverStatus.ReuseFor)
@@ -35,7 +32,7 @@ internal static class StartRound
         }
 
         // A round spanning its counts is the evidence one walk over that window gives. In Off no node writes the standard form or the receiving sets,
-        // X1 commits only from the state id the counts began under, and X3 and the copy gate scan again.
+        // the start commits only from the state id the counts began under, and the switch to copying and the copy gate scan again.
         return following.Ended is not { } nextEnded || time.GetElapsedTime(nextEnded) < InventoryMoverStatus.ReuseFor || nextHeld;
     }
 

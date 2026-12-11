@@ -28,8 +28,6 @@ internal sealed class GeneratorRecorder<T>
         return new GeneratorRecorder<T>(token => generator(state, token));
     }
 
-    /// <param name="pending">The call's outcome.</param>
-    /// <param name="expiration">The deadline the caller set; reported only when the generator ran and returned a value other than null or default, which the cache may not store. A hit's expiration is unknown here.</param>
     public async ValueTask<CacheResult<T>> ResultOf(ValueTask<T?> pending, DateTimeOffset? expiration = null)
     {
         var value = await pending.ConfigureAwait(false);

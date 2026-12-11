@@ -86,7 +86,7 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 
-    // The field delete of S3 makes a hash that could not be promoted promotable: whatever the refresh answered, an extension it acknowledged must be on the hash that the promoter publishes.
+    // The field delete while copying makes a hash that could not be promoted promotable: whatever the refresh answered, an extension it acknowledged must be on the hash that the promoter publishes.
     [Theory]
     [InlineData("too large", true)]
     [InlineData("too large", false)]

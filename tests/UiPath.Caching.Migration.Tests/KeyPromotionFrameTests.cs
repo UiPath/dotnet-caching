@@ -6,7 +6,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
-// A framed value moves as a plain value with its logical life (L1 to L5): never the key's TTL, which holds the stale window too.
+// A framed value moves as a plain value with its logical life: never the key's TTL, which holds the stale window too.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyPromotionFrameTests(RedisFixture fixture)

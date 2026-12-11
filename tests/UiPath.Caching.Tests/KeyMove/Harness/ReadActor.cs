@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Tests.KeyMove.Harness;
 
-// A read of one key under the node's snapshot: forward or reverse read-through promotion, the union reads of S1 and S4 to S5, or (Mover) the promotion alone.
+// A read of one key under the node's snapshot: forward or reverse read-through promotion, the union reads while preparing and from copied to done, or (Mover) the promotion alone.
 // Each plan uses a program counter to track progress through the read. The oracle checks the result when the read ends.
 internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = false, string Needs = "", bool AdmittedView = false) : Actor(Name, Node)
 {

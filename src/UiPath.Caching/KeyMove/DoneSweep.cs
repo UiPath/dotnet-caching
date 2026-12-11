@@ -6,7 +6,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>Collects the two S5 sweep passes and confirms their deletes before publishing the state marker.</summary>
+/// <summary>Collects the two sweep passes of the done stage and confirms their deletes before publishing the state marker.</summary>
 internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IDatabase database, MoveKeyNames names, IGroupKeySpace space, KeyMoveStateOptions options, TimeProvider time)
 {
     public const string Replica = "sweep";

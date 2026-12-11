@@ -255,10 +255,7 @@ internal sealed partial class RedisCache : IFencedFillTier
         return await transaction.ExecuteAsync(RefreshFlags).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// The refresh of a frame-aware node: the refresh script and no other command, whatever <c>ReadScriptsEnabled</c> says. It never changes a frame with a window; every other value
-    /// gets the command of today, in one step on the server, and a frame with a deadline gets the new one in the same step. The gate is asked here, at the send, and the arguments are built again for each attempt of the write pipeline.
-    /// </summary>
+    /// <summary>The refresh of a frame-aware node: the refresh script and no other command, whatever <c>ReadScriptsEnabled</c> says. It never changes a frame with a window; every other value gets the plain command in one step on the server, and a frame with a deadline gets the new one in the same step. The gate is asked here, at the send, and the arguments are built again for each attempt of the write pipeline.</summary>
     private async ValueTask<bool> ExpireFrameAwareAsync(RedisKey key, DateTime? expiration)
     {
         if (Volatile.Read(ref _refreshScriptRefused) != 0 && Clock.GetElapsedTime(Volatile.Read(ref _refreshScriptRefusedAt)) < RefreshScriptRetryAfter)

@@ -583,11 +583,7 @@ public class DistributedCacheRegistrationTests
         factory.Differentiators.Should().Contain(UiPathDistributedCacheOptions.DefaultRedisKeyDifferentiator);
     }
 
-    /// <summary>
-    /// A distributed-only override is probed against the application's own factory, not against itself:
-    /// otherwise an override landing on a real application key passes by returning something else from its own
-    /// type overloads.
-    /// </summary>
+    /// <summary>A distributed-only override is probed against the application's own factory, not against itself: otherwise an override landing on a real application key passes by returning something else from its own type overloads.</summary>
     [Fact]
     public void Distributed_only_factory_landing_on_an_application_key_fails_fast()
     {
@@ -608,10 +604,7 @@ public class DistributedCacheRegistrationTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*share one keyspace*");
     }
 
-    /// <summary>
-    /// The application's own factory is inherited when the distributed cache does not override it, so one that
-    /// composes the same key whatever differentiator it is handed puts both caches on one keyspace.
-    /// </summary>
+    /// <summary>The application's own factory is inherited when the distributed cache does not override it, so one that composes the same key whatever differentiator it is handed puts both caches on one keyspace.</summary>
     [Fact]
     public void Inherited_factory_that_ignores_the_differentiator_fails_fast()
     {
@@ -631,10 +624,7 @@ public class DistributedCacheRegistrationTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*share one keyspace*");
     }
 
-    /// <summary>
-    /// The guard is about collision, not about honoring the argument: a distributed-only factory may ignore the
-    /// differentiator as long as the keyspace it produces is disjoint from the application's.
-    /// </summary>
+    /// <summary>The guard is about collision, not about honoring the argument: a distributed-only factory may ignore the differentiator as long as the keyspace it produces is disjoint from the application's.</summary>
     [Fact]
     public void Distributed_only_factory_on_a_disjoint_keyspace_is_accepted()
     {
@@ -653,10 +643,7 @@ public class DistributedCacheRegistrationTests
         provider.GetRequiredService<IDistributedCache>().Should().NotBeNull();
     }
 
-    /// <summary>
-    /// The prerequisite check must not depend on call order: AddInMemoryRedis installs the broadcast wiring
-    /// from its own completion callback, and callbacks run in registration order.
-    /// </summary>
+    /// <summary>The prerequisite check must not depend on call order: AddInMemoryRedis installs the broadcast wiring from its own completion callback, and callbacks run in registration order.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -684,11 +671,7 @@ public class DistributedCacheRegistrationTests
         provider.GetRequiredService<IDistributedCache>().Should().NotBeNull();
     }
 
-    /// <summary>
-    /// Broadcast can be present but inert: the provider swaps in null factories when its own BroadcastEnable is
-    /// false, and TopicFactory hands out a null provider when the app-wide switch is off. Either way the local
-    /// layer is never invalidated across nodes, so the tier is refused rather than serving stale entries.
-    /// </summary>
+    /// <summary>Broadcast can be present but inert (null factories when BroadcastEnable is false, a null provider when the app-wide switch is off); the local layer is then never invalidated across nodes, so the tier is refused.</summary>
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -733,10 +716,7 @@ public class DistributedCacheRegistrationTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddInMemoryRedis*");
     }
 
-    /// <summary>
-    /// A dropped sliding refresh silently shortens a session and fire-and-forget cannot report one, so this
-    /// provider awaits — without changing the application's own caches.
-    /// </summary>
+    /// <summary>A dropped sliding refresh silently shortens a session and fire-and-forget cannot report one, so this provider awaits; without changing the application's own caches.</summary>
     [Fact]
     public void Distributed_provider_awaits_refresh_while_the_application_does_not()
     {
@@ -804,10 +784,7 @@ public class DistributedCacheRegistrationTests
         cache.Get("k").Should().BeNull();
     }
 
-    /// <summary>
-    /// The backing cache lets a policy expiration override the tier default, so a healthy tier default must not
-    /// mask a non-positive policy value.
-    /// </summary>
+    /// <summary>The backing cache lets a policy expiration override the tier default, so a healthy tier default must not mask a non-positive policy value.</summary>
     [Fact]
     public void Non_positive_policy_expiration_is_rejected_despite_a_healthy_tier_default()
     {
@@ -829,10 +806,7 @@ public class DistributedCacheRegistrationTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*would expire immediately*");
     }
 
-    /// <summary>
-    /// With no named policy the cache builds its default from the tier default as the primary, so a positive
-    /// application default policy must not mask a zero tier default — the real write still uses zero.
-    /// </summary>
+    /// <summary>With no named policy the cache builds its default from the tier default as the primary, so a positive application default policy must not mask a zero tier default; the real write still uses zero.</summary>
     [Fact]
     public void Zero_tier_default_is_rejected_even_behind_a_positive_application_default_policy()
     {
@@ -887,10 +861,7 @@ public class DistributedCacheRegistrationTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*would expire immediately*");
     }
 
-    /// <summary>
-    /// The multilayer tiers apply ICacheOptions.CacheKeyStrategy on top of the key the adapter composed, so an
-    /// application strategy configured on the tier must not transform these keys a second time.
-    /// </summary>
+    /// <summary>The multilayer tiers apply ICacheOptions.CacheKeyStrategy on top of the key the adapter composed, so an application strategy configured on the tier must not transform these keys a second time.</summary>
     [Theory]
     [InlineData(KnownCacheProviderNames.InMemory)]
     [InlineData(KnownCacheProviderNames.InMemoryRedis)]
@@ -986,10 +957,7 @@ public class DistributedCacheRegistrationTests
         public IRedisKeyStrategy Create(CacheOptions options, string differentiator) => _inner.Create(options, fixedDifferentiator);
     }
 
-    /// <summary>
-    /// Composes the application's hash keyspace whatever differentiator it is handed, while its own type
-    /// overloads answer differently — so only comparing against the application's factory catches it.
-    /// </summary>
+    /// <summary>Composes the application's hash keyspace whatever differentiator it is handed, while its own type overloads answer differently; so only comparing against the application's factory catches it.</summary>
     private sealed class ApplicationHashImpersonatingFactory : IRedisKeyStrategyFactory
     {
         private readonly DefaultRedisKeyStrategyFactory _inner = new();

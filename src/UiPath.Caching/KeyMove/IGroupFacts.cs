@@ -13,10 +13,9 @@ internal interface IGroupFacts
     /// <summary>The longest <c>MaxSourceTtl</c> of the group's caches, which caps the COPIED soak; null when unknown.</summary>
     TimeSpan? LongestSourceTtl(string group);
 
-    /// <summary>Every cache of the group registered <c>AcceptRefill</c>, which X11 needs.</summary>
+    /// <summary>Every cache of the group registered <c>AcceptRefill</c>, which the abandon from done to off needs.</summary>
     bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds);
 
     /// <summary>Whether a move claim is wired for the group; Start is refused while a group that takes one has none.</summary>
     bool ClaimWired(string group);
-
 }

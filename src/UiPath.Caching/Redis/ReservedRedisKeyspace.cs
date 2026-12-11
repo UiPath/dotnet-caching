@@ -16,13 +16,7 @@ internal sealed class ReservedRedisKeyspace : IReservedRedisKeyspace
     /// <summary>Set only by <c>AddDistributedCache</c>: <see cref="Owner"/> is display text a caller could imitate.</summary>
     public bool IsDistributedCache { get; }
 
-    /// <summary>
-    /// A keyspace fills one segment between <c>KeyNamespace</c> and the rest of the key. Letters and digits
-    /// only, so it cannot span segments under any punctuation separator: <c>"x"</c> and <c>"x:y"</c> would
-    /// otherwise both be reservable while a key of <c>"y:k"</c> under the first renders what <c>"k"</c>
-    /// renders under the second. <c>CacheOptions.Separator</c> may itself be alphanumeric, which this rule
-    /// cannot anticipate, so the pair is checked against the configured separator when the cache resolves.
-    /// </summary>
+    /// <summary>A keyspace fills one segment between <c>KeyNamespace</c> and the rest of the key: letters and digits only, so it cannot span segments under any punctuation separator (<c>"x"</c> and <c>"x:y"</c> would otherwise both be reservable while a key of <c>"y:k"</c> under the first renders what <c>"k"</c> renders under the second). <c>CacheOptions.Separator</c> may itself be alphanumeric, so the pair is checked against the configured separator when the cache resolves.</summary>
     private static string SingleSegment(string keyspace) =>
         keyspace.All(char.IsLetterOrDigit)
             ? keyspace

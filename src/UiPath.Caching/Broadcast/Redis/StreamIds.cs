@@ -4,14 +4,7 @@ namespace UiPath.Caching.Broadcast.Redis;
 
 internal static class StreamIds
 {
-    /// <summary>
-    /// The entries past the group's last delivery that were removed, if any. Redis 7.0 records the newest entry deleted
-    /// and counts the entries added and read; below it, an oldest entry past the last delivery is taken as a loss.
-    /// <paramref name="lastDelivered"/> is the group's position as the server or this reader knows it, with
-    /// <paramref name="entriesRead"/> when the server told it; <paramref name="known"/> keeps the last read count found,
-    /// for the checks where Redis cannot tell it. <paramref name="createdOnEmpty"/> is set for a group this node made on a
-    /// stream that had never held an entry, and <paramref name="maxLength"/> is the stream's configured trim length.
-    /// </summary>
+    /// <summary>The entries past the group's last delivery that were removed, if any; <paramref name="known"/> keeps the last read count found, for the checks where Redis cannot tell it.</summary>
     public static StreamGap? Gap(StreamState stream, RedisValue lastDelivered, long? entriesRead, ref ReadCount? known, bool createdOnEmpty = false, long? maxLength = null) =>
         Gap(stream.Length, stream.Oldest, stream.LastGenerated, stream.MaxDeleted, stream.EntriesAdded, lastDelivered, entriesRead, ref known, createdOnEmpty, maxLength);
 

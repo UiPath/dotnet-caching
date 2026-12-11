@@ -91,7 +91,7 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         typeof(IGroupKeySpace).GetMethod("HasHashCache").Should().BeNull();
     }
 
-    // The inventory and the read judge a hash by one predicate: what the inventory calls droppable is what a read in S3 removes, and nothing else is.
+    // The inventory and the read judge a hash by one predicate: what the inventory calls droppable is what a read while copying removes, and nothing else is.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -2,10 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace UiPath.Caching;
 
-/// <summary>
-/// <see cref="PoolingAsyncValueTaskMethodBuilder{TResult}"/> under a short name: an async method marked
-/// <c>[AsyncMethodBuilder(typeof(Pooled&lt;&gt;))]</c> reuses a pooled state machine box instead of allocating one per call.
-/// </summary>
+/// <summary><see cref="PoolingAsyncValueTaskMethodBuilder{TResult}"/> under a short name: an async method marked <c>[AsyncMethodBuilder(typeof(Pooled&lt;&gt;))]</c> reuses a pooled state machine box instead of allocating one per call.</summary>
 internal struct Pooled<TResult>
 {
     private PoolingAsyncValueTaskMethodBuilder<TResult> _builder;

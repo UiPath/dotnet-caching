@@ -378,10 +378,7 @@ internal sealed partial class RedisCache
         return generated.Expiration is { } expiration ? Remaining(expiration) : PolicyDuration(policy);
     }
 
-    /// <summary>
-    /// A value kept nowhere that skips fail-safe removes the expired copy the key may still hold, which a fallback would otherwise serve again; with
-    /// no window, no skip, or a policy that keeps no expired copy in Redis, nothing. An undefined storage throws.
-    /// </summary>
+    /// <summary>A value kept nowhere that skips fail-safe removes the expired copy the key may still hold, which a fallback would otherwise serve again; with no window, no skip, or a policy that keeps no expired copy in Redis, nothing. An undefined storage throws.</summary>
     private ValueTask DropStaleCopyIfSkippedAsync<T>(RedisKey redisKey, GeneratedValue<T> generated, CachePolicy? policy, CancellationToken token) =>
         GeneratedStorageCheck.Defined(generated.Storage) != GeneratedStorage.Both && generated.SkipFailSafe && EntryMetadataEnabled && StaleCopy.Wanted(policy ?? DefaultPolicy)
             ? DropStaleCopyAsync<T>(redisKey, token)

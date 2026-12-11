@@ -5,9 +5,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// The guard itself. <see cref="CacheExpirationGuardTests"/> covers it reaching the write surface.
-/// </summary>
+/// <summary>The guard itself. <see cref="CacheExpirationGuardTests"/> covers it reaching the write surface.</summary>
 public class CacheExpirationTests
 {
     [Theory]
@@ -50,10 +48,7 @@ public class CacheExpirationTests
         beforeNow.Should().Throw<ArgumentOutOfRangeException>();
     }
 
-    /// <summary>
-    /// <see cref="DateTimeOffset.MaxValue"/> is how the providers spell "no TTL", so the guard must
-    /// let it through rather than treating the sentinel as a bad argument.
-    /// </summary>
+    /// <summary><see cref="DateTimeOffset.MaxValue"/> is how the providers spell "no TTL", so the guard must let it through rather than treating the sentinel as a bad argument.</summary>
     [Fact]
     public void ThrowIfNotFuture_accepts_the_unbounded_sentinel()
     {
@@ -90,11 +85,7 @@ public class CacheExpirationTests
     }
 }
 
-/// <summary>
-/// The guard on the write surface, exercised through a real in-memory cache so what is covered is
-/// the contract rather than one implementation's plumbing. Every write overload that takes an
-/// expiration is here, because the point of dropping the nullable is that the rejection is uniform.
-/// </summary>
+/// <summary>The guard on the write surface, exercised through a real in-memory cache; every write overload that takes an expiration is here, because the rejection must be uniform.</summary>
 public class CacheExpirationGuardTests
 {
 

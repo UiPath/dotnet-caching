@@ -57,10 +57,6 @@ internal sealed class ClusterKit : IAsyncDisposable
     }
 
     /// <summary>The replica of the master of <paramref name="key"/> takes over its slots; with <paramref name="takeover"/> it does not wait for the master to agree.</summary>
-    /// <remarks>Without <paramref name="takeover"/> the replica holds an election. Redis holds no new election for a node within twice its election timeout
-    /// (2 x 2 x cluster-node-timeout, 8 s on the kit) of its last one: a node promoted again in that time reuses its old votes, loses to the newer epoch and stays a replica,
-    /// and the failover times out. Tests that elect pick their key with <see cref="RestedKey"/> or <see cref="OnRestedShard"/>.</remarks>
-    /// <returns>The new master.</returns>
     public async Task<IServer> FailoverAsync(RedisKey key, bool takeover = false)
     {
         var replica = ReplicaOf(MasterOf(key));
@@ -74,8 +70,7 @@ internal sealed class ClusterKit : IAsyncDisposable
     public RedisKey RestedKey(string prefix) =>
         OnRestedShard(Enumerable.Range(0, KeyCandidates).Select(_ => (RedisKey)(prefix + Guid.NewGuid().ToString("N"))));
 
-    /// <summary>The first of <paramref name="keys"/> on a shard with no node promoted in the last 8 s, so its next election is not refused;
-    /// when every shard of the keys has one, the key of the shard promoted longest ago.</summary>
+    /// <summary>The first of <paramref name="keys"/> on a shard with no node promoted in the last 8 s, so its next election is not refused; when every shard has one, the key of the shard promoted longest ago.</summary>
     public RedisKey OnRestedShard(IEnumerable<RedisKey> keys)
     {
         var nodes = Nodes();
@@ -117,9 +112,7 @@ internal sealed class ClusterKit : IAsyncDisposable
         await WaitSettledAsync();
     }
 
-    /// <summary>Runs <paramref name="writes"/> on the master of <paramref name="key"/> while its replica cannot follow, then lets the replica take over,
-    /// so every write of that shard made in <paramref name="writes"/> is acknowledged and then lost, as in a failover that drops what it had not replicated.</summary>
-    /// <returns>The new master.</returns>
+    /// <summary>Runs <paramref name="writes"/> on the master of <paramref name="key"/> while its replica cannot follow, then lets the replica take over, so those writes are acknowledged and then lost, as in a failover that drops what it had not replicated.</summary>
     public Task<IServer> LoseWritesAsync(RedisKey key, Func<Task> writes)
     {
         var master = MasterOf(key);
@@ -127,7 +120,6 @@ internal sealed class ClusterKit : IAsyncDisposable
     }
 
     /// <summary>Starts moving <paramref name="slot"/> to another master and migrates only <paramref name="keys"/> of it, so the slot is split between the two.</summary>
-    /// <returns>The migration, to finish with <see cref="FinishMigrationAsync"/>.</returns>
     public async Task<SlotMigration> BeginMigrationAsync(int slot, params RedisKey[] keys)
     {
         var nodes = Nodes();

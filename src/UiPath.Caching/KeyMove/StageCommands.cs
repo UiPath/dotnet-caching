@@ -1,6 +1,5 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="sets">The set caches' drained side, which a discard approval is bound to; null when the node has no set cache.</param>
 internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null)
 {
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
@@ -46,7 +45,7 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
         };
     }
 
-    /// <summary>X11 for a done group: the leader flips to off and purges.</summary>
+    /// <summary>The abandon of a done group: the leader flips to off and purges.</summary>
     public Task<ApproveResult> AbandonAsync(string group, string confirm, string operatorId, CancellationToken cancellationToken) =>
         ApproveAsync(group, ApprovalKinds.Abandon, confirm, operatorId, cancellationToken);
 

@@ -2,10 +2,6 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="recycled">The <c>ep</c> of the off identity after which the node recycled its data connections, or null.</param>
-/// <param name="versions">The version this node writes for each versioned cache, advertised whatever the state of its group.</param>
-/// <param name="sourceless">The caches of a group this node registers with no source.</param>
-/// <param name="newSideSets">The set caches of a group this node keys on the new side.</param>
 internal sealed class KeyMoveAdvertTokens(
     IReadOnlyList<GroupRegistration> groups,
     Func<string, IReadOnlyList<string>> caches,

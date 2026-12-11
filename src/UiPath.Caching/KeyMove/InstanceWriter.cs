@@ -4,20 +4,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The writes and deletes of an instance move group in every state, as the writer programs of Mv4.tla (WProg).
-/// </summary>
-/// <remarks>
-/// Writer rule: every forward two-copy write and delete ends on the destination with BUMP, which replaces the fence in the effect's own step, and no
-/// forward effect leaves a live value on the source. A promotion relies on it: a publish that captured the old fence is refused, and a read ranks the
-/// destination first. A step refused before anything landed is <see cref="InstanceWriteOutcome.NotSent"/>; one refused or not proven after an
-/// earlier step landed is <see cref="InstanceWriteOutcome.Unknown"/>, never a success. A write whose proof finds a witness or token lost breaks its
-/// group for that move on this writer: later writes under the same move id are <see cref="InstanceWriteOutcome.Closed"/>. A server that cannot serve
-/// ends a write Unknown or NotSent and is counted by the source breaker; it does not break the group.
-/// In the reverse two-copy states a no-origin write mirrors the marked program on the source, so a stop between its steps leaves the old or the new value, never neither.
-/// Called directly, an at-most-once cache that has an origin runs the origin-backed program and may read a miss between its two steps; a miss is legal for a cache.
-/// The instance move client binds every at-most-once cache as no-origin, so through it that case does not arise.
-/// </remarks>
+/// <summary>The writes and deletes of an instance move group in every state.</summary>
 internal sealed class InstanceWriter
 {
     // The steps of one write, which name its tokens. Each call has a fresh nonce, so a retried call adds new tokens; their growth is bounded by compaction.
@@ -36,8 +23,6 @@ internal sealed class InstanceWriter
     private readonly IReplicaWait? _replicaWait;
     private volatile bool _anyBroken;
 
-    /// <param name="fenceLife">The life of the fence a BUMP leaves.</param>
-    /// <param name="replicaWait">The replica wait after each effect of a durable cache while the move runs; a write it does not confirm ends unknown. Without it, a no-origin or at-most-once cache is closed while the move runs.</param>
     internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, IReplicaWait? replicaWait = null)
     {
         ArgumentNullException.ThrowIfNull(witness);
@@ -82,13 +67,11 @@ internal sealed class InstanceWriter
     }
 
     /// <summary>Writes <paramref name="value"/>, or deletes the key when it is null, under the state the node has adopted.</summary>
-    /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>; a delete ignores it.</param>
     internal Task<InstanceWriteResult> WriteAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
         WriteAsync(new WriteRequest(group, logical, cache, adopted, value, lifetime), onlyIfAbsent: false, cancellationToken);
 
     /// <summary>Writes the hash effect, or deletes the key when it is null, under the state the node has adopted.</summary>
-    /// <param name="lifetime">The life of a replaced or merged hash in milliseconds, or <see cref="MoveScripts.NoExpiry"/>; a field delete and a key delete ignore it.</param>
     internal Task<InstanceWriteResult> WriteHashAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, InstanceHashEffect? effect, long lifetime, CancellationToken cancellationToken) =>
         WriteAsync(HashRequest(group, logical, cache, adopted, effect, lifetime), onlyIfAbsent: false, cancellationToken);
@@ -267,7 +250,7 @@ internal sealed class InstanceWriter
             : new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed);
     }
 
-    // SSET or SDEL of the source copy under the source identity, then CHKC: an S1 or S2 write is acknowledged only after the destination record is compared.
+    // SSET or SDEL of the source copy under the source identity, then CHKC: a write in preparing or switching is acknowledged only after the destination record is compared.
     private async Task<InstanceWriteResult> CheckedSourceAsync(WriteCall call, CancellationToken cancellationToken)
     {
         var mark = Mark(call, RecordSide.Src);
@@ -502,7 +485,7 @@ internal sealed class InstanceWriter
         }
     }
 
-    // Per side, CMP1 on the peer, then CMP2 on the side: no read sees a witness whose token is gone. The write has its result already, so a side
+    // Per side, the peer drops its witnesses first, then the side drops its tokens: no read sees a witness whose token is gone. The write has its result already, so a side
     // that does not finish gives its tokens back, and a later write retires them.
     // A crash between the take and the retire leaves the taken tokens in both the token set and the peer witnesses, which is safe: it only skips their compaction.
     private Task CompactAsync(WriteCall call, Room room, CancellationToken cancellationToken) =>
@@ -608,7 +591,6 @@ internal sealed class InstanceWriter
         }
     }
 
-    /// <param name="Hash">The hash effect a value that is not null stands for; null for a string.</param>
     internal readonly record struct WriteCall(
         string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false, InstanceHashEffect? Hash = null)
     {

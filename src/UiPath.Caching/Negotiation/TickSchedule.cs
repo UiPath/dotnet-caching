@@ -1,9 +1,6 @@
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// When this node advertises and when it reads the node list, each on its own interval. A read is always preceded by an advertisement, and the
-/// advertisement that comes with it counts as the next one.
-/// </summary>
+/// <summary>When this node advertises and when it reads the node list, each on its own interval. A read is always preceded by an advertisement, and the advertisement that comes with it counts as the next one.</summary>
 internal sealed class TickSchedule
 {
     private readonly TimeSpan _advertise;

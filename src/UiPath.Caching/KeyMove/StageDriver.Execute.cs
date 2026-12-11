@@ -154,7 +154,7 @@ internal sealed partial class StageDriver
 
         if (plan.AllAck)
         {
-            // T3 of the canary is stored with the acknowledgement itself, so one never exists without the other.
+            // The canary's start time is stored with the acknowledgement itself, so one never exists without the other.
             long? t3 = state.State == KeyMoveStates.Copying ? time.GetUtcNow().ToUnixTimeMilliseconds() : null;
             await services.Store.AllAckAsync(group, state.Id, Fence(group), t3).ConfigureAwait(false);
         }
@@ -167,7 +167,7 @@ internal sealed partial class StageDriver
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    // X12 in preparing or switching uses the cache set fresh nodes agree on. Every node acknowledges the new identity before X3.
+    // The repair in preparing or switching uses the cache set fresh nodes agree on. Every node acknowledges the new identity before the switch to copying.
     private async Task<TransitionResult?> RebuildCachesAsync(string group, StateRecord state, StepPlan plan, CancellationToken cancellationToken)
     {
         if (services.Upkeep is null || plan.Caches is null)

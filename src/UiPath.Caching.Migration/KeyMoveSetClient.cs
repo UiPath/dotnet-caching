@@ -6,8 +6,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>The library path of a set cache while its group is in key move: the drain switch, which never copies a member. Adds go to the target side
-/// after a check of the other side, reads take the other side first, and off or an unmanaged cache uses the plain path at the plain path's cost.</summary>
+/// <summary>The library path of a set cache while its group is in key move: the drain switch, which never copies a member. An off or unmanaged cache uses the plain path.</summary>
 internal sealed partial class KeyMoveSetClient : ISetCache
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;

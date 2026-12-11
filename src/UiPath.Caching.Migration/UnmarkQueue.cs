@@ -35,7 +35,6 @@ internal sealed class UnmarkQueue(TimeProvider clock, KeyMoveOptions options, Fu
         }
     }
 
-    /// <returns>False when the queue is full: the marker is dropped and counted, and stays as an orphan.</returns>
     public bool Enqueue(RedisKey control, string field, string value, string cache, string group)
     {
         if (Interlocked.Increment(ref _count) > options.UnmarkQueueMax || _stop.IsCancellationRequested)

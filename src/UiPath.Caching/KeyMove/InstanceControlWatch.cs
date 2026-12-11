@@ -3,7 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Samples the control records of a group on both instances, and says whether they agree on one move.</summary>
-/// <param name="interval">The time between two samples; a sample counts as current for three of them.</param>
 internal sealed class InstanceControlWatch(string group, IInstanceStateReader reader, TimeProvider time, TimeSpan interval)
 {
     private const int CurrentIntervals = 3;

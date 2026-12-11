@@ -8,7 +8,7 @@ public interface IInPlaceSourceCache<T> : ISourceCache<T>
     bool CanClear => false;
 
     /// <summary>Acquires the layout's shared writer fence and drains admitted writes, including commands that can still land.</summary>
-    /// <remarks>Return null when authorization or a shared fence is unavailable. Every writer must honor the same fence. Honor cancellation and relinquish any fence acquired without returning a lease.</remarks>
+    /// <remarks>Return null when authorization or the shared fence is unavailable. Every writer must honor the same fence.</remarks>
     ValueTask<ISourceClearLease?> AcquireClearAsync(CancellationToken cancellationToken) => ValueTask.FromResult<ISourceClearLease?>(null);
 
     /// <summary>Refreshes the current entry and its storage expiry atomically while it is still valid. A read followed by a rewrite must compare the captured entry.</summary>
@@ -22,6 +22,6 @@ public interface IInPlaceSourceCache<T> : ISourceCache<T>
     ValueTask<SourceSnapshot<T>[]> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken);
 
     /// <summary>Writes values or removes keys with null values. Returns one outcome per input in order, even after partial success.</summary>
-    /// <remarks>Record sends before dispatch and outcomes as learned. If the call fails, is cancelled, or returns an invalid reply, every key is considered uncertain for the default pending window when no progress was recorded. With progress recorded, unreported commands are treated as unsent.</remarks>
+    /// <remarks>Record sends before dispatch and outcomes as learned. On failure, cancellation or an invalid reply, keys with no recorded progress are uncertain for the default pending window; with progress recorded, unreported commands count as unsent.</remarks>
     ValueTask<WriteResult[]> WriteManyAsync(IReadOnlyList<KeyValuePair<string, T?>> entries, CacheExpiry expiry, SourceBatchProgress progress, CancellationToken cancellationToken);
 }

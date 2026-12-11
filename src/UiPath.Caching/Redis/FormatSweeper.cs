@@ -5,10 +5,6 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Redis;
 
 /// <summary>Rewrites the strings under a key pattern into the target format, within a rate, a time budget and the migrator's claim window; it never calls an origin and never creates a key.</summary>
-/// <remarks>
-/// The conversion itself is the <c>rewrite</c> delegate, the one a read's offer runs: the same lossless check, the same compare-and-set that keeps the TTL, the same
-/// transaction when the server refuses scripts. A pass looks at strings only; hashes are not swept.
-/// </remarks>
 internal sealed class FormatSweeper(
     FormatInventory inventory,
     IRedisConnector redis,

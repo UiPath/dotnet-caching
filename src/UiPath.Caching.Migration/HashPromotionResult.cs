@@ -1,6 +1,5 @@
 namespace UiPath.Caching.Migration;
 
-/// <param name="Read">What a read-through hands back; Absent for a promotion that only ensures.</param>
 internal readonly record struct HashPromotionResult<T>(HashPromotionStatus Status, HashRead<T> Read)
     where T : class
 {

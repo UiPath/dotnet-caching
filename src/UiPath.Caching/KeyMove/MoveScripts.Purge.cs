@@ -19,10 +19,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>PURGE: deletes <paramref name="target"/> only while <paramref name="guard"/> passes its check, and, when a lease is given, only while it is the caller's.</summary>
-    /// <param name="guard">The record the check reads: the control record of the target's slot, or the target itself.</param>
-    /// <param name="value">The identity to match, or the epoch for <see cref="DeleteGuard.EpochAtMost"/>.</param>
-    /// <param name="fence">A lease in the guard's slot; a data key's slot holds none, so a data purge passes null and the caller checks the lease around each batch.</param>
-    /// <returns>-1 when the guard refuses, <see cref="LeaseNotHeld"/> when the lease is not the caller's, otherwise the delete count.</returns>
     public async Task<long> GuardedDeleteAsync(RedisKey target, RedisKey guard, DeleteGuard mode, string value, LeaseFence? fence = null)
     {
         var token = fence?.Token ?? string.Empty;

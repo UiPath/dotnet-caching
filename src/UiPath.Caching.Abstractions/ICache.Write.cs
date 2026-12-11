@@ -105,14 +105,8 @@ public partial interface ICache
 
     ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default);
 
-    /// <summary>
-    /// Writes <paramref name="value"/> only if <paramref name="cacheKey"/> is absent. Redis
-    /// <c>SET … NX</c>, one atomic round-trip. A successful add announces to peers.
-    /// </summary>
-    /// <returns>
-    /// <c>true</c> only if this call created the key. <c>false</c> conflates "it existed" with "the
-    /// write could not be completed", deliberately and fail-closed. Never deletes; not a lock.
-    /// </returns>
+    /// <summary>Writes <paramref name="value"/> only if <paramref name="cacheKey"/> is absent, as one atomic Redis <c>SET … NX</c> round-trip; a successful add announces to peers.</summary>
+    /// <returns><c>true</c> only if this call created the key; <c>false</c> deliberately conflates "it existed" with "the write could not be completed". Never deletes; not a lock.</returns>
     ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="TryAddAsync{T}(CacheKey, T, CachePolicy, CancellationToken)"/>
@@ -121,11 +115,7 @@ public partial interface ICache
         TryAddAsync(cacheKey.ToCacheKey(), value, policy, token);
 
     /// <inheritdoc cref="TryAddAsync{T}(CacheKey, T, CachePolicy, CancellationToken)"/>
-    /// <param name="expiration">
-    /// Lifetime of the entry if it is created, applied by the same atomic command. Must be a
-    /// positive duration; to inherit <c>CachePolicy.DistributedExpiration</c> and then the cache
-    /// default, call the overload without this parameter.
-    /// </param>
+    /// <param name="expiration">Lifetime of the entry if it is created, applied by the same atomic command; must be positive. To inherit the policy and cache default, call the overload without it.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default);
 

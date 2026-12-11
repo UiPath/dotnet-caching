@@ -1,10 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What a node does for one group right now, from its snapshot, its last known state and the clock.</summary>
-/// <param name="WriteWait">For <see cref="WriteRule.WaitThenFailClosed"/>, how much of <c>TransitionWait</c> is left.</param>
-/// <param name="WithdrawAcks">The node advertises no identity (<c>&lt;g&gt;@0</c>) for the group.</param>
-/// <param name="Ready">False for a group still unknown after <c>StartupWait</c>; affects readiness reporting only.</param>
-/// <param name="Managed">The cache ids of the stored state's managed set; null when no state is in view, which leaves every cache under the rules of the group.</param>
 internal sealed record GroupRules(
     bool Relevant,
     ReadRule Reads,

@@ -1,10 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The tolerance of an instance move for failures of its servers; live, read on each leader pass.</summary>
-/// <param name="FailureLimit">The failures within <paramref name="FailureWindow"/> after which the group stays on hold until an operator resumes it.</param>
-/// <param name="ResumeSoak">The quiet time after the last failure and repair before a failure hold lifts by itself.</param>
-/// <param name="HoldAlertAfter">The time on an automatic hold after which the leader raises an operator alert.</param>
-/// <param name="MaxReadingAge">The age after which a durability reading says nothing about its side.</param>
 internal sealed record InstanceMovePauseSettings(
     int FailureLimit = 3,
     TimeSpan? FailureWindow = null,

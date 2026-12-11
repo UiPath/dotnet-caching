@@ -30,7 +30,6 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     /// <summary>Test seam: signals which retry hold the pending waiter will await.</summary>
     internal Action<Task>? AwaitingHold { get; set; }
 
-    /// <param name="hold">A task that completes when the client has no retry of the key left: the final eviction waits for it, then for one more window, because a retry changes Redis until it ends.</param>
     public void Begin(string key, TimeSpan window, Task? hold = null, AdmittedUnit? admission = null)
     {
         var until = core.Clock.After(window);

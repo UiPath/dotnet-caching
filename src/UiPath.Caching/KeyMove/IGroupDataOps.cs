@@ -8,6 +8,6 @@ internal interface IGroupDataOps
     /// <summary>Deletes every owned N key with a master confirming pass, checking the guard again through the sweep; false when the guard stops on a hold and one is found between pages.</summary>
     Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken);
 
-    /// <summary>Deletes the L residue with a master confirming pass (X11).</summary>
+    /// <summary>Deletes the in-place residue with a master confirming pass (the abandon from done to off).</summary>
     Task PurgeInPlaceAsync(string group, DataGuard guard, CancellationToken cancellationToken);
 }

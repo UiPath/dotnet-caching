@@ -1,33 +1,16 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Per-cache-instance settings resolved by <see cref="ICachePolicyFactory"/>. Each
-/// <see cref="ICache{T}"/> / <see cref="IHashCache{T}"/> binds a policy by name at construction.
-/// A field set to <c>null</c> always means "inherit from the next level down" (named policy →
-/// default policy → library default); to explicitly disable a feature, set the relevant boolean
-/// to <c>false</c>.
-/// </summary>
+/// <summary>Per-cache-instance settings resolved by <see cref="ICachePolicyFactory"/>. A field set to <c>null</c> inherits from the next level down (named policy, default policy, library default); to disable a feature explicitly, set its boolean to <c>false</c>.</summary>
 public sealed class CachePolicy
 {
     /// <summary>The floor under <see cref="DistributedExpiration"/> and the providers' <c>DefaultExpiration</c>: the L2 lifetime a write takes when nothing else names one.</summary>
-    /// <remarks>
-    /// Omission never means "forever"; ask for unbounded with <see cref="TimeSpan.MaxValue"/>. Applied on the write paths and
-    /// not merged into the resolved policy, so "nothing configured" stays observable as <see langword="null"/>.
-    /// </remarks>
+    /// <remarks>Omission never means "forever"; ask for unbounded with <see cref="TimeSpan.MaxValue"/>. Applied on the write paths and not merged into the resolved policy, so "nothing configured" stays observable as <see langword="null"/>.</remarks>
     public static readonly TimeSpan DefaultDistributedExpiration = TimeSpan.FromHours(1);
 
-    /// <summary>
-    /// Per-policy L1 (in-memory tier) cap. Applied at <c>SetAsync</c> / <c>GetOrAddAsync</c> write
-    /// time when the L2 is connected, falling back to <see cref="IMultilayerCacheOptions.LocalMaxExpiration"/>
-    /// if null. L1 effective TTL is <c>min(entry.Expiration, LocalExpiration)</c>. Naming aligns
-    /// with .NET HybridCache's Local/Distributed tier vocabulary.
-    /// </summary>
+    /// <summary>Per-policy L1 (in-memory tier) cap, applied at write time while the L2 is connected; falls back to <see cref="IMultilayerCacheOptions.LocalMaxExpiration"/> when null. The L1 TTL is <c>min(entry.Expiration, LocalExpiration)</c>.</summary>
     public TimeSpan? LocalExpiration { get; init; }
 
-    /// <summary>
-    /// Per-policy L1 cap used when the L2 is disconnected (connection monitor reports unhealthy).
-    /// Falls back to <see cref="IMultilayerCacheOptions.LocalMaxExpirationDisconnected"/> if null.
-    /// </summary>
+    /// <summary>Per-policy L1 cap used while the L2 is disconnected; falls back to <see cref="IMultilayerCacheOptions.LocalMaxExpirationDisconnected"/> when null.</summary>
     public TimeSpan? LocalExpirationDisconnected { get; init; }
 
     /// <summary>The L1 cap for a copy kept from a read of the L2 (a cold read, a get-or-add found in the L2, a reread after a peer's write): the copy lives for the entry's remaining L2 life, capped by this, whatever the write-time <see cref="LocalExpiration"/>. <see cref="TimeSpan.MaxValue"/> leaves only the remaining life. While the L2 is disconnected the smaller of <see cref="LocalExpirationDisconnected"/> and this applies. <c>null</c> uses <see cref="LocalExpiration"/> (default).</summary>
@@ -36,12 +19,7 @@ public sealed class CachePolicy
     /// <summary>Upper bound on a random duration, uniform in <c>[0, LocalJitterMaxDuration)</c>, added to the L1 cap (<see cref="LocalExpiration"/>, <see cref="LocalExpirationOnRead"/> or <c>LocalMaxExpiration</c>) each time a copy is kept while the L2 is connected, so copies kept together do not all expire together. A copy never outlives its entry's own expiration, a zero cap stays zero, and the disconnected cap is not jittered. <see cref="JitterMaxDuration"/> jitters the L2 only. <c>null</c> or zero disables it (default).</summary>
     public TimeSpan? LocalJitterMaxDuration { get; init; }
 
-    /// <summary>
-    /// Per-policy L2 lifetime. Used as the entry expiration on <c>SetAsync</c> / <c>GetOrAddAsync</c>
-    /// when the caller doesn't pass an explicit <c>expiration</c> argument, falling back to
-    /// <see cref="ICacheOptions.DefaultExpiration"/>. Also drives the rehydrate trigger's "Duration"
-    /// for soft-TTL math.
-    /// </summary>
+    /// <summary>Per-policy L2 lifetime, used when the caller passes no <c>expiration</c>, falling back to <see cref="ICacheOptions.DefaultExpiration"/>. Also the duration for the rehydrate trigger's soft-TTL math.</summary>
     public TimeSpan? DistributedExpiration { get; init; }
 
     public TimeSpan? FactoryTimeout { get; init; }
@@ -56,37 +34,16 @@ public sealed class CachePolicy
     public TimeSpan? RefreshLocalRetryWindow { get; init; }
 
     /// <summary>
-    /// Upper bound on the random duration added to the L2 (distributed) expiration at write time —
-    /// uniform random in <c>[0, JitterMaxDuration)</c> added to the resolved write duration on
-    /// <c>SetAsync</c> / <c>GetOrAddAsync</c> / <c>RefreshAsync</c>. The resolved write duration is
-    /// <see cref="DistributedExpiration"/> or, if null, <c>IMultilayerCacheOptions.DefaultExpiration</c>.
-    /// Applies only when the caller does not pass an explicit <c>expiration</c> argument (caller-supplied
-    /// values are honored exactly). Spreads cluster-wide expirations after bulk writes (e.g. deploy
-    /// warm-up). The L1 cap (<see cref="LocalExpiration"/> /
-    /// <c>IMultilayerCacheOptions.LocalMaxExpiration</c>) is unaffected in the typical case where it is
-    /// less than or equal to the resolved L2 duration; if the L1 cap is configured longer, the L2 entry's
-    /// jittered absolute expiration flows through to the in-memory entry's absolute expiration — per-node
-    /// only, no cluster-sync concern. Bulk <c>SetAsync(KeyValuePair[])</c> writes share a single jittered
-    /// TTL across the batch (one draw per call), which still spreads expirations across nodes but does
-    /// not vary within the batch. <c>null</c> or <see cref="TimeSpan.Zero"/> disables jitter. A
-    /// <c>JitterMaxDuration</c> larger than <see cref="DistributedExpiration"/> is accepted but produces
-    /// wildly skewed TTLs — pick a value smaller than the typical lifetime.
+    /// Upper bound on a random duration, uniform in <c>[0, JitterMaxDuration)</c>, added to the resolved L2 write duration on <c>SetAsync</c>, <c>GetOrAddAsync</c> and <c>RefreshAsync</c>
+    /// to spread expirations after bulk writes. Applies only when the caller passes no explicit <c>expiration</c>; a bulk <c>SetAsync(KeyValuePair[])</c> shares one draw per call.
+    /// A longer L1 cap passes the jittered absolute expiration through to the in-memory entry. <c>null</c> or <see cref="TimeSpan.Zero"/> disables jitter; a value larger than <see cref="DistributedExpiration"/> skews TTLs wildly.
     /// </summary>
     public TimeSpan? JitterMaxDuration { get; init; }
 
-    /// <summary>
-    /// Master switch for proactive background refresh. Rehydration fires only when this is
-    /// <c>true</c> <em>and</em> <see cref="Rehydrate"/> carries tuning settings. <c>null</c>
-    /// inherits from the next level down (default <em>off</em>).
-    /// </summary>
+    /// <summary>Master switch for proactive background refresh: it fires only when this is <c>true</c> and <see cref="Rehydrate"/> is set. <c>null</c> inherits (default off).</summary>
     public bool? RehydrateEnabled { get; init; }
 
-    /// <summary>
-    /// Rehydrate tuning. Merged whole-object: a named policy that sets <c>Rehydrate</c> replaces the
-    /// default's <c>Rehydrate</c> entirely (no per-field merge). To override a single field like
-    /// <see cref="RehydrateOptions.Threshold"/>, redeclare the full <see cref="RehydrateOptions"/>
-    /// in the named policy. (Compare with <see cref="Lock"/>, which is field-level merged.)
-    /// </summary>
+    /// <summary>Rehydrate tuning, merged as a whole object: a named policy that sets it replaces the default's entirely, with no per-field merge.</summary>
     public RehydrateOptions? Rehydrate { get; init; }
 
     /// <summary>When a <c>GetOrAdd</c> generator throws, or runs past <see cref="FailSafeTimeout"/>, returns the value this node last held for the key instead. Multilayer caches only (<c>InMemoryRedis</c>, <c>InMemory</c>); batch calls and hash caches do not serve it. <c>null</c> inherits (default off).</summary>
@@ -113,11 +70,7 @@ public sealed class CachePolicy
     /// <summary>Allows single-key reads to return a value kept by fail-safe after it expires.</summary>
     public bool? FailSafeAllowStaleReads { get; init; }
 
-    /// <summary>
-    /// Lock settings. Merged field-level against the default policy's <see cref="LockProfile"/> —
-    /// a named policy can override individual fields (e.g. <see cref="LockProfile.LocalSingleFlightEnabled"/>)
-    /// while inheriting the rest. (Compare with <see cref="Rehydrate"/>, which is replaced wholesale.)
-    /// </summary>
+    /// <summary>Lock settings, merged field by field against the default policy's <see cref="LockProfile"/>; <see cref="Rehydrate"/> is replaced wholesale instead.</summary>
     public LockProfile? Lock { get; init; }
 
     /// <summary>Which value serializer the policy writes with and reads. Merged field by field against the default policy. <c>null</c> inherits (default JSON).</summary>

@@ -1,28 +1,14 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>
-/// Validates the policies exposed by an <see cref="ICachePolicyFactory"/>. Iterates
-/// <see cref="ICachePolicyFactory.Keys"/> + <see cref="ICachePolicyFactory.Resolve"/> for the
-/// per-name pass and <see cref="ICachePolicyFactory.Default"/> for the default-policy pass.
-/// Throws <see cref="OptionsValidationException"/> on the first invalid combination.
-/// </summary>
-/// <remarks>
-/// Custom <c>ICachePolicyFactory</c> implementations can call <see cref="Validate"/> at the end
-/// of their constructor to opt into the same per-policy validation rules that
-/// <c>DefaultCachePolicyFactory</c> applies. Each cache implementation calls
-/// <see cref="ValidateAgainstEffectiveDefault"/> from its own constructor to cross-validate
-/// the factory's named policies against the cache's effective default lock.
-/// </remarks>
+/// <summary>Validates the policies exposed by an <see cref="ICachePolicyFactory"/> and throws <see cref="OptionsValidationException"/> on the first invalid combination.</summary>
+/// <remarks>Custom <c>ICachePolicyFactory</c> implementations can call <see cref="Validate"/> at the end of their constructor to apply the rules <c>DefaultCachePolicyFactory</c> applies.</remarks>
 public static class CachePolicyFactoryValidator
 {
     /// <summary>The rule for <see cref="CachePolicy.FailSafeDistributedReadTimeout"/> without <see cref="CachePolicy.FailSafeTimeout"/>, after the field name.</summary>
     internal const string ReadTimeoutNeedsGeneratorTimeout =
         "needs FailSafeTimeout: past the read timeout the generator runs, and without FailSafeTimeout nothing bounds it, so the read timeout saves no time.";
 
-    /// <summary>
-    /// Per-policy validation. Validates the factory's default policy (when set) and every named
-    /// policy returned by <see cref="ICachePolicyFactory.Resolve"/>.
-    /// </summary>
+    /// <summary>Validates the factory's default policy (when set) and every named policy.</summary>
     /// <param name="factory">The factory to validate. Must be functionally complete (Keys / Resolve / Default already return the final values).</param>
     /// <param name="distributedLockPollInterval">Used to cross-check <c>DistributedLockTimeout</c> against the cache-wide poll interval.</param>
     public static void Validate(
@@ -30,11 +16,7 @@ public static class CachePolicyFactoryValidator
         TimeSpan distributedLockPollInterval) =>
         ValidatePolicies(factory, distributedLockPollInterval, configured: null);
 
-    /// <summary>
-    /// Validates the full effective default policy of a cache instance (provider-specific defaults
-    /// merged with the user-configured default), then cross-validates each named policy's lock
-    /// merged against that effective default lock. Called from each cache implementation's ctor.
-    /// </summary>
+    /// <summary>Validates the full effective default policy of a cache instance, then cross-validates each named policy's lock against it. Called from each cache implementation's constructor.</summary>
     public static void ValidateAgainstEffectiveDefault(
         ICachePolicyFactory factory,
         TimeSpan distributedLockPollInterval,
@@ -63,9 +45,6 @@ public static class CachePolicyFactoryValidator
     }
 
     /// <summary>Per-policy validation that knows which fail-safe switches the named policies set themselves.</summary>
-    /// <param name="factory">The factory to validate.</param>
-    /// <param name="distributedLockPollInterval">Used to cross-check <c>DistributedLockTimeout</c> against the cache-wide poll interval.</param>
-    /// <param name="configured">A named policy as configured, before the default is merged in; <c>null</c> when the factory cannot tell.</param>
     internal static void ValidatePolicies(ICachePolicyFactory factory, TimeSpan distributedLockPollInterval, Func<string, CachePolicy?>? configured)
     {
         ArgumentNullException.ThrowIfNull(factory);

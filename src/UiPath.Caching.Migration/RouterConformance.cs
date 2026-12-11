@@ -4,11 +4,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>
-/// The parity check an application runs in its CI, against a test Redis, for each registered cache: what the source writes the library reads, what the
-/// library writes the source reads, both write the same bytes and the same deadline. Give samples for every cached shape, including default and empty
-/// values. The sample keys are written, read and deleted.
-/// </summary>
+/// <summary>The parity check an application runs in its CI, against a test Redis, for each registered cache: what the source writes the library reads, what the library writes the source reads, and both write the same bytes and the same deadline. Give samples for every cached shape, including default and empty values; the sample keys are written, read and deleted.</summary>
 public static class RouterConformance
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
@@ -99,12 +95,7 @@ public static class RouterConformance
         return new ConformanceReport(index, failures);
     }
 
-    /// <summary>
-    /// The check an application runs in its CI before it lists another version in <see cref="KeyMoveCacheRegistration.CompatibleWith"/>: each own sample is
-    /// encoded by the library's codec as <typeparamref name="TOwn"/> and read back as <typeparamref name="TMember"/>, each member sample the other way, and
-    /// <paramref name="same"/> judges each pair. A hash cache's samples go through its field codec. The check round-trips the current build's codec only.
-    /// It does not check Redis keys, TTL, or the envelope and sends no Redis commands. Provide samples from both versions for every cached shape, including default and empty values.
-    /// </summary>
+    /// <summary>The check an application runs in its CI before it lists another version in <see cref="KeyMoveCacheRegistration.CompatibleWith"/>: each own sample is encoded by the library's codec as <typeparamref name="TOwn"/> and read back as <typeparamref name="TMember"/>, each member sample the other way, and <paramref name="same"/> judges each pair. A hash cache's samples go through its field codec. Only the current build's codec is round-tripped: Redis keys, TTL and the envelope are not checked and no Redis commands are sent. Provide samples from both versions for every cached shape, including default and empty values.</summary>
     public static Task<ConformanceReport> CheckCompatibleAsync<TOwn, TMember>(
         IServiceProvider services,
         string cacheName,

@@ -3,14 +3,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The dry run of an instance group before its start: a pass over the source with the mover's scans, which writes nothing and stores the stamp the start gate reads.
-/// A key of the group that the mover would fail on counts as unsettled, so the start waits for it; the pass counts only when no instance changed while it ran.
-/// </summary>
-/// <param name="holdsLease">Whether this node still leads the group; read after each page, so a pass that lost the lease stops and stores nothing.</param>
-/// <param name="life">How long the stored report lives, the start gate's dry run age.</param>
-/// <param name="pace">The wait between two pages of one scan, as the in-place dry run waits.</param>
-/// <param name="maxHashFields">The most fields a hash may have for the mover to copy it, as in its promotion options.</param>
+/// <summary>The dry run of an instance group before its start: a pass over the source with the mover's scans, which writes nothing and stores the stamp the start gate reads. A key the mover would fail on counts as unsettled, so the start waits for it; the pass counts only when no instance changed while it ran.</summary>
 internal sealed class InstanceDryRun(
     InstanceMoverSides sides,
     Func<string, IReadOnlyList<MoveScan>> scans,

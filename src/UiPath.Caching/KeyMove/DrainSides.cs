@@ -7,7 +7,6 @@ internal static class DrainSides
     public const string New = "new";
 
     /// <summary>The side adds and publishes go to under a control record, the same function the drain scripts run.</summary>
-    /// <param name="nPop">The record's <c>np</c>.</param>
     public static string Target(long nPop, string direction, string state)
     {
         if (nPop == 0)

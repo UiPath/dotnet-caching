@@ -83,20 +83,8 @@ public class RedisConnectionOptions
 
     public string? ConnectionMultiplexerFactoryType { get; set; }
 
-    /// <summary>
-    /// Gets or sets a value indicating whether the connection should fail immediately 
-    /// if the initial connection attempt cannot be established.
-    /// </summary>
-    /// <remarks>
-    /// When set to <c>true</c>, the connection attempt will throw an exception if the 
-    /// initial connection cannot be established. This is useful in scenarios where 
-    /// immediate feedback about connection issues is required.
-    /// 
-    /// When set to <c>false</c>, the connection multiplexer will silently retry in the 
-    /// background, allowing the application to continue running while the connection 
-    /// is re-established. This is useful for applications that can tolerate temporary 
-    /// connection interruptions.
-    /// </remarks>
+    /// <summary>Whether the connection fails immediately when the initial connection attempt cannot be established.</summary>
+    /// <remarks>When <c>false</c>, the connection multiplexer silently retries in the background, so the application keeps running while the connection is re-established.</remarks>
     public bool AbortOnConnectFail { get; set; }
 
     /// <summary>Read and write interactive connections on threads StackExchange.Redis owns instead of the thread pool (the pub/sub connection stays on the pool). Process-wide: it applies to every StackExchange.Redis socket opened after the cache connects, not only the cache's, and once set it is not reset.</summary>

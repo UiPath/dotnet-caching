@@ -13,11 +13,7 @@ internal sealed partial class MultilayerCache
         return _replay is null ? WritePlainAsync(cacheKey, value, expiration, policy, token) : WriteNotedAsync(cacheKey, value, expiration, policy, token);
     }
 
-    /// <summary>
-    /// The inner tier's own create outcome; an added or unknown create drops this node's copy and announces a removal. An inner tier without
-    /// <see cref="IMigrationCache"/> answers only true or false, and false is <see cref="AddOutcome.Unknown"/>, since it may hide a lost reply.
-    /// A local-only cache has no reply to lose, so its false is <see cref="AddOutcome.Exists"/>.
-    /// </summary>
+    /// <summary>The inner tier's own create outcome; an added or unknown create drops this node's copy and announces a removal. Without <see cref="IMigrationCache"/> the inner tier answers only true or false, and false is <see cref="AddOutcome.Unknown"/>, since it may hide a lost reply; a local-only cache has no reply to lose, so its false is <see cref="AddOutcome.Exists"/>.</summary>
     public async ValueTask<AddOutcome> TryCreateAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         if (token.IsCancellationRequested || (_sharedInner && GetInnerCacheDisconnected()))

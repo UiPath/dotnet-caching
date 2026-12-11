@@ -898,13 +898,13 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         await rk.SrcClaim.CertifyAsync("im:" + kit.Group, InstanceRecoveryKit.Token, moved.Ep, swept: false);
         await rk.DstClaim.CertifyAsync("imd:" + kit.Group, InstanceRecoveryKit.Token, moved.Ep, swept: false);
 
-        // The certificate is written before DURABLE: the state still shows S1, so the claim is not released.
+        // The certificate is written before DURABLE: the state still shows preparing, so the claim is not released.
         await rk.Recovery.RefreshAsync(kit.Group, moved, TestContext.Current.CancellationToken);
 
         (await rk.SrcFieldAsync()).Should().StartWith("open|");
         rk.Alerts.Should().Contain(a => a.Code == "claim_cert_unpublished" && a.Detail == "the claim carries an off certificate and the state does not show that identity as DURABLE with the matching rel; it is not released");
 
-        // A durable S0 of another identity, or with no rel, does not publish it either.
+        // A durable off state of another identity, or with no rel, does not publish it either.
         var published = moved with { State = KeyMoveStates.Off, Direction = "none", Durable = true, Release = $"{InstanceRecoveryKit.Token}:{moved.Ep}:S0" };
         await rk.Recovery.RefreshAsync(kit.Group, published with { Ep = moved.Ep + 1 }, TestContext.Current.CancellationToken);
         await rk.Recovery.RefreshAsync(kit.Group, published with { Release = string.Empty }, TestContext.Current.CancellationToken);

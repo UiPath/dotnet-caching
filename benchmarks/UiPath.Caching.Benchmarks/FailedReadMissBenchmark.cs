@@ -7,11 +7,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>
-/// A get-or-add on InMemoryRedis whose Redis read fails while the connection stays up, so the generator runs and the value is either written to Redis (builds before the unconfirmed-miss change)
-/// or kept in the local tier only (after it). Every call uses a fresh key, so it never hits the local tier. Public members only, so the same file runs on both builds.
-/// The writes per call are printed at cleanup: about 1 (16 for the batch) before the change, 0 after.
-/// </summary>
+/// <summary>A get-or-add on InMemoryRedis whose Redis read fails while the connection stays up, with a fresh key per call. Uses public members only, so the same file runs on both builds; the writes per call print at cleanup (about 1, or 16 for the batch, before the unconfirmed-miss change, 0 after).</summary>
 [MemoryDiagnoser]
 [MarkdownExporterAttribute.GitHub]
 public class FailedReadMissBenchmark

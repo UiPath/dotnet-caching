@@ -216,7 +216,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("a hash above the byte cap is never promoted");
     }
 
-    // The same rule in S1 and S2: nothing is promoted, so nothing is dropped, and the hash is read from L whatever its size.
+    // The same rule while preparing and switching: nothing is promoted, so nothing is dropped, and the hash is read from L whatever its size.
     [Theory]
     [InlineData("S1")]
     [InlineData("S2")]

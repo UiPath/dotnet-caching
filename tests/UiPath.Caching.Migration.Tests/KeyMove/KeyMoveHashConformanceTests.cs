@@ -360,7 +360,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
             await app.SetAsync(CacheKey.Verbatim(AppKey(key)), new Dictionary<string, Item?> { ["a"] = new("1") }, seed, null, Ct);
         }
 
-        // In S1 the hash is on L, which holds the library's bytes under the key of L.
+        // While preparing the hash is on L, which holds the library's bytes under the key of L.
         var held = state == "S1" ? kit.L("k") : kit.N("k");
         if (state == "S1")
         {
@@ -439,7 +439,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         (await Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(1));
     }
 
-    // A metadata-bearing hash written in S1, promoted in S3 and read in the standard format in S5 keeps its metadata, which the library of N reads back.
+    // A metadata-bearing hash written while preparing, promoted while copying and read in the standard format when done keeps its metadata, which the library of N reads back.
     [Fact]
     public async Task A_hash_with_metadata_is_written_in_S1_promoted_in_S3_and_read_in_the_standard_format_in_S5_with_its_metadata()
     {
@@ -470,7 +470,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         entry.Value!.Keys.Should().BeEquivalentTo("a");
     }
 
-    // The configuration decides what an S1 write that carries metadata does: with the older client's envelope L is that client's format and the write is refused with the cache named; without one it is a library format and the metadata is stored.
+    // The configuration decides what a write that carries metadata does while preparing: with the older client's envelope L is that client's format and the write is refused with the cache named; without one it is a library format and the metadata is stored.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -507,7 +507,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         }
     }
 
-    // With the older client's envelope its readers know no system field, so no write of S1 or S2 puts one on L: not a replace, a merge, a fill, a refresh with options or an expiry-only refresh, whether nulls are cached or not.
+    // With the older client's envelope its readers know no system field, so no write while preparing or switching puts one on L: not a replace, a merge, a fill, a refresh with options or an expiry-only refresh, whether nulls are cached or not.
     [Theory]
     [InlineData("S1", false)]
     [InlineData("S1", true)]

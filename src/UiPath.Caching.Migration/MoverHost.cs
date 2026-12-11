@@ -23,14 +23,11 @@ internal sealed class MoverHost
     private bool _stopping;
     private RunningKey? _runningKey;
 
-    /// <param name="readState">The stored state of the group, as the node's state store reads it.</param>
-    /// <param name="rate">The one rate of the process (a singleton), which every host takes, so that the node's cap holds across groups.</param>
     public MoverHost(string group, IKeyMovePlane plane, IGroupKeySpace space, IEnumerable<IMoveTarget> targets, IScanUnits units, Func<CancellationToken, Task<StateRecord?>> readState, string connectorPrefix, TimeProvider time, IMoveRate rate, MoverOptions? options = null)
         : this(group, plane, space, (targets ?? throw new ArgumentNullException(nameof(targets))).ToDictionary(t => t.CacheId, StringComparer.Ordinal), units, readState, connectorPrefix, time, rate, options)
     {
     }
 
-    /// <param name="targets">The targets by cache id, read live, so a cache bound after the start is moved too.</param>
     public MoverHost(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, Func<CancellationToken, Task<StateRecord?>> readState, string connectorPrefix, TimeProvider time, IMoveRate rate, MoverOptions? options = null)
     {
         _group = group;

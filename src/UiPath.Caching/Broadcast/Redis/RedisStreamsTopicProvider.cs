@@ -48,7 +48,6 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
     {
     }
 
-    /// <param name="pubSubFallback">The Pub/Sub provider the topics fall back to when the server does not run Streams, when <see cref="RedisStreamsTopicOptions.StreamsUnsupported"/> asks for it.</param>
     internal RedisStreamsTopicProvider(
         IOptions<RedisStreamsTopicOptions> redisStreamsTopicOptionsAccessor,
         IOptions<CacheOptions> cacheOptionsAccessor,
@@ -87,7 +86,6 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
     internal IPubSubFallback? PubSubFallback { get; }
 
     /// <summary>Starts the connector's Streams probe unless it runs, and waits for its decision. Not called in production, where the first topic starts the probe.</summary>
-    /// <returns>The state at the end of <paramref name="timeout"/>: Unknown if the probe could not decide in time.</returns>
     internal async Task<StreamsState> DecideAsync(TimeSpan timeout, CancellationToken token = default)
     {
         _ = _capability.Start(_probeSettings);

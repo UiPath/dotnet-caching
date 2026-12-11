@@ -97,13 +97,7 @@ internal static partial class FrameScripts
     /// <summary>The refresh script, for a server that knows <see cref="UnwrapOption"/>.</summary>
     internal static readonly string Refresh = BuildRefresh(UnwrapOption);
 
-    /// <summary>
-    /// The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows.
-    /// ARGV[1] is the requested expiration in Unix milliseconds, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open.
-    /// Every path ends in one command that writes, or in none, and nothing runs after it, except that an open gate first rewrites the deadline of a frame that carries one.
-    /// That rewrite may fail, for a user without the <c>SETRANGE</c> grant or at <c>maxmemory</c>. The TTL command still runs, and the old deadline stays.
-    /// The instance move's refusal probe after a discarded transaction is a <c>SETRANGE</c> too, so for such a user it finds no refusal and the side is not blamed.
-    /// </summary>
+    /// <summary>The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows. ARGV[1] is the requested expiration in Unix milliseconds, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open. Every path ends in one command that writes, or in none, and nothing runs after it, except that an open gate first rewrites the deadline of a frame that carries one. That rewrite may fail, for a user without the <c>SETRANGE</c> grant or at <c>maxmemory</c>; the TTL command still runs and the old deadline stays. The instance move's refusal probe after a discarded transaction is a <c>SETRANGE</c> too, so for such a user it finds no refusal and the side is not blamed.</summary>
     internal static string BuildRefresh(string setOption) =>
         RefreshTemplate.Replace("@OPTION@", setOption, StringComparison.Ordinal);
 }

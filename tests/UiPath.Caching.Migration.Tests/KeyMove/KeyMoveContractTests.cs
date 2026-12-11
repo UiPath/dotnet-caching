@@ -90,21 +90,21 @@ public sealed class KeyMoveContractTests(RedisFixture fixture)
         await using var kit = await KeyMoveKit.CreateAsync(fixture);
         await kit.PrepareAsync("k");
 
-        // S5 reads only N: a life on L is not its answer.
+        // Done reads only N: a life on L is not its answer.
         await kit.SetStateAsync("S5");
         await kit.Db.StringSetAsync(kit.L("k"), "v", TimeSpan.FromMinutes(10));
         (await kit.Client.ExpireTimeAsync("k", Ct)).Should().BeNull();
         await kit.Db.StringSetAsync(kit.N("k"), "v", TimeSpan.FromMinutes(3));
         (await kit.Client.TimeToLiveAsync("k", Ct))!.Value.Should().BeLessThan(TimeSpan.FromMinutes(4));
 
-        // S1 with nothing promoted reads only L: a life on N is not its answer.
+        // Preparing with nothing promoted reads only L: a life on N is not its answer.
         await kit.SetStateAsync("S1", nPop: 0);
         await kit.Db.KeyDeleteAsync(kit.L("k"));
         (await kit.Client.ExpireTimeAsync("k", Ct)).Should().BeNull();
         await kit.Db.StringSetAsync(kit.L("k"), "v", TimeSpan.FromMinutes(9));
         (await kit.Client.TimeToLiveAsync("k", Ct))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(8));
 
-        // S3 reads the union, N first.
+        // Copying reads the union, N first.
         await kit.SetStateAsync("S3");
         (await kit.Client.TimeToLiveAsync("k", Ct))!.Value.Should().BeLessThan(TimeSpan.FromMinutes(4), "N outranks L");
     }

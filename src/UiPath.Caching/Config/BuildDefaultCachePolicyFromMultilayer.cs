@@ -1,10 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>
-/// Snapshots <see cref="IMultilayerCacheOptions"/> as a <see cref="CachePolicy"/>. Used by
-/// <see cref="MultilayerCacheBase"/> to merge the provider-specific defaults with the
-/// user-configured generic <see cref="ICachePolicyFactory.Default"/>.
-/// </summary>
+/// <summary>Snapshots <see cref="IMultilayerCacheOptions"/> as a <see cref="CachePolicy"/>, so <see cref="MultilayerCacheBase"/> can merge the provider-specific defaults with the user-configured <see cref="ICachePolicyFactory.Default"/>.</summary>
 internal static class CachePolicyFromMultilayerOptions
 {
     public static CachePolicy Build(IMultilayerCacheOptions src) =>

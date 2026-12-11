@@ -142,11 +142,7 @@ public partial interface ICache
     ValueTask<T?> GetOrAddAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default);
 
     /// <summary>Reads the entries, and for the keys that missed runs <paramref name="generator"/> once with <paramref name="argument"/> and their states, as the batch overload does; the argument lets a static lambda need no closure.</summary>
-    /// <param name="entries">The keys, each with its own state, as in the batch overload.</param>
     /// <param name="argument">One value for the whole call, passed to <paramref name="generator"/> before the states; not a per-entry state.</param>
-    /// <param name="generator">Receives <paramref name="argument"/> and the states of the keys that missed.</param>
-    /// <param name="policy">The policy, as in the batch overload.</param>
-    /// <param name="token">The cancellation token.</param>
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<T, TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CachePolicy? policy, CancellationToken token = default)
         where TState : notnull;
 

@@ -2,10 +2,7 @@ using Microsoft.Extensions.Hosting;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-/// <summary>
-/// Fails host start, for <see cref="StreamsUnsupportedAction.Fail"/>, when a probe within its budget proves the server does not run
-/// Streams. A server that does not answer in time never fails the start: the probe goes on, and the capability is logged when known.
-/// </summary>
+/// <summary>Fails host start, for <see cref="StreamsUnsupportedAction.Fail"/>, when a probe within its budget proves the server does not run Streams. A server that does not answer in time never fails the start.</summary>
 internal sealed class StreamsSupportGate(
     IServiceProvider services,
     IOptions<RedisStreamsTopicOptions> streamOptions,

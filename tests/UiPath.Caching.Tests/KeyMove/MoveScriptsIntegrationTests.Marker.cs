@@ -474,7 +474,7 @@ public partial class MoveScriptsIntegrationTests
     private static Task<MarkedBump> SetMarkedAsync(MoveTestEnvironment env, string nonce, bool first = true, long deadline = 0, MoveScripts? scripts = null) =>
         (scripts ?? env.Scripts).BumpMarkedAsync(env.Keys, MoveTestEnvironment.Id, nonce, 30_000, "v1", MoveScripts.NoExpiry, MarkerField, first, deadline);
 
-    // A record of a core build at S3: the identity is the binding, and the limit leaves room for the given number of markers.
+    // A record of a core build while copying: the identity is the binding, and the limit leaves room for the given number of markers.
     private static async Task LimitAsync(MoveTestEnvironment env, long markers = 100) =>
         (await env.Scripts.LimitSetAsync(env.Ctl, MoveTestEnvironment.Id, await env.Db.HashLengthAsync(env.Ctl) + 1 + markers)).Should().Be(1);
 }

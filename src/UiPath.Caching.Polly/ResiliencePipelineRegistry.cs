@@ -1,12 +1,6 @@
 namespace UiPath.Caching.Polly;
 
-/// <summary>
-/// Tracks the resilience pipeline names registered via
-/// <see cref="CachingBuilderExtensions.AddResiliencePipeline"/> (including the predefined
-/// <see cref="Policies.ResiliencePipelineNames.Read"/> / <see cref="Policies.ResiliencePipelineNames.Write"/>).
-/// The <see cref="ResiliencePipelineProvider"/> only materializes a pipeline for a registered name;
-/// any other name resolves to the no-op pipeline.
-/// </summary>
+/// <summary>Tracks the pipeline names registered through <see cref="CachingBuilderExtensions.AddResiliencePipeline"/>, including the predefined read and write ones; any other name resolves to the no-op pipeline.</summary>
 internal sealed class ResiliencePipelineRegistry
 {
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);

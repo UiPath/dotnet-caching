@@ -13,10 +13,7 @@ internal sealed partial class RouterCore
     /// <summary>Asked again at the point a call would take the source as its fallback: the cutover must still be unapplied and its state read recently enough.</summary>
     public bool MaySourceFallback(GroupCutover? cutover) => cutover is null || (!cutover.Applied && cutover.StateKnown(Clock, Cutovers!.StateValidity));
 
-    /// <summary>
-    /// The route a captured source write may still take: asked again right before it is sent, as a factory or a lock can hold it past the cutover and the state it was admitted under.
-    /// A cutover that applied since sends it to the library, and a state too old to tell leaves it unanswered.
-    /// </summary>
+    /// <summary>The route a captured source write may still take, asked again right before it is sent, as a factory or a lock can hold it past the cutover and the state it was admitted under. A cutover that applied since sends it to the library, and a state too old to tell leaves it unanswered.</summary>
     public Route Revalidate(GroupCutover? cutover, Route route)
     {
         if (cutover is null || route.Path != RoutePath.Source)
@@ -32,10 +29,7 @@ internal sealed partial class RouterCore
         return cutover.StateKnown(Clock, Cutovers!.StateValidity) ? route : RoutePrecedence.Unknown;
     }
 
-    /// <summary>
-    /// Admits a call of a group that can cut over. A group the cutover applies to goes to the library and never the source; one that is not known to be
-    /// unswitched is answered unavailable; any other keeps its usual path, and is counted until it ends so the cutover can tell when the old path has drained.
-    /// </summary>
+    /// <summary>Admits a call of a group that can cut over: a group the cutover applies to goes to the library and never the source; one that is not known to be unswitched is answered unavailable; any other keeps its usual path and is counted until it ends, so the cutover can tell when the old path has drained.</summary>
     public Admission Admit(GroupCutover cutover, string group, out Route route)
     {
         var admission = Admit();

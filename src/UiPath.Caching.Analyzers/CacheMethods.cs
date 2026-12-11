@@ -5,7 +5,6 @@ using Microsoft.CodeAnalysis;
 namespace UiPath.Caching.Analyzers;
 
 /// <summary>Recognizes the generator parameters of the UiPath.Caching cache members, and the state overloads beside them.</summary>
-/// <remarks>Read from the referenced library, not from a list of signatures.</remarks>
 internal sealed class CacheMethods
 {
     private readonly INamespaceSymbol _namespace;

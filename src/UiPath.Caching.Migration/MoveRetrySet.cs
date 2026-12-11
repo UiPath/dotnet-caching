@@ -3,9 +3,6 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The bounded set of <c>migration.move.retry</c>: a trailing step that failed is retried with backoff until it succeeds, its write's life has passed, or the node stops.</summary>
-/// <param name="exhausted">Told of a key whose retry gave up; a failure of the callback never stops the retries.</param>
-/// <param name="background">False leaves every attempt to <see cref="RunDueAsync"/>, which a test drives.</param>
-/// <param name="dropped">Told of a key whose waiting retry was dropped at stop.</param>
 internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, Action<string> exhausted, bool background = true, Action<string>? dropped = null) : IDisposable
 {
     private readonly Lock _gate = new();
@@ -40,10 +37,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
 
     public bool IsPending(string key) => _entries.ContainsKey(key);
 
-    /// <summary>
-    /// Completes when every attempt of the key has returned or been dropped: the ones waiting, the one running, and one that a newer write superseded while it ran.
-    /// The same task serves the key while any is outstanding, so a newer write's hold never replaces the protection a running attempt still needs. Null when none is outstanding.
-    /// </summary>
+    /// <summary>Completes when every attempt of the key has returned or been dropped, including one a newer write superseded while it ran; null when none is outstanding.</summary>
     public Task? SettledAsync(string key)
     {
         lock (_gate)
@@ -52,7 +46,6 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         }
     }
 
-    /// <param name="attempt">True when the step is done and nothing is left to retry.</param>
     public void Add(string key, DateTimeOffset giveUpAt, Func<CancellationToken, Task<bool>> attempt, WriteLease lease = default)
     {
         var entry = new Entry(key, clock.After(giveUpAt - clock.GetUtcNow()), attempt, options.RetryInitial, clock.GetTimestamp() + Ticks(options.RetryInitial)) { Lease = lease };

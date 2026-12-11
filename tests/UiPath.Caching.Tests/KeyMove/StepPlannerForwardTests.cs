@@ -4,7 +4,7 @@ using static UiPath.Caching.Tests.KeyMove.PlannerKit;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// X2 to X5 and X13: the acknowledgement rules, the S2 barrier for NoOrigin caches and the X3 branch rules.
+// The forward steps from preparing to done and the step back from copied: the acknowledgement rules, the switching barrier for NoOrigin caches and the branch rules of the switch to copying.
 public class StepPlannerForwardTests
 {
     private static readonly StateRecord Preparing = State("S1", ep: 11, prev: "S0:none:0:10:id10");

@@ -8,7 +8,7 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
     public static bool Applies(StateRecord state) =>
         state.Durable && (state.State is KeyMoveStates.Preparing or KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied || (state.State == KeyMoveStates.Done && state.Swept != state.Id));
 
-    /// <summary>The X12 target: the same state and direction under <c>ep</c> plus one and a new id, with the managed set when it changes.</summary>
+    /// <summary>The repair target: the same state and direction under <c>ep</c> plus one and a new id, with the managed set when it changes.</summary>
     public static StateTarget SameState(StateRecord state, string? newCaches, TimeProvider time) => new(
         state.State,
         state.Direction,
@@ -56,8 +56,7 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
         return verdict;
     }
 
-    /// <summary>X12: the same state under <c>ep</c> plus one and a new id, through the standard sequence. A changed managed set is allowed only in preparing and switching.</summary>
-    /// <param name="newCaches">The encoded managed set to write with it, or null to keep the stored one.</param>
+    /// <summary>The repair: the same state under <c>ep</c> plus one and a new id, through the standard sequence. A changed managed set is allowed only in preparing and switching.</summary>
     public async Task<TransitionResult> RebuildAsync(string group, StateRecord state, string? newCaches, SequenceOptions? sequenceOptions, CancellationToken cancellationToken)
     {
         if (!state.Durable)

@@ -1,11 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What a host gives the key move node: its groups, the stage flag, what the registrations say about the groups, and the seams that belong to other changes.</summary>
-/// <param name="Groups">The groups of the node's registration, each with its flags and cache ids.</param>
-/// <param name="Facts">What the registrations say about each group, for the gates.</param>
-/// <param name="KeySpace">The key maps and ownership predicates, for the purge and the inventory.</param>
-/// <param name="Claim">The move claim of router groups.</param>
-/// <param name="LibraryPrefix">The mandatory key prefix that starts every <c>mg:</c> key without a data key.</param>
 internal sealed record KeyMoveSetup(
     IReadOnlyList<GroupRegistration> Groups,
     IMigrationStageSource Stages,
@@ -33,7 +28,7 @@ internal sealed record KeyMoveSetup(
     /// <summary>Whether the mover finished a pass for <c>(group, direction)</c> after the acknowledgement of copying; null uses the pass records the mover stores, which leaves the confirming pass pending while no mover has finished a pass.</summary>
     public Func<string, string, CancellationToken, Task<bool>>? MoverFinishedPass { get; init; }
 
-    /// <summary>Closes the data connections and opens new ones, which a node does before it acknowledges the off of X11; null recycles the connector's.</summary>
+    /// <summary>Closes the data connections and opens new ones, which a node does before it acknowledges the off of the abandon from done to off; null recycles the connector's.</summary>
     public Action? RecycleConnections { get; init; }
 
     /// <summary>Runs before the node acknowledges the identity it acts under in a group, with that identity; false withholds the acknowledgement for this tick.</summary>

@@ -3,8 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The replica wait of a durable write: WAIT 1 on the effect's connection, retried within the retries and the budget.</summary>
-/// <param name="waitOnce">One WAIT with its timeout in milliseconds on the side's effect connection; null for a side that cannot wait.</param>
-/// <param name="changes">The connection changes of both instances: a wait confirms only when the effect's connection did not change since the mark.</param>
 internal sealed class InstanceDurableWait(Func<RecordSide, Func<RedisKey, long, Task<bool>>?> waitOnce, ConnectionChanges changes, InstanceDurableWaitOptions options, TimeProvider time)
     : IReplicaWait
 {

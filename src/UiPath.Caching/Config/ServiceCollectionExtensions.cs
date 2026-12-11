@@ -8,11 +8,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddCaching(this IServiceCollection services, IConfiguration configuration, string sectionName = DefaultSectionName) =>
         services.AddCaching(configuration, configure: null, sectionName);
 
-    /// <summary>
-    /// Binds <see cref="CacheOptions"/> from <paramref name="configuration"/>. The binder is passed by name:
-    /// positionally it lands on the <c>configure</c> parameter instead, where it type-checks as
-    /// <c>Action&lt;ICachingBuilder&gt;</c> and leaves the section unread.
-    /// </summary>
+    /// <summary>Binds <see cref="CacheOptions"/> from <paramref name="configuration"/>. The binder is passed by name: positionally it lands on the <c>configure</c> parameter, type-checks as <c>Action&lt;ICachingBuilder&gt;</c> and leaves the section unread.</summary>
     public static IServiceCollection AddCaching(this IServiceCollection services, IConfigurationSection configuration)
     {
         RemovedConfigurationKeys.ThrowIfPresent(configuration, RemovedConfigurationKeys.Caching);
@@ -107,14 +103,7 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>
-    /// Validates the casing and seeds <see cref="CacheKey.DefaultCasing"/>. Called eagerly from
-    /// <c>AddCaching</c>, because a key built before anything resolves <see cref="IOptions{CacheOptions}"/>
-    /// would normalize with the wrong casing, and again from the PostConfigure callback, which is what
-    /// options registered after <c>AddCaching</c> reach. Both paths validate: configuration binding accepts
-    /// an out-of-range enum numerically, and assigning one straight to the global default would be reported
-    /// only by whichever key happened to be built next.
-    /// </summary>
+    /// <summary>Validates the casing and seeds <see cref="CacheKey.DefaultCasing"/>. Called eagerly from <c>AddCaching</c>, so a key built before options resolve uses the right casing, and again from PostConfigure for options registered later. Validation matters because configuration binding accepts an out-of-range enum numerically.</summary>
     internal static void SeedDefaultKeyCasing(CacheOptions options)
     {
         if (options.KeyCasing is not (CacheKeyCasing.Insensitive or CacheKeyCasing.Sensitive))

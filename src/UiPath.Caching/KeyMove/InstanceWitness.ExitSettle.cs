@@ -32,7 +32,6 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>Re-applies both fences, repairs every rolled key and checkpoint, and accepts a clean pass bracketed by one generation pair.</summary>
-    /// <param name="prefence">The pair of a clean pre-fence pass: when both fences still carry it, the bracket alone settles.</param>
     internal async Task<ExitSettleVerdict> SettleExitAsync(
         string group, ExitSettleRecord settle, GenerationPair? prefence, Func<bool> holdsLease, LeaseFence? lease, CancellationToken cancellationToken)
     {
