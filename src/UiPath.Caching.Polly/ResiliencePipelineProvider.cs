@@ -3,7 +3,7 @@ using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Polly;
 
-internal sealed class ResiliencePipelineProvider(IResiliencePipelineFactory factory, ResiliencePipelineRegistry registry) : IResiliencePipelineProvider
+internal sealed class ResiliencePipelineProvider(ResiliencePipelineFactory factory, ResiliencePipelineRegistry registry) : IResiliencePipelineProvider
 {
     private readonly ConcurrentDictionary<string, IResiliencePipeline> _pipelines = new(StringComparer.Ordinal);
 

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Polly;
 
@@ -5,8 +6,6 @@ namespace UiPath.Caching.Tests;
 
 public class ResiliencePipelineProviderTests
 {
-    private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
-
     [Theory]
     [InlineData(ResiliencePipelineNames.Read)]
     [InlineData(ResiliencePipelineNames.Write)]
@@ -40,13 +39,13 @@ public class ResiliencePipelineProviderTests
         sut.Get(name).Should().BeOfType<EmptyResiliencePipeline>();
     }
 
-    private ResiliencePipelineProvider CreateSut(params string[] registered)
+    private static ResiliencePipelineProvider CreateSut(params string[] registered)
     {
         var registry = new ResiliencePipelineRegistry();
         foreach (var name in registered)
         {
             registry.Add(name);
         }
-        return new(_fixture.Freeze<IResiliencePipelineFactory>(), registry);
+        return new(new ResiliencePipelineFactory(NullLoggerFactory.Instance, null, Substitute.For<IOptionsMonitor<ResiliencePoliciesOptions>>()), registry);
     }
 }

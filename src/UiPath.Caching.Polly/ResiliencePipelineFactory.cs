@@ -12,7 +12,6 @@ public class ResiliencePipelineFactory(
     TelemetryOptions? telemetryOptions,
     IOptionsMonitor<ResiliencePoliciesOptions> optionsAccessor,
     IDisruptionState? disruptionState)
-    : IResiliencePipelineFactory
 {
     public ResiliencePipelineFactory(
         ILoggerFactory loggerFactory,

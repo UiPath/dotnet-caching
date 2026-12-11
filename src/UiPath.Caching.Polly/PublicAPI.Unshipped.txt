@@ -1,1 +1,3 @@
 #nullable enable
+*REMOVED*UiPath.Caching.Polly.IResiliencePipelineFactory
+*REMOVED*UiPath.Caching.Polly.IResiliencePipelineFactory.Create<TResult>(string? scope, TResult defaultValue) -> Polly.ResiliencePipeline<TResult>!
