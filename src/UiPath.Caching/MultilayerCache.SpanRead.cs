@@ -33,9 +33,7 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-#pragma warning disable S2219 // The exact-type check avoids the shared-generic cast helper on .NET 8.
-        if (!memoryCache.TryGetValue(composed[..written], out var cached) || cached is not ICacheEntry<T> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<T>) && !Live(found)))
-#pragma warning restore S2219
+        if (!memoryCache.TryGetValue(composed[..written], out var cached) || !TryLocalHit(cached, out ICacheEntry<T>? found))
         {
             return LocalProbe.Miss;
         }
@@ -76,9 +74,7 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-#pragma warning disable S2219 // The exact-type check avoids the shared-generic cast helper on .NET 8.
-        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached) || cached is not ICacheEntry<T> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<T>) && !Live(found)))
-#pragma warning restore S2219
+        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached) || !TryLocalHit(cached, out ICacheEntry<T>? found))
         {
             return LocalProbe.Miss;
         }
@@ -86,6 +82,20 @@ internal sealed partial class MultilayerCache
         MarkRead(found);
         entry = found;
         return LocalProbe.Hit;
+    }
+
+    /// <summary>Whether a value the memory tier returned may answer as a hit. The sealed entry type comes first, so an entry this cache wrote skips the interface cast helper.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryLocalHit<T>(object? cached, [NotNullWhen(true)] out ICacheEntry<T>? found)
+    {
+        if (cached is CacheEntryFactory.CacheEntry<T> own)
+        {
+            found = own;
+            return true;
+        }
+
+        found = cached as ICacheEntry<T>;
+        return found is not null && Live(found);
     }
 
     /// <summary>A local hit that <see cref="GetOrAddInternalAsync{T}"/> would return as found. Not a hit under a rehydrating policy, which needs the <see cref="CacheKey"/>, for a cancelled token, which the key path reports through its task, and for an entry that is not found, which the key path judges.</summary>
