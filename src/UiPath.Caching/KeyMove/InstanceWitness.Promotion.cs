@@ -418,7 +418,7 @@ internal sealed partial class InstanceWitness
         }
 
         if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker, hashFields)
-            .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old)
+            .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old || (hashFields > 0 && MoveScripts.IsOverLimit(old.Value)))
         {
             return InstancePromotionOutcome.Refused;
         }

@@ -26,7 +26,7 @@ public sealed partial class InstancePromotionTests
         var outcome = await Witness(kit).PromoteAsync(kit.Group, logical, KeyMoveKind.Hash, state, Options(kit), Ct);
 
         outcome.Should().Be(InstancePromotionOutcome.Moved);
-        (await Raw(kit, target).HashGetAllAsync(Records(kit, target, logical).Effect.Data)).Should().BeEquivalentTo(fields);
+        Sorted(await Raw(kit, target).HashGetAllAsync(Records(kit, target, logical).Effect.Data)).Should().Equal(Sorted(fields));
         (await Raw(kit, source).KeyExistsAsync(Records(kit, source, logical).Effect.Data)).Should().BeFalse();
     }
 
@@ -159,6 +159,49 @@ public sealed partial class InstancePromotionTests
         (await kit.RawDst.KeyExistsAsync(dst.Effect.Marker)).Should().Be(raced);
         (await kit.RawDst.HashGetAsync(dst.Effect.Data, "f")).Should().Be((RedisValue)"written");
     }
+
+    [Fact]
+    public async Task The_done_sweep_keeps_a_source_hash_over_the_field_limit_that_a_same_count_write_changed()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        foreach (var (database, key) in new[] { (kit.RawDst, kit.StateKey), (kit.RawSrc, kit.SrcRecord), (kit.RawDst, kit.DstRecord) })
+        {
+            await database.HashSetAsync(key, StateFields.State, KeyMoveStates.Done);
+        }
+
+        var done = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "hash:over-swept";
+        await kit.RawSrc.HashSetAsync(L(kit, logical), [new HashEntry("f", "old"), new HashEntry("g", "old")]);
+        var src = At(kit.RawSrc, SnapshotStep, after: () => kit.RawSrc.HashSetAsync(L(kit, logical), "f", "new"));
+
+        var outcome = await Witness(kit, src: src).SweepAsync(kit.Group, logical, KeyMoveKind.Hash, done, Options(kit) with { MaxHashFields = 1 }, Ct);
+
+        outcome.Should().Be(InstancePromotionOutcome.SourceChanged);
+        (await kit.RawSrc.HashGetAsync(L(kit, logical), "f")).Should().Be((RedisValue)"new");
+    }
+
+    [Fact]
+    public async Task A_hash_marker_over_the_field_limit_keeps_a_source_copy_that_a_same_count_write_changed()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "hash:over-marked";
+        var dst = Records(kit, RecordSide.Dst, logical);
+        await kit.RawSrc.HashSetAsync(L(kit, logical), [new HashEntry("f", "old"), new HashEntry("g", "old")]);
+        await kit.RawDst.HashSetAsync(dst.Effect.Data, "f", "written");
+        await kit.RawDst.StringSetAsync(dst.Effect.Marker, "m1");
+        var src = AfterFirstCall(kit.RawSrc, () => kit.RawSrc.HashSetAsync(L(kit, logical), "f", "new"));
+
+        var outcome = await Witness(kit, src: src).PromoteAsync(kit.Group, logical, KeyMoveKind.Hash, state, Options(kit) with { MaxHashFields = 1 }, Ct);
+
+        outcome.Should().Be(InstancePromotionOutcome.Refused);
+        (await kit.RawSrc.HashGetAsync(L(kit, logical), "f")).Should().Be((RedisValue)"new");
+        (await kit.RawDst.StringGetAsync(dst.Effect.Marker)).Should().Be((RedisValue)"m1");
+    }
+
+    // A hash's fields in byte order of their names, compared as one ordered list instead of a loose-order match.
+    private static string[] Sorted(HashEntry[] entries) =>
+        [.. entries.Select(static entry => $"{entry.Name}={entry.Value}").Order(StringComparer.Ordinal)];
 
     // Fields whose names share a long prefix, as the cache's field names do.
     private static HashEntry[] Fields(int count) =>
