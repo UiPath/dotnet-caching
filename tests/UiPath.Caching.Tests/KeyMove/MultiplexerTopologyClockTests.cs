@@ -132,7 +132,7 @@ public class MultiplexerTopologyClockTests
         });
         var mux = Substitute.For<IConnectionMultiplexer>();
         mux.GetServer(Arg.Any<EndPoint>(), Arg.Any<object>()).Returns(server);
-        return new MultiplexerTopology(mux, string.Empty, useScripts: true, serverVersion: null);
+        return new MultiplexerTopology(mux, string.Empty, useScripts: true, serverVersion: null, time: new ManualTimeProvider());
     }
 
     private sealed class TimeSource
