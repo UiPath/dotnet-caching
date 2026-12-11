@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -22,8 +24,8 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var telemetry = new RecordingTelemetryProvider();
-        var writer = Node("a");
-        var peer = Node("b", telemetry);
+        var writer = await NodeAsync("a");
+        var peer = await NodeAsync("b", telemetry);
         var before = await WarmAsync(writer, peer, telemetry);
         var key = Unique();
         // The peer's own write is not heard back, so no event of the old value can reach the copy.
@@ -31,6 +33,7 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
         (await peer.GetAsync<string>(key, Ct)).Should().Be("old");
 
         (await writer.SetAsync(key, "new", Ct)).Should().BeTrue();
+        Read();
         var seen = new List<string?>();
         var arrived = await EventuallyAsync(async () =>
         {
@@ -50,8 +53,8 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var telemetry = new RecordingTelemetryProvider();
-        var writer = Node("a");
-        var peer = Node("b", telemetry);
+        var writer = await NodeAsync("a");
+        var peer = await NodeAsync("b", telemetry);
         Assert.SkipUnless(_onStreams, "The two reads count the peer's refresh over one stream event; this server's topics broadcast over Pub/Sub, where a warm-up can miss events.");
         var before = await WarmAsync(writer, peer, telemetry);
         var keys = Enumerable.Range(0, 20).Select(i => (CacheKey)$"{{t{_app}}}-{i}-{Guid.NewGuid():N}").ToArray();
@@ -66,6 +69,7 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
         var layered = (MultilayerCache)peer;
         layered.PeerRefreshHold = release.Task;
         (await writer.SetManyAsync(keys.Select(k => new KeyValuePair<CacheKey, string?>(k, "new")), (CachePolicy?)null, Ct)).Should().BeEmpty();
+        Read();
         await EventuallyAsync(() => Task.FromResult(layered.RunsInFlight >= keys.Length));
         release.SetResult();
 
@@ -84,14 +88,15 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var telemetry = new RecordingTelemetryProvider();
-        var writer = Node("a");
-        var peer = Node("b", telemetry);
+        var writer = await NodeAsync("a");
+        var peer = await NodeAsync("b", telemetry);
         var before = await WarmAsync(writer, peer, telemetry);
         var key = Unique();
         (await peer.SetAsync(key, "v", Ct)).Should().BeTrue();
         (await peer.GetAsync<string>(key, Ct)).Should().Be("v");
 
         await writer.RemoveAsync<string>(key, Ct);
+        Read();
 
         (await EventuallyAsync(async () => await peer.GetAsync<string>(key, Ct) is null)).Should().BeTrue("a removal is dropped, not refreshed");
         telemetry.Metrics.Skip(before).Should().NotContain(m => m.Name == "uipath.caching.peer_refresh.started", "a removal starts no refresh");
@@ -110,11 +115,34 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
     // The peer's subscription starts while its first read returns; a write before its consumer group exists is reported as a gap that clears the peer's copies instead of refreshing them. Returns the telemetry metrics the warm-up produced, which the test skips.
     private static string Unique() => $"it-{Guid.NewGuid():N}";
 
+    private void Read()
+    {
+        foreach (var topic in _nodes.SelectMany(n => n.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics()))
+        {
+            BroadcastNodeSignals.Read(topic);
+        }
+    }
+
+    // A group made after the writer's entry would skip it, and on a clock that stands still the skip check cannot place the subscriber's join before that entry.
+    private async Task SubscribedAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            var clock = (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
+            foreach (var topic in node.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics())
+            {
+                BroadcastNodeSignals.Read(topic);
+                await clock.WhenTimerAsync(() => ((ITopicSubscriptionState)topic).IsSubscribed);
+            }
+        }
+    }
+
     private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);
 
-    private ICache Node(string source, ICachingTelemetryProvider? telemetry = null)
+    private async Task<ICache> NodeAsync(string source, ICachingTelemetryProvider? telemetry = null)
     {
-        var services = new ServiceCollection();
+        var clock = new ManualTimeProvider(fixture.TimeOrigin);
+        var services = new ServiceCollection().AddSingleton<TimeProvider>(clock);
         if (telemetry is not null)
         {
             services.AddSingleton(telemetry);
@@ -137,9 +165,14 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
             .ObserveRedisSignals(_signals)
             .BuildServiceProvider();
         _nodes.Add(provider);
-        StreamsReady.Await(provider);
+        await StreamsReady.AwaitAsync(provider);
         var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.InMemoryRedis);
-        _onStreams &= StreamsReady.Await(provider);
+        _onStreams &= await StreamsReady.AwaitAsync(provider);
+        foreach (var topic in provider.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics())
+        {
+            await BroadcastNodeSignals.ReadyAsync(topic, clock);
+        }
+
         return cache;
     }
 
@@ -149,7 +182,9 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
         // The peer writes the old value itself, so only the writer's one event can reach its copy.
         (await peer.SetAsync(key, "old", Ct)).Should().BeTrue();
         (await peer.GetAsync<string>(key, Ct)).Should().Be("old");
+        await SubscribedAsync();
         (await writer.SetAsync(key, "new", Ct)).Should().BeTrue();
+        Read();
         (await EventuallyAsync(async () => await peer.GetAsync<string>(key, Ct) == "new")).Should().BeTrue("the peer's subscription to the topic is live");
 
         // The refresh the warm-up's own write may have started ends, and is reported, before the test counts from here.
