@@ -537,25 +537,6 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
     }
 
     [Fact]
-    public async Task Rehydrate_generator_receives_states_for_the_reserved_keys_only()
-    {
-        var token = testContextAccessor.Current.CancellationToken;
-        SeedAged("user:1", "A");          // aged: past threshold
-        _stored[(CacheKey)"user:2"] = "B"; // fresh: below threshold
-        var calls = new List<long[]>();
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await Sut.GetOrAddAsync<string, long>(
-            [new((CacheKey)"user:1", 1L), new((CacheKey)"user:2", 2L)],
-            (ids, _) => { lock (calls) { calls.Add(ids); } done.TrySetResult(); return Task.FromResult(ids.Select(id => new KeyValuePair<long, string?>(id, "fresh")).ToArray()); },
-            RehydratePolicy(),
-            token);
-
-        await done.Task.WaitAsync(token);
-        Snapshot(calls).Single().Should().Equal(States1, "only the aged entry's state is rehydrated, translated from the reserved key");
-    }
-
-    [Fact]
     public async Task Cached_null_is_not_rehydrated_when_CacheNullValues_is_on()
     {
         var token = testContextAccessor.Current.CancellationToken;

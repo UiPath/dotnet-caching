@@ -122,28 +122,30 @@ public class LocalCacheSetterTests : IAsyncLifetime
         _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
     }
 
-#pragma warning disable S4144 // The two size-limit cases are kept as separate tests.
     [Fact]
     public void SizeLimit_set_provided_size_positive()
     {
         _options.SizeLimit = 2;
         _memoryCache = new MemoryCacheFactory(_clock, NullLoggerFactory.Instance).Get(_options);
         _sizeProvider.GetSize(Arg.Any<ICacheEntry>())
-            .Returns(-1);
+            .Returns(1);
 
         _options.SizeProvider = _sizeProvider;
         _fixture.Inject(_memoryCache);
+        _changeTokenFactory.Create(Arg.Any<string>(), Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
+            .Returns(new TestChangeToken { Expiration = _clock.GetUtcNow().AddDays(1) });
+        var item = _fixture.Create<ICacheEntry>();
         var x = new CacheEntryOptions()
         {
             CacheKey = _cacheKey,
             TopicKey = _topicKey,
             Expiration = _clock.GetUtcNow().AddDays(1),
         };
-        var actual = Sut.Set(x, _fixture.Create<ICacheEntry>(), _fixture.Create<Type>(), null);
-        actual.Should().BeFalse();
-        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+        var actual = Sut.Set(x, item, _fixture.Create<Type>(), null);
+        actual.Should().BeTrue();
+        _memoryCache.TryGetValue(_cacheKey.Name, out var stored).Should().BeTrue();
+        stored.Should().BeSameAs(item);
     }
-#pragma warning restore S4144
 
     public ValueTask DisposeAsync()
     {

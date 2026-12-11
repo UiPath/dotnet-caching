@@ -445,11 +445,13 @@ public class PubSubNodeListTests
         reading.Settled.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task A_deficit_does_not_count_while_the_operator_attests()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task A_deficit_or_surplus_does_not_count_while_the_operator_attests(long subscribers)
     {
         _source.Servers("a");
-        _source.Count("a", Channel, 0);
+        _source.Count("a", Channel, subscribers);
         _options.AssumeAllNodesCanRead = true;
         var nodeList = new PubSubNodeList(_source);
         var sut = Negotiator();
@@ -634,21 +636,6 @@ public class PubSubNodeListTests
         var nodeList = new PubSubNodeList(_source);
 
         (await nodeList.ReadAsync([Channel], Accounted(0), Ct)).Known.Should().BeFalse("nothing to ask");
-    }
-
-    [Fact]
-    public async Task A_surplus_does_not_count_while_the_operator_attests()
-    {
-        _source.Servers("a");
-        _source.Count("a", Channel, 5);
-        _options.AssumeAllNodesCanRead = true;
-        var nodeList = new PubSubNodeList(_source);
-        var sut = Negotiator();
-
-        Observe(sut, await nodeList.ReadAsync([Channel], Accounted(1), Ct));
-        Observe(sut, await nodeList.ReadAsync([Channel], Accounted(1), Ct));
-
-        sut.Writes.Should().BeTrue();
     }
 
     private static StoredAdvertisement Stored(string id, string[] events, string[]? values = null) =>

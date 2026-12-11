@@ -9,21 +9,12 @@ namespace UiPath.Caching.Tests.Redis;
 
 public class RedisConnectorSelectProbeTests
 {
-    [Fact]
-    public async Task Probe_IsSkipped_WhenDatabaseIsZero()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Probe_IsSkipped_WhenDatabaseIsZeroOrTheDefault(int selected)
     {
-        var server = new Server(selected: 0, ignoresSelect: true);
-
-        await server.RunAsync();
-
-        server.Written.Should().BeEmpty();
-        server.Log.Records.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task Probe_IsSkipped_WhenDatabaseIsTheDefault()
-    {
-        var server = new Server(selected: -1, ignoresSelect: true);
+        var server = new Server(selected: selected, ignoresSelect: true);
 
         await server.RunAsync();
 
