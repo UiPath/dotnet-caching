@@ -132,7 +132,8 @@ internal sealed partial class InstanceTransitionSequence
     {
         if (!live.Any(control => IsRecoveryTarget(state, control.Fields)))
         {
-            return false;
+            // A first state with every control absent, as a replace leaves it, rewrites them from the absence it was admitted on.
+            return IsPendingBootstrap(state) && live.All(static control => control.Fields.Count == 0);
         }
 
         if (live.All(control => RecoveryTargetOrAbsent(state, control.Fields)))

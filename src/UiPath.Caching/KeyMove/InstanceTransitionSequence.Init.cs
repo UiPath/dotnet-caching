@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using StackExchange.Redis;
 
@@ -6,6 +7,9 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class InstanceTransitionSequence
 {
     private readonly GroupGate _groups = groups ?? new GroupGate();
+
+    // A forced Off whose state drop was sent but not yet seen gone, by group, so the send that sees it gone reports it.
+    private readonly ConcurrentDictionary<string, (string Id, long Ep)> _droppedOffs = new(StringComparer.Ordinal);
 
     internal async Task<InitResult> InitAsync(string group, string caches, string cacheSet, MoveScripts stateScripts, CancellationToken cancellationToken)
     {
@@ -45,6 +49,14 @@ internal sealed partial class InstanceTransitionSequence
         ? state.Field(StateFields.ForceInitIdentity) != state.Id
         : state.Field(StateFields.ForceInitIdentity) == state.Id && state.Field(StateFields.ForceInitOperator) == approval.OperatorId &&
             state.Field(StateFields.ForceInitReason) == approval.Reason && state.Ep > floor;
+
+    // A forced Off left pending below a floor raised since its first send, with the same texts and no commit begun, is replaced.
+    private static bool ReplacesPending(StateRecord pending, string cacheSet, ForcedInitialization? approval, long? floor) =>
+        approval is not null && pending.Ep <= floor && IsPendingBootstrap(pending, cacheSet) &&
+        MatchesBootstrapApproval(pending, approval, 0) && pending.Field(StateFields.CommitBegun).Length == 0;
+
+    private static bool IsPendingBootstrap(StateRecord pending, string cacheSet) =>
+        !pending.Durable && pending.State == KeyMoveStates.Off && pending.CacheSet == cacheSet && pending.Field(StateFields.BootstrapEnrollment) == pending.Id;
 
     private GroupRegistration? InstanceRegistration(string group) =>
         registrations?.FirstOrDefault(registration => registration.InstanceMove && registration.Name == group);
@@ -107,9 +119,10 @@ internal sealed partial class InstanceTransitionSequence
 
         var sequence = new SequenceOptions(Fence: lease.Fence, HoldsLease: () => lease.HoldsLease) { ForcedFloor = floor };
         var episode = StartEpisode(group, sequence);
-        if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is { } pending)
+        var (settled, dropped) = await SettlePendingBootstrapAsync(group, cacheSet, approval, floor, episode, cancellationToken).ConfigureAwait(false);
+        if (settled is { } done)
         {
-            return await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false);
+            return done;
         }
 
         var (admitted, refusal) = await AdmitBootstrapAsync(group, cacheSet, approval, createEnrollment, episode, cancellationToken).ConfigureAwait(false);
@@ -120,7 +133,8 @@ internal sealed partial class InstanceTransitionSequence
 
         // A forced epoch is above the floor and never below the server's clock, as an ordinary bootstrap's, which covers a node the list no longer shows.
         var now = await stateScripts.ServerMicrosecondsAsync(placement.State(group).Key).ConfigureAwait(false);
-        var ep = floor is { } fenced ? Math.Max(fenced + 1, now) : now;
+        // A replacement also starts above the Off it dropped, so no node sees that epoch under two identities.
+        var ep = Math.Max(floor is { } fenced ? Math.Max(fenced + 1, now) : now, dropped + 1);
         var initial = InitialTarget(caches, cacheSet, ep, bootstrap.Id, approval);
         var target = BindBootstrapAdmission(initial, bootstrap.Admission);
         var result = await RunAsync(group, StateExpectation.Absent, target, sequence, cancellationToken).ConfigureAwait(false);
@@ -131,6 +145,38 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         return new InitResult(created ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, ep, target.Id);
+    }
+
+    // A null result leaves no pending state, so a fresh bootstrap follows above the epoch of an Off it dropped.
+    private async Task<(InitResult? Done, long DroppedEp)> SettlePendingBootstrapAsync(
+        string group, string cacheSet, ForcedInitialization? approval, long? floor, Episode episode, CancellationToken cancellationToken)
+    {
+        if (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } pending)
+        {
+            // A state drop whose reply was lost is reported once its state is seen gone.
+            return _droppedOffs.TryRemove(group, out var lost) ? (null, ReportReplaced(group, lost)) : (null, 0);
+        }
+
+        _droppedOffs.TryRemove(group, out _);
+        if (!ReplacesPending(pending, cacheSet, approval, floor) &&
+            await ResumeBootstrapAsync(group, cacheSet, approval, floor, pending, episode, cancellationToken).ConfigureAwait(false) is { } resumed)
+        {
+            return (resumed, 0);
+        }
+
+        if (await DropPendingBootstrapAsync(group, pending, episode, cancellationToken).ConfigureAwait(false) is { } kept)
+        {
+            return (ForceRefused(group, approval, kept), 0);
+        }
+
+        _droppedOffs.TryRemove(group, out _);
+        return (null, ReportReplaced(group, (pending.Id, pending.Ep)));
+    }
+
+    private long ReportReplaced(string group, (string Id, long Ep) dropped)
+    {
+        report?.Invoke(ForceInitReplacedAlert, $"{group}: {dropped.Id}");
+        return dropped.Ep;
     }
 
     // A refused force init names its reason; a null reason was already alerted by the floor source.
@@ -176,16 +222,23 @@ internal sealed partial class InstanceTransitionSequence
         }
     }
 
-    private async Task<InitResult> ResumeBootstrapAsync(
+    // Null when a forced Off stopped before its commit marker on a changed admission, which only a fresh bootstrap gets past.
+    private async Task<InitResult?> ResumeBootstrapAsync(
         string group, string cacheSet, ForcedInitialization? approval, long? floor, StateRecord pending, Episode episode, CancellationToken cancellationToken)
     {
-        if (pending.Durable || pending.State != KeyMoveStates.Off || pending.CacheSet != cacheSet ||
-            pending.Field(StateFields.BootstrapEnrollment) != pending.Id || !MatchesBootstrapApproval(pending, approval, floor))
+        if (!IsPendingBootstrap(pending, cacheSet) || !MatchesBootstrapApproval(pending, approval, floor))
         {
             return ForceRefused(group, approval, pending.Ep <= floor && MatchesBootstrapApproval(pending, approval, 0) ? "floor_above_pending" : "pending_mismatch");
         }
 
         var resumed = await CompleteAsync(group, episode, pending.Id, readCommitEvidence: true, cancellationToken).ConfigureAwait(false);
+        if (approval is not null && resumed.Outcome == TransitionOutcome.StateChanged && !episode.PastMarker &&
+            await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false) is { Durable: false } stalled &&
+            stalled.Id == pending.Id && stalled.Field(StateFields.CommitBegun).Length == 0)
+        {
+            return null;
+        }
+
         var created = resumed.Outcome == TransitionOutcome.Completed;
         if (created && approval is not null)
         {
@@ -193,6 +246,76 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         return new InitResult(created ? MoveScripts.StateCreated : MoveScripts.StateNotInitial, pending.Ep, pending.Id);
+    }
+
+    // The control records go first, so a crash keeps the pending state and a resend drops it again; null once both are gone.
+    private async Task<string?> DropPendingBootstrapAsync(string group, StateRecord pending, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.Sequence.Fence is not { } fence)
+        {
+            return LeaseLostReason;
+        }
+
+        try
+        {
+            var kept = await DropPendingControlsAsync(RecordSide.Src, group, pending, episode, cancellationToken).ConfigureAwait(false) ??
+                await DropPendingControlsAsync(RecordSide.Dst, group, pending, episode, cancellationToken).ConfigureAwait(false);
+            if (kept is not null)
+            {
+                return kept;
+            }
+
+            if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                return LeaseLostReason;
+            }
+
+            // Kept until the drop is decided, so a send after a lost reply still reports it.
+            _droppedOffs[group] = (pending.Id, pending.Ep);
+            var dropped = await dstState.RunAsync(MoveScripts.DropPendingStateOp(placement.State(group).Key, pending.Id, pending.Ep, fence), wayBack: false).ConfigureAwait(false);
+            if (dropped is { Confirmed: true, Code: MoveScripts.Written })
+            {
+                return null;
+            }
+
+            if (dropped.Code != MoveScripts.LeaseNotHeld && (!dropped.Confirmed || dropped.Code == RecordWrite.NoCode) &&
+                (await ReadBootstrapStateAsync(group, cancellationToken).ConfigureAwait(false))?.Id != pending.Id)
+            {
+                return null;
+            }
+
+            _droppedOffs.TryRemove(group, out _);
+            return dropped.Code == MoveScripts.LeaseNotHeld ? LeaseLostReason : PendingKept;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return RedisUnavailable;
+        }
+    }
+
+    private async Task<string?> DropPendingControlsAsync(RecordSide side, string group, StateRecord pending, Episode episode, CancellationToken cancellationToken)
+    {
+        var (owners, unresolved) = await ResolveRecordOwnersAsync(side, Keys(side, group)).ConfigureAwait(false);
+        if (unresolved)
+        {
+            return ControlKept;
+        }
+
+        foreach (var (writer, keys) in owners)
+        {
+            if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                return LeaseLostReason;
+            }
+
+            var dropped = await writer.RunManyAsync([.. keys.Select(key => MoveScripts.DropPendingControlOp(key, pending.Id, pending.Ep))], wayBack: false).ConfigureAwait(false);
+            if (!dropped.Confirmed || dropped.Code != MoveScripts.Written)
+            {
+                return ControlKept;
+            }
+        }
+
+        return null;
     }
 
     // The refusal names why no bootstrap was admitted, for a force init's alert.

@@ -330,6 +330,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private static string KindOf(string script) => script switch
     {
+        _ when script.StartsWith("-- drop pending", StringComparison.Ordinal) => "DROP",
         _ when script.Contains("ARGV[14]", StringComparison.Ordinal) => "TRANSIT",
         _ when script.Contains("'pst'", StringComparison.Ordinal) => "CTLSYNC",
         _ when script.Contains("'rel'", StringComparison.Ordinal) => "DURABLE",
@@ -669,7 +670,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return await real.ExecuteAsync(flags);
     }
 
-    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
+    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE, DROP and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
     internal sealed class Cut(RecordSide side, string kind, CutMode mode, int times = -1, int skip = 0)
     {
         private readonly Lock _gate = new();

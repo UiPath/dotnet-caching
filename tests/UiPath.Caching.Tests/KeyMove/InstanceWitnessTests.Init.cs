@@ -7,6 +7,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed partial class InstanceWitnessTests
 {
     private const long FencedThroughEpoch = 8_000_000_000_000_000;
+    private const string WatchedCommitMarker = "cmt";
 
     [Theory]
     [InlineData(true)]
@@ -505,46 +506,340 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Theory]
-    [InlineData("same", true)]
-    [InlineData("other-reason", false)]
-    [InlineData("raised-floor", false)]
-    public async Task A_force_init_resent_with_the_same_texts_finishes_its_pending_off(string resend, bool finishes)
+    [InlineData("same")]
+    [InlineData("other-reason")]
+    [InlineData("raised-floor")]
+    [InlineData("raised-floor-early")]
+    [InlineData("raised-floor-watched")]
+    [InlineData("raised-other-reason")]
+    public async Task A_force_init_resent_with_the_same_texts_finishes_or_replaces_its_pending_off(string resend)
     {
-        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var watched = resend == "raised-floor-watched";
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: !watched, DstScripts: !watched));
         var kit = recovery.Kit;
-        await LoseActiveGroupAsync(kit);
-        kit.ForceInitEpochFloor = FencedThroughEpoch;
-        var cut = new TwoServerKit.Cut(RecordSide.Dst, "ENROLLMENT", TwoServerKit.CutMode.Down);
-        kit.Cuts.Add(cut);
         var commands = Commands(recovery);
-        (await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
-        cut.Fired.Should().BePositive();
-        var pending = (await kit.ReadStateAsync())!;
-        pending.Durable.Should().BeFalse();
-        kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit, "nothing is reported before the state is written");
-        kit.Cuts.Clear();
-        if (resend == "raised-floor")
+        var pending = await StrandForcedOffAsync(kit, commands, resend switch { "raised-floor" => "CMT", "raised-floor-watched" => WatchedCommitMarker, _ => "ENROLLMENT" });
+        if (resend.StartsWith("raised", StringComparison.Ordinal))
         {
             kit.ForceInitEpochFloor = pending.Ep;
         }
 
-        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", resend == "other-reason" ? "another reason" : "reason", Ct);
+        var otherReason = resend.EndsWith("other-reason", StringComparison.Ordinal);
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", otherReason ? "another reason" : "reason", Ct);
 
         var state = (await kit.ReadStateAsync())!;
-        if (finishes)
-        {
-            result.Code.Should().Be(MoveScripts.StateCreated);
-            result.Id.Should().Be(pending.Id);
-            state.Durable.Should().BeTrue();
-            kit.Reports.Should().ContainSingle(entry => entry.Kind == ApprovalKinds.ForceInit);
-        }
-        else
+        if (otherReason)
         {
             result.Code.Should().Be(MoveScripts.StateNotInitial);
             state.Durable.Should().BeFalse();
-            var why = resend == "other-reason" ? "pending_mismatch" : "floor_above_pending";
-            kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: {why}");
+            kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: pending_mismatch");
+            return;
         }
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        state.Durable.Should().BeTrue();
+        state.Id.Should().Be(result.Id);
+        kit.Reports.Should().ContainSingle(entry => entry.Kind == ApprovalKinds.ForceInit);
+        if (resend == "same")
+        {
+            result.Id.Should().Be(pending.Id);
+            return;
+        }
+
+        result.Id.Should().NotBe(pending.Id);
+        state.Ep.Should().BeGreaterThan(pending.Ep, "the replacement starts above the raised floor");
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Id)).Should().Be((RedisValue)result.Id);
+        (await kit.RawDst.HashGetAsync(kit.DstRecord, StateFields.Id)).Should().Be((RedisValue)result.Id);
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert && entry.Detail == $"{kit.Group}: {pending.Id}");
+    }
+
+    [Theory]
+    [InlineData("src-repair", true)]
+    [InlineData("dst-quarantine", true)]
+    [InlineData("commit-begun", true)]
+    [InlineData("src-repair", false)]
+    [InlineData("dst-quarantine", false)]
+    [InlineData("commit-begun", false)]
+    [InlineData("src-durable", true)]
+    [InlineData("src-durable", false)]
+    [InlineData("src-other-id", true)]
+    [InlineData("src-other-id", false)]
+    public async Task A_stranded_forced_off_with_a_repair_quarantine_commit_or_durable_control_is_kept(string mark, bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands, scripts ? "CMT" : WatchedCommitMarker);
+        await (mark switch
+        {
+            "src-repair" => kit.RawSrc.HashSetAsync(kit.SrcRecord, InstanceWitness.RepairIdentity, pending.Id),
+            "dst-quarantine" => kit.RawDst.HashSetAsync(kit.DstRecord, InstanceWitness.QuarantineIdentity, pending.Id),
+            "src-durable" => kit.RawSrc.HashSetAsync(kit.SrcRecord, StateFields.Durable, "1"),
+            "src-other-id" => kit.RawSrc.HashSetAsync(kit.SrcRecord, StateFields.Id, "another"),
+            _ => kit.RawDst.HashSetAsync(kit.StateKey, StateFields.CommitBegun, pending.Id),
+        });
+        kit.ForceInitEpochFloor = pending.Ep;
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        var state = (await kit.ReadStateAsync())!;
+        state.Id.Should().Be(pending.Id);
+        state.Durable.Should().BeFalse();
+        var why = mark == "commit-begun" ? "floor_above_pending" : "control_kept";
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: {why}");
+        kit.Reports.Should().NotContain(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert);
+    }
+
+    [Theory]
+    [InlineData("CMT")]
+    [InlineData("CTLCOMMIT")]
+    [InlineData("DURABLE")]
+    public async Task A_force_init_cut_at_or_after_its_commit_marker_is_finished_by_a_same_text_resend(string at)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        var cut = new TwoServerKit.Cut(at == "CTLCOMMIT" ? RecordSide.Src : RecordSide.Dst, at, TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        var first = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+        cut.Fired.Should().BePositive();
+        first.Code.Should().Be(MoveScripts.StateNotInitial);
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Durable.Should().BeFalse();
+        kit.Cuts.Clear();
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        var state = (await kit.ReadStateAsync())!;
+        state.Durable.Should().BeTrue();
+        if (at == "CMT")
+        {
+            state.Id.Should().NotBe(pending.Id, "a resume stopped before the marker starts over");
+            state.Ep.Should().BeGreaterThan(pending.Ep, "the replacement never reuses the epoch of the Off it dropped");
+        }
+    }
+
+    [Fact]
+    public async Task A_replace_keeps_the_pending_state_when_the_lease_moves_before_its_state_drop()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands);
+        kit.ForceInitEpochFloor = pending.Ep;
+        var (_, leaseKey) = kit.Placement.Lead(kit.Group);
+        var drops = 0;
+        kit.BeforeExecAsync = async step =>
+        {
+            // The first Dst drop is the control record, the second the state.
+            if (step == "dst:drop" && ++drops == 2)
+            {
+                await kit.RawDst.StringSetAsync(leaseKey, "successor");
+            }
+        };
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        drops.Should().Be(2);
+        result.Code.Should().Be(MoveScripts.LeaseNotHeld);
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id, "the state drop checks the lease in the same script");
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: lease_lost");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_commit_marker_landing_during_a_replace_keeps_the_state_and_a_later_send_finishes_it(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands, scripts ? "CMT" : WatchedCommitMarker);
+        kit.ForceInitEpochFloor = pending.Ep;
+        var dstControlRead = false;
+        var landed = false;
+        void Land()
+        {
+            kit.RawDst.HashSet(kit.StateKey, StateFields.CommitBegun, pending.Id);
+            landed = true;
+        }
+
+        // The marker lands after both control drops and before the state drop.
+        kit.OnExec = step =>
+        {
+            if (scripts && step == "dst:drop" && !landed && dstControlRead)
+            {
+                Land();
+            }
+
+            if (scripts && step == "dst:drop")
+            {
+                dstControlRead = true;
+            }
+        };
+        kit.BeforeHashGetAllOf = (side, key) =>
+        {
+            if (!scripts && side == RecordSide.Dst && key == kit.DstRecord)
+            {
+                dstControlRead = true;
+            }
+            else if (!scripts && side == RecordSide.Dst && key == kit.StateKey && dstControlRead && !landed)
+            {
+                Land();
+            }
+        };
+
+        var kept = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        landed.Should().BeTrue();
+        kept.Code.Should().Be(MoveScripts.StateNotInitial);
+        var state = (await kit.ReadStateAsync())!;
+        state.Id.Should().Be(pending.Id, "the state drop refuses a state whose commit began");
+        state.Field(StateFields.CommitBegun).Should().Be(pending.Id);
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: pending_kept");
+        kit.OnExec = null;
+        kit.BeforeHashGetAllOf = null;
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated, "a first state past its marker rewrites the controls the replace dropped");
+        result.Id.Should().Be(pending.Id);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_replace_drops_nothing_when_the_lease_moves_before_its_control_drops()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands);
+        kit.ForceInitEpochFloor = pending.Ep;
+        var (_, leaseKey) = kit.Placement.Lead(kit.Group);
+        var moved = false;
+        kit.BeforeHashGetAllOf = (side, key) =>
+        {
+            // The send has read the pending state; the lease moves before any drop.
+            if (side == RecordSide.Dst && key == kit.StateKey && !moved)
+            {
+                moved = true;
+                kit.RawDst.StringSet(leaseKey, "successor");
+            }
+        };
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        moved.Should().BeTrue();
+        result.Code.Should().Be(MoveScripts.LeaseNotHeld);
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Id)).Should().Be((RedisValue)pending.Id, "the control drops carry no fence, so the lease is checked before them");
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id);
+    }
+
+    [Fact]
+    public async Task A_forced_resume_that_stops_for_another_reason_is_not_replaced()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands, "ENROLLMENT");
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "CMT", TwoServerKit.CutMode.Down));
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id, "a resume that stops at a barrier may have a write in flight");
+        kit.Reports.Should().NotContain(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert);
+    }
+
+    [Fact]
+    public async Task A_forced_resume_past_its_marker_by_commit_evidence_is_not_replaced()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands);
+
+        // A committed Src control proves the marker though the state lost it; a foreign Dst control stops the resume.
+        await kit.RawSrc.HashSetAsync(kit.SrcRecord, StateFields.Durable, "1");
+        await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Id, "another");
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id);
+        kit.Reports.Should().NotContain(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert || entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_state_drop_whose_reply_is_lost_is_reported_by_the_send_that_sees_it_gone(bool rereadFails)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands);
+        kit.ForceInitEpochFloor = pending.Ep;
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "DROP", TwoServerKit.CutMode.Lost, skip: 1));
+        var drops = 0;
+        kit.OnExec = step => drops += step == "dst:drop" ? 1 : 0;
+        kit.BeforeHashGetAllOf = (side, key) =>
+        {
+            if (rereadFails && drops >= 2 && side == RecordSide.Dst && key == kit.StateKey)
+            {
+                throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the destination is down");
+            }
+        };
+
+        var first = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        drops.Should().BeGreaterThanOrEqualTo(2);
+        (await kit.RawDst.KeyExistsAsync(kit.StateKey)).Should().Be(!rereadFails, "the drop applied though its reply was lost, and only a send that read it gone wrote the new state");
+        if (rereadFails)
+        {
+            first.Code.Should().Be(MoveScripts.StateNotInitial);
+            kit.Reports.Should().NotContain(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert);
+            kit.BeforeHashGetAllOf = null;
+            first = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+        }
+
+        first.Code.Should().Be(MoveScripts.StateCreated);
+        first.Id.Should().NotBe(pending.Id);
+        kit.Reports.Should().ContainSingle(entry => entry.Kind == InstanceTransitionSequence.ForceInitReplacedAlert && entry.Detail == $"{kit.Group}: {pending.Id}");
+    }
+
+    [Theory]
+    [InlineData(0, "control_kept")]
+    [InlineData(1, "pending_kept")]
+    public async Task A_replace_cut_between_its_drops_is_finished_by_the_next_resend(int skip, string reason)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands);
+        kit.ForceInitEpochFloor = pending.Ep;
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, "DROP", TwoServerKit.CutMode.Down, skip: skip);
+        kit.Cuts.Add(cut);
+
+        var refused = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+        kit.Cuts.Clear();
+
+        cut.Fired.Should().BePositive();
+        refused.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id, "the state is dropped last, so a cut keeps it for the resend");
+        (await kit.RawSrc.KeyExistsAsync(kit.SrcRecord)).Should().BeFalse();
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: {reason}");
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        result.Id.Should().NotBe(pending.Id);
+        (await kit.ReadStateAsync())!.Durable.Should().BeTrue();
     }
 
     [Theory]
@@ -850,6 +1145,30 @@ public sealed partial class InstanceWitnessTests
 
     private static StageCommands Commands(InstanceRecoveryKit recovery) =>
         new(recovery.Store, recovery.Kit.DstCapabilities.MoveScriptsOn(recovery.Kit.RawDst, "dst"), recovery.Kit.Placement.Names(RecordSide.Dst));
+
+    // A cut at the commit marker leaves both control records with the pending identity; one at the enrollment leaves none.
+    private static async Task<StateRecord> StrandForcedOffAsync(TwoServerKit kit, StageCommands commands, string at = "CMT")
+    {
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        if (at == WatchedCommitMarker)
+        {
+            kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        }
+
+        var cut = new TwoServerKit.Cut(RecordSide.Dst, at, TwoServerKit.CutMode.Down);
+        kit.Cuts.Add(cut);
+        (await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        cut.Fired.Should().BePositive();
+        var pending = (await kit.ReadStateAsync())!;
+        pending.Durable.Should().BeFalse();
+        var controls = at is "CMT" or WatchedCommitMarker ? (RedisValue)pending.Id : RedisValue.Null;
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, StateFields.Id)).Should().Be(controls);
+        (await kit.RawDst.HashGetAsync(kit.DstRecord, StateFields.Id)).Should().Be(controls);
+        kit.Reports.Should().NotContain(entry => entry.Kind == ApprovalKinds.ForceInit, "nothing is reported before the state is written");
+        kit.Cuts.Clear();
+        return pending;
+    }
 
     private static async Task LoseActiveGroupAsync(TwoServerKit kit)
     {
