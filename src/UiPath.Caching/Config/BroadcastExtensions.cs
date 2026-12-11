@@ -98,20 +98,18 @@ public static class BroadcastExtensions
         return builder;
     }
 
-    public static ICachingBuilder ConfigureRedisStreamsTopic(this ICachingBuilder builder, string topicName, Action<RedisStreamsTopicOptions> configure)
-    {
-        ArgumentNullException.ThrowIfNull(topicName);
-        ArgumentNullException.ThrowIfNull(configure);
-        RequireRegistry<RedisStreamsTopicOptions>(builder, nameof(AddRedisStreams), nameof(ConfigureRedisStreamsTopic))
-            .Configure(topicName, configure);
-        return builder;
-    }
+    public static ICachingBuilder ConfigureRedisStreamsTopic(this ICachingBuilder builder, string topicName, Action<RedisStreamsTopicOptions> configure) =>
+        ConfigureTopic(builder, topicName, configure, nameof(AddRedisStreams), nameof(ConfigureRedisStreamsTopic));
 
-    public static ICachingBuilder ConfigureRedisPubSubTopic(this ICachingBuilder builder, string topicName, Action<RedisPubSubTopicOptions> configure)
+    public static ICachingBuilder ConfigureRedisPubSubTopic(this ICachingBuilder builder, string topicName, Action<RedisPubSubTopicOptions> configure) =>
+        ConfigureTopic(builder, topicName, configure, nameof(AddRedisPubSub), nameof(ConfigureRedisPubSubTopic));
+
+    private static ICachingBuilder ConfigureTopic<TOptions>(ICachingBuilder builder, string topicName, Action<TOptions> configure, string addName, string configureName)
+        where TOptions : class
     {
         ArgumentNullException.ThrowIfNull(topicName);
         ArgumentNullException.ThrowIfNull(configure);
-        RequireRegistry<RedisPubSubTopicOptions>(builder, nameof(AddRedisPubSub), nameof(ConfigureRedisPubSubTopic))
+        RequireRegistry<TOptions>(builder, addName, configureName)
             .Configure(topicName, configure);
         return builder;
     }

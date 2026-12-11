@@ -28,6 +28,25 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
         }
     }
 
+    public static async Task RunLoopAsync(IControlUpkeep upkeep, KeyMoveStateOptions options, TimeProvider time, string group, LeaderLease lease, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(options.UpkeepInterval, time, cancellationToken).ConfigureAwait(false);
+                if (lease.HoldsLease)
+                {
+                    await upkeep.CheckOnceAsync(group, cancellationToken, lease).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancellation ends this background loop.
+        }
+    }
+
     public async Task<UpkeepVerdict> CheckAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         if (!Applies(state))
@@ -69,24 +88,8 @@ internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSeque
         return await sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), target, sequenceOptions, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task RunAsync(string group, LeaderLease lease, CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (true)
-            {
-                await Task.Delay(options.UpkeepInterval, time, cancellationToken).ConfigureAwait(false);
-                if (lease.HoldsLease)
-                {
-                    await CheckOnceAsync(group, cancellationToken, lease).ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Cancellation ends this background loop.
-        }
-    }
+    public Task RunAsync(string group, LeaderLease lease, CancellationToken cancellationToken) =>
+        RunLoopAsync(this, options, time, group, lease, cancellationToken);
 
     public async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
     {

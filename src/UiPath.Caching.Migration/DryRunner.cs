@@ -170,7 +170,7 @@ internal sealed class DryRunner
         {
             await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
             var reply = await ScanAsync(server, data, cursor, pattern, cancellationToken).ConfigureAwait(false);
-            var keys = ReadScanReply(reply, out cursor);
+            var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out cursor);
             var fresh = keys.Where(key => !earlier.Any(p => GlobPatterns.Matches(p, key))).ToList();
             var types = await TypesAsync(data, fresh).ConfigureAwait(false);
             for (var n = 0; n < fresh.Count; n++)
@@ -198,23 +198,6 @@ internal sealed class DryRunner
         var glob = MasterScanner.EscapeGlob(_connectorPrefix) + pattern;
         object[] args = [cursor, "MATCH", glob, "COUNT", _moverOptions.ScanCount];
         return server.ExecuteAsync(data.Db.Database, "SCAN", args).WaitAsync(cancellationToken);
-    }
-
-    // The keys of one SCAN reply with the connector prefix taken off; a key without the prefix is not the mover's.
-    private List<string> ReadScanReply(RedisResult reply, out string cursor)
-    {
-        var parts = ((RedisResult[]?)reply)!;
-        cursor = ((string?)parts[0])!;
-        var keys = new List<string>();
-        foreach (var raw in ((RedisResult[]?)parts[1])!)
-        {
-            if ((string?)raw is { } text && text.StartsWith(_connectorPrefix, StringComparison.Ordinal))
-            {
-                keys.Add(text[_connectorPrefix.Length..]);
-            }
-        }
-
-        return keys;
     }
 
     private async Task InventoryKeyAsync(ScanUnit unit, string key, RedisType type, ScanPass pass, Run run, CancellationToken cancellationToken)

@@ -321,16 +321,8 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private Admission Admit(out Route route) =>
         _cutover is null ? _core.Admit(_registration.Group, out route) : _core.Admit(_cutover, _registration.Group, out route);
 
-    private DateTimeOffset? Deadline(CacheExpiry expiry)
-    {
-        if (expiry.Deadline is { } absolute)
-        {
-            return absolute == DateTimeOffset.MaxValue ? null : absolute;
-        }
-
-        var deadline = _core.Clock.ToDateTimeOffset(expiry.Relative ?? _registration.DefaultExpiry);
-        return deadline == DateTimeOffset.MaxValue ? null : deadline;
-    }
+    private DateTimeOffset? Deadline(CacheExpiry expiry) =>
+        ExpiryDeadline.Of(expiry, _core.Clock, _registration.DefaultExpiry);
 
     private readonly record struct Loaded(HashRead<T> Read, Route Write);
 

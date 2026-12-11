@@ -39,17 +39,11 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
     /// <summary>Every router entry with its age; library advertisements and entries that do not parse are left out.</summary>
     public async Task<IReadOnlyList<(string Field, RouterAdvertisement Advertisement, TimeSpan Age, long Stamp)>> ReadAsync(CancellationToken cancellationToken)
     {
-        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        var now = await ServerMillisecondsAsync(db, cancellationToken).ConfigureAwait(false);
-        var entries = await db.HashGetAllAsync(Key, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var (entries, now) = await ReadEntriesAsync(cancellationToken).ConfigureAwait(false);
         var result = new List<(string, RouterAdvertisement, TimeSpan, long)>();
         foreach (var entry in entries)
         {
-            var text = (string?)entry.Value;
-            var separator = text?.IndexOf(StampSeparator, StringComparison.Ordinal) ?? -1;
-            if (separator > 0
-                && long.TryParse(text![..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var stamp)
-                && RouterAdvertisement.TryParse(text[(separator + 1)..], out var advertisement))
+            if (TryStamped(entry, out var stamp, out var body) && RouterAdvertisement.TryParse(body, out var advertisement))
             {
                 result.Add((((string?)entry.Name)!, advertisement, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp)), stamp));
             }
@@ -61,17 +55,13 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
     /// <summary>Every field of the hash, library advertisements included, with its server-stamped age; a field with no readable stamp is left out.</summary>
     public async Task<IReadOnlyList<NodeEntry>> ReadAllAsync(CancellationToken cancellationToken)
     {
-        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        var now = await ServerMillisecondsAsync(db, cancellationToken).ConfigureAwait(false);
-        var entries = await db.HashGetAllAsync(Key, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var (entries, now) = await ReadEntriesAsync(cancellationToken).ConfigureAwait(false);
         var result = new List<NodeEntry>(entries.Length);
         foreach (var entry in entries)
         {
-            var text = (string?)entry.Value;
-            var separator = text?.IndexOf(StampSeparator, StringComparison.Ordinal) ?? -1;
-            if (separator > 0 && long.TryParse(text![..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var stamp))
+            if (TryStamped(entry, out var stamp, out var body))
             {
-                result.Add(new NodeEntry(((string?)entry.Name)!, text[(separator + 1)..], TimeSpan.FromMilliseconds(Math.Max(0, now - stamp))));
+                result.Add(new NodeEntry(((string?)entry.Name)!, body, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp))));
             }
         }
 
@@ -115,10 +105,33 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
         }
     }
 
+    private static bool TryStamped(HashEntry entry, out long stamp, out string body)
+    {
+        var text = (string?)entry.Value;
+        var separator = text?.IndexOf(StampSeparator, StringComparison.Ordinal) ?? -1;
+        if (separator > 0 && long.TryParse(text![..separator], NumberStyles.None, CultureInfo.InvariantCulture, out stamp))
+        {
+            body = text[(separator + 1)..];
+            return true;
+        }
+
+        stamp = 0;
+        body = string.Empty;
+        return false;
+    }
+
     private static async Task<long> ServerMillisecondsAsync(IDatabase db, CancellationToken cancellationToken)
     {
         var time = (RedisResult[]?)await db.ExecuteAsync("TIME", [], CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
         return ((long)time![0] * 1000) + ((long)time[1] / 1000);
+    }
+
+    private async Task<(HashEntry[] Entries, long Now)> ReadEntriesAsync(CancellationToken cancellationToken)
+    {
+        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
+        var now = await ServerMillisecondsAsync(db, cancellationToken).ConfigureAwait(false);
+        var entries = await db.HashGetAllAsync(Key, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return (entries, now);
     }
 
     /// <summary>One acquisition at a time: a caller that stops waiting leaves it running, retained and with its fault observed, for the next caller to reuse.</summary>

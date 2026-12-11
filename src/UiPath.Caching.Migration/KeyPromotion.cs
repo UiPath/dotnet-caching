@@ -118,24 +118,8 @@ internal sealed class KeyPromotion<T>
         }
     }
 
-    public async ValueTask<bool?> ExistsAsync(string key, SchedulePointStep step, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_p.Plane.Data is not { } data || !data.IsConnected())
-        {
-            return null;
-        }
-
-        await At(step).ConfigureAwait(false);
-        try
-        {
-            return await data.Db.KeyExistsAsync(key, Master).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-    }
+    public ValueTask<bool?> ExistsAsync(string key, SchedulePointStep step, CancellationToken cancellationToken) =>
+        KeyExistence.ExistsAsync(_p.Plane, null, key, _p.Schedule, step, false, cancellationToken);
 
     /// <summary>Promotes <paramref name="key"/> under <paramref name="unit"/>, which the caller admitted and disposes.</summary>
     public ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)

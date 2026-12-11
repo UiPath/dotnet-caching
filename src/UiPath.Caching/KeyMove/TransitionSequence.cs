@@ -9,6 +9,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
 {
     private const int SlotBatch = 256;
     private const string BarrierStuckAlert = "barrier_stuck";
+    private const string ActivationStuckDetail = "the router activation could not verify the settled generation";
+    private const string GuardedActivationDetail = "the state primary cannot guard claim activation with EVAL";
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
     public async Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken)
@@ -550,18 +552,11 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         return new TransitionResult(TransitionOutcome.Completed, episode.WaitSkipped);
     }
 
-    private TransitionResult ActivationStuck()
-    {
-        const string Detail = "the router activation could not verify the settled generation";
-        report?.Invoke(BarrierStuckAlert, Detail);
-        return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: Detail);
-    }
+    private TransitionResult ActivationStuck() =>
+        SequenceFailures.ActivationStuck(report, BarrierStuckAlert, ActivationStuckDetail);
 
-    private TransitionResult GuardedActivationUnavailable()
-    {
-        report?.Invoke(KeyMoveGateIds.GuardedActivationUnavailable, "the state primary cannot guard claim activation with EVAL");
-        return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: KeyMoveGateIds.GuardedActivationUnavailable);
-    }
+    private TransitionResult GuardedActivationUnavailable() =>
+        SequenceFailures.GuardedActivationUnavailable(report, GuardedActivationDetail);
 
     private async Task<bool> DurableLandedAsync(string group, string id, Episode episode, CancellationToken cancellationToken)
     {

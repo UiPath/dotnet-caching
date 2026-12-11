@@ -48,24 +48,8 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         return sequence.RunAsync(group, StateExpectation.Holding(state.Ep, state.Id, 1), ControlUpkeep.SameState(state, newCaches, time), sequenceOptions, cancellationToken);
     }
 
-    public async Task RunAsync(string group, LeaderLease lease, CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (true)
-            {
-                await Task.Delay(options.UpkeepInterval, time, cancellationToken).ConfigureAwait(false);
-                if (lease.HoldsLease)
-                {
-                    await CheckOnceAsync(group, cancellationToken, lease).ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Stopped.
-        }
-    }
+    public Task RunAsync(string group, LeaderLease lease, CancellationToken cancellationToken) =>
+        ControlUpkeep.RunLoopAsync(this, options, time, group, lease, cancellationToken);
 
     public async Task CheckOnceAsync(string group, CancellationToken cancellationToken, LeaderLease? lease = null)
     {
