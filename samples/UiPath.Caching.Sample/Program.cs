@@ -8,6 +8,7 @@ using UiPath.Caching.Polly;
 using UiPath.Caching.Queue.Config;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Sample;
+using UiPath.Caching.Sample.MoveSample;
 
 //Change in appsettings.json /Caching/DefaultCache with values from UiPath.Caching.KnownCacheNames in order to test implementations via controllers
 var builder = WebApplication.CreateBuilder(args);
@@ -42,6 +43,9 @@ builder.Host
 
 // A second, independent caching stack on its own Redis server (see SecondaryCaching.cs).
 builder.Services.AddSecondaryCaching(builder.Configuration);
+
+// The move sample, off unless MoveSample:Step is set (see MoveSample/MoveSampleSetup.cs).
+builder.Services.AddMoveSample(builder.Configuration);
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();

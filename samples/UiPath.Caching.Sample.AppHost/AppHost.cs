@@ -8,6 +8,12 @@ const string ShardKeyEnabledKey = "Caching__ShardKeyEnabled";
 const string ShardedPubSubKey = "Caching__Broadcast__RedisStreams__NotifyShardedPubSub";
 const string UseOpenTelemetryKey = "SampleAspNetCore__UseOpenTelemetry";
 const string SampleProjectPath = "../UiPath.Caching.Sample/UiPath.Caching.Sample.csproj";
+const string MoveStepKey = "MoveSample__Step";
+const string MoveSourceKey = "MoveSample__SourceConnectionString";
+const string MoveFormatStep = "Format";
+const string MoveInstanceStep = "Instance";
+// The move's rate governor reads INFO, which needs an admin connection.
+const string MoveAdminParams = ",allowAdmin=true";
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -16,6 +22,7 @@ var useShardedPubSub = builder.Configuration.GetValue("SampleAspNetCore:UseShard
 var useOpenTelemetry = builder.Configuration.GetValue("SampleAspNetCore:UseOpenTelemetry", true);
 var useRedisInsight = builder.Configuration.GetValue("SampleAspNetCore:UseRedisInsight", true);
 var useSingleMachine = builder.Configuration.GetValue("SampleAspNetCore:UseSingleMachine", false);
+var moveStep = builder.Configuration["SampleAspNetCore:MoveSample:Step"];
 var singleRedisExtraParams = builder.Configuration["SampleAspNetCore:SingleRedisConnectionStringExtraParams"]
     ?? "connectRetry=2,keepAlive=30,syncTimeout=2500,connectTimeout=2500";
 var shardedRedisExtraParams = builder.Configuration["SampleAspNetCore:ShardedRedisConnectionStringExtraParams"]
@@ -31,7 +38,28 @@ if (useRedisInsight)
     secondaryCache.WithRedisInsight();
 }
 
-if (useShardedRedis)
+if (!string.IsNullOrEmpty(moveStep))
+{
+    if (moveStep is not (MoveFormatStep or MoveInstanceStep) || useShardedRedis)
+    {
+        throw new InvalidOperationException($"SampleAspNetCore:MoveSample:Step is {MoveFormatStep} or {MoveInstanceStep}, on single-node Redis.");
+    }
+
+    // The old and the new server keep their data between the two steps; the app's main connection is the old one, then the new one.
+    var oldServer = builder.AddRedis("move-old").WithDataVolume();
+    var newServer = builder.AddRedis("move-new").WithDataVolume();
+    var main = moveStep == MoveFormatStep ? oldServer : newServer;
+    foreach (var sampleMachine in AddSampleMachines(builder, main.Resource.ConnectionStringExpression, secondaryCache.Resource.ConnectionStringExpression, singleRedisExtraParams + MoveAdminParams, shardKeyEnabled: false, useShardedPubSub: false, useOpenTelemetry: useOpenTelemetry, useSingleMachine: false))
+    {
+        sampleMachine
+            .WithEnvironment(MoveStepKey, moveStep)
+            .WithEnvironment(MoveSourceKey, ReferenceExpression.Create($"{oldServer.Resource.ConnectionStringExpression}{MoveAdminParams}"))
+            .WaitFor(oldServer)
+            .WaitFor(newServer)
+            .WaitFor(secondaryCache);
+    }
+}
+else if (useShardedRedis)
 {
     var redis = AddShardedRedis(builder, useRedisInsight);
 

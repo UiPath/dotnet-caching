@@ -55,6 +55,7 @@ The defaults live under `SampleAspNetCore` in `appsettings.json` and
 | `UseSingleMachine` | `false` | Starts only `Machine1` when `true`. |
 | `UseShardedRedis` | `false` | Starts the sharded Redis topology when `true`. |
 | `UseShardedPubSub` | `false` | Enables Redis sharded Pub/Sub for explicit Redis 7 testing. |
+| `MoveSample:Step` | unset | Runs the move of one cache to a new Redis server, in the step named `Format` or `Instance` (see below). |
 
 Use environment variables to override flags for one run:
 
@@ -107,3 +108,99 @@ dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj 
 Remove-Item Env:SampleAspNetCore__UseShardedRedis
 Remove-Item Env:SampleAspNetCore__UseShardedPubSub
 ```
+
+## Moving A Cache To A New Server
+
+The move sample takes one cache, `items`, from an older client's keys on an old
+Redis server to the library's keys on a new server, while both machines keep
+serving it. It runs in two steps, each a run of the AppHost with
+`SampleAspNetCore:MoveSample:Step` set. The AppHost then starts two Redis
+servers, `move-old` and `move-new`, which keep their data between the steps.
+
+- `Format`: the machines write through the old server. The older client
+  (`LegacyItemCache`) serves the cache until the flags hand it to the library.
+  A key move then turns the older client's keys into standard keys in place.
+- `Instance`: the machines write through the new server. An instance move copies
+  the standard keys over from the old server.
+
+Two settings matter outside the sample:
+
+- On the old server the app's own connector puts the hash-tagged prefix
+  `{sample}:` before every key. The instance move reads its source only through
+  such a connector, so the app needs it before the first step.
+- Both connections use `allowAdmin=true`. Without it the move cannot read
+  `INFO` and pauses with no alert.
+
+The `MoveSample` values in `appsettings.json` are short waits for this
+walk-through. Do not copy them: set `ClockRegressionBound` from your servers,
+size `MemoryCapacityBytes` to the new server and keep the library's default
+windows.
+
+Each machine serves the move at `/move-sample`. `PUT /move-sample/flags/{flag}/{value}`
+sets a flag both machines read from the secondary Redis, outside both moved
+servers:
+
+| Flag | Values | Meaning |
+| --- | --- | --- |
+| `bypass` | `true`, `false` | Until it reads `false`, every call goes to the older client. Ignored once the group is cut over. |
+| `library` | `true`, `false` | `true` routes the group to the library. `false` is the way back to the older client until the group is cut over. |
+| `cutover` | `true`, `false` | `true` cuts the group over, which a key move needs. It can be turned off only until the switch is recorded. |
+| `stage` | `off`, `copying`, `copied`, `done` | The stage the move should reach. `off` from Copying or Copied moves the keys back once it has held for 60 seconds. |
+
+The cache has an origin, kept on the secondary Redis like an app's database: the
+seed writes it, and a read that misses loads from it (`originLoads` in status).
+`items/check` reads the cache alone, so a key the move lost shows as missing.
+A cache with no origin has no way back from Copying in the format step and needs
+replica-acked writes in an instance move; see [the stages](../../docs/how-to/key-move.md#stages).
+
+The Instance step has no older client, so it keeps `bypass` false and `library`
+and `cutover` true from step 1.
+
+`GET /move-sample/status` shows the flags, the stage, its direction, whether it
+is durable, what blocks it, the move claim and the last alerts.
+
+Step 1, the format move (machine 1 on port 5017, machine 2 on port 5018):
+
+```powershell
+$env:SampleAspNetCore__MoveSample__Step = 'Format'
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
+```
+
+```bash
+curl -X POST 'localhost:5017/move-sample/items/seed?count=100&version=1'   # no flags yet: the older client writes
+curl -X PUT localhost:5017/move-sample/flags/bypass/false
+curl -X PUT localhost:5017/move-sample/flags/library/true      # within 30 s the library reads the older client's keys
+curl -X PUT localhost:5017/move-sample/flags/library/false     # the way back: the older client serves again
+curl -X PUT localhost:5017/move-sample/flags/library/true
+curl -X PUT localhost:5017/move-sample/flags/cutover/true
+curl -X POST localhost:5017/move-sample/start                  # creates the move state
+curl -X PUT localhost:5017/move-sample/flags/stage/copying
+curl -X PUT localhost:5017/move-sample/flags/stage/off         # the way back: after 60 s the keys move back and the stage returns to Off
+curl -X PUT localhost:5017/move-sample/flags/stage/copying     # once status shows Off; then copied and done (final, see below), each once status is durable
+curl 'localhost:5018/move-sample/items/check?count=100&version=1'   # 100 kept, from the other machine, at every stage
+```
+
+Done is final: the move removes the older client's keys, and a lower stage flag
+only raises an alert. Stop the AppHost once status shows Done and the claim reads `closed`. Step 2,
+the instance move:
+
+```powershell
+$env:SampleAspNetCore__MoveSample__Step = 'Instance'
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
+```
+
+```bash
+curl -X POST localhost:5017/move-sample/start                  # only the leading machine runs it: on LeaseBusy, send it to 5018
+curl -X PUT localhost:5017/move-sample/flags/stage/copying
+curl 'localhost:5018/move-sample/items/check?count=100&version=1'   # step 1's values arrived
+curl -X PUT localhost:5017/move-sample/flags/stage/copied
+curl -X PUT localhost:5017/move-sample/flags/stage/off         # the way back: after 60 s the keys return to the old server
+curl -X PUT localhost:5017/move-sample/flags/stage/copying     # once status shows Off; then copied and done
+curl -X POST 'localhost:5017/move-sample/items/seed?count=100&version=2'
+curl 'localhost:5018/move-sample/items/check?count=100&version=2'
+```
+
+The instance move counts every key on the old server outside the moved caches and its own records
+as foreign and waits; see [the foreign source key listing](../../docs/how-to/key-move.md#review-an-instance-moves-foreign-source-key-listing)
+for an old server that holds other data. After Done the old server no longer holds the cache, so going back is a new
+move with the two servers swapped.

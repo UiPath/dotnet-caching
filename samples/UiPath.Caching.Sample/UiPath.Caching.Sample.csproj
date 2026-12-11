@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\UiPath.Caching.Abstractions\UiPath.Caching.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.CloudEvents\UiPath.Caching.CloudEvents.csproj" />
+    <ProjectReference Include="..\..\src\UiPath.Caching.Migration\UiPath.Caching.Migration.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.Polly\UiPath.Caching.Polly.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.Queue\UiPath.Caching.Queue.csproj" />
     <ProjectReference Include="..\..\src\UiPath.Caching.OpenTelemetry\UiPath.Caching.OpenTelemetry.csproj" />
