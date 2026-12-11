@@ -69,6 +69,30 @@ public sealed class InstanceHostGatesTests
         (maintainer(Group).Check() is null).Should().Be(matches);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("d:other:*")]
+    public void With_broadcast_off_a_group_holds_no_stream_so_its_maintainer_pattern_is_not_checked(string? written)
+    {
+        var streams = InstanceStreams.Of([Group], new Dictionary<string, RoutedEntry>(StringComparer.Ordinal), new CacheOptions { KeyNamespace = "app", BroadcastEnabled = false });
+        streams.KeysOf(Group).Should().BeEmpty();
+
+        var maintainer = InstanceMoveHost.MaintainerOf(Options(TimeSpan.Zero) with { DestinationStreamPattern = written }, streams, Prefixes);
+
+        maintainer(Group).Check().Should().BeNull();
+    }
+
+    [Fact]
+    public void With_broadcast_on_a_source_maintainer_outside_the_group_streams_is_still_refused()
+    {
+        var options = Options(TimeSpan.Zero);
+        options = options with { Move = options.Move with { SourceMaintainerSearchPattern = "s:other:*" } };
+
+        var maintainer = InstanceMoveHost.MaintainerOf(options, Streams(), Prefixes);
+
+        maintainer(Group).Check().Should().Be(new GateFailure("instance.maintainer_pattern", "source_pattern"));
+    }
+
     private static InstanceGateParts Parts(InstanceHostOptions options) => InstanceMoveHost.GatesOf(
         options,
         new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),

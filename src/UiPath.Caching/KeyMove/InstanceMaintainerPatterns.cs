@@ -6,6 +6,12 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
 
     public GateFailure? Check()
     {
+        // A group with no stream, as with broadcast off, has no maintainer to check.
+        if (NativeStreamKey.Length == 0)
+        {
+            return null;
+        }
+
         if (NativeStreamPrefix.Length == 0 || !NativeStreamKey.StartsWith(NativeStreamPrefix, StringComparison.Ordinal) ||
             !DestinationPattern.StartsWith(MasterScanner.EscapeGlob(NativeStreamPrefix), StringComparison.Ordinal) ||
             (ConnectionPrefix.Length > 0 && DestinationPattern.Contains(ConnectionPrefix, StringComparison.Ordinal)) ||
