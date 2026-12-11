@@ -50,6 +50,11 @@ internal sealed class InstanceAdmission : IDisposable
         return null;
     }
 
+    /// <summary>The state a read runs under: until its control records commit, a pending state's data belongs to the durable state it leaves, and once they commit the witness refuses a read under that one.</summary>
+    /// <remarks>A pending Off is read under itself, where its writes go.</remarks>
+    internal static StateRecord? ReadState(StateRecord? state) =>
+        state is { Durable: false } pending && pending.State != KeyMoveStates.Off && InstanceGateApproval.PreviousState(pending) is { } previous ? previous : state;
+
     private static bool Holds(AdmittedUnit unit, StateRecord seen, StateRecord held) =>
         (held.State == KeyMoveStates.Off) == (seen.State == KeyMoveStates.Off) && (held.State == KeyMoveStates.Off || (unit.Ep == held.Ep && unit.Id == held.Id));
 }

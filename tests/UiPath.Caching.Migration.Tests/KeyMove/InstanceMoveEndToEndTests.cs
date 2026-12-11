@@ -22,6 +22,9 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         (KeyMoveStates.Copied, Copied),
     ];
 
+    // Longer than a catch-up reuses a state read, shorter than the ack interval.
+    private static readonly TimeSpan BeforeAckTick = new StageDriverOptions().AckInterval / 2;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -93,6 +96,109 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
 
         history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Copied)]
+    [InlineData(KeyMoveStates.Done)]
+    public async Task Both_nodes_read_their_values_while_the_leader_moves_the_group_into(string target)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync("S0");
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward.Where(step => target == KeyMoveStates.Done || step.Stage != KeyMoveStates.Copied))
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+            await load.StageAsync(stage);
+        }
+
+        if (target == KeyMoveStates.Done)
+        {
+            await SourceDrainedAsync(fleet);
+        }
+
+        await fleet.SetFlagAsync(target == KeyMoveStates.Copied ? Copied : Done);
+        var seen = new List<string>();
+        var state = await fleet.StateAsync();
+        for (var i = 0; i < 30 && !(state.Durable && state.State == target); i++)
+        {
+            fleet.Clock.Advance(TimeSpan.FromSeconds(10));
+            await fleet.StepLeaderAsync();
+            state = await fleet.StateAsync();
+            // Node 0 reads before it read the new state; node 1 reads only after, with its gate still behind, before the next ack tick.
+            await ReadAllAsync($"step {i} at {state.State}/{state.Durable}, view behind", 0);
+            await fleet.ReadStateAsync();
+            fleet.Clock.Advance(BeforeAckTick);
+            await ReadAllAsync($"step {i} at {state.State}/{state.Durable}, view read, gate behind", 0, 1);
+            if (fleet.SinceStateRead(1) < BeforeAckTick)
+            {
+                seen.Add($"step {i}: a read whose gate was behind read the state");
+            }
+
+            await fleet.ApplyAsync();
+        }
+
+        seen.Should().BeEmpty(string.Join("\n", seen));
+        history.Violations.Should().BeEmpty();
+
+        async Task ReadAllAsync(string when, params int[] nodes) => seen.AddRange(await UnansweredAsync(fleet, history, when, nodes));
+    }
+
+    [Fact]
+    public async Task Both_nodes_read_their_values_under_the_state_a_pending_state_leaves_until_its_control_records_commit()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync("S0");
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward.Where(step => step.Stage != KeyMoveStates.Copied))
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+            await load.StageAsync(stage);
+        }
+
+        var held = await fleet.StorePendingAsync(KeyMoveStates.Copied, MoverPasses.Forward);
+        await fleet.ReadStateAsync();
+        fleet.Clock.Advance(TimeSpan.FromSeconds(1));
+        var unanswered = await UnansweredAsync(fleet, history, "pending S4", 0, 1);
+        await fleet.RestoreStateAsync(held);
+
+        unanswered.Should().BeEmpty(string.Join("\n", unanswered));
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_node_that_cannot_be_admitted_under_the_state_it_read_reads_the_state_at_most_once_a_poll()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync("S0");
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await load.StageAsync(KeyMoveStates.Copying);
+        var held = await fleet.StorePendingAsync(KeyMoveStates.Copied, MoverPasses.Forward, previousId: "unheld");
+        await fleet.ReadStateAsync();
+        var key = history.Keys.First();
+        var ages = new List<TimeSpan?>();
+
+        foreach (var wait in new[] { TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40) })
+        {
+            fleet.Clock.Advance(wait);
+            await fleet.Invoking(_ => history.ReadAsync(fleet.Cache(1), key, "unheld", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+            ages.Add(fleet.SinceStateRead(1));
+        }
+
+        await fleet.RestoreStateAsync(held);
+        ages.Should().Equal(TimeSpan.Zero, TimeSpan.FromMilliseconds(10), TimeSpan.Zero);
     }
 
     [Fact]
@@ -198,6 +304,28 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
         await load.StageAsync("started again at " + KeyMoveStates.Preparing);
         history.Violations.Should().BeEmpty();
+    }
+
+    // Reads every key from the nodes and lists the reads the library could not answer.
+    private static async Task<List<string>> UnansweredAsync(InstanceMoveFleet fleet, InstanceMoveHistory history, string when, params int[] nodes)
+    {
+        var unanswered = new List<string>();
+        foreach (var key in history.Keys)
+        {
+            foreach (var node in nodes)
+            {
+                try
+                {
+                    await history.ReadAsync(fleet.Cache(node), key, when, Ct);
+                }
+                catch (CacheUnavailableException ex)
+                {
+                    unanswered.Add($"{when} node {node} key {key}: {ex.Message}");
+                }
+            }
+        }
+
+        return unanswered;
     }
 
     private static async Task SourceDrainedAsync(InstanceMoveFleet fleet) =>

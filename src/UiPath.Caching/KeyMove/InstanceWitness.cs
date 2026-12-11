@@ -434,9 +434,13 @@ internal sealed partial class InstanceWitness(
     {
         try
         {
-            return await scripts(side).SampleWitnessAsync(keys, id, data, full).WaitAsync(cancellationToken).ConfigureAwait(false) is { } confirmed && confirmed.Id == id
-                ? confirmed
-                : null;
+            if (await scripts(side).SampleWitnessAsync(keys, id, data, full).WaitAsync(cancellationToken).ConfigureAwait(false) is { } confirmed && confirmed.Id == id)
+            {
+                return confirmed;
+            }
+
+            failures?.Moved();
+            return null;
         }
         catch (Exception ex) when (Unreachable(ex))
         {

@@ -9,6 +9,8 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
 {
     private const string WrongType = "WRONGTYPE";
 
+    private static readonly HashSnap Unanswered = HashSnap.Of(ReadOutcome.Unavailable);
+
     private readonly string _group;
     private readonly InstanceMoveCacheRequirements _cache;
     private readonly Func<string, string> _standardKey;
@@ -18,6 +20,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
     private readonly Func<TimeSpan> _settleWithin;
     private readonly InstancePromotionOptions _promotion;
     private readonly Action<string, TimeSpan, AdmittedUnit>? _holdAdmission;
+    private readonly InstanceRefusedReads _refused = new();
 
     /// <param name="holdAdmission">Takes over the unit of an operation whose outcome is unknown, for the window its command can still land in; without it the client releases the unit when the window ends.</param>
     internal InstanceMoveHashClient(
@@ -68,19 +71,41 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
 
     public void ExitOrigin() => _runtime.Breaker.ExitOrigin();
 
+    // A read that finds the node behind the move, at a gate that lags its state or a witness under a newer identity, catches up once and reads again.
     public async ValueTask<HashRead<T>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
-        using var admission = _runtime.Admit(_group);
-        if (admission is null)
-        {
-            return HashRead<T>.Of(ReadOutcome.Unavailable);
-        }
-
+        var logical = _standardKey(key);
         try
         {
-            var snap = await SnapAsync(_standardKey(key), admission.State, cancellationToken).ConfigureAwait(false);
-            var read = HashReads<T>.Interpret(snap, _codec, authoritativeNull: true, fields);
-            return fields is null ? read : read.Only(fields);
+            var caughtUp = false;
+            while (true)
+            {
+                var snap = Unanswered;
+                var behind = _refused.Holds(_runtime.State(_group));
+                if (!behind)
+                {
+                    using var admission = _runtime.AdmitRead(_group);
+                    if (admission is null)
+                    {
+                        behind = _runtime.State(_group) is not null;
+                    }
+                    else
+                    {
+                        var failures = FailuresFor(admission.State);
+                        snap = await SnapAsync(logical, admission.State, failures, cancellationToken).ConfigureAwait(false);
+                        behind = NoteRefused(admission.State, failures);
+                    }
+                }
+
+                if (caughtUp || snap.Kind != ReadOutcome.Unavailable || !behind)
+                {
+                    var read = HashReads<T>.Interpret(snap, _codec, authoritativeNull: true, fields);
+                    return fields is null ? read : read.Only(fields);
+                }
+
+                caughtUp = true;
+                await _runtime.CatchUpAsync(_group, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException or FormatException)
         {
@@ -126,18 +151,50 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
 
     private static bool IsWrongType(RedisServerException exception) => exception.Message.Contains(WrongType, StringComparison.OrdinalIgnoreCase);
 
-    private Task<HashSnap> SnapAsync(string logical, StateRecord state, CancellationToken cancellationToken)
+    // A witness read, or a no-origin miss on the source of a moving state, notes a newer identity on the records; other reads need no note.
+    private WitnessReadFailures? FailuresFor(StateRecord state) =>
+        ReadsBothCopies(state) || InstanceSourceMiss.Checked(state, _cache.NoOrigin) ? new WitnessReadFailures() : null;
+
+    // An unanswered read is behind the move when the records refused its identity, now or under the same pending state before, or when its gate lags the adopted state.
+    private bool NoteRefused(StateRecord state, WitnessReadFailures? failures)
+    {
+        if (failures?.IdentityMoved != true)
+        {
+            return false;
+        }
+
+        _refused.Refused(state);
+        return true;
+    }
+
+    private Task<HashSnap> SnapAsync(string logical, StateRecord state, WitnessReadFailures? failures, CancellationToken cancellationToken)
     {
         if (!ReadsSource(state))
         {
             return PlainSnapAsync(RecordSide.Dst, logical, null);
         }
 
-        return ReadsBothCopies(state) ? BothSnapAsync(logical, state, cancellationToken) : PlainSnapAsync(RecordSide.Src, logical, _runtime.Breaker);
+        if (ReadsBothCopies(state))
+        {
+            return BothSnapAsync(logical, state, failures ?? new WitnessReadFailures(), cancellationToken);
+        }
+
+        return failures is null ? PlainSnapAsync(RecordSide.Src, logical, _runtime.Breaker) : CheckedSourceSnapAsync(logical, state, failures);
+    }
+
+    private async Task<HashSnap> CheckedSourceSnapAsync(string logical, StateRecord state, WitnessReadFailures failures)
+    {
+        var snap = await PlainSnapAsync(RecordSide.Src, logical, _runtime.Breaker).ConfigureAwait(false);
+        if (snap.Kind != ReadOutcome.Absent)
+        {
+            return snap;
+        }
+
+        return await InstanceSourceMiss.StandsAsync(_runtime, _group, logical, state, failures).ConfigureAwait(false) ? snap : Unanswered;
     }
 
     // The witness read of both copies, in hash form: the destination copy wins, and a destination that holds only effects is a delete.
-    private async Task<HashSnap> BothSnapAsync(string logical, StateRecord state, CancellationToken cancellationToken)
+    private async Task<HashSnap> BothSnapAsync(string logical, StateRecord state, WitnessReadFailures failures, CancellationToken cancellationToken)
     {
         if (!state.Durable)
         {
@@ -149,7 +206,6 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
             return SourceDownSnap();
         }
 
-        var failures = new WitnessReadFailures();
         var blob = await _runtime.Witness.TryReadAsync(_group, logical, state, failures, cancellationToken, WitnessData.Hash).ConfigureAwait(false);
         if (failures.SourceUnanswered)
         {

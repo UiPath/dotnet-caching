@@ -412,6 +412,10 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
 
+        public InstanceAdmission? AdmitRead(string group) => inner.AdmitRead(group);
+
+        public Task CatchUpAsync(string group, CancellationToken cancellationToken) => inner.CatchUpAsync(group, cancellationToken);
+
         public InstanceAdmission? Admit(string group)
         {
             if (AdmitsLeft is { } left)

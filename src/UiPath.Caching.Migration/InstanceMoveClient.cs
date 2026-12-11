@@ -20,6 +20,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     private readonly TimeProvider _clock;
     private readonly Func<TimeSpan> _settleWithin;
     private readonly Action<string, TimeSpan, AdmittedUnit>? _holdAdmission;
+    private readonly InstanceRefusedReads _refused = new();
 
     /// <param name="holdAdmission">Takes over the unit of an operation whose outcome is unknown, for the window its command can still land in; without it the client releases the unit when the window ends.</param>
     internal InstanceMoveClient(
@@ -46,18 +47,45 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     internal InstanceMoveCacheRequirements Requirements => _cache;
 
+    // A read that finds the node behind the move, at a gate that lags its state or a witness under a newer identity, catches up once and reads again.
     public async ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken)
     {
-        using var admission = _runtime.Admit(_group);
-        if (admission is null)
-        {
-            return PathRead<T>.Of(ReadOutcome.Unavailable);
-        }
-
+        var logical = _standardKey(key);
         try
         {
-            var bytes = await ReadBytesAsync(_standardKey(key), admission.State, cancellationToken).ConfigureAwait(false);
-            return bytes is { } read ? Interpret(read) : PathRead<T>.Of(ReadOutcome.Unavailable);
+            var caughtUp = false;
+            while (true)
+            {
+                RedisValue? bytes = null;
+                var behind = _refused.Holds(_runtime.State(_group));
+                if (!behind)
+                {
+                    using var admission = _runtime.AdmitRead(_group);
+                    if (admission is null)
+                    {
+                        behind = _runtime.State(_group) is not null;
+                    }
+                    else
+                    {
+                        var failures = FailuresFor(admission.State);
+                        bytes = await ReadBytesAsync(logical, admission.State, failures, cancellationToken).ConfigureAwait(false);
+                        behind = NoteRefused(admission.State, failures);
+                    }
+                }
+
+                if (bytes is { } read)
+                {
+                    return Interpret(read);
+                }
+
+                if (caughtUp || !behind)
+                {
+                    return PathRead<T>.Of(ReadOutcome.Unavailable);
+                }
+
+                caughtUp = true;
+                await _runtime.CatchUpAsync(_group, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
@@ -114,18 +142,50 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     private static bool ReadsBothCopies(StateRecord state) =>
         state.State != KeyMoveStates.Off && (state.Direction == MoverPasses.Reverse || state.State is KeyMoveStates.Copying or KeyMoveStates.Copied);
 
-    // Null when the read cannot be answered: a state that is not durable, a side that did not answer, or a source the breaker does not admit for a cache with no origin.
-    private Task<RedisValue?> ReadBytesAsync(string logical, StateRecord state, CancellationToken cancellationToken)
+    // A witness read, or a no-origin miss on the source of a moving state, notes a newer identity on the records; other reads need no note.
+    private WitnessReadFailures? FailuresFor(StateRecord state) =>
+        ReadsBothCopies(state) || InstanceSourceMiss.Checked(state, _cache.NoOrigin) ? new WitnessReadFailures() : null;
+
+    // An unanswered read is behind the move when the records refused its identity, now or under the same pending state before, or when its gate lags the adopted state.
+    private bool NoteRefused(StateRecord state, WitnessReadFailures? failures)
+    {
+        if (failures?.IdentityMoved != true)
+        {
+            return false;
+        }
+
+        _refused.Refused(state);
+        return true;
+    }
+
+    // Null when the read cannot be answered: a state that is not durable, a side that did not answer, a source the breaker does not admit for a cache with no origin, or records under a newer identity.
+    private Task<RedisValue?> ReadBytesAsync(string logical, StateRecord state, WitnessReadFailures? failures, CancellationToken cancellationToken)
     {
         if (!ReadsSource(state))
         {
             return ReadPlainAsync(RecordSide.Dst, logical, null);
         }
 
-        return ReadsBothCopies(state) ? ReadBothAsync(logical, state, cancellationToken) : ReadPlainAsync(RecordSide.Src, logical, _runtime.Breaker);
+        if (ReadsBothCopies(state))
+        {
+            return ReadBothAsync(logical, state, failures ?? new WitnessReadFailures(), cancellationToken);
+        }
+
+        return failures is null ? ReadPlainAsync(RecordSide.Src, logical, _runtime.Breaker) : ReadCheckedSourceAsync(logical, state, failures);
     }
 
-    private async Task<RedisValue?> ReadBothAsync(string logical, StateRecord state, CancellationToken cancellationToken)
+    private async Task<RedisValue?> ReadCheckedSourceAsync(string logical, StateRecord state, WitnessReadFailures failures)
+    {
+        var value = await ReadPlainAsync(RecordSide.Src, logical, _runtime.Breaker).ConfigureAwait(false);
+        if (value is not { IsNull: true })
+        {
+            return value;
+        }
+
+        return await InstanceSourceMiss.StandsAsync(_runtime, _group, logical, state, failures).ConfigureAwait(false) ? value : null;
+    }
+
+    private async Task<RedisValue?> ReadBothAsync(string logical, StateRecord state, WitnessReadFailures failures, CancellationToken cancellationToken)
     {
         if (!state.Durable)
         {
@@ -137,7 +197,6 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             return SourceDownRead();
         }
 
-        var failures = new WitnessReadFailures();
         var value = await _runtime.Witness.TryReadAsync(_group, logical, state, failures, cancellationToken).ConfigureAwait(false);
         if (failures.SourceUnanswered)
         {

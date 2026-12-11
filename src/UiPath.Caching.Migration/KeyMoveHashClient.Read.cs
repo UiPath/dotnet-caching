@@ -80,6 +80,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async ValueTask<HashRead<T>> ReadManagedAsync(string key, string[]? fields, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var run = -1;
+        var caughtUp = false;
         while (true)
         {
             run++;
@@ -102,12 +103,26 @@ internal sealed partial class KeyMoveHashClient<T>
                 return HashRead<T>.Of(ReadOutcome.Unavailable);
             }
 
-            plan = PlanFor(write: false);
+            (plan, caughtUp) = await ReplanAsync(plan, caughtUp, cancellationToken).ConfigureAwait(false);
+
             if (plan.Mode == KeyMoveMode.Plain)
             {
                 return await _p.Plain.ReadAsync(key, fields, cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    // The plan of a rerun; rules behind the identity the records hold read the state once before it, reusing a read younger than the admission poll.
+    private async ValueTask<(KeyMovePlan Plan, bool CaughtUp)> ReplanAsync(KeyMovePlan stale, bool caughtUp, CancellationToken cancellationToken)
+    {
+        var plan = PlanFor(write: false);
+        if (caughtUp || !plan.SameIdentity(stale))
+        {
+            return (plan, caughtUp);
+        }
+
+        await _p.Plane.CatchUpAsync(_p.Group, _options.AdmissionPoll, cancellationToken).ConfigureAwait(false);
+        return (PlanFor(write: false), true);
     }
 
     private async ValueTask<HashReadStep<T>> PromoteReadAsync(string key, string[]? fields, CancellationToken cancellationToken)
