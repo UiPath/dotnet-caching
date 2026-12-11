@@ -78,7 +78,7 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         return inner.ResumeAsync(group, sequence, cancellationToken);
     }
 
-    public async Task<bool> SweepDestinationAsync(string group, string id, Func<CancellationToken, Task> purge, LeaseFence? fence, CancellationToken cancellationToken)
+    public async Task<bool> SweepDestinationAsync(string group, string id, Func<CancellationToken, Task> purge, LeaseFence? fence, Func<bool> holdsLease, CancellationToken cancellationToken)
     {
         Calls.Add("sweep");
         await purge(cancellationToken);

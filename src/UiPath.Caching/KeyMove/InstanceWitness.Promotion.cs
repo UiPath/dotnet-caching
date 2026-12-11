@@ -128,7 +128,7 @@ internal sealed partial class InstanceWitness
     private async Task<InstancePromotionOutcome> PromoteCoreAsync(PromotionUnit unit, CancellationToken cancellationToken)
     {
         var target = Keys(unit.Group, unit.Logical, unit.Target);
-        var capture = await scripts(unit.Target).InstanceCaptureAsync(target.Key.Effect, unit.Id, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds)
+        var capture = await scripts(unit.Target).InstanceCaptureAsync(target.Key.Effect, Index(unit.Group, unit.Logical, unit.Target, default), unit.Id, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (capture.Code == MoveScripts.LiveSupersession)
         {

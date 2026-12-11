@@ -291,7 +291,7 @@ internal sealed partial class StageDriver
 
         try
         {
-            if (!await exits.SweepDestinationAsync(group, state.Id, ct => services.Data.PurgeStandardAsync(group, guard, ct), guard.Fence, cancellationToken).ConfigureAwait(false))
+            if (!await exits.SweepDestinationAsync(group, state.Id, ct => services.Data.PurgeStandardAsync(group, guard, ct), guard.Fence, () => services.HoldsLease(group), cancellationToken).ConfigureAwait(false))
             {
                 await RecordGateAsync(group, state, StagePending, DestinationSweepAgain).ConfigureAwait(false);
             }

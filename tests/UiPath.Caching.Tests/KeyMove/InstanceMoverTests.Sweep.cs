@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 public sealed partial class InstanceMoverTests
 {
     [Fact]
-    public async Task The_sweep_deletes_every_l_then_confirms_then_stores_lswept_and_keeps_n()
+    public async Task The_sweep_deletes_every_l_then_confirms_then_retires_the_records_then_stores_lswept_and_keeps_n()
     {
         await using var kit = await OpenDoneAsync();
         var state = await AcknowledgeAsync(kit);
@@ -15,6 +15,7 @@ public sealed partial class InstanceMoverTests
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, a), "old-a");
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, b), "old-b");
         await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, a), "n-a");
+        await SeedFencesAsync(kit, a);
         var run = Run(kit);
         var sweeper = Sweeper(kit, run);
 
@@ -27,7 +28,7 @@ public sealed partial class InstanceMoverTests
         (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, a))).Should().BeFalse();
         (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, b))).Should().BeFalse();
         (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, a))).Should().Be((RedisValue)"n-a");
-        (await kit.RawDst.SetLengthAsync(Records(kit, RecordSide.Dst, a).PeerWitnesses)).Should().Be(1, "the destination holds the witness of the delete");
+        (await RecordsLeftAsync(kit, a)).Should().Be(0, "lswept comes after the move's records are retired on both instances");
         run.Reports.Select(report => report.Kind).Should().Contain(InstanceSweeper.SweptAlert);
         (await sweeper.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Stopped(InstanceMover.StateStop));
     }
@@ -111,13 +112,14 @@ public sealed partial class InstanceMoverTests
     }
 
     [Fact]
-    public async Task A_dst_failover_that_loses_the_witness_of_a_delete_has_the_leader_witness_it_again_before_lswept()
+    public async Task A_dst_failover_that_loses_the_witness_of_a_delete_has_the_leader_witness_it_again_before_it_retires_and_stores_lswept()
     {
         await using var kit = await OpenDoneAsync();
         var state = await AcknowledgeAsync(kit);
         var a = kit.LibraryPrefix + "a";
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, a), "old-a");
         await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, a), "n-a");
+        await SeedFencesAsync(kit, a);
         var beforeSweep = await ImageAsync(kit, RecordSide.Dst, a);
         var run = Run(kit);
         var sweeper = Sweeper(kit, run);
@@ -130,10 +132,8 @@ public sealed partial class InstanceMoverTests
         (await kit.RawDst.KeyExistsAsync(Records(kit, RecordSide.Dst, a).PeerWitnesses)).Should().BeFalse();
         await SweepUntilAsync(kit, sweeper, InstanceMoverStepKind.Swept);
 
-        // lswept stands on a destination that witnesses every source token again, so a later source rollback shows as rolled.
-        var tokens = await kit.RawSrc.SetMembersAsync(Records(kit, RecordSide.Src, a).Effect.Tokens);
-        tokens.Should().NotBeEmpty();
-        (await kit.RawDst.SetMembersAsync(Records(kit, RecordSide.Dst, a).PeerWitnesses)).Should().Contain(tokens);
+        // The settle witnesses the delete again before the records are retired, so lswept stands on a pass that saw every token on both instances.
+        (await RecordsLeftAsync(kit, a)).Should().Be(0);
         (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
         run.Reports.Should().Contain((InstanceMover.RestartedAlert, $"{kit.Group}:{InstanceMover.ConnectionRestart}"));
         (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, a))).Should().Be((RedisValue)"n-a");
@@ -240,6 +240,7 @@ public sealed partial class InstanceMoverTests
         await using var kit = await OpenDoneAsync();
         var state = await AcknowledgeAsync(kit);
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "a"), "old-a");
+        await SeedFencesAsync(kit, kit.LibraryPrefix + "a");
         var run = Run(kit);
         var sweeper = Sweeper(kit, run);
         await SweepUntilAsync(kit, sweeper, InstanceMoverStepKind.Swept);
@@ -250,6 +251,32 @@ public sealed partial class InstanceMoverTests
 
         again.Where(step => step.Ended is not null).Should().OnlyContain(step => step.Ended!.Moved == 0, "nothing is left to sweep");
         (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        (await RecordsLeftAsync(kit, kit.LibraryPrefix + "a")).Should().Be(0, "the reopened sweep finds no records to retire and stores lswept again");
+    }
+
+    // A capture's fence on each instance, which the completion must retire with the key's evidence.
+    private static async Task SeedFencesAsync(TwoServerKit kit, string logical)
+    {
+        await kit.RawSrc.StringSetAsync(Records(kit, RecordSide.Src, logical).Effect.Fence, "fence", TimeSpan.FromHours(1));
+        await kit.RawDst.StringSetAsync(Records(kit, RecordSide.Dst, logical).Effect.Fence, "fence", TimeSpan.FromHours(1));
+    }
+
+    // The witness evidence, fence, index and checkpoint records of one key that remain on either instance.
+    private static async Task<long> RecordsLeftAsync(TwoServerKit kit, string logical)
+    {
+        var left = 0L;
+        foreach (var (side, database) in new[] { (RecordSide.Src, kit.RawSrc), (RecordSide.Dst, kit.RawDst) })
+        {
+            var names = kit.Placement.Names(side);
+            var records = Records(kit, side, logical);
+            left += await database.KeyExistsAsync(
+            [
+                records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest, records.Proven, records.Effect.Fence,
+                names.WitnessIndex(kit.Group, 0), names.WitnessShardKey(kit.Group, 0, "checkpoint"),
+            ]);
+        }
+
+        return left;
     }
 
     private static InstanceSweeper Sweeper(

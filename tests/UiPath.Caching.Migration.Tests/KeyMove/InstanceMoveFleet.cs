@@ -252,6 +252,28 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return keys;
     }
 
+    /// <summary>The move's witness, fence and checkpoint records left on either server.</summary>
+    public async Task<IReadOnlyList<string>> MoveRecordsAsync()
+    {
+        var records = new List<string>();
+        foreach (var endpoint in new[] { TwoServerFixture.Src!, TwoServerFixture.Dst! })
+        {
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+            await foreach (var key in mux.GetServers()[0].KeysAsync(pattern: $"*{LibraryPrefix}{MoveKeyNames.Keyspace}:*"))
+            {
+                var name = key.ToString();
+                var suffix = name[(name.IndexOf(LibraryPrefix, StringComparison.Ordinal) + LibraryPrefix.Length + MoveKeyNames.Keyspace.Length + 1)..];
+                if (suffix.StartsWith("witness", StringComparison.Ordinal) || suffix.StartsWith("g:", StringComparison.Ordinal) ||
+                    suffix.StartsWith("l:", StringComparison.Ordinal) || suffix.StartsWith("key:", StringComparison.Ordinal))
+                {
+                    records.Add(name);
+                }
+            }
+        }
+
+        return records;
+    }
+
     /// <summary>The alerts the move raised, newest last, for a failure message.</summary>
     public string Diagnostics() => string.Join(" ", _alerts.TakeLast(10).Select(alert => $"{alert.Code}({alert.Detail})"));
 

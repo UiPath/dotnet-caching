@@ -247,7 +247,7 @@ public sealed class MoveScriptsExitFenceTests(TwoServerFixture fixture)
         (await commands.CheckWitnessTokenResultAsync(keys.Control, keys.Tokens, id, "present", local.Proven)).Should().Be(exit);
         (await commands.ReturnProvenResultAsync(keys.Control, local.Proven, id, ["new"])).Should().Be(exit);
         (await commands.RetireTokensResultAsync(keys.Control, keys.Tokens, local.TokenDigest, local.Proven, default, id, ["present"])).Should().Be(exit);
-        (await commands.InstanceCaptureAsync(keys, id, "nonce", 60_000)).Code.Should().Be(exit);
+        (await commands.InstanceCaptureAsync(keys, new WitnessIndex(local.TokenDigest.Append(":index"), "fenced"), id, "nonce", 60_000)).Code.Should().Be(exit);
         var publish = new InstancePublication("old-fence", "replaced", MoveScripts.NoExpiry, 0, false, "new-fence", 60_000, "new", MoveScripts.NoExpiry, []);
         (await commands.InstancePublishAsync(keys, local.PeerWitnesses, id, publish, new WitnessIndex(local.TokenDigest.Append(":index"), "fenced"))).Should().Be(exit);
         (await commands.InstanceUnmarkAsync(keys.Control, keys.Marker, id, "present")).Should().Be(exit);

@@ -12,6 +12,9 @@ internal sealed partial class MoveScripts
     /// <summary>A watched write that aborted while every condition held: a watched key changed under it, so its result is unknown. Never a script reply.</summary>
     internal const long WatchAborted = long.MinValue + 1;
 
+    // The control field a completed settle pass leaves; a gate counts the control as the group's own record, so it adds nothing to a start.
+    private const string SettledField = "wsd";
+
     // A set's digest holds its size and the sum of a 40-bit hash per member, so two sets of equal size and sum are equal for a read's purposes.
     // A write that the scripts do not see deletes the digest, and a missing digest over a non-empty set is never trusted.
     private const string WitnessDigestLua = """
@@ -118,6 +121,15 @@ internal sealed partial class MoveScripts
         if control ~= 'live' then return 0 end
         redis.call('DEL', unpack(KEYS, 3))
         redis.call('SREM', KEYS[2], ARGV[2])
+        return 1
+        """;
+
+    private const string MarkSettledScript = ControlLiveLua + $$"""
+        -- mark settled
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' then return 0 end
+        redis.call('HSET', KEYS[1], '{{SettledField}}', ARGV[1])
         return 1
         """;
 
@@ -391,6 +403,25 @@ internal sealed partial class MoveScripts
         queued.Add(transaction.KeyDeleteAsync(set, Master));
         return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false);
     }
+
+    /// <summary>Records on the control that a witness pass settled every key under <paramref name="id"/>.</summary>
+    internal async Task<bool> MarkSettledAsync(RedisKey control, string id)
+    {
+        var reply = await EvaluateAsync(MarkSettledScript, [control], [id]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply == Written;
+        }
+
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+        RequireUnfenced(transaction, control);
+        return await ExecuteAllAsync(transaction, [transaction.HashSetAsync(control, SettledField, id, flags: Master)]).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether a witness pass recorded on this control that it settled every key under <paramref name="id"/>.</summary>
+    internal async Task<bool> SettledAsync(RedisKey control, string id) =>
+        await _db.HashGetAsync(control, SettledField, Master).ConfigureAwait(false) == id;
 
     /// <summary>Whether retirement of this checkpoint began on this instance.</summary>
     internal async Task<bool> CheckpointRetiredAsync(CheckpointKeys keys, string id) =>

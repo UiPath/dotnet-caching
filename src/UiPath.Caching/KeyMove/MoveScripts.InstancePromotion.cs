@@ -34,7 +34,8 @@ internal sealed partial class MoveScripts
     // A watched read in which a millisecond passed between two reads that must share one: the attempt reads again.
     private const long Unsettled = long.MinValue;
 
-    // KEYS 1 control, 2 fence, 3 marker. ARGV 1 id, 2 nonce, 3 fence life. A marker sends the unit to the cleanup.
+    // KEYS 1 control, 2 fence, 3 marker, 4 witness index. ARGV 1 id, 2 nonce, 3 fence life, 4 index member. A marker sends the unit to the cleanup.
+    // The index entry comes with the fence, so the completion that retires the key's records finds every fence a capture took.
     private const string InstanceCaptureScript = ControlLiveLua + """
         local control = live(KEYS[1], ARGV[1])
         if control == 'fenced' then return {exit_fenced} end
@@ -43,6 +44,7 @@ internal sealed partial class MoveScripts
         if marker then return {-4, marker} end
         local fence = redis.call('GET', KEYS[2]) or ARGV[2]
         redis.call('SET', KEYS[2], fence, 'PX', ARGV[3])
+        redis.call('SADD', KEYS[4], ARGV[4])
         local t = redis.call('TIME')
         return {0, fence, string.format('%.0f', t[1] * 1000 + math.floor(t[2] / 1000))}
         """;
@@ -191,9 +193,10 @@ internal sealed partial class MoveScripts
     private bool ExpiryTime => _serverVersion is { } version && version >= ExpiryTimeMinimum;
 
     /// <summary>CAP of an instance move: the fence in force, created from <paramref name="nonce"/> when absent, and the clock of the server that will publish; a marker answers <see cref="LiveSupersession"/> with its value before any fence is taken.</summary>
-    internal async Task<InstanceCapture> InstanceCaptureAsync(CheckedMoveKeys keys, string id, string nonce, long fenceTtlMilliseconds)
+    internal async Task<InstanceCapture> InstanceCaptureAsync(CheckedMoveKeys keys, WitnessIndex index, string id, string nonce, long fenceTtlMilliseconds)
     {
-        var reply = await EvaluateAsync(InstanceCaptureScript, [keys.Control, keys.Fence, keys.Marker], [id, nonce, fenceTtlMilliseconds]).ConfigureAwait(false);
+        RequireIndexName(index);
+        var reply = await EvaluateAsync(InstanceCaptureScript, [keys.Control, keys.Fence, keys.Marker, index.Key], [id, nonce, fenceTtlMilliseconds, index.Member]).ConfigureAwait(false);
         if (reply is not null)
         {
             var parts = (RedisResult[]?)reply ?? [];
@@ -219,7 +222,7 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(held.IsNull ? Condition.KeyNotExists(keys.Fence) : Condition.StringEqual(keys.Fence, held));
             var fence = held.IsNull ? (RedisValue)nonce : held;
             var set = transaction.StringSetAsync(keys.Fence, fence, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master);
-            if (await ExecuteAllAsync(transaction, [set]).ConfigureAwait(false))
+            if (await ExecuteAllAsync(transaction, [set, transaction.SetAddAsync(index.Key, index.Member, Master)]).ConfigureAwait(false))
             {
                 return new InstanceCapture(0, fence, RedisValue.Null, await ServerTimeAsync(keys.Data).ConfigureAwait(false));
             }
