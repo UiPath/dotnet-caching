@@ -327,6 +327,18 @@ jobs:
       - name: Restore
         run: dotnet restore UiPath.Caching.slnx
 
+      # A new runner has no Aspire CLI bundle, so the AppHost build creates one through the dnx it finds on PATH,
+      # and fails with ASPIRE009 when that lookup finds nothing. Setting the bundle up here needs no PATH lookup.
+      - name: Prepare the Aspire CLI bundle
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Packages.props)).Project.ItemGroup.PackageVersion |
+            Where-Object Include -eq 'Aspire.Hosting.Dotnet' | Select-Object -ExpandProperty Version
+          if (-not $version) { throw 'Directory.Packages.props has no Aspire.Hosting.Dotnet version.' }
+          # The build looks for the bundle in the Aspire home, so setup extracts it there.
+          dotnet dnx --yes "Aspire.Cli@$version" -- setup --install-path (Join-Path $HOME '.aspire')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # -warnaserror is what keeps the analyzer rules in .editorconfig from drifting back:
       # TreatWarningsAsErrors stays false so a local build still compiles while you work. It rides
       # on this job alone. build-linux builds under the SonarScanner, whose analyzer package is not
