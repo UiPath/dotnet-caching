@@ -84,7 +84,7 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task The_X3_inventory_purge_is_refused_when_the_state_moved_between_the_inventory_and_the_purge()
+    public async Task The_X3_inventory_purges_nothing_when_the_state_moved_between_the_inventory_and_the_purge()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
@@ -93,9 +93,10 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         kit.Data.AfterFirstCount = async () => await kit.Kit.Scripts.TransitAsync(kit.Kit.StateKey, StateKit.Expecting(preparing), StateKit.TargetFrom(preparing, "S3", "fwd", 1));
 
         await kit.StepAsync();
+        await kit.Driver.InventoryFlights(kit.Group);
+        await kit.StepAsync();
 
-        kit.Data.Calls.Should().NotContain("purge_n");
-        kit.Alerts.Should().Contain(a => a.Code == "state_moved");
+        kit.Data.Calls.Should().NotContain("purge_n", "the count belongs to a state that moved on");
     }
 
     [Fact]

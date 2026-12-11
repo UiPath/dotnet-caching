@@ -14,6 +14,9 @@ internal sealed class FakeGroupData : IGroupDataOps
     // Runs once, during the next inventory, whatever it finds.
     public Func<Task>? DuringCount { get; set; }
 
+    // Runs during every inventory: a count that takes time on the test clock.
+    public Func<CancellationToken, Task>? EachCount { get; set; }
+
     public bool PurgeWorks { get; set; } = true;
 
     public List<string> Calls { get; } = [];
@@ -29,6 +32,11 @@ internal sealed class FakeGroupData : IGroupDataOps
     public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         Calls.Add("count");
+        if (EachCount is { } each)
+        {
+            await each(cancellationToken);
+        }
+
         if (DuringCount is { } during)
         {
             DuringCount = null;

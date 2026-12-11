@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,6 +28,7 @@ public static class RouterServiceCollectionExtensions
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
     private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
+    private const string StepIntervalNotBelowReuse = "{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.";
 
     /// <summary>How long a removal of a cut-over group's key leaves its stamped tombstone, and so the longest outage whose writes a replay may still send (less the command timeout).</summary>
     private static readonly TimeSpan LibraryReplayGrace = TimeSpan.FromMinutes(10);
@@ -257,6 +259,11 @@ public static class RouterServiceCollectionExtensions
             throw new InvalidOperationException($"{section.Path}:NodeListStableWindow must be positive.");
         }
 
+        if (driver.StepInterval >= StageDriverOptions.InventoryReuse)
+        {
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, StepIntervalNotBelowReuse, section.Path, driver.StepInterval, StageDriverOptions.InventoryReuse));
+        }
+
         return driver with
         {
             AdvertFresh = advertLifetime ?? driver.AdvertFresh,
@@ -473,7 +480,7 @@ public static class RouterServiceCollectionExtensions
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var listening = builder.InstanceMove?.Groups.ToDictionary(group => group, _ => new InstanceListening(), StringComparer.Ordinal);
             var keyMove = builder.KeyMove is { } phaseSetup
-                ? CreateKeyMoveNode(root, WithListening(phaseSetup, listening, streams), section, setup?.LivenessWindow, timings, core.Clock)
+                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams), section, setup?.LivenessWindow, timings, core.Clock)
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
 
@@ -547,7 +554,7 @@ public static class RouterServiceCollectionExtensions
         logger.LogInformation("Caching router library options: {Options}", RegistrationValidator.Describe(stackCache, stackRedis));
     }
 
-    private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, KeyMoveSetup setup, IConfigurationSection section, TimeSpan? advertLifetime, KeyMoveOptions? timings, TimeProvider time)
+    private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, RouterBuilder builder, KeyMoveSetup setup, IConfigurationSection section, TimeSpan? advertLifetime, KeyMoveOptions? timings, TimeProvider time)
     {
         var claimKey = setup.RouterClaimKey;
         if (setup.Claim is null && claimKey is null)
@@ -564,7 +571,14 @@ public static class RouterServiceCollectionExtensions
         var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
         var state = ReadKeyMoveState(setup.State, section);
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause }, time);
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time);
+    }
+
+    // The node's scans wait the mover's least scan interval between pages, on the mover's clock.
+    private static IntervalScanPace ScanPaceOf(IServiceProvider root, RouterBuilder builder, KeyMoveOptions? timings)
+    {
+        var options = timings?.ApplyTo(builder.MoverOptions) ?? builder.MoverOptions ?? new MoverOptions();
+        return new IntervalScanPace(options.MinScanInterval, builder.MoverClock ?? root.GetRequiredService<TimeProvider>());
     }
 
     private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, TimeProvider clock, ILogger logger)

@@ -100,11 +100,57 @@ public sealed partial class InstanceMoveGateTests
             var target = TwoServerKit.Target(peer, KeyMoveStates.Copying) with { NPop = 1 };
             (await scripts.TransitAsync(stateKey, StateExpectation.Holding(peer.Ep, peer.Id, 1), target)).Should().Be(MoveScripts.Written);
 
-            (await CheckAsync(input with { Source = source })).Should().Contain(failure => failure.Gate == "instance.other_groups" && failure.Reason == Peer);
+            var failures = await BackgroundInventory.GateSettledAsync(() => CheckAsync(input with { Source = source }), found => found, () => reader.GateInventoryFlight);
+            failures.Should().Contain(failure => failure.Gate == "instance.other_groups" && failure.Reason == Peer);
         }
         finally
         {
             await db.KeyDeleteAsync(stateKey);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task A_start_over_real_scans_passes_twice_in_one_step_and_with_a_source_and_destination_that_ended_a_step_apart()
+    {
+        var connectionString = TwoServerFixture.Dst;
+        Assert.SkipUnless(!string.IsNullOrWhiteSpace(connectionString), "Set TWO_SERVER_DST to the test destination.");
+        await using var connection = await ConnectionMultiplexer.ConnectAsync(connectionString + ",allowAdmin=true,defaultDatabase=14");
+        var db = connection.GetDatabase();
+        var topology = new MultiplexerTopology(connection, string.Empty, true, connection.GetServers()[0].Version);
+        var input = Ready();
+        var time = (ManualTimeProvider)input.Time;
+        using var views = MoveViews.Create(db, db, string.Empty);
+        var generations = Substitute.For<IGenerationSource>();
+        generations.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(Generation);
+        var source = Reader(RecordSide.Src);
+        var destination = Reader(RecordSide.Dst);
+        input = input with
+        {
+            Source = input.Source with { Inventory = (budget, request, ct) => source.ReadForGateAsync(generations, RecordSide.Src, budget, request, ct) },
+            Destination = input.Destination with { Inventory = (budget, request, ct) => destination.ReadForGateAsync(generations, RecordSide.Dst, budget, request, ct) },
+        };
+
+        (await BackgroundInventory.GateSettledAsync(() => CheckAsync(input), found => found, () => source.GateInventoryFlight, () => destination.GateInventoryFlight)).Should().BeEmpty();
+        (await CheckAsync(input)).Should().BeEmpty("the check before the claim and the bound gate read the same fresh scans in one step");
+
+        time.Advance(InventoryMoverStatus.ReuseFor);
+        var sourceOnly = () => source.ReadForGateAsync(generations, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, new(true), Ct);
+        (await sourceOnly.Should().ThrowAsync<InstanceEvidenceException>()).WithMessage(InstanceInventoryCache.Pending);
+        await source.GateInventoryFlight;
+        time.Advance(TimeSpan.FromSeconds(2));
+        (await CheckAsync(input)).Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "only the destination scan is stale");
+        await destination.GateInventoryFlight;
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        (await CheckAsync(input)).Should().BeEmpty("the source scan that ended a step before the destination's is still fresh");
+
+        InstanceInventoryReader Reader(RecordSide role)
+        {
+            var library = $"twice-{role}-{Guid.NewGuid():N}:";
+            var side = new InstanceSide(views, role, new MoveKeyNames(string.Empty, library, cluster: false), Caps() with { SlotEnforced = false }, [library]);
+            var scanner = new MasterScanner(connection.GetServers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
+            return new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null), input.Time);
         }
     }
 
@@ -153,7 +199,7 @@ public sealed partial class InstanceMoveGateTests
                 await db.StringSetAsync(key, "value");
             }
 
-            var failures = await CheckAsync(input with { Destination = destination });
+            var failures = await BackgroundInventory.GateSettledAsync(() => CheckAsync(input with { Destination = destination }), found => found, () => reader.GateInventoryFlight);
             failures.Any(failure => failure.Gate == "instance.destination_empty").Should().Be(blocked);
         }
         finally
@@ -213,4 +259,93 @@ public sealed partial class InstanceMoveGateTests
     }
 
 
+    [Theory]
+    [InlineData(false, 40, 100)]
+    [InlineData(false, 100, 40)]
+    [InlineData(true, 40, 100)]
+    [InlineData(true, 100, 40)]
+    public async Task Side_scans_that_outlast_the_reuse_window_and_end_apart_pass_within_their_walks(bool copy, int srcTakes, int dstTakes)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
+        var input = copy ? CopyInput(prior, prior) : Ready();
+        var time = (ManualTimeProvider)input.Time;
+        input = input with { Source = Walked(input.Source, TimeSpan.FromSeconds(srcTakes)), Destination = Walked(input.Destination, TimeSpan.FromSeconds(dstTakes)) };
+        var step = TimeSpan.FromSeconds(2);
+        // The start reads both sides in one check, so their walks overlap; the copy reads the destination once the source is in.
+        var walks = TimeSpan.FromSeconds(copy ? srcTakes + dstTakes : Math.Max(srcTakes, dstTakes));
+        var bound = (int)(walks / step) + 1;
+
+        var steps = 0;
+        var failures = await DecideAsync();
+        while (failures.Count != 0 && steps < 400)
+        {
+            failures.Should().OnlyContain(failure => failure.Reason == InstanceInventoryCache.Pending, "only the scans hold the gate");
+            time.Advance(step);
+            steps++;
+            failures = await DecideAsync();
+        }
+
+        steps.Should().BeLessThanOrEqualTo(bound, "a side's scan stays usable while the other side's runs");
+
+        async Task<IReadOnlyList<GateFailure>> DecideAsync() => copy
+            ? (await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target)).Failures
+            : await CheckAsync(input);
+    }
+
+    [Fact]
+    public async Task A_copy_holds_a_destination_scan_while_the_source_scan_begun_within_the_window_of_its_end_walks()
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
+        var input = CopyInput(prior, prior);
+        var time = (ManualTimeProvider)input.Time;
+        var srcTakes = TimeSpan.FromSeconds(40);
+        input = input with { Source = Walked(input.Source, srcTakes), Destination = Walked(input.Destination, TimeSpan.FromSeconds(30)) };
+        var step = TimeSpan.FromSeconds(2);
+
+        // The destination walks from 0 s to 30 s, the source from 50 s to 90 s: at 90 s the destination is a window old.
+        await StartAsync(input.Destination, new(Refresh: true, input.Start.State.Identity));
+        time.Advance(TimeSpan.FromSeconds(30));
+        time.Advance(TimeSpan.FromSeconds(20));
+        await StartAsync(input.Source, new(false));
+        var steps = 0;
+        var failures = await DecideAsync();
+        while (failures.Count != 0 && steps < 400)
+        {
+            failures.Should().OnlyContain(failure => failure.Reason == InstanceInventoryCache.Pending, "only the scans hold the gate");
+            time.Advance(step);
+            steps++;
+            failures = await DecideAsync();
+        }
+
+        steps.Should().BeLessThanOrEqualTo((int)(srcTakes / step) + 1, "the destination scan is held while the source scan walks, not scanned again after it");
+
+        async Task<IReadOnlyList<GateFailure>> DecideAsync() => (await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target)).Failures;
+
+        static async Task StartAsync(InstanceMoveGateSide side, GateInventoryRead request) =>
+            await side.Invoking(started => started.Inventory(null, request, Ct)).Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+    }
+
+    // A side whose scan walks for a while on the test clock.
+    private static InstanceMoveGateSide Walked(InstanceMoveGateSide side, TimeSpan takes)
+    {
+        var cache = new InstanceInventoryCache(side.TimeProvider);
+        var layout = new ClusterLayout([new MasterLayout(new System.Net.DnsEndPoint("primary", 6379), [new SlotRange(0, HashSlot.Count - 1)], 0)]);
+        return side with
+        {
+            Inventory = (budget, request, ct) => cache.ReadAsync(Generation, layout, budget, request, WalkAsync, ct),
+            InventorySpan = () => cache.Span,
+        };
+
+        async Task<InstanceInventory> WalkAsync(CancellationToken token)
+        {
+            // Completes inside the clock's advance, so the scan has ended once the advance returns.
+            var walked = new TaskCompletionSource();
+            using var timer = side.TimeProvider.CreateTimer(_ => walked.TrySetResult(), null, takes, Timeout.InfiniteTimeSpan);
+            using var cancel = token.Register(() => walked.TrySetCanceled(token));
+            await walked.Task.ConfigureAwait(false);
+            return Inventory();
+        }
+    }
 }

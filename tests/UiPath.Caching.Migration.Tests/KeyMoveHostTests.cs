@@ -340,7 +340,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         DryRunStamp.TryParse(dryRun.Field(StateFields.DryRun)).Should().NotBeNull("the leader stored the report without an operator call");
         dryRun.Field(StateFields.Blocked).Should().Contain("start.dry_run");
 
-        var started = await StepAsync(runtime, clock);
+        var started = await StepSettledAsync(runtime, clock);
         started.Should().Match<StateRecord>(state => state.State != "S0" && state.Durable,
             "every start gate passes for one node with key move; the driver said: " + string.Join("; ", _alerts.Select(a => $"{a.Code} {a.Detail}").Distinct()));
         started.HoldAuto.Should().BeEmpty();
@@ -467,6 +467,19 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         clock.Advance();
         (await runtime.Driver!.StepAsync(Group, Ct)).Should().NotBeNull("the router leads the group");
         return (await runtime.Store.ReadAsync(Group, Ct))!;
+    }
+
+    // The start reads the standard inventory a step after its scan begins, as the next steps would.
+    private async Task<StateRecord> StepSettledAsync(KeyMoveRuntime runtime, DriverTestClock clock)
+    {
+        var state = await StepAsync(runtime, clock);
+        for (var step = 0; step < 3 && runtime.Driver!.InventoryFlights(Group) is var flights && (!flights.IsCompleted || runtime.Driver.InventoryUnread(Group)); step++)
+        {
+            await Task.WhenAny(flights);
+            state = await StepAsync(runtime, clock);
+        }
+
+        return state;
     }
 
     private async Task AssertForeignAdvertDoesNotHoldAsync(KeyMoveRuntime runtime, DriverTestClock clock)

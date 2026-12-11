@@ -1,63 +1,163 @@
+using System.Runtime.CompilerServices;
+
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>Reuses scans and stable inventory refusals for the same generation and layout.</summary>
+/// <summary>Runs the gate's inventory scan off the gate, one at a time, and reuses scans and stable inventory refusals for the same generation and layout.</summary>
+/// <remarks>The gate never waits for a scan: while none has finished for its generation and layout it fails with <see cref="Pending"/>. A scan is fresh for <see cref="InventoryMoverStatus.ReuseFor"/> after its end, or while held, and reused after; a refresh or a fenced read starts a new scan once none is fresh.</remarks>
 internal sealed class InstanceInventoryCache(TimeProvider time)
 {
+    public const string Pending = "inventory_pending";
+
     private static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(5);
 
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private Attempt? _last;
+    private long _started;
+    private (string? Key, long After) _fence;
+    private (ServerGeneration Generation, ClusterLayout Layout)? _servers;
+    private long? _changed;
 
-    public async Task<(InstanceInventory Inventory, bool Reused)> ReadAsync(
-        ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, bool refresh, Func<Task<InstanceInventory>> read, CancellationToken cancellationToken)
+    /// <summary>The last scan started, finished or not, for tests.</summary>
+    internal Task Running
     {
-        while (true)
+        get
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            Attempt attempt;
-            bool reused;
             lock (_sync)
             {
-                reused = !refresh && CanReuse(generation, layout, foreignSourceKeyListingMaxBytes);
-                if (!reused)
-                {
-                    var operation = read();
-                    var finished = operation.ContinueWith(_ => time.GetTimestamp(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                    _last = new Attempt(generation, layout, foreignSourceKeyListingMaxBytes, operation, finished);
-                }
-
-                attempt = _last!;
-            }
-
-            try
-            {
-                return (await attempt.Read.WaitAsync(cancellationToken).ConfigureAwait(false), reused);
-            }
-            catch (OperationCanceledException) when (reused && !cancellationToken.IsCancellationRequested)
-            {
-                // A joined scan belongs to an earlier caller. A cancellation from that caller gives this one no evidence.
-                Remove(attempt);
+                return _last?.Read ?? Task.CompletedTask;
             }
         }
     }
 
-    private bool CanReuse(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes) =>
-        _last is { Read.IsCanceled: false } previous && previous.Generation == generation &&
-        previous.ForeignSourceKeyListingMaxBytes == foreignSourceKeyListingMaxBytes &&
-        (!previous.Read.IsFaulted || previous.Read.Exception?.InnerException is InstanceForeignSourceKeyListingLimitException) &&
-        (!previous.Finished.IsCompletedSuccessfully || time.GetElapsedTime(previous.Finished.Result) < RetryWindow) &&
-        layout.SamePrimaries(previous.Layout);
+    /// <summary>The span of the last scan started, finished or not.</summary>
+    internal ScanSpan? Span
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _last is { } last ? last.Span with { Changed = _changed } : null;
+            }
+        }
+    }
 
-    private void Remove(Attempt cancelled)
+    /// <summary>Makes a fenced read accept only a scan begun after now.</summary>
+    public void Renew()
     {
         lock (_sync)
         {
-            if (ReferenceEquals(_last, cancelled))
-            {
-                _last = null;
-            }
+            _fence = (_fence.Key, _started);
         }
     }
 
-    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, Task<InstanceInventory> Read, Task<long> Finished);
+    public Task<(InstanceInventory Inventory, bool Reused)> ReadAsync(
+        ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, GateInventoryRead request, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Attempt attempt;
+        Attempt? replaced = null;
+        bool reused;
+        lock (_sync)
+        {
+            var usable = Matching(request, generation, layout, foreignSourceKeyListingMaxBytes) && !_last!.Read.IsCanceled && (request.Held || Recent(_last));
+            var fresh = usable && Accepted(_last!, request);
+            reused = !fresh;
+            if (request.Refresh || request.Fence is not null ? !fresh : !usable)
+            {
+                replaced = _last;
+                _last = Start(generation, layout, foreignSourceKeyListingMaxBytes, read, cancellationToken);
+                reused = false;
+            }
+
+            attempt = _last!;
+            if (attempt.Read.IsFaulted && attempt.Read.Exception?.InnerException is not InstanceForeignSourceKeyListingLimitException)
+            {
+                // A transient failure is evidence once; the next read scans again.
+                _last = null;
+            }
+        }
+
+        if (replaced is { Read.IsCompleted: false })
+        {
+            replaced.Stop();
+        }
+
+        return attempt.Read.IsCompleted ? ResultAsync(attempt, reused) : throw new InstanceEvidenceException(Pending);
+    }
+
+    private static async Task<(InstanceInventory Inventory, bool Reused)> ResultAsync(Attempt attempt, bool reused) => (await attempt.Read.ConfigureAwait(false), reused);
+
+    // Called under the lock; a matching scan still running is pending.
+    private bool Matching(GateInventoryRead request, ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes)
+    {
+        if (request.Fence is { } fence && fence != _fence.Key)
+        {
+            _fence = (fence, _started);
+        }
+
+        var matching = _last is { } last && last.Matches(generation, layout, foreignSourceKeyListingMaxBytes);
+        if (matching && !_last!.Read.IsCompleted)
+        {
+            throw new InstanceEvidenceException(Pending);
+        }
+
+        return matching;
+    }
+
+    private bool Accepted(Attempt attempt, GateInventoryRead request) =>
+        (Fresh(attempt) || (request.Held && attempt.Read.IsCompleted)) && (request.Fence is null || attempt.Number > _fence.After);
+
+    private Attempt Start(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
+    {
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var ended = new StrongBox<long>();
+        var began = time.GetTimestamp();
+        if (_servers is { } servers && (servers.Generation != generation || !layout.SamePrimaries(servers.Layout)))
+        {
+            _changed = began;
+        }
+
+        _servers = (generation, layout);
+        var operation = StampAsync(read, ended, stop);
+        return new Attempt(generation, layout, foreignSourceKeyListingMaxBytes, operation, began, ended, ++_started, stop);
+    }
+
+    // The end is stamped before the scan's task completes, so a finished scan always has it.
+    private async Task<InstanceInventory> StampAsync(Func<CancellationToken, Task<InstanceInventory>> read, StrongBox<long> ended, CancellationTokenSource stop)
+    {
+        try
+        {
+            return await read(stop.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            ended.Value = time.GetTimestamp();
+            stop.Dispose();
+        }
+    }
+
+    private bool Fresh(Attempt attempt) => attempt.Read.IsCompleted && time.GetElapsedTime(attempt.Ended.Value) < InventoryMoverStatus.ReuseFor;
+
+    private bool Recent(Attempt attempt) => !attempt.Read.IsCompleted || time.GetElapsedTime(attempt.Ended.Value) < RetryWindow;
+
+    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, Task<InstanceInventory> Read, long Began, StrongBox<long> Ended, long Number, CancellationTokenSource Cancellation)
+    {
+        public ScanSpan Span => new(Began, Read.IsCompleted ? Ended.Value : null);
+
+        public bool Matches(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes) =>
+            Generation == generation && ForeignSourceKeyListingMaxBytes == foreignSourceKeyListingMaxBytes && layout.SamePrimaries(Layout);
+
+        // A scan for another generation or layout is no evidence any more.
+        public void Stop()
+        {
+            try
+            {
+                Cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // It finished meanwhile.
+            }
+        }
+    }
 }

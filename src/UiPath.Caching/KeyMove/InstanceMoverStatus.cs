@@ -13,7 +13,7 @@ internal sealed class InstanceMoverStatus(Func<string, InstanceGroupMover?> move
         return new DrainReport(await CertifiedAsync(group, state, cancellationToken).ConfigureAwait(false), residue, 0);
     }
 
-    public Task<IReadOnlyDictionary<string, long>> ResidueInventoryAsync(string group, CancellationToken cancellationToken) => Task.FromResult(None);
+    public Task<IReadOnlyDictionary<string, long>?> ResidueInventoryAsync(string group, StateRecord state, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyDictionary<string, long>?>(None);
 
     // The certificate holds only for the instances as they are now: a failover since its confirming pass voids it.
     private async Task<bool> CertifiedAsync(string group, StateRecord state, CancellationToken cancellationToken)

@@ -81,10 +81,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         state = await kit.StateAsync();
         await kit.SetAsync(MoveSide.InPlace, "a", "k1");
 
-        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time).DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("only the mover can say its pass finished");
-        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainAsync(kit.Group, state, Ct))!.Should().Match<DrainReport>(r => r.Passed && r.Residue["a"] == 1 && r.Canary == 0);
+        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time).DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("only the mover can say its pass finished");
+        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainSettledAsync(kit.Group, state, Ct))!.Should().Match<DrainReport>(r => r.Passed && r.Residue["a"] == 1 && r.Canary == 0);
         await kit.SetAsync(MoveSide.InPlace, "a", "mv2");
-        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("a movable key is left");
+        (await new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true)).DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("a movable key is left");
     }
 
     // A value the codec refuses for good (a null N does not cache, one above the cap) is dropped by a delete: it stays in the residue and is counted apart, so it does not keep the drain from passing.
@@ -110,10 +110,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var status = new InventoryMoverStatus(inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
 
         var before = (await inventory.RunAsync(kit.Group, Ct))!;
-        var blocked = await status.DrainAsync(kit.Group, state, Ct);
+        var blocked = await status.DrainSettledAsync(kit.Group, state, Ct);
         await kit.Kit.Db.KeyDeleteAsync(kit.Prefix + movable);
         status = new InventoryMoverStatus(inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
-        var drained = await status.DrainAsync(kit.Group, state, Ct);
+        var drained = await status.DrainSettledAsync(kit.Group, state, Ct);
 
         before.Should().Match<InventoryResult>(r => r.Movable == 1 && r.Droppable == 2 && r.Residue["a"] == 3);
         blocked!.Passed.Should().BeFalse("a movable key is left");
@@ -152,16 +152,16 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var clean = true;
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(clean), TimeSpan.FromSeconds(10));
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the passes were just seen");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the passes were just seen");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(9));
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("not a replica lag yet");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("not a replica lag yet");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("the inventory cached before the wait is not the confirmation, and a fresh one agrees");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("the inventory cached before the wait is not the confirmation, and a fresh one agrees");
 
         clean = false;
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
         clean = true;
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the wait starts again when the passes stop being clean");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the wait starts again when the passes stop being clean");
     }
 
     [Fact]
@@ -172,16 +172,16 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var wait = TimeSpan.FromSeconds(10);
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true), wait);
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
         kit.Kit.Time.Advance(wait);
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
 
         var next = state with { Id = "next" };
-        (await status.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
+        (await status.DrainSettledAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
         kit.Kit.Time.Advance(wait - TimeSpan.FromSeconds(1));
-        (await status.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
+        (await status.DrainSettledAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
-        (await status.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeTrue();
+        (await status.DrainSettledAsync(kit.Group, next, Ct))!.Passed.Should().BeTrue();
     }
 
     [Fact]
@@ -195,20 +195,20 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         string? evidence = "topology-one";
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, null, TimeSpan.FromSeconds(10), (_, _, _) => Task.FromResult<string?>(evidence));
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the passes were just seen");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the passes were just seen");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(9));
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("not a replica lag yet");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("not a replica lag yet");
 
         // A primary joined and finished its pass between two looks: the passes are the same as far as the count of a clean group goes, but they are not the ones the wait began for.
         evidence = "topology-two";
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the evidence changed, so the wait begins again");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the evidence changed, so the wait begins again");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("only two seconds since the new evidence, though eleven since the first");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("only two seconds since the new evidence, though eleven since the first");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(9));
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("a replica lag after the new evidence was first seen");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("a replica lag after the new evidence was first seen");
 
         evidence = null;
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("no evidence");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("no evidence");
     }
 
     [Fact]
@@ -218,9 +218,45 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.InPlace, "b", "k1");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
-        (await status.DrainAsync(kit.Group, await kit.StateAsync(), Ct)).Should().BeNull();
-        (await status.ResidueInventoryAsync(kit.Group, Ct))["b"].Should().Be(1);
-        (await status.ResidueInventoryAsync("g" + Guid.NewGuid().ToString("N")[..8], Ct)).Should().BeEmpty();
+        var state = await kit.StateAsync();
+        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
+        status.Unread(kit.Group).Should().BeFalse("a forward inventory before S3 cannot report, so none starts for the drain");
+        (await status.ResidueSettledAsync(kit.Group, state, Ct))!["b"].Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_reverse_report_in_copying_back_starts_no_scan_before_the_time_of_S3()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
+        var state = (await kit.StateAsync()) with { Direction = "rev", State = KeyMoveStates.Copying };
+
+        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
+        status.Unread(kit.Group).Should().BeFalse("a reverse scan begun before T3 is no evidence once T3 is stamped");
+
+        var acknowledged = state with { AllAck = state.Id, Values = new Dictionary<string, string> { [StateFields.T3At] = "1" } };
+        (await status.DrainSettledAsync(kit.Group, acknowledged, Ct))!.Residue["b"].Should().Be(1);
+        (await status.DrainSettledAsync(kit.Group, state with { State = KeyMoveStates.Copied, AllAck = state.Id }, Ct)).Should().NotBeNull("the reverse drain after copying back needs no T3");
+    }
+
+    [Fact]
+    public async Task A_reverse_report_in_copied_back_starts_no_scan_before_the_acknowledgement_and_scans_once_after_it()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ => scans++;
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
+        var state = (await kit.StateAsync()) with { Direction = "rev", State = KeyMoveStates.Copied, AllAck = "copying-back" };
+
+        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
+        status.Unread(kit.Group).Should().BeFalse("the acknowledgement brings back the time of S3, which changes what a scan counts for");
+
+        var acknowledged = state with { AllAck = state.Id, Values = new Dictionary<string, string> { [StateFields.T3At] = "1" } };
+        (await status.DrainSettledAsync(kit.Group, acknowledged, Ct))!.Residue["b"].Should().Be(1);
+        (await status.DrainSettledAsync(kit.Group, acknowledged, Ct))!.Residue["b"].Should().Be(1);
+        scans.Should().Be(1, "one scan begun after the acknowledgement serves the release");
     }
 
     [Fact]
@@ -250,15 +286,157 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
             return Task.FromResult(false);
         });
 
-        await status.DrainAsync(kit.Group, state, Ct);
+        await status.DrainSettledAsync(kit.Group, state, Ct);
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
-        await status.DrainAsync(kit.Group, state, Ct);
+        await status.DrainSettledAsync(kit.Group, state, Ct);
         events.Count(e => e == "scan").Should().Be(1, "the second report reuses the inventory");
         events[0].Should().Be("mover");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(31));
-        await status.DrainAsync(kit.Group, state, Ct);
+        await status.DrainSettledAsync(kit.Group, state, Ct);
 
         events.Count(e => e == "scan").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task An_inventory_that_ran_longer_than_the_reuse_window_is_reused_from_its_end_and_not_started_again_on_the_next_step()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = (await kit.StateAsync()) with { Direction = "rev" };
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1, "a scan of a large key space outlasts the reuse window, and the next step must not start it again at once");
+        kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor);
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+
+        scans.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_held_inventory_waits_for_a_pending_confirmation_so_a_long_drain_takes_two_scans_and_not_three()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = await ConfirmableStateAsync(kit);
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(TimeSpan.FromMinutes(60));
+        };
+        var clean = false;
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(clean), TimeSpan.FromSeconds(30));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        clean = true;
+        DrainReport? report = null;
+        for (var step = 0; step < 50 && report?.Passed != true; step++)
+        {
+            kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
+            report = await status.DrainSettledAsync(kit.Group, state, Ct);
+        }
+
+        report!.Passed.Should().BeTrue();
+        scans.Should().Be(2, "the first scan is held until a scan begun now can confirm, so its reuse window does not start a scan that cannot");
+    }
+
+    [Fact]
+    public async Task A_scan_that_began_before_the_confirmation_time_does_not_confirm_though_it_ended_after_it()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = await ConfirmableStateAsync(kit);
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(TimeSpan.FromMinutes(60));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true), TimeSpan.FromSeconds(30));
+
+        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull("no scan has finished");
+        await status.Flight(kit.Group);
+        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the scan began inside the replica lag window");
+        await status.Flight(kit.Group);
+        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        scans.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task The_drain_report_never_waits_for_a_running_inventory()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = await ConfirmableStateAsync(kit);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalled = InterceptingProxy.Wrap(kit.Kit.Db, (method, _) =>
+        {
+            if (method.Name != nameof(IDatabase.KeyTypeAsync))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            reached.TrySetResult();
+            return release.Task.ContinueWith(_ => RedisType.String, TaskScheduler.Default);
+        });
+        var inventory = new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, stalled, kit.Prefix, kit.Kit.Time);
+        var status = new InventoryMoverStatus(inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
+
+        try
+        {
+            var drain = status.DrainAsync(kit.Group, state, Ct);
+            await reached.Task;
+
+            drain.IsCompleted.Should().BeTrue("the step reads the last finished inventory and leaves the running one alone");
+            (await drain).Should().BeNull("no inventory has finished");
+            (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull("the inventory is still running");
+            status.Flight(kit.Group).IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await status.Flight(kit.Group);
+        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_running_inventory_is_cancelled_once_the_state_moves_on()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = await ConfirmableStateAsync(kit);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalled = InterceptingProxy.Wrap(kit.Kit.Db, (method, _) =>
+        {
+            if (method.Name != nameof(IDatabase.KeyTypeAsync))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            reached.TrySetResult();
+            return release.Task.ContinueWith(_ => RedisType.String, TaskScheduler.Default);
+        });
+        var status = new InventoryMoverStatus(new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, stalled, kit.Prefix, kit.Kit.Time), kit.Kit.Time);
+        (await status.ResidueInventoryAsync(kit.Group, state, Ct)).Should().BeNull();
+        await reached.Task;
+        var old = status.Flight(kit.Group);
+
+        (await status.ResidueInventoryAsync(kit.Group, state with { Id = "next" }, Ct)).Should().BeNull();
+        release.TrySetResult();
+        await Task.WhenAny(old);
+
+        old.IsCanceled.Should().BeTrue("a scan for a state the group left is no evidence any more");
     }
 
     [Fact]
@@ -270,13 +448,13 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.InPlace, "a", "long", TimeSpan.FromHours(1));
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
-        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
+        (await status.DrainSettledAsync(kit.Group, state, Ct)).Should().BeNull();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
 
         var acknowledged = await kit.StateAsync();
         acknowledged.Id.Should().Be(state.Id);
-        var report = await status.DrainAsync(kit.Group, acknowledged, Ct);
+        var report = await status.DrainSettledAsync(kit.Group, acknowledged, Ct);
         report.Should().Match<DrainReport>(r => r.Canary == 1);
     }
 
@@ -290,10 +468,10 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Standard, "b", "standard");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Residue["a"].Should().Be(1);
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Residue["a"].Should().Be(1);
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
 
-        var reversed = await status.DrainAsync(kit.Group, state with { Direction = "rev" }, Ct);
+        var reversed = await status.DrainSettledAsync(kit.Group, state with { Direction = "rev" }, Ct);
         reversed!.Residue.Should().BeEquivalentTo(new Dictionary<string, long> { ["a"] = 0, ["b"] = 1 });
     }
 
@@ -305,27 +483,30 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Standard, "b", "first");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Residue["b"].Should().Be(1);
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Residue["b"].Should().Be(1);
         await kit.SetAsync(MoveSide.Standard, "b", "second");
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
 
-        var next = await status.DrainAsync(kit.Group, state with { Id = "next" }, Ct);
+        var next = await status.DrainSettledAsync(kit.Group, state with { Id = "next" }, Ct);
         next!.Residue["b"].Should().Be(2);
     }
 
     [Fact]
-    public async Task A_inventory_that_fails_on_Redis_is_no_evidence_for_the_drain_and_an_error_for_the_residue()
+    public async Task A_inventory_that_fails_on_Redis_is_no_evidence_for_the_drain_or_the_residue()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
         var state = await kit.StateAsync();
         await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
         state = await kit.StateAsync();
+        var readable = kit.Kit.Topology.Layout;
         kit.Kit.Topology.Layout = (_, _) => throw new RedisException("the topology is unreadable");
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
 
-        (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull();
-        var act = () => status.ResidueInventoryAsync(kit.Group, Ct);
-        await act.Should().ThrowAsync<RedisException>();
+        (await status.DrainSettledAsync(kit.Group, state, Ct)).Should().BeNull();
+        (await status.ResidueSettledAsync(kit.Group, state, Ct)).Should().BeNull();
+
+        kit.Kit.Topology.Layout = readable;
+        (await status.ResidueSettledAsync(kit.Group, state, Ct)).Should().NotBeNull("a failed inventory frees its slot, so the next read scans again");
     }
 
     [Fact]
@@ -339,14 +520,22 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
         await kit.SetAsync(MoveSide.InPlace, "a", "skipped-class");
 
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("a key in an accepted skip class does not block");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue("a key in an accepted skip class does not block");
         await kit.SetAsync(MoveSide.InPlace, "a", "bad1");
         kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1));
 
         var inventory = (await kit.Inventory.RunAsync(kit.Group, Ct))!;
         inventory.InvalidMapping.Should().Be(1);
         inventory.Movable.Should().Be(0, "nothing is movable, and the mover pass is complete");
-        (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("an invalid mapping is a defect, not a skip class");
+        (await status.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("an invalid mapping is a defect, not a skip class");
+    }
+
+    private static async Task<StateRecord> ConfirmableStateAsync(DataOpsKit kit)
+    {
+        var state = await kit.StateAsync();
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, state.Id, [(StateFields.T3At, "1"), (StateFields.AllAck, state.Id)], []);
+        await kit.SetAsync(MoveSide.InPlace, "a", "k1");
+        return await kit.StateAsync();
     }
 
     private sealed class DropsAtLength(System.Collections.Concurrent.ConcurrentBag<long> seen) : IValueClassifier

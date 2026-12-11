@@ -6,7 +6,7 @@ internal sealed class FakeMoverStatus : IMoverStatus
 {
     public DrainReport? Report { get; set; }
 
-    public IReadOnlyDictionary<string, long> Inventory { get; set; } = new Dictionary<string, long>();
+    public IReadOnlyDictionary<string, long>? Inventory { get; set; } = new Dictionary<string, long>();
 
     public List<string> Directions { get; } = [];
 
@@ -19,5 +19,5 @@ internal sealed class FakeMoverStatus : IMoverStatus
         return Task.FromResult(Report);
     }
 
-    public Task<IReadOnlyDictionary<string, long>> ResidueInventoryAsync(string group, CancellationToken cancellationToken) => Task.FromResult(Inventory);
+    public Task<IReadOnlyDictionary<string, long>?> ResidueInventoryAsync(string group, StateRecord state, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyDictionary<string, long>?>(Inventory);
 }

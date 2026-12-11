@@ -5,7 +5,8 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>SCAN on every master through the server API, which does not apply the connector prefix: the pattern starts with it and each result has it stripped.</summary>
 /// <remarks>A key that several patterns match is returned once, under the first of them. A scan needs every slot owned by a connected master and no change of ownership while it ran, otherwise it is repeated, and it fails when that never settles.</remarks>
-internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTopology topology, int database, string connectorPrefix, TimeProvider time, TimeSpan retryDelay, int pageSize = 500, int attempts = 3)
+/// <param name="pace">Awaited before each page that continues a cursor; null scans without a pause.</param>
+internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTopology topology, int database, string connectorPrefix, TimeProvider time, TimeSpan retryDelay, int pageSize = 500, int attempts = 3, IScanPace? pace = null)
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
@@ -63,6 +64,10 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
 
         return escaped.ToString();
     }
+
+    /// <summary>Waits the pace before a page that continues <paramref name="cursor"/>; the first page of a cursor does not wait.</summary>
+    internal ValueTask PaceAsync(string cursor, CancellationToken cancellationToken) =>
+        cursor != "0" && pace is not null ? pace.WaitAsync(cancellationToken) : ValueTask.CompletedTask;
 
     private static int[][] EarlierOverlaps(IReadOnlyList<string> patterns) =>
         [.. patterns.Select((pattern, i) => Enumerable.Range(0, i).Where(j => GlobPatterns.MayOverlap(patterns[j], pattern)).ToArray())];
@@ -126,15 +131,37 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         {
             for (var i = 0; i < patterns.Count; i++)
             {
-                await foreach (var key in server.KeysAsync(database, EscapeGlob(connectorPrefix) + patterns[i], pageSize, 0, 0, Master).WithCancellation(cancellationToken).ConfigureAwait(false))
+                await foreach (var logical in PatternKeysAsync(server, patterns, i, earlier[i], cancellationToken).ConfigureAwait(false))
                 {
-                    if (AcceptKey(key, patterns, earlier[i]) is { } logical)
-                    {
-                        yield return logical;
-                    }
+                    yield return logical;
                 }
             }
         }
+    }
+
+    private async IAsyncEnumerable<string> PatternKeysAsync(IServer server, IReadOnlyList<string> patterns, int index, int[] earlier, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var glob = EscapeGlob(connectorPrefix) + patterns[index];
+        var cursor = "0";
+        do
+        {
+            var page = await PageAsync(server, cursor, glob, cancellationToken).ConfigureAwait(false);
+            cursor = ((string?)page[0])!;
+            foreach (var key in ((RedisKey[]?)page[1])!)
+            {
+                if (AcceptKey(key, patterns, earlier) is { } logical)
+                {
+                    yield return logical;
+                }
+            }
+        }
+        while (cursor != "0");
+    }
+
+    private async Task<RedisResult[]> PageAsync(IServer server, string cursor, string glob, CancellationToken cancellationToken)
+    {
+        await PaceAsync(cursor, cancellationToken).ConfigureAwait(false);
+        return await SideScan.ReadAsync(server, database, cursor, glob, pageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private string? AcceptKey(RedisKey key, IReadOnlyList<string> patterns, int[] earlier)

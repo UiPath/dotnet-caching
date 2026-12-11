@@ -78,8 +78,8 @@ public class KeyInventoryHashTests(RedisContainerFixture fixture)
         var origin = new InventoryMoverStatus(new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Db, kit.Prefix, kit.Kit.Time, values: new Cap3([], noOrigin: false)), kit.Kit.Time, (_, _, _) => Task.FromResult(true));
         var noOrigin = new InventoryMoverStatus(new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Db, kit.Prefix, kit.Kit.Time, values: new Cap3([], noOrigin: true)), kit.Kit.Time, (_, _, _) => Task.FromResult(true));
 
-        (await origin.DrainAsync(kit.Group, state, Ct))!.Should().Match<DrainReport>(r => r.Passed && r.Residue["b"] == 1);
-        (await noOrigin.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("without an origin the hash is the only copy: it stays, counts as movable and blocks DRAINED");
+        (await origin.DrainSettledAsync(kit.Group, state, Ct))!.Should().Match<DrainReport>(r => r.Passed && r.Residue["b"] == 1);
+        (await noOrigin.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("without an origin the hash is the only copy: it stays, counts as movable and blocks DRAINED");
         await DeleteAsync(kit, [key]);
     }
 

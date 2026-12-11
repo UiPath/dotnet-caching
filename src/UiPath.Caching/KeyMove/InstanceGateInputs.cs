@@ -5,7 +5,7 @@ namespace UiPath.Caching.KeyMove;
 
 // Each side reads with its own connections, adverts and inventory; the sides of a group are built once per source connection and capability probe, and keep their flag and membership history.
 /// <summary>The gate input of an instance move group for one leader pass.</summary>
-internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodeParts node, InstanceGateReaders readers, StageDriverOptions options, KeyMoveStateOptions state, TimeProvider time)
+internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodeParts node, InstanceGateReaders readers, StageDriverOptions options, KeyMoveStateOptions state, TimeProvider time, IScanPace? pace = null)
 {
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<string, Sides> _sides = new(StringComparer.Ordinal);
@@ -26,7 +26,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         var sides = _sides.AddOrUpdate(
             group,
             g => Build(g, source, capabilities),
-            (g, built) => ReferenceEquals(built.Connection, source.Multiplexer) && ReferenceEquals(built.Capabilities, capabilities) ? built : Build(g, source, capabilities));
+            (g, built) => ReferenceEquals(built.Connection, source.Multiplexer) && ReferenceEquals(built.Capabilities, capabilities) ? built : Build(g, source, capabilities) with { Changed = time.GetTimestamp() });
         return new InstanceMoveGateInput(
             start,
             sides.Src,
@@ -63,6 +63,25 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     }
 
     internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
+
+    /// <summary>The gate inventories in flight for the group, finished or not, for tests.</summary>
+    internal Task InventoryFlights(string group) =>
+        _sides.TryGetValue(group, out var sides) ? Task.WhenAll(Flight(sides.Src), Flight(sides.Dst)) : Task.CompletedTask;
+
+    /// <summary>The span of both sides' scans together: from the first begin to the last end, open while either runs, changed when the sides were rebuilt or either scan's servers changed.</summary>
+    internal ScanSpan? StartSpan(string group)
+    {
+        if (!_sides.TryGetValue(group, out var sides) || sides.Src.InventorySpan?.Invoke() is not { } src || sides.Dst.InventorySpan?.Invoke() is not { } dst)
+        {
+            return null;
+        }
+
+        return new ScanSpan(Math.Min(src.Began, dst.Began), src.Ended is { } srcEnded && dst.Ended is { } dstEnded ? Math.Max(srcEnded, dstEnded) : null, Latest(Latest(sides.Changed, src.Changed), dst.Changed));
+    }
+
+    private static long? Latest(long? first, long? second) => first is { } a && second is { } b ? Math.Max(a, b) : first ?? second;
+
+    private static Task Flight(InstanceMoveGateSide side) => side.InventoryFlight?.Invoke() ?? Task.CompletedTask;
 
     // A primary change since the last probe can change what a side supports, so both sides are probed again before a gate reads them.
     private async Task<CapabilitySnapshot> CapabilitiesAsync(CancellationToken cancellationToken)
@@ -116,7 +135,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     {
         var source = side == RecordSide.Src;
         var topology = source ? node.SourceTopology : node.DestinationTopology;
-        var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay);
+        var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay, pace: pace);
         var stability = source ? _srcStability : _dstStability;
         var durable = readers.Caches.Any(cache => cache.Group == group && cache.Durable);
         return InstanceMoveGateSide.FromReaders(
@@ -138,8 +157,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             source ? _srcFlags : _dstFlags);
     }
 
-    // The sides of a group over one source connection and one capability probe.
-    private sealed record Sides(IConnectionMultiplexer Connection, CapabilitySnapshot Capabilities, InstanceMoveGateSide Src, InstanceMoveGateSide Dst);
+    // The sides of a group over one source connection and one capability probe; Changed is when they replaced the sides of another.
+    private sealed record Sides(IConnectionMultiplexer Connection, CapabilitySnapshot Capabilities, InstanceMoveGateSide Src, InstanceMoveGateSide Dst, long? Changed = null);
 
     // The source's reader is resolved on each call, so a view replaced over the same connection is followed.
     private sealed class PerReadState(Func<IStateReader> resolve) : IStateReader

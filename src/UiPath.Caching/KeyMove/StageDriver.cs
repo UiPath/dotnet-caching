@@ -10,7 +10,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     private static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
 
     private readonly ConcurrentDictionary<string, GroupMemory> _memory = new(StringComparer.Ordinal);
+    private readonly StandardInventoryFlights _standard = new(services.Data, time);
     private readonly ConcurrentDictionary<string, long> _notified = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _waitedOnInventory = new(StringComparer.Ordinal);
     private CancellationTokenSource? _stop;
     private Task[] _loops = [];
 
@@ -71,8 +73,24 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
     }
 
+    /// <summary>The inventories in flight for the group, finished or not, for tests.</summary>
+    internal Task InventoryFlights(string group) =>
+        Task.WhenAll(
+            _standard.InFlight(group),
+            services.Mover is InventoryMoverStatus drain ? drain.Flight(group) : Task.CompletedTask,
+            services.Gates?.InventoryFlights(group) ?? Task.CompletedTask,
+            services.Sets?.Flights(group) ?? Task.CompletedTask);
+
+    /// <summary>Whether an in-place inventory of the group runs or finished unread, for tests.</summary>
+    internal bool InventoryUnread(string group) =>
+        _standard.Unread(group) || (services.Mover is InventoryMoverStatus drain && drain.Unread(group)) || services.Sets?.Unread(group) == true;
+
+    /// <summary>Whether the last step of the group waited on an inventory, for tests.</summary>
+    internal bool InventoryWaited(string group) => _waitedOnInventory.ContainsKey(group);
+
     private async Task<StepOutcome?> StepLeaderAsync(string group, CancellationToken cancellationToken)
     {
+        _waitedOnInventory.TryRemove(group, out _);
         if (!services.HoldsLease(group))
         {
             stability.Reset(group);
@@ -314,6 +332,14 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
     }
 
+    // The start reads the standard count, then the receiving sets, then the instance scans; each stays usable while the next carries the round on.
+    private (bool Standard, bool Sets) StartHolds(string group, string stateId)
+    {
+        var drain = services.Sets is { } sets && sets.Holds(group) ? sets : null;
+        var scans = IsInstanceGroup(group) ? services.Gates?.StartSpan(group) : null;
+        return StartRound.Chain(_standard.Span(group, stateId), drain?.Span(group, stateId, DrainSides.New), drain is not null, scans, time);
+    }
+
     private async Task<StepInput> InputAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
         var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
@@ -325,7 +351,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var zero = memory.DurZeroFor(state, time);
         var mover = services.Mover;
         var drain = Memoize(ct => mover.DrainAsync(group, state, ct), cancellationToken);
-        var inventory = Memoize(ct => mover.ResidueInventoryAsync(group, ct), cancellationToken);
+        var inventory = Memoize(ct => mover.ResidueInventoryAsync(group, state, ct), cancellationToken);
+        var (holdStandard, holdSets) = state.State == KeyMoveStates.Off ? StartHolds(group, state.Id) : default;
         return new StepInput(
             group,
             state,
@@ -340,11 +367,11 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
             replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true),
-            () => services.Data.InspectStandardAsync(group, cancellationToken),
+            () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard),
             drain,
             inventory,
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
-            services.Sets is { } sets && sets.Holds(group) ? side => sets.ResidueAsync(group, state.Id, side, cancellationToken) : null)
+            services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
             StreamsLeft = services.Streams is { } streams ? () => streams.LeftAsync(group, state, cancellationToken) : null,
         };
@@ -382,6 +409,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     // The alerts the steps raise directly repeat on every step while their cause stands, so each is sent once a minute.
     private void Notify(string group, string code, string detail)
     {
+        NoteInventoryWait(group, detail);
         var key = $"{group}|{code}|{detail}";
         var now = time.GetTimestamp();
         if (_notified.TryGetValue(key, out var sent) && time.GetElapsedTime(sent, now) < DirectAlertEvery)
@@ -416,12 +444,21 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
     }
 
+    private void NoteInventoryWait(string group, string detail)
+    {
+        if (detail.Contains(StartGates.InventoryPending, StringComparison.Ordinal))
+        {
+            _waitedOnInventory[group] = true;
+        }
+    }
+
     private void RaiseAlerts(string group, GroupMemory memory, IReadOnlyList<StageAlert> alerts)
     {
         var now = time.GetTimestamp();
         var current = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var alert in alerts)
         {
+            NoteInventoryWait(group, alert.Detail);
             var key = $"{alert.Code}|{alert.Detail}";
             var since = memory.Alerted.TryGetValue(key, out var earlier) ? earlier : (long?)null;
             var repeat = alert.Code == "flag_below_closed" && since is { } s && time.GetElapsedTime(s, now) >= options.RepeatAlertAfter;

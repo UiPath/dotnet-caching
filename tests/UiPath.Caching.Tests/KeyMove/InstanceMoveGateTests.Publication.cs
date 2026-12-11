@@ -160,6 +160,7 @@ public sealed partial class InstanceMoveGateTests
         var target = TwoServerKit.Target(prior, KeyMoveStates.Copying) with { NPop = 1 };
         var pending = ToPending(prior, target);
         var input = CopyInput(prior, resume ? pending : prior);
+        var time = (ManualTimeProvider)input.Time;
         var topology = new MultiplexerTopology(mux, string.Empty, true, mux.GetServers()[0].Version);
         var scanner = new MasterScanner(mux.GetServers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
         var receivingStream = library + "stream";
@@ -175,11 +176,12 @@ public sealed partial class InstanceMoveGateTests
         {
             Destination = input.Destination with
             {
-                Inventory = (budget, refresh, ct) =>
+                Inventory = (budget, request, ct) =>
                 {
-                    refresh.Should().BeTrue();
-                    return inventory.ReadForGateAsync(generation, RecordSide.Dst, budget, refresh, ct);
+                    request.Fence.Should().NotBeNullOrEmpty("the copy takes only a destination scan begun after its state was entered or its last approval");
+                    return inventory.ReadForGateAsync(generation, RecordSide.Dst, budget, request, ct);
                 },
+                RenewInventoryFence = inventory.RenewGateFence,
             },
         };
 
@@ -188,12 +190,13 @@ public sealed partial class InstanceMoveGateTests
             await db.HashSetAsync(names.State(Group), StateFields.State, prior.State);
             await db.StreamAddAsync(receivingStream, "update", "value");
             await db.HashSetAsync(claim, "rt:" + Group, ClosedClaim);
-            var eligible = await DecideAsync();
+            var eligible = await SettledAsync();
             eligible.Failures.Should().BeEmpty();
             eligible.Approval.Should().NotBeNull();
 
             await db.StreamAddAsync(unrelatedStream, "update", "value");
-            var unrelated = await DecideAsync();
+            (await DecideAsync()).Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "the approval asks for a destination scan begun after it");
+            var unrelated = await SettledAsync();
             unrelated.Approval.Should().BeNull();
             unrelated.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "standard_keys:1"));
             (await db.KeyDeleteAsync(unrelatedStream)).Should().BeTrue();
@@ -207,14 +210,16 @@ public sealed partial class InstanceMoveGateTests
                 await db.HashSetAsync(foreign, "field", "value");
             }
 
-            var denied = await DecideAsync();
+            time.Advance(InventoryMoverStatus.ReuseFor);
+            var denied = await SettledAsync();
             denied.Approval.Should().BeNull();
             denied.Failures.Should().ContainSingle().Which.Gate.Should().Be("instance.destination_empty");
             (await db.KeyExistsAsync(foreign)).Should().BeTrue();
 
             await db.KeyDeleteAsync(foreign);
             await db.HashSetAsync(otherClaim, "rt:" + Group, ClosedClaim);
-            var unexpectedClaim = await DecideAsync();
+            time.Advance(InventoryMoverStatus.ReuseFor);
+            var unexpectedClaim = await SettledAsync();
             unexpectedClaim.Approval.Should().BeNull();
             unexpectedClaim.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "unowned_standard_keys"));
         }
@@ -226,6 +231,8 @@ public sealed partial class InstanceMoveGateTests
         Task<InstanceGateDecision> DecideAsync() => resume
             ? RecoverAsync(input, pending)
             : InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+        Task<InstanceGateDecision> SettledAsync() => BackgroundInventory.GateSettledAsync(DecideAsync, decision => decision.Failures, () => inventory.GateInventoryFlight);
     }
 
     [Theory]
@@ -365,7 +372,7 @@ public sealed partial class InstanceMoveGateTests
             FlagVerdict Sample() => flags.Sample(Group, input.Start.Advertised, 4, 5, requireContinuousSamples: true);
         }
 
-        async Task<(InstanceInventory, bool)> SlowInventoryAsync(long? _, bool refresh, CancellationToken ct)
+        async Task<(InstanceInventory, bool)> SlowInventoryAsync(long? _, GateInventoryRead request, CancellationToken ct)
         {
             for (var tick = 0; tick <= 4; tick++)
             {
@@ -384,7 +391,7 @@ public sealed partial class InstanceMoveGateTests
                 }
             }
 
-            return (Inventory(), !refresh);
+            return (Inventory(), !request.Refresh);
         }
     }
 

@@ -49,6 +49,19 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
+    public static void A_step_interval_not_below_the_inventory_reuse_window_is_rejected_naming_both()
+    {
+        var router = new ConfigurationBuilder().Build().GetSection("Router");
+        var reuse = StageDriverOptions.InventoryReuse;
+        var largest = reuse - TimeSpan.FromTicks(1);
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions { StepInterval = reuse }, router, null);
+
+        read.Should().Throw<InvalidOperationException>().WithMessage($"*StepInterval ({reuse}) must be below the inventory reuse window ({reuse})*");
+        RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions { StepInterval = largest }, router, null).StepInterval.Should().Be(largest);
+    }
+
+    [Fact]
     public static void A_valid_registration_builds_a_setup_with_the_traits_the_driver_reads()
     {
         var setup = Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p

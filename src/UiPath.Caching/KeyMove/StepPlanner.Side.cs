@@ -116,9 +116,8 @@ internal static partial class StepPlanner
         }
 
         var missing = state.CacheIds.Where(c => state.Residue is null || !state.Residue.ContainsKey(c)).ToArray();
-        if (missing.Length > 0 && state.HoldOp.Length == 0)
+        if (missing.Length > 0 && state.HoldOp.Length == 0 && await i.ResidueInventory().ConfigureAwait(false) is { } inventory)
         {
-            var inventory = await i.ResidueInventory().ConfigureAwait(false);
             fields.AddRange(missing.Select(c => (StateFields.ResiduePrefix + c, Number(inventory.GetValueOrDefault(c)))));
         }
     }

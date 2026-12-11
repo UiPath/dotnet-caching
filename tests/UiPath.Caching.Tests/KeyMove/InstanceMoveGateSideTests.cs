@@ -24,7 +24,7 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         var generations = Substitute.For<IGenerationSource>();
         var first = new ServerGeneration("before", "replication");
         var second = new ServerGeneration("after", "replication");
-        generations.ReadAsync(role, Arg.Any<CancellationToken>()).Returns(first, first, first, first, second);
+        generations.ReadAsync(role, Arg.Any<CancellationToken>()).Returns(first, first, first, first, first, second);
         var adverts = Substitute.For<IAdvertSource>();
         var flag = 5;
         adverts.ReadAsync(ct).Returns(_ => Task.FromResult<IReadOnlyList<NodeAdvert>>([PlannerKit.Advert("node", fl: flag, group: kit.Group)]));
@@ -63,10 +63,13 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         (await side.ReadPreflight(ct)).Memory.Should().ContainSingle();
         kit.Topology.Opened.Should().Be(0);
 
-        var (firstInventory, reused) = await side.Inventory(null, false, ct);
+        var (firstInventory, reused) = await BackgroundInventory.ReadSettledAsync(() => side.Inventory(null, new(false), ct), side.InventoryFlight!);
         reused.Should().BeFalse();
         firstInventory.Generation.Should().Be(first);
-        var refresh = () => side.Inventory(null, true, ct);
-        await refresh.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+        kit.Time.Advance(InventoryMoverStatus.ReuseFor);
+        var refresh = () => side.Inventory(null, new(true), ct);
+        await refresh.Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+        var flight = side.InventoryFlight!;
+        await flight.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
     }
 }

@@ -61,11 +61,10 @@ internal static class CloseGates
     }
 
     /// <summary>Checks current residue on the masters against the stored counts.</summary>
-    public static async Task<GateFailure?> InventoryAsync(StepInput i)
-    {
-        var inventory = await i.ResidueInventory().ConfigureAwait(false);
-        return Inventory(i.State, inventory);
-    }
+    public static async Task<GateFailure?> InventoryAsync(StepInput i) =>
+        await i.ResidueInventory().ConfigureAwait(false) is { } inventory
+            ? Inventory(i.State, inventory)
+            : new GateFailure(KeyMoveGateIds.CloseInventory, StartGates.InventoryPending);
 
     internal static TimeSpan Soak(StepInput i, StageDriverOptions options) =>
         options.CloseDelay ?? (i.Facts.LongestSourceTtl(i.Group) is { } ttl && ttl < options.CopiedSoak ? ttl : options.CopiedSoak);
