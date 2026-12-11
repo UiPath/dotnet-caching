@@ -616,11 +616,74 @@ public sealed partial class InstanceWitnessTests
         result.Code.Should().Be(MoveScripts.StateCreated);
         var state = (await kit.ReadStateAsync())!;
         state.Durable.Should().BeTrue();
-        if (at == "CMT")
-        {
-            state.Id.Should().NotBe(pending.Id, "a resume stopped before the marker starts over");
-            state.Ep.Should().BeGreaterThan(pending.Ep, "the replacement never reuses the epoch of the Off it dropped");
-        }
+        state.Id.Should().Be(pending.Id, "an unchanged admission resumes the pending Off");
+        state.Ep.Should().Be(pending.Ep);
+    }
+
+    [Fact]
+    public async Task A_force_init_cut_at_its_commit_marker_is_resumed_under_its_own_identity_by_a_same_text_resend()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "CMT", TwoServerKit.CutMode.Down));
+        (await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        var pending = (await kit.ReadStateAsync())!;
+        kit.Cuts.Clear();
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        var state = (await kit.ReadStateAsync())!;
+        state.Durable.Should().BeTrue();
+        state.Id.Should().Be(pending.Id, "an unchanged admission resumes the pending Off");
+        state.Ep.Should().Be(pending.Ep);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task A_pending_forced_off_whose_control_another_id_took_is_refused_with_an_alert_at_an_unchanged_floor(bool src, bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new TwoServerKit.KitOptions(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        var pending = await StrandForcedOffAsync(kit, commands, scripts ? "CMT" : WatchedCommitMarker);
+        await (src ? kit.RawSrc : kit.RawDst).HashSetAsync(src ? kit.SrcRecord : kit.DstRecord, StateFields.Id, "another");
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Id.Should().Be(pending.Id);
+        kit.Reports.Should().Contain(entry => entry.Kind == InstanceTransitionSequence.ForceInitRefusedAlert && entry.Detail == $"{kit.Group}: control_kept");
+    }
+
+    [Fact]
+    public async Task A_force_init_cut_at_its_commit_marker_whose_src_control_vanished_is_resumed_by_a_same_text_resend()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var commands = Commands(recovery);
+        await LoseActiveGroupAsync(kit);
+        kit.ForceInitEpochFloor = FencedThroughEpoch;
+        kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "CMT", TwoServerKit.CutMode.Down));
+        (await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        var pending = (await kit.ReadStateAsync())!;
+        kit.Cuts.Clear();
+        await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
+
+        var result = await commands.ForceInitializeAsync(kit.Group, ["c1"], ApprovalKinds.ForceInitConfirmation, "on-call", "reason", Ct);
+
+        result.Code.Should().Be(MoveScripts.StateCreated);
+        var state = (await kit.ReadStateAsync())!;
+        state.Durable.Should().BeTrue();
+        state.Id.Should().Be(pending.Id, "the resume writes the vanished control again");
+        state.Ep.Should().Be(pending.Ep);
+        (await kit.RecordAsync(RecordSide.Src))["id"].Should().Be(pending.Id);
     }
 
     [Fact]
