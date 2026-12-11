@@ -374,6 +374,11 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
         }
 
+        if (type == RedisType.Hash && side.RawDryRunGroup(key) is { } dryGroup)
+        {
+            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null, dryGroup);
+        }
+
         if (!side.TryGetLogicalKey(key, out var logical))
         {
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);

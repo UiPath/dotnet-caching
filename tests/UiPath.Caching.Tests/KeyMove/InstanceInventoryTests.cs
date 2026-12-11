@@ -65,6 +65,36 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         }
     }
 
+    // A dry run report the in-place move leaves under this library's record names on the source's own database is a library record of its group, whichever group it names.
+    [Theory]
+    [InlineData("other", ":dry", "hash", false, false)]
+    [InlineData("grp", ":dry:rev", "hash", false, false)]
+    [InlineData("grp", ":dry", "string", false, true)]
+    [InlineData("grp", ":dry:extra", "hash", false, true)]
+    [InlineData("grp", ":dry", "hash", true, true)]
+    public async Task A_raw_dry_run_report_on_the_source_is_a_library_record_and_any_other_name_type_or_database_is_foreign(string group, string suffix, string type, bool otherDatabase, bool foreign)
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        var library = environment.KeyPrefix;
+        RedisKey key = $"{library}mg:{{{group}}}{suffix}";
+        var database = otherDatabase ? (environment.Db.Database + 1) % 16 : environment.Db.Database;
+        const string connection = "{app}:";
+        using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
+        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, library, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [library]);
+        var role = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
+        var scanner = Scanner(environment, [[key]], new Dictionary<RedisKey, string> { [key] = type }, populatedDatabases: [database], primaryRole: role);
+        var inventory = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime(), dependencyServers: () => []);
+
+        var report = await inventory.ReadDependenciesAsync(DefaultBudget, Ct);
+
+        report.ForeignSourceKeys.Contains(new InstanceForeignSourceKey(database, Convert.ToHexString(((byte[]?)key)!))).Should().Be(foreign);
+        report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(foreign ? 0 : 1);
+        if (!otherDatabase)
+        {
+            (await inventory.ReadAsync(DefaultBudget, Ct)).StateGroups.Should().BeEmpty("a dry run report is never read as a state");
+        }
+    }
+
     [Fact]
     public async Task Dependency_inventory_distinguishes_databases_and_retains_each_foreign_source_key_once()
     {

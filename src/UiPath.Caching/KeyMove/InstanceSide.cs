@@ -85,13 +85,14 @@ internal sealed class InstanceSide
         return false;
     }
 
-    public string? RawStateGroup(RedisKey physical)
-    {
-        ReadOnlySpan<byte> key = (byte[]?)physical;
-        return _side == RecordSide.Src && key.StartsWith(_rawStatePrefix) && Utf8.IsValid(key)
-            ? InstanceKeyRegistration.StateGroup(LibraryPrefix, Encoding.UTF8.GetString(key))
+    public string? RawStateGroup(RedisKey physical) =>
+        RawRecordName(physical) is { } name ? InstanceKeyRegistration.StateGroup(LibraryPrefix, name) : null;
+
+    /// <summary>The group of a dry run report the in-place move keeps beside its state on the source, or null.</summary>
+    public string? RawDryRunGroup(RedisKey physical) =>
+        RawRecordName(physical) is { } name
+            ? InstanceKeyRegistration.DryRunGroup(LibraryPrefix, name) ?? InstanceKeyRegistration.ReverseDryRunGroup(LibraryPrefix, name)
             : null;
-    }
 
     public bool TryGetLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
     {
@@ -132,4 +133,11 @@ internal sealed class InstanceSide
 
     /// <summary>The staging name of a data key, as a logical name for <see cref="Database"/>.</summary>
     public RedisKey Staging(string logical, string nonce) => _names.InstanceStaging(_side, logical, nonce);
+
+    // A move record name of this library on the source, outside the connection prefix.
+    private string? RawRecordName(RedisKey physical)
+    {
+        ReadOnlySpan<byte> key = (byte[]?)physical;
+        return _side == RecordSide.Src && key.StartsWith(_rawStatePrefix) && Utf8.IsValid(key) ? Encoding.UTF8.GetString(key) : null;
+    }
 }

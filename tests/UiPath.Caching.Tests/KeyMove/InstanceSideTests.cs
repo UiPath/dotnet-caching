@@ -364,6 +364,21 @@ public sealed class InstanceSideTests
         Side(views, RecordSide.Src).RawStateGroup(key).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("app:mg:{grp}:dry", "grp")]
+    [InlineData("app:mg:{grp}:dry:rev", "grp")]
+    [InlineData("app:mg:{grp}:dry:extra", null)]
+    [InlineData("app:mg:{grp}:state", null)]
+    [InlineData("app:mg:{}:dry", null)]
+    [InlineData("other:mg:{grp}:dry", null)]
+    public void A_raw_dry_run_report_of_the_source_names_its_group(string key, string? group)
+    {
+        using var views = Views(out _, out _);
+
+        Side(views, RecordSide.Src).RawDryRunGroup(key).Should().Be(group);
+        Side(views, RecordSide.Dst).RawDryRunGroup(key).Should().BeNull();
+    }
+
     [Fact]
     public void A_raw_state_key_is_only_recognized_on_the_source()
     {

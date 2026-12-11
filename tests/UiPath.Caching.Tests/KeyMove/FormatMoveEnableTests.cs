@@ -12,6 +12,7 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
     private const string OtherToken = "fedcba9876543210fedcba9876543210";
     private const string ForceReason = "The backup was lost.";
     private const string StolenLease = "stolen-lease";
+    private const long ListingBytes = 1 << 20;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -367,5 +368,35 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
 
         stolen.Should().BeTrue();
         (await kit.RecordAsync(RecordSide.Src))[StateFields.Id].Should().Be(done.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_instance_start_after_a_format_move_with_its_leader_dry_run_finds_no_foreign_source_key(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true, leaderDryRun: true);
+        await run.ToSweptAsync();
+        run.Kit.DryRuns.Should().Be(1);
+        (await run.State.Db.KeyTypeAsync(run.State.Names.DryRun(kit.Group))).Should().Be(RedisType.Hash);
+        await run.StopLeaderAsync();
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+
+        var inventory = await SourceInventory(kit).ReadAsync(ListingBytes, Ct);
+
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Invalid.Should().Be(0);
+    }
+
+    // The source inventory the instance start gate reads.
+    private static InstanceInventoryReader SourceInventory(TwoServerKit kit)
+    {
+        var side = new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]);
+        var topology = new MultiplexerTopology(kit.SrcMux, string.Empty, true, kit.SrcCapabilities.Version);
+        var raw = kit.Views.Raw(RecordSide.Src);
+        var scanner = new MasterScanner(kit.SrcMux.GetServers, topology, raw.Database, string.Empty, kit.Time, TimeSpan.Zero, attempts: 1);
+        return new InstanceInventoryReader(scanner, side, raw, new InstanceKeyRegistration((_, _) => null), kit.Time);
     }
 }
