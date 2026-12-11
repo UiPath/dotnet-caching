@@ -12,6 +12,13 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? PinnedPatterns = null,
     IReadOnlySet<string>? RouterRecords = null)
 {
+    private const string VersionSet = "vers:";
+    private const string VersionAnchors = "vers-anchor:";
+    private const string VersionSeed = "vers-seed:";
+
+    private static readonly (string Name, RedisType Type)[] VersionRecords =
+        [(VersionSet, RedisType.SortedSet), (VersionAnchors, RedisType.Hash), (VersionSeed, RedisType.String)];
+
     public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
     {
         if (KeyInventory.KindOf(type) is null)
@@ -53,6 +60,34 @@ internal sealed record InstanceKeyRegistration(
     public static string? DryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry");
 
     public static string? ReverseDryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry:rev");
+
+    /// <summary>The group of a versioned cache's version set, anchors or seed, named and typed as <see cref="MoveKeyNames"/> writes them, or null.</summary>
+    public static string? VersionRecordGroup(string library, string logical, RedisType type)
+    {
+        var prefix = library + MoveKeyNames.Keyspace + ":{";
+        if (!logical.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var close = logical.IndexOf("}:", prefix.Length, StringComparison.Ordinal);
+        if (close <= prefix.Length)
+        {
+            return null;
+        }
+
+        var record = logical.AsSpan(close + 2);
+        foreach (var (name, recordType) in VersionRecords)
+        {
+            if (type == recordType && record.StartsWith(name, StringComparison.Ordinal) && MoveKeyNames.IsValidName(record[name.Length..]))
+            {
+                var group = logical[prefix.Length..close];
+                return ClaimGrammar.ValidGroup(group) ? group : throw new FormatException("Invalid group name in a version record key.");
+            }
+        }
+
+        return null;
+    }
 
     public static string? SlotControlGroup(string library, string logical)
     {

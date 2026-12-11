@@ -94,6 +94,10 @@ internal sealed class InstanceSide
             ? InstanceKeyRegistration.DryRunGroup(LibraryPrefix, name) ?? InstanceKeyRegistration.ReverseDryRunGroup(LibraryPrefix, name)
             : null;
 
+    /// <summary>The group of a version record an in-place node with a versioned cache keeps beside the state on the source, or null.</summary>
+    public string? RawVersionRecordGroup(RedisKey physical, RedisType type) =>
+        RawRecordName(physical) is { } name ? InstanceKeyRegistration.VersionRecordGroup(LibraryPrefix, name, type) : null;
+
     public bool TryGetLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
     {
         logical = null;

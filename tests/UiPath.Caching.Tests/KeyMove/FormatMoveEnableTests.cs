@@ -13,6 +13,7 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
     private const string ForceReason = "The backup was lost.";
     private const string StolenLease = "stolen-lease";
     private const long ListingBytes = 1 << 20;
+    private const string VersionedCache = "vc";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -381,6 +382,36 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         await run.ToSweptAsync();
         run.Kit.DryRuns.Should().Be(1);
         (await run.State.Db.KeyTypeAsync(run.State.Names.DryRun(kit.Group))).Should().Be(RedisType.Hash);
+        await run.StopLeaderAsync();
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+
+        var inventory = await SourceInventory(kit).ReadAsync(ListingBytes, Ct);
+
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Invalid.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_instance_start_after_a_format_move_of_a_versioned_cache_finds_no_foreign_source_key(bool scripts)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = recovery.Kit;
+        await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true);
+        var cache = new KeyMoveCache(VersionedCache, kit.Group, false, false, false, null, "l:*", k => k, k => k, "n:*", k => k, k => k)
+        {
+            Version = "v2",
+            PreviousVersion = "v1",
+            StandardPatternOf = v => $"n:{v}:*",
+        };
+
+        // An in-place node stamps the versions of its versioned caches on the raw database it moves (KeyMoveNode.cs:492, :807).
+        await new VersionRegistry([cache], kit.Time).StampAsync(run.State.Db, run.State.Names, kit.Group, Ct);
+        await run.ToSweptAsync();
+        (await run.State.Db.KeyTypeAsync(run.State.Names.Versions(kit.Group, VersionedCache))).Should().Be(RedisType.SortedSet);
+        (await run.State.Db.KeyTypeAsync(run.State.Names.VersionAnchors(kit.Group, VersionedCache))).Should().Be(RedisType.Hash);
+        (await run.State.Db.KeyTypeAsync(run.State.Names.VersionSeed(kit.Group, VersionedCache))).Should().Be(RedisType.String);
         await run.StopLeaderAsync();
         (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
 

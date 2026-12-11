@@ -53,11 +53,13 @@ internal sealed class MoveKeyNames
     /// <summary>Group and cache names may not hold the characters the names and gate fields are built with.</summary>
     public static void ValidateName(string name, string paramName)
     {
-        if (string.IsNullOrEmpty(name) || name.IndexOfAny(ForbiddenNameCharacters) >= 0)
+        if (!IsValidName(name))
         {
             throw new ArgumentException($"'{name}' cannot take part in a move: a name must be non-empty and hold none of + @ = {{ }}.", paramName);
         }
     }
+
+    public static bool IsValidName(ReadOnlySpan<char> name) => !name.IsEmpty && name.IndexOfAny(ForbiddenNameCharacters) < 0;
 
     /// <summary>A key text may not hold an empty brace pair, nor, on a cluster, an unmatched brace.</summary>
     public static bool IsValidKeyText(string key, bool cluster)
