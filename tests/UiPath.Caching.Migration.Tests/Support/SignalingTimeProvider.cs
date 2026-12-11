@@ -55,6 +55,7 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
     public async Task AdvanceUntilAsync(Task completion, TimeSpan step, CancellationToken token)
     {
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
+        waiting.CancelAfter(WaitBound);
         while (!completion.IsCompleted)
         {
             if (_unmatched.Count > 0)

@@ -17,6 +17,7 @@ namespace UiPath.Caching.Tests.Broadcast;
 [Trait("Category", "Integration")]
 public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixture) : IAsyncLifetime
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(250);
     private readonly CacheOptions _cacheOptions = new() { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
@@ -341,7 +342,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         Assert.SkipUnless(fixture.SupportsClientKillByType, "Needs CLIENT KILL TYPE pubsub, which this server does not support.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
         var (a, _) = Topic("urn:a", FarPoll);
-        var (b, received) = Topic("urn:b", FarPoll);
+        var (_, received) = Topic("urn:b", FarPoll);
         await SettledAsync();
 
         // What a restart or failover looks like from the client: the subscription connection is gone.
@@ -501,7 +502,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         await AdvanceAsync(b, FarPoll);
         // Checked on the server first: a poll that read nothing fails here, where waiting for the event would never end.
         (await CaughtUpAsync("urn:b")).Should().BeTrue("the poll read the entry");
-        await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await received.Next.Task.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
         received.Next = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await db.KeyDeleteAsync(_stream);
         await db.StreamAddAsync(_stream, "event", formatter.Encode(Event("urn:a", "after")), "1000-0");
@@ -514,7 +515,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         }
         await AdvanceAsync(b, FarPoll);
         (await CaughtUpAsync("urn:b")).Should().BeTrue("the poll read the stream made anew from its start");
-        await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await received.Next.Task.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
     }
 
     [Fact]

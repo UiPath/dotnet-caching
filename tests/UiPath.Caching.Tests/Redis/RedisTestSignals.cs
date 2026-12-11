@@ -9,6 +9,8 @@ namespace UiPath.Caching.Tests.Redis;
 
 internal sealed class RedisTestSignals(Action? changed = null)
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private readonly Channel<bool> _changes = Channel.CreateUnbounded<bool>();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _delivered = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ITopic<ICacheEvent>, Lazy<ObservedTopic>> _topics = new();
@@ -38,9 +40,12 @@ internal sealed class RedisTestSignals(Action? changed = null)
 
     public async Task<bool> UntilAsync(Func<Task<bool>> condition, CancellationToken token)
     {
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bounded.CancelAfter(WaitBound);
         while (!await condition())
         {
-            await _changes.Reader.ReadAsync(token);
+            bounded.Token.ThrowIfCancellationRequested();
+            await _changes.Reader.ReadAsync(bounded.Token);
         }
 
         return true;

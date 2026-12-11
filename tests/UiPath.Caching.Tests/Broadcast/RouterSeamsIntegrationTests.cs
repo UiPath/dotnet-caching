@@ -12,6 +12,8 @@ namespace UiPath.Caching.Tests.Broadcast;
 [Trait("Category", "Integration")]
 public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) : IDisposable
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private readonly string _app = $"rt{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _nodes = [];
 
@@ -155,6 +157,10 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         using var stackSubscription = stackTopic.Subscribe(stackObserver);
         await ReadyAsync(application, applicationTopic);
         await ReadyAsync(application, stackTopic);
+        var readApplication = ReadsOf(application, applicationTopic);
+        var readStack = ReadsOf(application, stackTopic);
+        await readApplication();
+        await readStack();
         var publisher = new CacheEventPublisher(
             "router",
             Provider(publisherNode, KnownTopicNames.RedisStreams),
@@ -163,8 +169,9 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
 
         (await publisher.TopicInvalidatedAsync(key)).Should().BeTrue();
 
-        await ReadAsync(application, KnownTopicNames.RedisStreams);
-        await Task.WhenAll(applicationObserver.Lost.Task, stackObserver.Lost.Task).WaitAsync(Ct);
+        await readApplication();
+        await readStack();
+        await Task.WhenAll(applicationObserver.Lost.Task, stackObserver.Lost.Task).WaitAsync(WaitBound, Ct);
         (applicationObserver.Reasons.Count > 0 && stackObserver.Reasons.Count > 0)
             .Should().BeTrue("one stream, a group each: neither splits the entries with the other");
     }

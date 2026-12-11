@@ -295,8 +295,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         Bus.Published.Should().Be(published + 1);
         var settled = node.Cache.WhenPendingSettledAsync();
         settled.IsCompleted.Should().BeFalse();
-        ((ManualTimeProvider)kit.Clock).Advance(TimeSpan.FromMinutes(5));
-        await settled.WaitAsync(Ct);
+        await node.Time.AdvanceUntilAsync(settled, TimeSpan.FromMinutes(5), Ct);
     }
 
     [Fact]
@@ -677,8 +676,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         clock.Advance(TimeSpan.FromSeconds(35));
         var stillPending = kit.Gate.OlderUnits(kit.Group);
         await PutAsync(kit, "k", "latest");
-        clock.Advance(bound);
-        await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
+        await node.Time.AdvanceUntilAsync(node.Cache.WhenPendingSettledAsync(), bound, Ct);
 
         kit.ApplyRules(KeyMoveStates.Copying);
         (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("latest"));
@@ -904,8 +902,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             held.Release.TrySetResult();
         }
 
-        ((ManualTimeProvider)kit.Clock).Advance(settle);
-        await node.Cache.WhenPendingSettledAsync().WaitAsync(Ct);
+        await node.Time.AdvanceUntilAsync(node.Cache.WhenPendingSettledAsync(), settle, Ct);
         kit.Gate.OlderUnits(kit.Group).Should().Be(0);
     }
 
