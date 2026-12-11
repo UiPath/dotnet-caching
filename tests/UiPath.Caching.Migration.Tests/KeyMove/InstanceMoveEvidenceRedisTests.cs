@@ -27,6 +27,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     private const string ReceivingGroupsPrefix = "im_sg=";
     private const string IdentityConflict = "identity_conflict";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
     private readonly List<ServiceProvider> _providers = [];
@@ -199,7 +200,12 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         (await node.HoldLeaseAsync(Group)).Should().BeTrue();
         node.Groups.TryEnter(Group).Should().BeTrue("a driver step of the group runs");
 
-        (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.LeaseBusy);
+        var renewal = new KeyMoveStateOptions().LeaseRenewInterval;
+        var busy = Operations.EnableInstanceMoveAsync(Group, EnableText, Ct);
+        await WaitForTimerAsync(_clock!, renewal);
+        busy.IsCompleted.Should().BeFalse("the enable waits for the step");
+        _clock!.Advance(renewal);
+        (await busy.WaitAsync(WaitBound, Ct)).Should().Be(KeyMoveEnableResult.LeaseBusy);
         node.Groups.Exit(Group);
         (await Operations.EnableInstanceMoveAsync(Group, EnableText, Ct)).Should().Be(KeyMoveEnableResult.Created);
 
@@ -305,6 +311,15 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
 
         Tokens(router).Should().Contain([InstanceMoveRegistrationEvidence.ReadsBoth(Group, first), InstanceMoveRegistrationEvidence.ReceivingGroupsReady(Other, second)])
             .And.NotContain(InstanceMoveRegistrationEvidence.ReceivingGroupsReady(Group, first));
+    }
+
+    private static async Task WaitForTimerAsync(ManualTimeProvider clock, TimeSpan due)
+    {
+        var next = TimeSpan.Zero;
+        while (next != due)
+        {
+            next = await clock.NextTimerAsync(Ct).AsTask().WaitAsync(WaitBound, Ct);
+        }
     }
 
     private static List<string> Tokens(Router router) => [.. router.Advertiser!.Current().Tokens];

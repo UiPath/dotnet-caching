@@ -81,7 +81,7 @@ internal sealed partial class InstanceTransitionSequence
         // The node's lease shares its token with the node's driver, so the shared gate keeps the driver's steps and a second bootstrap out.
         var own = nodeLease?.Invoke(group);
         var lease = own ?? placement.CreateLeaderLease(group, options, time);
-        if (!_groups.TryEnter(group))
+        if (!await _groups.TryEnterAsync(group, options.LeaseRenewInterval, time, cancellationToken).ConfigureAwait(false))
         {
             return new InitResult(MoveScripts.LeaseNotHeld, 0, string.Empty);
         }

@@ -8,6 +8,7 @@ public sealed partial class InstanceWitnessTests
 {
     private const long FencedThroughEpoch = 8_000_000_000_000_000;
     private const string WatchedCommitMarker = "cmt";
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
     [Theory]
     [InlineData(true)]
@@ -1110,7 +1111,13 @@ public sealed partial class InstanceWitnessTests
         (await kit.NodeLease!.TryHoldAsync()).Should().BeTrue();
         kit.Groups.TryEnter(kit.Group).Should().BeTrue("a driver step of the group runs");
 
-        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.LeaseNotHeld);
+        var created = kit.Time.TimersCreated;
+        var refused = recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+        var waiting = kit.Time.WhenTimersCreatedAsync(created);
+        await Task.WhenAny(waiting, refused).WaitAsync(WaitBound, Ct);
+        waiting.IsCompleted.Should().BeTrue("the enable waits out the cap before answering");
+        kit.Time.Advance(kit.Options.LeaseRenewInterval);
+        (await refused.WaitAsync(WaitBound, Ct)).Code.Should().Be(MoveScripts.LeaseNotHeld);
         (await kit.ReadStateAsync()).Should().BeNull();
         (await ReadEnrollmentAsync(kit, RecordSide.Dst)).Should().Be(RedisValue.Null);
 
@@ -1118,6 +1125,43 @@ public sealed partial class InstanceWitnessTests
         (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
         (await kit.RawDst.StringGetAsync(kit.Placement.Lead(kit.Group).Key)).Should().Be(kit.NodeLease.Token, "the node keeps leading the group it enabled");
         kit.Groups.TryEnter(kit.Group).Should().BeTrue("the bootstrap gave the gate back");
+    }
+
+    [Fact]
+    public async Task A_first_enable_that_meets_a_driver_step_of_the_group_waits_for_it_and_creates_the_state()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(NodeLease: true));
+        var kit = recovery.Kit;
+        kit.Groups.TryEnter(kit.Group).Should().BeTrue("a driver step of the group runs");
+
+        var created = kit.Time.TimersCreated;
+        var enable = recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+        var waiting = kit.Time.WhenTimersCreatedAsync(created);
+        if (await Task.WhenAny(waiting, enable).WaitAsync(WaitBound, Ct) == enable)
+        {
+            (await enable).Code.Should().Be(MoveScripts.StateCreated);
+        }
+
+        waiting.IsCompleted.Should().BeTrue("the enable waits for the step instead of answering");
+        kit.Time.Advance(kit.Options.LeaseRenewInterval - TimeSpan.FromMilliseconds(1));
+        kit.Groups.Exit(kit.Group);
+
+        (await enable.WaitAsync(WaitBound, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+    }
+
+    [Fact]
+    public async Task A_cancelled_caller_ends_the_wait_of_a_first_enable_for_a_driver_step_of_the_group()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(NodeLease: true));
+        var kit = recovery.Kit;
+        kit.Groups.TryEnter(kit.Group).Should().BeTrue("a driver step of the group runs");
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var enable = recovery.Store.EnableInstanceMoveAsync(kit.Group, cancel.Token);
+        await cancel.CancelAsync();
+
+        await FluentActions.Awaiting(() => enable.WaitAsync(WaitBound, Ct)).Should().ThrowAsync<OperationCanceledException>();
+        (await kit.ReadStateAsync()).Should().BeNull();
     }
 
     [Theory]
