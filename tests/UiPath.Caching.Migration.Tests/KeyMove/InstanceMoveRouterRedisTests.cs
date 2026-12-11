@@ -203,6 +203,32 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task A_read_through_the_host_before_the_node_has_any_answer_reads_the_state_and_fails_closed_when_that_read_fails()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, clock, Ct);
+        try
+        {
+            var monitor = router.KeyMove!.Monitor;
+            monitor.Register(router.KeyMove.Setup.Groups);
+            var client = new InstanceMoveClient<Item>(Group, new InstanceMoveCacheRequirements("items"), key => "lib:n:items:" + key, ItemCodec.Instance, host, clock, () => InstanceMoveRig.Settle);
+            host.Unanswered(Group).Should().BeTrue();
+
+            (await client.ReadAsync("a" + _id, Ct)).Kind.Should().Be(ReadOutcome.Unavailable, "the node's state connection is not up yet");
+
+            host.Unanswered(Group).Should().BeFalse("the node tried to read the state");
+            monitor.HasRead(Group).Should().BeFalse();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_host_keeps_the_destination_prefix_on_the_data_scans_and_records_of_the_destination()
     {
         var provider = Router();

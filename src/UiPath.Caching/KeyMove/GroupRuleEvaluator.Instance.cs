@@ -3,6 +3,8 @@ namespace UiPath.Caching.KeyMove;
 // A durable Src record can establish a newer identity during a Dst outage only while the Dst holds no production data.
 internal static partial class GroupRuleEvaluator
 {
+    private static readonly GroupRules NoStateYet = new(true, ReadRule.Follow, WriteRule.Follow, null, null, false, true, []);
+
     public static GroupRules EvaluateInstance(GroupView view, KeyMoveStateOptions options)
     {
         var rules = InstanceRules(view, options);
@@ -33,7 +35,13 @@ internal static partial class GroupRuleEvaluator
 
         var staleAfter = options.StaleAfter(PollInterval(view, options));
         var unreachable = view.Answer == StateAnswer.Unknown || view.DstReadFailed || view.SinceRead > staleAfter;
-        return unreachable ? WhileDstUnreachable(view, staleAfter, options) : EvaluateRules(view, options);
+        if (unreachable)
+        {
+            return WhileDstUnreachable(view, staleAfter, options);
+        }
+
+        // No state was ever read, the Dst has none, and the Src shows no move: the group is off.
+        return view is { Answer: StateAnswer.Absent, LastKnown: null, SampleKnown: true, Sample: null } ? NoStateYet : EvaluateRules(view, options);
     }
 
     private static GroupRules WhileDstUnreachable(GroupView view, TimeSpan staleAfter, KeyMoveStateOptions options)

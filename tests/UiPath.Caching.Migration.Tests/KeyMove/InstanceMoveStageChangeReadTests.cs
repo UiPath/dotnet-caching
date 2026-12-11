@@ -108,6 +108,32 @@ public sealed class InstanceMoveStageChangeReadTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_read_before_the_node_has_any_answer_reads_the_state_once_and_one_after_an_answer_with_no_state_reads_none(bool hash, bool answered)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, false);
+        var off = (await rig.UseAsync(KeyMoveStates.Off)) with { Direction = None };
+        var runtime = rig.Runtime;
+        runtime.Current = off;
+        (await SetAsync(rig, hash, "v1")).Should().Be(WriteOutcome.Committed);
+        runtime.Current = null;
+        runtime.NoAnswer = !answered;
+        var bound = new CatchUpBound(runtime, () =>
+        {
+            runtime.Current = off;
+            runtime.NoAnswer = false;
+            return Task.CompletedTask;
+        });
+
+        (await bound.ReadOnceAsync(rig, hash)).Should().Be(answered ? Unavailable : "v1");
+
+        runtime.CatchUps.Should().Be(answered ? 0 : 1);
+    }
+
+    [Theory]
     [MemberData(nameof(CommittedEdges))]
     public async Task A_read_of_a_node_that_has_not_read_the_committed_state_catches_up_once_and_answers(string from, string fromDirection, string to, bool hash)
     {

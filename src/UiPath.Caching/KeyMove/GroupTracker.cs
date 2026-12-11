@@ -4,6 +4,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 {
     private const string IdentityConflict = "identity_conflict";
 
+    // Off before any state, under no identity.
+    private static readonly StateRecord NoStateYet = new(KeyMoveStates.Off, "none", 0, string.Empty, true, 0, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
+
     private readonly Lock _gate = new();
     private readonly long _startedAt = time.GetTimestamp();
     private StateAnswer _answer;
@@ -25,6 +28,8 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private string? _srcReadAlert;
     private HashSet<string> _alerted = [];
     private bool _srcRetired;
+    private StateRecord? _standing;
+    private ActedState? _standingOf;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -43,6 +48,18 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>No state read has ended yet, neither with an answer nor with a failure.</summary>
+    public bool Unanswered
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _answer == StateAnswer.Unknown && !_dstReadFailed;
+            }
+        }
+    }
+
     public ActedState? Acknowledged
     {
         get
@@ -51,6 +68,38 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             {
                 return _acknowledged;
             }
+        }
+    }
+
+    /// <summary>The record read; for an absent one, Off when the node never read a state and the source shows no move, or the last durable Off or Done.</summary>
+    public StateRecord? FollowedState()
+    {
+        lock (_gate)
+        {
+            if (_answer != StateAnswer.Absent)
+            {
+                return _state;
+            }
+
+            if (_lastKnown is not { } last)
+            {
+                return _sampled && _sample is null ? NoStateYet : null;
+            }
+
+            // A newer identity on the control records is a move this node missed, so the old state no longer stands.
+            if (last.State is not (KeyMoveStates.Off or KeyMoveStates.Done) || (_sample is { } sample && sample.Ep > last.Ep))
+            {
+                return null;
+            }
+
+            if (_standing is not { } standing || _standingOf != last)
+            {
+                standing = NoStateYet with { State = last.State, Direction = last.Direction, Ep = last.Ep, Id = last.Id, NPop = last.NPop, Swept = last.Swept ? last.Id : string.Empty };
+                _standing = standing;
+                _standingOf = last;
+            }
+
+            return standing;
         }
     }
 

@@ -408,6 +408,8 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public StateRecord? State(string group) => inner.State(group);
 
+        public bool Unanswered(string group) => inner.Unanswered(group);
+
         public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);

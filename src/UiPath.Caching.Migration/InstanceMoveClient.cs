@@ -63,7 +63,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
                     using var admission = _runtime.AdmitRead(_group);
                     if (admission is null)
                     {
-                        behind = _runtime.State(_group) is not null;
+                        behind = MayCatchUp();
                     }
                     else
                     {
@@ -141,6 +141,9 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     private static bool ReadsBothCopies(StateRecord state) =>
         state.State != KeyMoveStates.Off && (state.Direction == MoverPasses.Reverse || state.State is KeyMoveStates.Copying or KeyMoveStates.Copied);
+
+    // A read the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
+    private bool MayCatchUp() => _runtime.State(_group) is not null || _runtime.Unanswered(_group);
 
     // A witness read, or a no-origin miss on the source of a moving state, notes a newer identity on the records; other reads need no note.
     private WitnessReadFailures? FailuresFor(StateRecord state) =>

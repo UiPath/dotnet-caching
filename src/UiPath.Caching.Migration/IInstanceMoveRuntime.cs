@@ -17,8 +17,11 @@ internal interface IInstanceMoveRuntime
     /// <summary>The timings and hooks of a promotion a client runs before a field write, as the mover's own.</summary>
     InstancePromotionOptions Promotion { get; }
 
-    /// <summary>The state the node has adopted for the group, from memory with no I/O; null when it is not known.</summary>
+    /// <summary>The state the node has adopted for the group, from memory with no I/O; null when it is not known. An absent record the rules follow stands for Off or the last Off or Done.</summary>
     StateRecord? State(string group);
+
+    /// <summary>True while the node has not read the group's state, so a read may catch up once.</summary>
+    bool Unanswered(string group);
 
     /// <summary>
     /// The adopted state with a unit counted in the epoch gate, which the caller disposes when its operation ends; null when no state is known or the node has no identity.
