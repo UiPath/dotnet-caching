@@ -78,12 +78,21 @@ internal sealed class PublishTimeouts(TimeProvider clock) : IDisposable
     {
         lock (_gate)
         {
+            List<Pending>? expired = null;
             while (_waiting.First is { Value: var pending } && clock.GetElapsedTime(pending.Started) >= pending.Timeout)
             {
-                Remove(pending, false, null);
+                _waiting.Remove(pending.Node);
+                (expired ??= []).Add(pending);
             }
 
             Arm();
+            if (expired is not null)
+            {
+                foreach (var pending in expired)
+                {
+                    pending.Finish(false, null);
+                }
+            }
         }
     }
 
@@ -97,11 +106,13 @@ internal sealed class PublishTimeouts(TimeProvider clock) : IDisposable
             }
 
             var wasFirst = ReferenceEquals(_waiting.First, pending.Node);
-            Remove(pending, result, fatal);
+            _waiting.Remove(pending.Node);
             if (wasFirst)
             {
                 Arm();
             }
+
+            pending.Finish(result, fatal);
         }
     }
 
