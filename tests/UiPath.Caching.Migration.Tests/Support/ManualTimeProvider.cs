@@ -3,12 +3,16 @@ namespace UiPath.Caching.Migration.Tests.Support;
 /// <summary>A <see cref="TimeProvider"/> that moves only when a test advances it, firing the timers that fall due.</summary>
 internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>? timerCreated = null) : TimeProvider
 {
+    private const string ReadsSpent = "The clock was read more often than the test allows: a loop spins on it while time stands still.";
+
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private readonly global::System.Threading.Channels.Channel<TimeSpan> _scheduled = global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private TimeSpan _elapsed;
     private TimeSpan _wallJump;
     private Action? _afterNextRead;
+    private int _limited;
+    private int _readsLeft;
 
     public event Action? TimersChanged;
 
@@ -83,8 +87,21 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
     /// <summary>Moves the UTC clock alone, forward or back: the timestamp stays and no timer fires.</summary>
     public void StepUtc(TimeSpan by) => JumpWall(by);
 
+    /// <summary>Fails each timestamp read past <paramref name="reads"/> until the returned scope ends, so a loop that spins on the clock fails instead of running on.</summary>
+    public IDisposable LimitTimestampReads(int reads)
+    {
+        Volatile.Write(ref _readsLeft, reads);
+        Volatile.Write(ref _limited, 1);
+        return new ReadLimit(this);
+    }
+
     public override long GetTimestamp()
     {
+        if (Volatile.Read(ref _limited) == 1 && Interlocked.Decrement(ref _readsLeft) < 0)
+        {
+            throw new InvalidOperationException(ReadsSpent);
+        }
+
         lock (_gate)
         {
             return _elapsed.Ticks;
@@ -183,5 +200,10 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
             Dispose();
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class ReadLimit(ManualTimeProvider clock) : IDisposable
+    {
+        public void Dispose() => Volatile.Write(ref clock._limited, 0);
     }
 }

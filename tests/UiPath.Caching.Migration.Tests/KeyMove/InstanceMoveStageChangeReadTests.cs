@@ -151,6 +151,42 @@ public sealed class InstanceMoveStageChangeReadTests(TwoServerFixture fixture)
         lagging.CatchUps.Should().Be(1);
     }
 
+    // Only a cache with no origin checks the control record of a miss; a cache with one loads the key instead.
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing, false, false)]
+    [InlineData(KeyMoveStates.Preparing, false, true)]
+    [InlineData(KeyMoveStates.Preparing, true, false)]
+    [InlineData(KeyMoveStates.Preparing, true, true)]
+    [InlineData(KeyMoveStates.Switching, false, false)]
+    [InlineData(KeyMoveStates.Switching, false, true)]
+    [InlineData(KeyMoveStates.Switching, true, false)]
+    [InlineData(KeyMoveStates.Switching, true, true)]
+    public async Task A_miss_on_the_source_of_a_moving_state_sends_one_command_more_than_before_the_move_only_for_a_cache_with_no_origin(string state, bool hash, bool noOrigin)
+    {
+        var sent = 0;
+        IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, false, new InstanceMoveRig.RigOptions { NoOrigin = noOrigin, Durable = noOrigin, ReadsOnSrc = Count, ReadsOnDst = Count });
+        var moving = await rig.UseAsync(state);
+        var runtime = rig.Runtime;
+        runtime.SwitchesGate = false;
+        runtime.Gate.Switch(rig.Kit.Group, moving.Ep, moving.Id);
+
+        runtime.Current = moving with { State = KeyMoveStates.Off, Direction = None };
+        var before = await SentByAsync(() => ReadAsync(rig, hash));
+        runtime.Current = moving;
+        var during = await SentByAsync(() => ReadAsync(rig, hash));
+
+        (during - before).Should().Be(noOrigin ? 1 : 0);
+        runtime.CatchUps.Should().Be(0);
+
+        async Task<int> SentByAsync(Func<Task<string?>> read)
+        {
+            var at = Volatile.Read(ref sent);
+            (await read()).Should().BeNull();
+            return Volatile.Read(ref sent) - at;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
