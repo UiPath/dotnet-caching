@@ -380,6 +380,55 @@ public sealed class InstanceSideTests
     }
 
     [Fact]
+    public void A_raw_version_record_of_the_source_names_its_group_only_with_the_type_it_is_written_with()
+    {
+        using var views = Views(out _, out _);
+        var names = new MoveKeyNames(string.Empty, Library, cluster: false);
+        var records = new (RedisKey Key, RedisType Type)[]
+        {
+            (names.Versions("grp", "c"), RedisType.SortedSet),
+            (names.VersionAnchors("grp", "c"), RedisType.Hash),
+            (names.VersionSeed("grp", "c"), RedisType.String),
+        };
+
+        foreach (var (key, type) in records)
+        {
+            Side(views, RecordSide.Src).RawVersionRecordGroup(key, type).Should().Be("grp", key.ToString());
+            Side(views, RecordSide.Dst).RawVersionRecordGroup(key, type).Should().BeNull(key.ToString());
+            foreach (var other in records.Select(r => r.Type).Where(t => t != type))
+            {
+                Side(views, RecordSide.Src).RawVersionRecordGroup(key, other).Should().BeNull($"{key} as {other}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("app:mg:{grp}:vers:")]
+    [InlineData("app:mg:{grp}:vers:c=x")]
+    [InlineData("app:mg:{grp}:vers:c}")]
+    [InlineData("app:mg:{grp}:versx:c")]
+    [InlineData("app:mg:{grp}:clrlock:c")]
+    [InlineData("app:mg:{}:vers:c")]
+    [InlineData("app:mg:{grp}vers:c")]
+    [InlineData("other:mg:{grp}:vers:c")]
+    public void A_key_outside_the_version_record_grammar_names_no_group(string key)
+    {
+        using var views = Views(out _, out _);
+
+        Side(views, RecordSide.Src).RawVersionRecordGroup(key, RedisType.SortedSet).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_raw_version_record_with_an_invalid_group_cannot_be_attributed()
+    {
+        using var views = Views(out _, out _);
+
+        var read = () => Side(views, RecordSide.Src).RawVersionRecordGroup("app:mg:{a b}:vers:c", RedisType.SortedSet);
+
+        read.Should().Throw<FormatException>();
+    }
+
+    [Fact]
     public void A_raw_state_key_is_only_recognized_on_the_source()
     {
         using var views = Views(out _, out _);
