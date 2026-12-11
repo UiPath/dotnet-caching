@@ -669,7 +669,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         public ValueTask<int?> GetStageAsync(string group, CancellationToken cancellationToken) => ValueTask.FromResult<int?>(stage);
     }
 
-    private sealed class Facts(bool sourceless = false) : IGroupFacts, ISourcelessGroups
+    private sealed class Facts(bool sourceless = false) : IGroupFacts
     {
         public IReadOnlyList<string> SourcelessCaches(string group) => sourceless ? ["advc"] : [];
 
@@ -685,6 +685,11 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public bool ClaimWired(string group) => true;
 
+        public bool InstanceMove(string group) => false;
+
+        public IReadOnlyList<string> NewSideSetCaches(string group) => [];
+
+        public bool SidesOnInstances(string group) => false;
     }
 
     private sealed class Space : IGroupKeySpace

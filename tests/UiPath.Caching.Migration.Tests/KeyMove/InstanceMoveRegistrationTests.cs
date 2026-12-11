@@ -18,7 +18,7 @@ public sealed class InstanceMoveRegistrationTests
         var setup = builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove()!;
 
         setup.Groups.Should().ContainSingle().Which.InstanceMove.Should().BeTrue();
-        ((IInstanceMoveGroups)setup.Facts).InstanceMove(Group).Should().BeTrue();
+        setup.Facts.InstanceMove(Group).Should().BeTrue();
         builder.InstanceMoveGroups.Should().Equal(Group);
         builder.InstanceMove.Should().NotBeNull();
     }
@@ -49,7 +49,7 @@ public sealed class InstanceMoveRegistrationTests
         var setup = builder.UseKeyMove(Stages(), moves => Groups(moves, Group)).BuildKeyMove()!;
 
         setup.Groups.Should().ContainSingle().Which.InstanceMove.Should().BeFalse();
-        ((IInstanceMoveGroups)setup.Facts).InstanceMove(Group).Should().BeFalse();
+        setup.Facts.InstanceMove(Group).Should().BeFalse();
         builder.InstanceMoveGroups.Should().BeEmpty();
     }
 
@@ -125,7 +125,7 @@ public sealed class InstanceMoveRegistrationTests
             ? builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove()!
             : builder.UseKeyMove(Stages(), moves => Groups(moves, Group)).BuildKeyMove()!;
 
-        var sourceless = ((ISourcelessGroups)setup.Facts).SourcelessCaches(Group);
+        var sourceless = setup.Facts.SourcelessCaches(Group);
         if (instanceMove)
         {
             sourceless.Should().BeEmpty();
@@ -150,7 +150,7 @@ public sealed class InstanceMoveRegistrationTests
 
         var setup = builder.UseInstanceMove(Options(Group), GroupsWithHash).BuildKeyMove()!;
 
-        ((ISourcelessGroups)setup.Facts).SourcelessCaches(Group).Should().BeEmpty("the instance hash client attaches in every state, so a restarted node serves the cache without a source");
+        setup.Facts.SourcelessCaches(Group).Should().BeEmpty("the instance hash client attaches in every state, so a restarted node serves the cache without a source");
     }
 
     [Theory]

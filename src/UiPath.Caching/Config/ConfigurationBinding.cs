@@ -1,12 +1,14 @@
+using UiPath.Caching.Broadcast.Redis;
+
 namespace UiPath.Caching.Config;
 
 internal static class ConfigurationBinding
 {
     public static void Bind(IConfiguration section, object options)
     {
-        if (options is IBindsFromConfiguration binds)
+        if (options is RedisStreamsTopicOptions topic)
         {
-            binds.Bind(section);
+            topic.Bind(section);
         }
         else
         {

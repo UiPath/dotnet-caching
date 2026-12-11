@@ -2,7 +2,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-internal sealed class FakeGroupFacts : IGroupFacts, ISourcelessGroups, INewSideSetGroups, IInstanceMoveGroups
+internal sealed class FakeGroupFacts : IGroupFacts
 {
     public IReadOnlyList<string> Sourceless { get; set; } = [];
 

@@ -1,9 +1,8 @@
 using System.Threading.Channels;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-public class RedisStreamsTopicOptions : IBindsFromConfiguration
+public class RedisStreamsTopicOptions
 {
     internal static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan DefaultNotifiedPollInterval = TimeSpan.FromSeconds(1);
@@ -101,7 +100,7 @@ public class RedisStreamsTopicOptions : IBindsFromConfiguration
     internal IStreamGroupHold? GroupHold { get; set; }
 
     // The reflection binder writes every value-type property back, so an absent PollInterval key would read as set.
-    void IBindsFromConfiguration.Bind(IConfiguration section)
+    internal void Bind(IConfiguration section)
     {
         var before = _pollInterval;
         section.Bind(this);

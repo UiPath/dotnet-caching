@@ -18,4 +18,15 @@ internal interface IGroupFacts
 
     /// <summary>Whether a move claim is wired for the group; Start is refused while a group that takes one has none.</summary>
     bool ClaimWired(string group);
+
+    /// <summary>The caches of the group registered with no source, in name order.</summary>
+    IReadOnlyList<string> SourcelessCaches(string group);
+
+    bool InstanceMove(string group);
+
+    /// <summary>The set caches of the group keyed on the new side, in name order.</summary>
+    IReadOnlyList<string> NewSideSetCaches(string group);
+
+    /// <summary>The group's sides are two instances, where a set keys the same on both, so the new-side checks do not apply.</summary>
+    bool SidesOnInstances(string group);
 }
