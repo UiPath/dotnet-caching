@@ -96,6 +96,24 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_leader_holds_the_lease_and_steps_though_the_clock_ran_past_the_lease_renewal_between_steps()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var renewal = new KeyMoveStateOptions().LeaseRenewInterval * 3;
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+
+        foreach (var (stage, flag) in Forward)
+        {
+            fleet.Clock.Advance(renewal);
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Copied, fleet.Diagnostics());
+    }
+
+    [Fact]
     public async Task A_hash_cache_registered_without_a_field_cap_moves_its_hashes_under_the_default_cap()
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true });

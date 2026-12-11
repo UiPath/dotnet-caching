@@ -1,4 +1,5 @@
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
@@ -7,6 +8,8 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public class LeaderLeaseTests(RedisContainerFixture fixture)
 {
+    private const string LeaseLoopFrame = "RunLeasesAsync";
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -27,6 +30,60 @@ public class LeaderLeaseTests(RedisContainerFixture fixture)
         first.HoldsLease.Should().BeFalse();
         (await second.TryHoldAsync()).Should().BeTrue();
         await second.ReleaseAsync();
+    }
+
+    [Fact]
+    public async Task A_node_whose_lease_loop_is_stopped_gives_up_its_lease_and_takes_none_while_the_clock_runs()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        await kit.InitAsync("a");
+        var cache = new KeyMoveCache("a", kit.Group, true, false, false, null, "l:a:*", k => "l:a:" + k, k => k, "n:a:*", k => "n:a:" + k, k => k);
+        var setup = new KeyMoveSetup(
+            [new GroupRegistration(kit.Group, true, true, ["a"])],
+            new IntFlagStageSource((_, _, _) => ValueTask.FromResult(1)),
+            new RegisteredGroupFacts([cache]),
+            new FakeKeySpace(StateKit.Library, StateKit.Library),
+            new FakeMoveClaim(),
+            StateKit.Library)
+        {
+            Caches = [cache],
+        };
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(kit.Mux.GetDatabase());
+        connector.Version.Returns(fixture.ServerVersion);
+        connector.IsConnected.Returns(true);
+        var time = new LeaseLoopGate(kit.Time);
+        var node = new KeyMoveNode(setup, time);
+        var other = new LeaderLease(kit.Scripts, kit.Names.Lead(kit.Group), kit.Options, kit.Time);
+        try
+        {
+            await node.StopLeasesAsync();
+            await node.StartAsync(connector, string.Empty, null, null, TestContext.Current.CancellationToken);
+            await time.Entered.WaitAsync(TestContext.Current.CancellationToken);
+
+            var stopping = node.StopLeasesAsync();
+
+            stopping.IsCompleted.Should().BeFalse("the loop is still taking the lease, and the stop waits for it");
+            time.Open.Set();
+            await stopping;
+            (await other.TryHoldAsync()).Should().BeTrue("the stopped loop has ended and released the lease it took");
+
+            kit.Time.Advance(kit.Options.LeaseRenewInterval * 3);
+            await node.StopLeasesAsync();
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeFalse("the other node still holds the lease on the key the node uses");
+            await other.ReleaseAsync();
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            (await other.TryHoldAsync()).Should().BeFalse("no loop of the node ran while the clock passed the renewal");
+            await node.StopAsync();
+            await node.StopLeasesAsync();
+        }
+        finally
+        {
+            time.Open.Set();
+            await node.StopAsync();
+            await node.ReleaseLeaseAsync(kit.Group);
+            await other.ReleaseAsync();
+        }
     }
 
     [Fact]
@@ -90,5 +147,33 @@ public class LeaderLeaseTests(RedisContainerFixture fixture)
         await loop;
         (await kit.Db.KeyExistsAsync(key)).Should().BeFalse();
         lease.HoldsLease.Should().BeFalse();
+    }
+
+    private sealed class LeaseLoopGate(TimeProvider inner) : TimeProvider
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _blocked;
+
+        public ManualResetEventSlim Open { get; } = new();
+
+        public Task Entered => _entered.Task;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp()
+        {
+            // The first take of the node's lease loop stops here until the row opens the gate.
+            if (Environment.StackTrace.Contains(LeaseLoopFrame, StringComparison.Ordinal) && Interlocked.Exchange(ref _blocked, 1) == 0)
+            {
+                _entered.TrySetResult();
+                Open.Wait();
+            }
+
+            return inner.GetTimestamp();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => inner.CreateTimer(callback, state, dueTime, period);
     }
 }
