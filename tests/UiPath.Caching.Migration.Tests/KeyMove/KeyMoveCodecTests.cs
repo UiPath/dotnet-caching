@@ -483,6 +483,30 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_operator_dry_run_waits_on_a_failed_health_read_rather_than_stop()
+    {
+        Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var router = await ReadyDryRunRouterAsync(new Unpaced(
+            _ =>
+            {
+                reached.TrySetResult();
+                return ValueTask.FromResult<string?>("red");
+            },
+            "health unavailable: INFO could not be read"));
+        await Db.StringSetAsync(L("key"), OldClientBytes(InPlace.Envelope, new Item("value")), Life);
+        using var runStop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var run = router.DryRunAsync(Group, cancellationToken: runStop.Token);
+
+        await reached.Task.WaitAsync(Ct);
+        await runStop.CancelAsync();
+
+        // A run that stopped would end with the pause, not with the cancellation.
+        var result = () => run.WaitAsync(Ct);
+        await result.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task A_state_id_changed_during_the_scan_refuses_the_report_and_stamp()
     {
         Assert.SkipUnless(fixture.Enabled, RedisFixtureReason);
@@ -897,10 +921,12 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
             throw new NotSupportedException();
     }
 
-    private sealed class Unpaced(Func<CancellationToken, ValueTask<string?>>? checkPause = null) : IMoveRate
+    private sealed class Unpaced(Func<CancellationToken, ValueTask<string?>>? checkPause = null, string? detail = null) : IMoveRate
     {
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) =>
             checkPause is null ? ValueTask.FromResult<string?>(null) : checkPause(cancellationToken);
+
+        public string? PauseDetail(string unit) => detail;
 
         public TimeSpan Reserve(string unit, int keys, long bytes) => TimeSpan.Zero;
 

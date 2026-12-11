@@ -61,6 +61,9 @@ internal sealed class DriverKit : IAsyncDisposable
 
     public int DryRuns { get; private set; }
 
+    /// <summary>Non-null makes the dry run stop at a pause of the move rate with this detail.</summary>
+    public Func<string?> DryRunPause { get; set; } = () => null;
+
     public static async Task<DriverKit> CreateAsync(RedisContainerFixture fixture, bool useScripts = true, StageDriverOptions? options = null, KeyMoveStateOptions? state = null, bool withMonitor = false, Func<ITransitionSequence, ITransitionSequence>? wrapSequence = null, bool retireSweeper = true, Func<StateKit, MarkerSweeper>? sweeperFactory = null, Func<StateKit, SetDrainGate>? sets = null)
     {
         var kit = await StateKit.StandaloneAsync(fixture, useScripts, state ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" });
@@ -129,6 +132,11 @@ internal sealed class DriverKit : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         DryRuns++;
+        if (DryRunPause() is { } paused)
+        {
+            throw new DryRunPausedException(paused);
+        }
+
         var stamp = new DryRunStamp(Kit.Time.GetUtcNow(), 1_000, DryRunSummary(), id);
         return store.StoreDryRunAsync(group, "fwd", id, stamp, [new("scanned", "0")], Options.DryRunMaxAge, fence);
     }

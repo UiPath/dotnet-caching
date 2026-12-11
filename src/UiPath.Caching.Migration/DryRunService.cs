@@ -40,7 +40,7 @@ internal sealed class DryRunService(KeyMoveSetup setup, KeyMoveNode node, Func<s
     private async Task<(DryRunReport Report, bool Written)> ScanAndStoreAsync(StateStore store, string group, string direction, string id, LeaseFence? fence, bool leader, CancellationToken cancellationToken)
     {
         var forward = direction == "fwd";
-        var report = await createRunner(group, forward ? MoveSide.InPlace : MoveSide.Standard).RunAsync(cancellationToken).ConfigureAwait(false);
+        var report = await createRunner(group, forward ? MoveSide.InPlace : MoveSide.Standard).RunAsync(stopOnFailedRead: leader, cancellationToken).ConfigureAwait(false);
         var leaderStateId = leader ? id : null;
         var stamp = forward ? new DryRunStamp(time.GetUtcNow(), report.EstimatedStandardBytes, report.Summary(), leaderStateId) : null;
         cancellationToken.ThrowIfCancellationRequested();

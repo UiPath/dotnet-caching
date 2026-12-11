@@ -129,6 +129,26 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task Only_a_failed_health_read_gives_a_pause_detail_and_only_while_it_holds_the_unit()
+    {
+        var rig = new Rig(o => o.Windows = [new MoveWindow { Start = TimeSpan.FromHours(22), End = TimeSpan.FromHours(6) }]);
+        rig.Health.Throw = true;
+
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(SchedulePause);
+        rig.Rate.PauseDetail("u1").Should().BeNull("the schedule holds the unit, not the failed read");
+
+        rig.Time.Advance(TimeSpan.FromHours(11));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red");
+        rig.Rate.PauseDetail("u1").Should().Be("health unavailable: The platform monitor is down.");
+
+        rig.Health.Throw = false;
+        rig.Health.State = KeyMoveHealthState.Red;
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red");
+        rig.Rate.PauseDetail("u1").Should().BeNull("a red reading that was read is load, not a failed read");
+    }
+
+    [Fact]
     public async Task Memory_that_cannot_be_read_pauses_the_mover_and_never_lets_it_run_blind()
     {
         var rig = new Rig();

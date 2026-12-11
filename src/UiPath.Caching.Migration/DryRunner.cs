@@ -7,6 +7,8 @@ namespace UiPath.Caching.Migration;
 internal sealed class DryRunner
 {
     private const string DryUnit = "dry:";
+    private const string PausedAlert = "dry_run_paused";
+    private const string ReadFailedKind = ":read_failed";
 
     private readonly string _group;
     private readonly IKeyMovePlane _plane;
@@ -21,6 +23,8 @@ internal sealed class DryRunner
     private readonly KeyMoveMoverOptions _rates;
     private readonly MoveSide _side;
     private readonly Action<KeyMoveAlert>? _alert;
+    private bool _stopOnFailedRead;
+    private string? _paused;
 
     public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null)
     {
@@ -49,8 +53,12 @@ internal sealed class DryRunner
         _side = side;
     }
 
-    public async Task<DryRunReport> RunAsync(CancellationToken cancellationToken)
+    public Task<DryRunReport> RunAsync(CancellationToken cancellationToken) => RunAsync(stopOnFailedRead: false, cancellationToken);
+
+    /// <summary>Runs the scan; with <paramref name="stopOnFailedRead"/> a pause for a failed health read ends it with <see cref="DryRunPausedException"/> rather than a wait.</summary>
+    public async Task<DryRunReport> RunAsync(bool stopOnFailedRead, CancellationToken cancellationToken)
     {
+        _stopOnFailedRead = stopOnFailedRead;
         var data = await ConnectedDataAsync(cancellationToken).ConfigureAwait(false);
         var units = await _units.ListAsync(cancellationToken).ConfigureAwait(false);
         var versions = new VersionScan(_space, _group);
@@ -322,12 +330,32 @@ internal sealed class DryRunner
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (await _rate.PauseReasonAsync(unit.Id, cancellationToken).ConfigureAwait(false) is null)
+            if (await _rate.PauseReasonAsync(unit.Id, cancellationToken).ConfigureAwait(false) is not { } reason)
             {
+                _paused = null;
                 return;
             }
 
+            ReportPause(unit, reason);
             await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Alerts once per change of the kind of pause, not per poll or per change of its text. A failed health read ends a leader run; any other pause waits, as on a diagnostic run.
+    private void ReportPause(ScanUnit unit, string reason)
+    {
+        var failure = _rate.PauseDetail(unit.Id);
+        var kind = failure is null ? reason : reason + ReadFailedKind;
+        var detail = failure is null ? reason : $"{reason}: {failure}";
+        if (kind != _paused)
+        {
+            _paused = kind;
+            _alert?.Invoke(new KeyMoveAlert(_group, PausedAlert, detail));
+        }
+
+        if (_stopOnFailedRead && failure is not null)
+        {
+            throw new DryRunPausedException(detail);
         }
     }
 

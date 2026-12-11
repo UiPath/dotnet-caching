@@ -6,6 +6,8 @@ namespace UiPath.Caching.Migration;
 /// <summary>The adaptive rate of the mover: a rise on green while the unit moves, a halving on amber, a pause on red.</summary>
 internal sealed class AimdMoveRate : IMoveRate
 {
+    private const string RedPause = "red";
+
     private readonly IKeyMoveHealthSource _health;
     private readonly LastGoodOptions _options;
     private readonly TimeProvider _time;
@@ -20,6 +22,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private TimeSpan _evaluatedAt;
     private KeyMoveHealthState _state = KeyMoveHealthState.Green;
     private string? _memoryPause;
+    private string? _readFailure;
     private TimeSpan _oomUntil;
     private TimeSpan _globalNext;
     private string? _lastPause;
@@ -38,6 +41,14 @@ internal sealed class AimdMoveRate : IMoveRate
     /// <summary>The rate the mover uses with no other source: <c>INFO</c> of the units' nodes, and the mover's own measurements.</summary>
     public static AimdMoveRate CreateDefault(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
         Compose(RedisInfoWatch.Reader(units), options, time);
+
+    public string? PauseDetail(string unit)
+    {
+        lock (_lock)
+        {
+            return CurrentPause(Options(), Elapsed(), _time.GetUtcNow()) == RedPause ? _readFailure : null;
+        }
+    }
 
     /// <summary>The current rate of a unit, in keys per second and bytes per second; the start rate for a unit not seen yet.</summary>
     public (double KeysPerSecond, double BytesPerSecond) RateOf(string unit)
@@ -269,7 +280,7 @@ internal sealed class AimdMoveRate : IMoveRate
             return "schedule";
         }
 
-        return _memoryPause ?? (_state == KeyMoveHealthState.Green || _state == KeyMoveHealthState.Amber ? null : "red");
+        return _memoryPause ?? (_state == KeyMoveHealthState.Green || _state == KeyMoveHealthState.Amber ? null : RedPause);
     }
 
     private async ValueTask RefreshAsync(KeyMoveMoverOptions o, CancellationToken cancellationToken)
@@ -301,10 +312,11 @@ internal sealed class AimdMoveRate : IMoveRate
                 {
                     // The memory rules never fail open: memory that cannot be read is not safe, so the mover waits as on red.
                     health = new KeyMoveHealth(KeyMoveHealthState.Red, "memory unreadable: " + ex.Message);
+                    failed = true;
                 }
             }
 
-            Apply(health.State, memory, o);
+            Apply(health, memory, failed, o);
         }
         finally
         {
@@ -371,12 +383,13 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
-    private void Apply(KeyMoveHealthState state, string? memory, KeyMoveMoverOptions o)
+    private void Apply(KeyMoveHealth health, string? memory, bool failed, KeyMoveMoverOptions o)
     {
+        var state = health.State;
         lock (_lock)
         {
             var now = Elapsed();
-            (_evaluated, _evaluatedAt, _state, _memoryPause) = (true, now, state, memory);
+            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure) = (true, now, state, memory, failed ? health.Reason : null);
             RouterTelemetry.CountMoverHealth(state.ToString().ToLowerInvariant());
 
             // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red.
