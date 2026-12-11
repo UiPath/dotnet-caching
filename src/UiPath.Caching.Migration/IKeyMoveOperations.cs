@@ -72,7 +72,7 @@ public interface IKeyMoveOperations
     /// <exception cref="ArgumentException">The confirm text is not the one the kind needs, or a text is empty.</exception>
     Task<KeyMoveApproval> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken = default);
 
-    /// <summary>Runs a diagnostic dry run and stores its report. The leader runs a forward dry run when the start gates need a current report.</summary>
+    /// <summary>Runs a diagnostic dry run and stores its report, which never satisfies the start gate: only the leader's own dry run does.</summary>
     /// <param name="group">The group.</param>
     /// <param name="reverse">Counts the standard keys for a step back instead; the start of a move does not take that report.</param>
     /// <param name="cancellationToken">Cancels the scan.</param>
