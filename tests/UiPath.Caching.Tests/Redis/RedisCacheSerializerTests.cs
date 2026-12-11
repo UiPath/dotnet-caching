@@ -14,7 +14,7 @@ namespace UiPath.Caching.Tests.Redis;
 [Collection(WriterPoolCollection.Name)]
 public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
 {
-    private const string UnreadableMetric = "cache.serializer.unreadable";
+    private const string UnreadableMetric = "uipath.caching.serializer.unreadable";
 
     private static readonly byte[] Unreadable = [0x1E, 1, 2];
 

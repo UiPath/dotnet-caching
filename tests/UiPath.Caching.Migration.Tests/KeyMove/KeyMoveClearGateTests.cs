@@ -74,7 +74,7 @@ public sealed class KeyMoveClearGateTests(RedisFixture fixture)
         await clear.ClearAsync(Ct);
 
         during.Should().Be(ReadOutcome.Absent, "the capture is refused on the closed gate: a miss with no hint");
-        meter.Count("move_gate_closed").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveGateClosed).Should().Be(1);
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse("the old L value was never promoted");
         (await kit.Client.ReadAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent);
     }
@@ -92,11 +92,11 @@ public sealed class KeyMoveClearGateTests(RedisFixture fixture)
         (await kit.Client.ReadAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent);
         await kit.Db.HashDeleteAsync(control, "c:" + kit.Cid);
         (await kit.Client.ReadAsync("k", Ct)).Kind.Should().Be(ReadOutcome.Absent, "an absent gate refuses as well");
-        meter.Count("move_gate_closed").Should().Be(2);
+        meter.Count(RouterTelemetry.KeyMoveGateClosed).Should().Be(2);
 
         (await kit.Scripts.GateAsync(control, kit.Id, kit.Cid, "OPEN:again")).Should().Be(MoveScripts.Written);
         (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("v1");
-        meter.Count("move_gate_closed").Should().Be(2);
+        meter.Count(RouterTelemetry.KeyMoveGateClosed).Should().Be(2);
     }
 
     [Fact]
@@ -341,7 +341,7 @@ public sealed class KeyMoveClearGateTests(RedisFixture fixture)
         await clear.ClearAsync(Ct);
 
         during.Should().Be(TryAddKind.Failed);
-        meter.Count("move_gate_closed").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveGateClosed).Should().Be(1);
         (await kit.ExistsAsync(kit.N("during"))).Should().BeFalse();
 
         var inFlight = ClearOf(ck, []);

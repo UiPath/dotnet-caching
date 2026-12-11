@@ -8,11 +8,12 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     where T : class
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
-    private const string IdentityRerun = "identity_rerun";
-    private const string RetrySuperseded = "retry_superseded";
-    private const string RetryExhausted = "retry_exhausted";
-    private const string ReverseCreateCrossSlot = "reverse_create_cross_slot";
-    private const string ReverseCreateUndoFailed = "reverse_create_undo_failed";
+    private const string IdentityRerun = RouterTelemetry.KeyMoveIdentityRerun;
+    private const string RetrySuperseded = RouterTelemetry.KeyMoveRetrySuperseded;
+    private const string RetryExhausted = RouterTelemetry.KeyMoveRetryExhausted;
+    private const string RetryExhaustedAlert = "retry_exhausted";
+    private const string ReverseCreateCrossSlot = RouterTelemetry.KeyMoveReverseCreateCrossSlot;
+    private const string ReverseCreateUndoFailed = RouterTelemetry.KeyMoveReverseCreateUndoFailed;
 
     private readonly KeyMoveClientParts<T> _p;
     private readonly KeyMoveOptions _options;
@@ -156,7 +157,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private void ExhaustedStep(string key)
     {
         Count(RetryExhausted);
-        _p.Plane.Alert(_p.Group, RetryExhausted, $"{_p.CacheId}:{key}");
+        _p.Plane.Alert(_p.Group, RetryExhaustedAlert, $"{_p.CacheId}:{key}");
     }
 
     /// <returns>The unit, or null when none can be admitted; Replan when the gate holds another identity than the rules the caller planned under, in which case the whole operation is built again.</returns>

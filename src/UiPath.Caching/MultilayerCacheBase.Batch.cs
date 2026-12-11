@@ -2,7 +2,7 @@ namespace UiPath.Caching;
 
 public abstract partial class MultilayerCacheBase
 {
-    private const string TopicInvalidationEvent = "cache.batch.topic_invalidation";
+    private const string TopicInvalidationEvent = "uipath.caching.batch.topic_invalidation";
 
     private protected int BatchChunkSize { get; private init; } = InMemoryRedisCacheOptions.DefaultBatchChunkSize;
 

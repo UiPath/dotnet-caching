@@ -159,7 +159,7 @@ public class SerializerIntegrationTests(RedisContainerFixture fixture)
         await raw.GetDatabase().StringSetAsync(redisKey, new byte[] { 0x1E, 1, 2 });
         telemetry.MetricRecorded = metric =>
         {
-            if (metric.Name == "cache.serializer.unreadable")
+            if (metric.Name == "uipath.caching.serializer.unreadable")
             {
                 raw.GetDatabase().StringSet(redisKey, newer);
             }
@@ -189,7 +189,7 @@ public class SerializerIntegrationTests(RedisContainerFixture fixture)
         var rewritten = false;
         telemetry.MetricRecorded = metric =>
         {
-            if (metric.Name == "cache.serializer.unreadable" && !rewritten)
+            if (metric.Name == "uipath.caching.serializer.unreadable" && !rewritten)
             {
                 rewritten = true;
                 raw.GetDatabase().StringSet(changedKey, newer);

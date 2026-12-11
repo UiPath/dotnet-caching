@@ -20,7 +20,8 @@ internal sealed class InstanceDryRun(
     TimeSpan life,
     TimeSpan pace,
     int count = 500,
-    int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields)
+    int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
+    Func<string, Func<string, string>>? cacheOf = null)
 {
     internal const string MovableClass = "movable";
     internal const string AmbiguousClass = "ambiguous";
@@ -41,7 +42,13 @@ internal sealed class InstanceDryRun(
         }
 
         var stamp = new DryRunStamp(time.GetUtcNow(), tally.Bytes, tally.Summary(), id);
-        return await store.StoreDryRunAsync(group, MoverPasses.Forward, id, stamp, tally.Fields(), life, fence).ConfigureAwait(false);
+        var written = await store.StoreDryRunAsync(group, MoverPasses.Forward, id, stamp, tally.Fields(), life, fence).ConfigureAwait(false);
+        if (written)
+        {
+            KeyMoveTelemetry.RecordKeysTotal(group, new Dictionary<string, long>(tally.MovableByCache, StringComparer.Ordinal));
+        }
+
+        return written;
     }
 
     internal async Task<Tally> ScanAsync(string group, CancellationToken cancellationToken)
@@ -52,7 +59,7 @@ internal sealed class InstanceDryRun(
             return Tally.Void();
         }
 
-        var tally = new Tally();
+        var tally = new Tally { CacheOf = cacheOf?.Invoke(group) };
         var ownershipOf = ownership(group);
         foreach (var primary in await sides.Primaries(RecordSide.Src, cancellationToken).ConfigureAwait(false))
         {
@@ -101,7 +108,7 @@ internal sealed class InstanceDryRun(
             tally.Bytes += keys[i].NameBytes;
             if (!hash)
             {
-                tally.Movable++;
+                tally.CountMovable(keys[i].Logical);
                 tally.Bytes += lengths[i];
             }
             else if (lengths[i] > maxHashFields)
@@ -110,7 +117,7 @@ internal sealed class InstanceDryRun(
             }
             else
             {
-                tally.Movable++;
+                tally.CountMovable(keys[i].Logical);
                 tally.HashFields += lengths[i];
             }
         }
@@ -171,9 +178,22 @@ internal sealed class InstanceDryRun(
 
         public bool Voided { get; private init; }
 
+        public Func<string, string>? CacheOf { get; init; }
+
+        public Dictionary<string, long> MovableByCache { get; } = new(StringComparer.Ordinal);
+
         public bool LeaseLost { get; set; }
 
         public static Tally Void() => new() { Voided = true };
+
+        public void CountMovable(string logical)
+        {
+            this.Movable++;
+            if (this.CacheOf?.Invoke(logical) is { Length: > 0 } cache)
+            {
+                this.MovableByCache[cache] = this.MovableByCache.GetValueOrDefault(cache) + 1;
+            }
+        }
 
         public string Summary() => Voided
             ? Count(UnavailableClass, 1)
@@ -188,6 +208,7 @@ internal sealed class InstanceDryRun(
             Field(RefusedHashClass, this.RefusedHashes),
             Field(HashFieldsField, this.HashFields),
             Field(UnavailableClass, this.Voided ? 1 : 0),
+            .. this.MovableByCache.OrderBy(cache => cache.Key, StringComparer.Ordinal).Select(cache => Field($"{cache.Key}:{MovableClass}", cache.Value)),
         ];
 
         private static string Count(string name, long keys) => keys == 0 ? string.Empty : string.Create(CultureInfo.InvariantCulture, $"{name}={keys}");

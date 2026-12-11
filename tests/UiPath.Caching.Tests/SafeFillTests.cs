@@ -156,7 +156,7 @@ public class SafeFillTests
         peers.Store.WriteQuietly("k", "v2");
         var announced = a.Published.Count;
         release.SetResult("late");
-        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"));
+        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"));
         await CachePeers.BackgroundSettled(a.Cache);
 
         a.Published.Should().HaveCount(announced, "a late value that lost the write is not announced");
@@ -185,7 +185,7 @@ public class SafeFillTests
         var announced = a.Published.Count;
 
         release.SetResult("late");
-        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"));
+        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"));
         await CachePeers.BackgroundSettled(a.Cache);
 
         peers.Store.Values["k"].Should().Be("late");
@@ -247,7 +247,7 @@ public class SafeFillTests
         peers.Store.WriteQuietly("k", "peer");
         var announced = b.Published.Count;
         release.SetResult();
-        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"));
+        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"));
         await b.Settled();
 
         peers.Store.Values["k"].Should().Be("peer", "the rehydration compared against what its read saw, which a write has since replaced");
@@ -315,7 +315,7 @@ public class SafeFillTests
         await slow;
 
         Superseded(telemetry).Should().Be(1);
-        telemetry.Metrics.Count(m => m.Name == "cache.background_write.fill_refused" && m.Properties!["reason"] != "superseded").Should().Be(0);
+        telemetry.Metrics.Count(m => m.Name == "uipath.caching.background_write.fill_refused" && m.Properties!["reason"] != "superseded").Should().Be(0);
     }
 
     [Fact]
@@ -564,13 +564,13 @@ public class SafeFillTests
         await started.Task.WaitAsync(Ct);
         peers.Store.WriteQuietly("k", "peer");
         release.SetResult();
-        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"));
+        await telemetry.Changes.WaitUntil(() => telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"));
         await b.Settled();
 
         peers.Store.Values["k"].Should().Be("peer", "with nothing read to compare against, the value fills an absent key only");
     }
     private static double Superseded(RecordingTelemetryProvider telemetry) =>
-        telemetry.Metrics.Where(m => m.Name == "cache.background_write.fill_refused" && m.Properties!["reason"] == "superseded").Sum(m => m.Value);
+        telemetry.Metrics.Where(m => m.Name == "uipath.caching.background_write.fill_refused" && m.Properties!["reason"] == "superseded").Sum(m => m.Value);
 
     private static async Task IgnoreFailure(Task task)
     {

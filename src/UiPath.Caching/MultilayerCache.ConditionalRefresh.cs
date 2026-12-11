@@ -2,7 +2,7 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
-    private const string NotModifiedEvent = "cache.conditional_refresh.not_modified";
+    private const string NotModifiedEvent = "uipath.caching.conditional_refresh.not_modified";
     private const string ConditionalRefreshTagKind = "kind";
     private const string KindMiss = "miss";
     private const string KindRehydrate = "rehydrate";

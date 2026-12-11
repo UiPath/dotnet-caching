@@ -84,8 +84,8 @@ public sealed class LocalTierTests : RouterTestBase
 
         again.Should().Be(new Item("v"));
         node.LibraryBackend.Reads.Should().Be(1);
-        meters.Count("local_hit").Should().Be(1);
-        meters.Count("redis_hit").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterLocalHit).Should().Be(1);
+        meters.Count(RouterTelemetry.RouterRedisHit).Should().Be(1);
     }
 
     [Fact]

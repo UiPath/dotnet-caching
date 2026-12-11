@@ -42,7 +42,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
         }
 
         (await reader.Cache.GetOrAddAsync<string>(_key, Fail, Policy, Ct)).Should().Be("old");
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.served")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.served")
             .Which.Properties.Should().Contain("reason", "error").And.Contain("source", "redis");
     }
 
@@ -186,7 +186,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
                 break;
         }
 
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact]
@@ -213,7 +213,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
             Ct);
 
         result.Should().Be(new CacheResult<string>("new", deadline, false));
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact]
@@ -370,7 +370,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
 
         await call.Should().ThrowAsync<OperationCanceledException>();
         Volatile.Read(ref confirmationReads).Should().Be(0);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact(Timeout = 15000)]
@@ -404,7 +404,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
             (await awaiting.Should().ThrowAsync<OperationCanceledException>())
                 .Which.CancellationToken.Should().Be(cancellation.Token);
             releaseReply.Task.IsCompleted.Should().BeFalse();
-            _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+            _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
         }
         finally
         {
@@ -459,7 +459,7 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
         var reader = await ExpiredAsync(tombstones);
         (await reader.Cache.GetOrAddAsync<string>(_key, static _ => Task.FromResult<string?>("new"), Policy, Ct)).Should().Be("new");
         (await reader.Cache.GetAsync<string>(_key, Policy, Ct)).Should().Be("new");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact]

@@ -38,7 +38,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     // 
     // DistributedExpiration is deliberately not floored here: the floor is a write-side rule
     // (ResolveWriteDuration), and leaving it out keeps "nothing configured" observable as null.
-    private const string FailSafeServedEvent = "cache.fail_safe.served";
+    private const string FailSafeServedEvent = "uipath.caching.fail_safe.served";
     private const string FailSafeTagCache = "cache.name";
     private const string FailSafeTagReason = "reason";
     private const string FailSafeTagSource = "source";

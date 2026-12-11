@@ -61,7 +61,7 @@ public sealed class KeyMoveHashMarkerTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("the helper deleted the older hash");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("nothing is published over the newer write");
         (await kit.Kit.MarkerAsync("k")).Should().BeNull();
-        meter.Count("cache.keymove.superseded_helped").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveSupersededHelped).Should().Be(1);
     }
 
     [Fact]
@@ -95,6 +95,6 @@ public sealed class KeyMoveHashMarkerTests(RedisFixture fixture)
 
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(Older);
-        meter.Count("cache.keymove.marker_capacity").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerCapacity).Should().Be(1);
     }
 }

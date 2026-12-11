@@ -348,7 +348,9 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         Func<int>? units = null,
         int scanCount = 1,
         Func<string, InstanceKeyOwnership>? ownership = null,
-        int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields)
+        int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
+        Func<string, string>? cacheOf = null,
+        Action<string>? moved = null)
     {
         var run = new MoverRun();
         var rolls = run.Rolls;
@@ -363,6 +365,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
             UnavailableAlertSteps = 3,
             Report = (kind, detail) => run.Reports.Add((kind, detail)),
             Ownership = ownership,
+            CacheOf = cacheOf,
+            Moved = moved,
         };
         var guard = new InstanceHeadroomGuard(
             (side, _) =>

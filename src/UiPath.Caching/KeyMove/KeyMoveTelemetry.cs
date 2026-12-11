@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -8,24 +9,62 @@ internal static class KeyMoveTelemetry
 {
     public const string MeterName = "UiPath.Caching.KeyMove";
 
-    private static readonly Meter KeyMoveMeter = new(MeterName);
-    private static readonly Counter<long> MarkerOrphans = KeyMoveMeter.CreateCounter<long>("cache.keymove.marker_orphans");
-    private static readonly Counter<long> ExceptionOperations = KeyMoveMeter.CreateCounter<long>("cache.keymove.exception_operations");
-    private static readonly Counter<long> GateOverrides = KeyMoveMeter.CreateCounter<long>("cache.keymove.gate_overrides");
-    private static readonly Counter<long> MarkerCleanupFailures = KeyMoveMeter.CreateCounter<long>("cache.keymove.marker_cleanup_failures");
-    private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>("cache.keymove.canary_keys");
-    private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.checked_busy");
-    private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>("cache.keymove.witness_busy");
-    private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>("cache.keymove.contract_broken");
-    private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>("cache.keymove.written_after_copying");
-    private static readonly Counter<long> ReplicaUnconfirmed = KeyMoveMeter.CreateCounter<long>("cache.keymove.replica_unconfirmed");
+    // Instrument names. Every name the library gives an instrument starts with uipath.caching.
+    internal const string MarkerOrphansInstrument = "uipath.caching.keymove.marker_orphans";
+    internal const string ExceptionOperationsInstrument = "uipath.caching.keymove.exception_operations";
+    internal const string GateOverridesInstrument = "uipath.caching.keymove.gate_overrides";
+    internal const string MarkerCleanupFailuresInstrument = "uipath.caching.keymove.marker_cleanup_failures";
+    internal const string CanaryKeysInstrument = "uipath.caching.keymove.canary_keys";
+    internal const string CheckedBusyInstrument = "uipath.caching.keymove.checked_busy";
+    internal const string WitnessBusyInstrument = "uipath.caching.keymove.witness_busy";
+    internal const string ContractBrokenInstrument = "uipath.caching.keymove.contract_broken";
+    internal const string WrittenAfterCopyingInstrument = "uipath.caching.keymove.written_after_copying";
+    internal const string ReplicaUnconfirmedInstrument = "uipath.caching.keymove.replica_unconfirmed";
+    internal const string SweepPendingInstrument = "uipath.caching.keymove.sweep_pending";
+    internal const string InventoryWrittenAfterCopyingInstrument = "uipath.caching.keymove.inventory_written_after_copying";
+    internal const string InventoryExpectedUnmappedInstrument = "uipath.caching.keymove.inventory_expected_unmapped";
+    internal const string StageInstrument = "uipath.caching.keymove.stage";
+    internal const string StageDurableInstrument = "uipath.caching.keymove.stage_durable";
+    internal const string StageAgeInstrument = "uipath.caching.keymove.stage_age";
+    internal const string StageDurationInstrument = "uipath.caching.keymove.stage_duration";
+    internal const string KeysTotalInstrument = "uipath.caching.keymove.keys_total";
+    internal const string KeysLeftInstrument = "uipath.caching.keymove.keys_left";
+
+    private const string GroupTag = "group";
+    private const string CacheTag = "cache";
+    private const string StageTag = "stage";
+    private const string DirectionTag = "direction";
+    private const string HeldTag = "held";
+    private const string Seconds = "s";
+
+    private static readonly Meter KeyMoveMeter = new(MeterName, typeof(KeyMoveTelemetry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    private static readonly Counter<long> MarkerOrphans = KeyMoveMeter.CreateCounter<long>(MarkerOrphansInstrument);
+    private static readonly Counter<long> ExceptionOperations = KeyMoveMeter.CreateCounter<long>(ExceptionOperationsInstrument);
+    private static readonly Counter<long> GateOverrides = KeyMoveMeter.CreateCounter<long>(GateOverridesInstrument);
+    private static readonly Counter<long> MarkerCleanupFailures = KeyMoveMeter.CreateCounter<long>(MarkerCleanupFailuresInstrument);
+    private static readonly Counter<long> CanaryKeys = KeyMoveMeter.CreateCounter<long>(CanaryKeysInstrument);
+    private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>(CheckedBusyInstrument);
+    private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>(WitnessBusyInstrument);
+    private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>(ContractBrokenInstrument);
+    private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>(WrittenAfterCopyingInstrument);
+    private static readonly Counter<long> ReplicaUnconfirmed = KeyMoveMeter.CreateCounter<long>(ReplicaUnconfirmedInstrument);
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
-    private static readonly ObservableGauge<double> SweepPendingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.sweep_pending", SweepMeasurements, unit: "s");
+    private static readonly ObservableGauge<double> SweepPendingGauge = KeyMoveMeter.CreateObservableGauge(SweepPendingInstrument, SweepMeasurements, unit: "s");
 
     // The gauges hold the last inventory of each group; the instruments are kept alive by the meter.
-    private static readonly ObservableGauge<long> WrittenAfterCopyingGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.inventory_written_after_copying", () => Measurements(static snapshot => snapshot.Canary));
-    private static readonly ObservableGauge<long> ExpectedUnmappedGauge = KeyMoveMeter.CreateObservableGauge("cache.keymove.inventory_expected_unmapped", () => Measurements(static snapshot => snapshot.ExpectedUnmapped));
+    private static readonly ObservableGauge<long> WrittenAfterCopyingGauge = KeyMoveMeter.CreateObservableGauge(InventoryWrittenAfterCopyingInstrument, () => Measurements(static snapshot => snapshot.Canary));
+    // The leader's view of each group it leads, and the key counts of the dry runs and mover passes; the gauges read them, nothing per cache call writes them.
+    private static readonly ConcurrentDictionary<string, StageSnapshot> Stages = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, long>> KeysTotal = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string Group, string Runner), IReadOnlyDictionary<string, long>> KeysLeft = new();
+    private static readonly Histogram<double> StageDuration = KeyMoveMeter.CreateHistogram<double>(StageDurationInstrument, Seconds);
+    private static readonly ObservableGauge<long> StageGauge = KeyMoveMeter.CreateObservableGauge(StageInstrument, StageMeasurements);
+    private static readonly ObservableGauge<long> StageDurableGauge = KeyMoveMeter.CreateObservableGauge(StageDurableInstrument, DurableMeasurements);
+    private static readonly ObservableGauge<double> StageAgeGauge = KeyMoveMeter.CreateObservableGauge(StageAgeInstrument, AgeMeasurements, Seconds);
+    private static readonly ObservableGauge<long> KeysTotalGauge = KeyMoveMeter.CreateObservableGauge(KeysTotalInstrument, TotalMeasurements);
+    private static readonly ObservableGauge<long> KeysLeftGauge = KeyMoveMeter.CreateObservableGauge(KeysLeftInstrument, LeftMeasurements);
+    private static readonly ObservableGauge<long> ExpectedUnmappedGauge = KeyMoveMeter.CreateObservableGauge(InventoryExpectedUnmappedInstrument, () => Measurements(static snapshot => snapshot.ExpectedUnmapped));
 
     /// <summary>An exception operation applied to the group.</summary>
     public static void CountExceptionOperation(string group, string operation)
@@ -128,6 +167,90 @@ internal static class KeyMoveTelemetry
         }
     }
 
+    /// <summary>The stage the leader read for the group, with how long ago the group entered it; null when the entry time is unknown.</summary>
+    public static void RecordStage(string group, string stage, string direction, string held, bool durable, TimeSpan? age)
+    {
+        _ = (StageGauge, StageDurableGauge, StageAgeGauge);
+        Stages[group] = new StageSnapshot(stage, direction, held, durable, age?.TotalSeconds);
+    }
+
+    /// <summary>The time the group spent in the stage it left, from the stored entry times of that stage and the next.</summary>
+    public static void RecordStageDuration(string group, string stage, string direction, TimeSpan spent)
+    {
+        if (StageDuration.Enabled)
+        {
+            StageDuration.Record(spent.TotalSeconds, new TagList { { GroupTag, group }, { StageTag, stage }, { DirectionTag, direction } });
+        }
+    }
+
+    /// <summary>The keys the leader's dry run found to move, per cache; an empty map clears the gauge.</summary>
+    public static void RecordKeysTotal(string group, IReadOnlyDictionary<string, long> perCache)
+    {
+        _ = KeysTotalGauge;
+        if (perCache.Count == 0)
+        {
+            KeysTotal.TryRemove(group, out _);
+            return;
+        }
+
+        KeysTotal[group] = perCache;
+    }
+
+    /// <summary>The keys the last full pass of one mover runner found and did not move, per cache.</summary>
+    public static void RecordKeysLeft(string group, string runner, IReadOnlyDictionary<string, long> perCache)
+    {
+        _ = KeysLeftGauge;
+        KeysLeft[(group, runner)] = perCache;
+    }
+
+    public static void ForgetKeysLeft(string group, string runner) => KeysLeft.TryRemove((group, runner), out _);
+
+    /// <summary>Drops what only the group's leader reports, when this node stops leading it.</summary>
+    public static void ForgetLeader(string group)
+    {
+        Stages.TryRemove(group, out _);
+        KeysTotal.TryRemove(group, out _);
+    }
+
+    /// <summary>Drops every series of a group that is gone or done and swept.</summary>
+    public static void ForgetGroup(string group)
+    {
+        ForgetLeader(group);
+        foreach (var key in KeysLeft.Keys.Where(key => key.Group == group))
+        {
+            KeysLeft.TryRemove(key, out _);
+        }
+    }
+
+    private static IEnumerable<Measurement<long>> StageMeasurements() =>
+        Stages.Select(entry => new Measurement<long>(1, new KeyValuePair<string, object?>(GroupTag, entry.Key), new KeyValuePair<string, object?>(StageTag, entry.Value.Stage), new KeyValuePair<string, object?>(DirectionTag, entry.Value.Direction), new KeyValuePair<string, object?>(HeldTag, entry.Value.Held)));
+
+    private static IEnumerable<Measurement<long>> DurableMeasurements() =>
+        Stages.Select(entry => new Measurement<long>(entry.Value.Durable ? 1 : 0, new KeyValuePair<string, object?>(GroupTag, entry.Key)));
+
+    private static IEnumerable<Measurement<double>> AgeMeasurements()
+    {
+        foreach (var (group, stage) in Stages)
+        {
+            if (stage.AgeSeconds is { } age)
+            {
+                yield return new Measurement<double>(age, new KeyValuePair<string, object?>(GroupTag, group), new KeyValuePair<string, object?>(StageTag, stage.Stage), new KeyValuePair<string, object?>(DirectionTag, stage.Direction));
+            }
+        }
+    }
+
+    private static IEnumerable<Measurement<long>> TotalMeasurements() =>
+        KeysTotal.SelectMany(group => group.Value.Select(cache => CacheMeasurement(group.Key, cache.Key, cache.Value)));
+
+    // Runners of one group on this node are summed per cache; other nodes report their own runners.
+    private static IEnumerable<Measurement<long>> LeftMeasurements() =>
+        KeysLeft.SelectMany(runner => runner.Value.Select(cache => (runner.Key.Group, Cache: cache.Key, cache.Value)))
+            .GroupBy(entry => (entry.Group, entry.Cache))
+            .Select(sum => CacheMeasurement(sum.Key.Group, sum.Key.Cache, sum.Sum(entry => entry.Value)));
+
+    private static Measurement<long> CacheMeasurement(string group, string cache, long value) =>
+        new(value, new KeyValuePair<string, object?>(GroupTag, group), new KeyValuePair<string, object?>(CacheTag, cache));
+
     private static IEnumerable<Measurement<double>> SweepMeasurements() =>
         SweepAges.Select(entry => new Measurement<double>(entry.Value, new KeyValuePair<string, object?>("group", entry.Key)));
 
@@ -143,4 +266,6 @@ internal static class KeyMoveTelemetry
     }
 
     private readonly record struct InventorySnapshot(long? Canary, long ExpectedUnmapped);
+
+    private sealed record StageSnapshot(string Stage, string Direction, string Held, bool Durable, double? AgeSeconds);
 }

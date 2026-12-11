@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests;
 /// <summary>Stale reads are counted, and at most one event per source and interval reports how many were served.</summary>
 public class StaleReadMeterTests
 {
-    private const string Served = "cache.fail_safe.stale_read";
+    private const string Served = "uipath.caching.fail_safe.stale_read";
 
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly RecordingTelemetryProvider _telemetry = new();

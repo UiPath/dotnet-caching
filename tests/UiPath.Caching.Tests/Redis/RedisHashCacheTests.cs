@@ -582,7 +582,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
         snapshot.Outcome.Should().Be(SnapshotOutcome.Unreadable);
         snapshot.Entry.Should().BeNull();
-        _telemetry.Metrics.Should().NotContain(m => m.Name == "cache.serializer.unreadable");
+        _telemetry.Metrics.Should().NotContain(m => m.Name == "uipath.caching.serializer.unreadable");
         LoggedExceptionTypes.Should().BeEmpty();
     }
 

@@ -172,7 +172,7 @@ public class ReadListIntegrationTests(RedisContainerFixture fixture)
             (await cache.GetAsync<string>(key, policy, Ct)).Should().BeNull();
         }
 
-        telemetry.Metrics.Count(m => m.Name == "cache.serializer.unreadable").Should().Be(3);
+        telemetry.Metrics.Count(m => m.Name == "uipath.caching.serializer.unreadable").Should().Be(3);
         ((byte[]?)await raw.GetDatabase().StringGetAsync(redisKey)).Should().Equal(JsonX);
         (await cache.GetAsync<string>(key, provider.GetRequiredService<ICachePolicyFactory>().Resolve("both"), Ct)).Should().Be("x");
     }
@@ -191,7 +191,7 @@ public class ReadListIntegrationTests(RedisContainerFixture fixture)
         var read = await cache.GetAsync<string>([outside, inside], policy, Ct);
 
         read.Select(r => r.Value).Should().Equal(null, "x");
-        telemetry.Metrics.Count(m => m.Name == "cache.serializer.unreadable").Should().Be(1);
+        telemetry.Metrics.Count(m => m.Name == "uipath.caching.serializer.unreadable").Should().Be(1);
         (await raw.GetDatabase().KeyExistsAsync(RawKey(raw, outside))).Should().BeTrue();
     }
 
@@ -226,7 +226,7 @@ public class ReadListIntegrationTests(RedisContainerFixture fixture)
 
         await cache.GetAsync<string>(key, policy, Ct);
 
-        telemetry.Metrics.Should().ContainSingle(m => m.Name == "cache.serializer.unreadable")
+        telemetry.Metrics.Should().ContainSingle(m => m.Name == "uipath.caching.serializer.unreadable")
             .Which.Properties!["format"].Should().Be(format);
     }
 
@@ -344,13 +344,13 @@ public class ReadListIntegrationTests(RedisContainerFixture fixture)
         var generated = new Dictionary<string, string?> { ["a"] = "generated" };
 
         var first = await hashes.GetOrAddAsync<string>(key, _ => Task.FromResult<IDictionary<string, string?>>(generated), _time.GetUtcNow().AddMinutes(5), option, policy, Ct);
-        var misses = telemetry.Metrics.Count(m => m.Name == "cache.serializer.unreadable");
+        var misses = telemetry.Metrics.Count(m => m.Name == "uipath.caching.serializer.unreadable");
         var second = await hashes.GetOrAddAsync<string>(key, _ => throw new InvalidOperationException("the regenerated hash did not hit"), _time.GetUtcNow().AddMinutes(5), option, policy, Ct);
 
         FieldA(first).Should().Be("generated");
         FieldA(second).Should().Be("generated");
         (await raw.GetDatabase().HashExistsAsync(redisKey, "b")).Should().BeFalse();
-        telemetry.Metrics.Count(m => m.Name == "cache.serializer.unreadable").Should().Be(misses);
+        telemetry.Metrics.Count(m => m.Name == "uipath.caching.serializer.unreadable").Should().Be(misses);
     }
 
     [Fact]

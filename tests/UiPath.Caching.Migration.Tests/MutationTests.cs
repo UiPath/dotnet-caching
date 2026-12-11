@@ -123,7 +123,7 @@ public sealed class MutationTests : RouterTestBase
         await writer.Cache.SetAsync("k", new Item("new"), default, Ct);
 
         peer.IsLocal("k").Should().BeTrue("the event never reached the peer");
-        meters.Count("publish_failed").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterPublishFailed).Should().Be(1);
         Bus.FailPublish = false;
         await RunBackgroundAsync(writer, TimeSpan.FromSeconds(1));
 
@@ -141,7 +141,7 @@ public sealed class MutationTests : RouterTestBase
         await RunBackgroundAsync(writer, TimeSpan.FromSeconds(1));
 
         writer.Core.IsIdle.Should().BeTrue();
-        meters.Count("publish_failed").Should().BeInRange(2, 6);
+        meters.Count(RouterTelemetry.RouterPublishFailed).Should().BeInRange(2, 6);
     }
 
     [Fact]

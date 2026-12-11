@@ -14,7 +14,7 @@ namespace UiPath.Caching.Tests;
 /// </summary>
 public sealed class FailSafeDistributedReadTimeoutTests : IDisposable
 {
-    private const string ServedEvent = "cache.fail_safe.served";
+    private const string ServedEvent = "uipath.caching.fail_safe.served";
     private const string Kept = "v1";
     private const string Generated = "v2";
     private const string Late = "v3";

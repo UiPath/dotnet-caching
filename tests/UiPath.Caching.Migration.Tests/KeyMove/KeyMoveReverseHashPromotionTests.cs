@@ -177,7 +177,7 @@ public sealed class KeyMoveReverseHashPromotionTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        meter.Count("move_merge_blocked", "reason", reason).Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", reason).Should().Be(1);
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(held, "N is the authority and is never dropped in reverse");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }

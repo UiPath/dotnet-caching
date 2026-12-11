@@ -145,7 +145,7 @@ For richer patterns — provider fallback when Redis is disabled, app-version pr
 Run your app and look for:
 
 - **Logs** — `Caching.*` log scopes; SE.Redis connection events at Information level.
-- **Telemetry** — `cache.*` activities and metrics on the `UiPath.Caching` OTel source/meter (if you wired `.AddOpenTelemetry()` + `AddSource`/`AddMeter`), `Redis.*` command spans in OpenTelemetry (if you wired the OTel multiplexer factory).
+- **Telemetry** — activities and `uipath.caching.*` metrics on the `UiPath.Caching` OTel source/meter (if you wired `.AddOpenTelemetry()` + `AddSource`/`AddMeter`), `Redis.*` command spans in OpenTelemetry (if you wired the OTel multiplexer factory).
 - **RedisInsight** — keys prefixed with `my-service:user:*` (where `my-service` is your `KeyNamespace` and `user` is the strategy prefix).
 
 If you see `my-service:user:42` after a call to `GetUserAsync(42, ct)`, the typed surface is wired correctly.

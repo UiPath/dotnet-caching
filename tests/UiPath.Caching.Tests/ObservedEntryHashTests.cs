@@ -380,7 +380,7 @@ public class ObservedEntryHashTests
     private static string? Text(object? entry) => entry is ICacheEntry { Value: IDictionary<string, string?> fields } ? fields["f"] : null;
 
     private static string[] DroppedReasons(RecordingTelemetryProvider telemetry) =>
-        [.. telemetry.Metrics.Where(m => m.Name == "cache.peer_refresh.dropped").SelectMany(m => Enumerable.Repeat(m.Properties!["reason"], (int)m.Value))];
+        [.. telemetry.Metrics.Where(m => m.Name == "uipath.caching.peer_refresh.dropped").SelectMany(m => Enumerable.Repeat(m.Properties!["reason"], (int)m.Value))];
 
     private static async Task<object?> ReadAsync(MultilayerHashCache cache, Replaced lookup) => lookup switch
     {

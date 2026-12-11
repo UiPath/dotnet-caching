@@ -27,7 +27,7 @@ public sealed partial class InstancePromotionTests
     // Source calls of a reverse cleanup: 1 snapshot, 2 witness of its delete of the destination copy, 3 the clearing of the marker.
     private const int ClearMarkerCall = 3;
 
-    private const string MarkerCleanupFailuresCounter = "cache.keymove.marker_cleanup_failures";
+    private const string MarkerCleanupFailuresCounter = KeyMoveTelemetry.MarkerCleanupFailuresInstrument;
     private const string RedisFailure = "redis";
     private const string TimeoutFailure = "timeout";
     private const string CancelledFailure = "cancelled";

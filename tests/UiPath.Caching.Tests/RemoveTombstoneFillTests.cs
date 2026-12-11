@@ -63,7 +63,7 @@ public class RemoveTombstoneFillTests
         var reads = a.Inner.SingleReads;
         (await a.Cache.GetAsync<string>(Key, Policy, Ct)).Should().BeNull("this node did not keep it either");
         a.Inner.SingleReads.Should().Be(reads + 1, "the read went to the store");
-        telemetry.Metrics.Where(m => m.Name == "cache.background_write.fill_refused" && m.Properties!["reason"] == "superseded").Sum(m => m.Value).Should().Be(1);
+        telemetry.Metrics.Where(m => m.Name == "uipath.caching.background_write.fill_refused" && m.Properties!["reason"] == "superseded").Sum(m => m.Value).Should().Be(1);
     }
 
     [Fact]

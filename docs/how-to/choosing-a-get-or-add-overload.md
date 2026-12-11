@@ -335,7 +335,7 @@ Choose the policy recipe that matches the behavior wanted when the source is una
   afresh. If the source fails or runs past `FailSafeTimeout`, the same value is also the fallback, subject to the other
   [fail-safe settings and limits](resilience.md#fail-safe).
 
-**Telemetry.** `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss` or `rehydrate`) once per
+**Telemetry.** `uipath.caching.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss` or `rehydrate`) once per
 `NotModified` answer: `miss` when the generator ran for a miss, `rehydrate` when it ran for a background rehydration.
 
 The conditional refresh overloads take a single `CacheKey`. They have no batch or hash form, no `Span<char>` or

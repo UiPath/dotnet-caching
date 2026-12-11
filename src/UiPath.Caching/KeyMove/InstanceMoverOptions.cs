@@ -25,6 +25,12 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     /// <summary>The ownership of a scanned key for the group; null moves every key of the scans.</summary>
     public Func<string, InstanceKeyOwnership>? Ownership { get; init; }
 
+    /// <summary>The cache of a key, for the counts by cache; empty when no single cache owns it.</summary>
+    public Func<string, string>? CacheOf { get; init; }
+
+    /// <summary>Counts one moved key by its cache.</summary>
+    public Action<string>? Moved { get; init; }
+
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(Promotion);

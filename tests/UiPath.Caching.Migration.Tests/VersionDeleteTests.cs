@@ -364,7 +364,7 @@ public sealed class VersionDeleteTests : RouterTestBase
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         current.Cache.PendingKeyCount.Should().Be(1);
-        meters.Count("move_version_delete_failed").Should().Be(1);
+        meters.Count(RouterTelemetry.KeyMoveVersionDeleteFailed).Should().Be(1);
         logger.Entries.Count(e => e.Message.Contains("did not commit on its version v1", StringComparison.Ordinal)).Should().Be(1);
         current.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(1);
         Client("v1").InFlight = null;
@@ -389,7 +389,7 @@ public sealed class VersionDeleteTests : RouterTestBase
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         node.Cache.PendingKeyCount.Should().Be(2);
-        meters.Count("move_version_delete_failed").Should().Be(2);
+        meters.Count(RouterTelemetry.KeyMoveVersionDeleteFailed).Should().Be(2);
         node.Cache.VersionDeleteRetrier("v1")!.WaitingKeys.Should().Be(2);
     }
 

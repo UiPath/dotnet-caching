@@ -7,8 +7,8 @@ namespace UiPath.Caching.Tests;
 public class MultilayerCacheRehydrateAdoptTests
 {
     private const string Key = "k";
-    private const string Adopted = "cache.rehydrate.adopted";
-    private const string Succeeded = "cache.rehydrate.succeeded";
+    private const string Adopted = "uipath.caching.rehydrate.adopted";
+    private const string Succeeded = "uipath.caching.rehydrate.succeeded";
 
     private static readonly TimeSpan Duration = TimeSpan.FromMinutes(10);
     private static readonly CachePolicy Warm = new() { DistributedExpiration = Duration, LocalExpiration = Duration };
@@ -121,7 +121,7 @@ public class MultilayerCacheRehydrateAdoptTests
 
             Tracked(telemetry, Adopted).Should().BeFalse();
             (await b.Cache.GetAsync<string>(Key, Warm, Ct)).Should().Be("old", "the late read, a fresh \"new\", is not kept");
-            telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
+            telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
         }
         finally
         {
@@ -204,7 +204,7 @@ public class MultilayerCacheRehydrateAdoptTests
             // The generated copy is fresh, so a later hit does not rehydrate again.
             await b.Cache.GetOrAddAsync<string>(Key, generated.Run, Rehydrating(Warm), Ct);
             generated.Calls.Should().Be(1);
-            telemetry.Events.Count(e => e.Name == "cache.rehydrate.triggered").Should().Be(1);
+            telemetry.Events.Count(e => e.Name == "uipath.caching.rehydrate.triggered").Should().Be(1);
         }
         finally
         {

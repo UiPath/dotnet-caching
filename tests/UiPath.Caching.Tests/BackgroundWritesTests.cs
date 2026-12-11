@@ -140,7 +140,7 @@ public class BackgroundWritesTests
         writes.Run("k", 0, static _ => true, static (_, _) => ValueTask.CompletedTask);
 
         writes.InFlight.Should().Be(2);
-        telemetry.Received(1).TrackMetric("cache.background_write.coalesced", 1, Arg.Any<TelemetryTags<string>>());
+        telemetry.Received(1).TrackMetric("uipath.caching.background_write.coalesced", 1, Arg.Any<TelemetryTags<string>>());
         gate.SetResult();
         await writes.DrainAsync();
         writes.InFlight.Should().Be(0);
@@ -550,7 +550,7 @@ public class BackgroundWritesTests
         using var turn = writes.Enter(["k"]);
         writes.Fill("k", writes.Mark("k"), 0, static _ => true).Should().BeNull();
 
-        var refused = telemetry.Metrics.Where(m => m.Name == "cache.background_write.fill_refused").ToArray();
+        var refused = telemetry.Metrics.Where(m => m.Name == "uipath.caching.background_write.fill_refused").ToArray();
         refused.Select(m => m.Properties!["reason"]).Should().Equal("changed", "in_flight");
         refused.Should().OnlyContain(m => Math.Abs(m.Value - 1) < double.Epsilon && m.Properties!["cache.name"] == "c");
     }

@@ -15,7 +15,7 @@ internal sealed class VersionDeleteRetries(RouterCore core, TimeSpan life, Func<
     /// <summary>A delete that did not commit on another version, of a string or a hash cache: counted, logged throttled, and handed to that version's worker.</summary>
     public static void Failed(RouterCore core, VersionDeleteRetries? retries, string cache, string group, string version, string key, Route route)
     {
-        RouterTelemetry.CountMove("version_delete_failed", cache, group);
+        RouterTelemetry.CountMove(RouterTelemetry.KeyMoveVersionDeleteFailed, cache, group);
         core.LogVersionDeleteFailed(cache, version);
         retries?.Report(version, key, route);
     }

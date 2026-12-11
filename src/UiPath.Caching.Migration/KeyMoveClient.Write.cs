@@ -253,7 +253,7 @@ internal sealed partial class KeyMoveClient<T>
 
         if (Encoding.UTF8.GetByteCount(_p.InPlaceKey(key)) > _options.MarkerKeyMax)
         {
-            RouterTelemetry.CountMarker("marker_key_too_long", _p.CacheId, _p.Group);
+            RouterTelemetry.CountMarker(RouterTelemetry.KeyMoveMarkerKeyTooLong, _p.CacheId, _p.Group);
             return Unsent(applied);
         }
 
@@ -379,9 +379,9 @@ internal sealed partial class KeyMoveClient<T>
 
         var refusal = sent.Code switch
         {
-            MoveScripts.RecordFull => "marker_capacity",
-            MoveScripts.Late => "marker_late",
-            _ => "marker_no_binding",
+            MoveScripts.RecordFull => RouterTelemetry.KeyMoveMarkerCapacity,
+            MoveScripts.Late => RouterTelemetry.KeyMoveMarkerLate,
+            _ => RouterTelemetry.KeyMoveMarkerNoBinding,
         };
         RouterTelemetry.CountMarker(refusal, _p.CacheId, _p.Group);
         return true;

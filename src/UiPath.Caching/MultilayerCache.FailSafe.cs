@@ -4,7 +4,7 @@ namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache
 {
-    private const string FailSafeBackgroundEvent = "cache.fail_safe.background";
+    private const string FailSafeBackgroundEvent = "uipath.caching.fail_safe.background";
     private const string FailSafeTagCacheName = "cache.name";
     private const string FailSafeTagOutcome = "outcome";
     private const string OutcomeStored = "stored";

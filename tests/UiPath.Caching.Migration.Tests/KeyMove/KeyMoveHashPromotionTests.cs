@@ -251,7 +251,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue("an unreadable hash is never dropped");
         (await kit.Kit.ExistsAsync(kit.L("big"))).Should().BeFalse("the inventory judges by the field count alone, so the read drops what it calls droppable");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        meter.Count("move_unreadable_source").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(1);
     }
 
     [Fact]
@@ -268,7 +268,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
 
         (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(fields);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        meter.Count("move_unreadable_source").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(1);
     }
 
     [Fact]
@@ -424,7 +424,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await StagingKeysAsync(kit)).Should().BeEmpty("no staging key is built for a marker");
         kit.Kit.Schedule.Steps.Should().NotContain(SchedulePointStep.StageHash).And.NotContain(SchedulePointStep.Publish);
-        meter.Count("cache.keymove.superseded_helped").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveSupersededHelped).Should().Be(1);
     }
 
     // The marker's write expired in N before the promoter came; the marker still says L is older.
@@ -542,7 +542,7 @@ public sealed class KeyMoveHashPromotionTests(RedisFixture fixture)
         await kit.Kit.MoveGateAsync();
 
         (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Unavailable);
-        meter.Count("move_identity_rerun").Should().Be(3);
+        meter.Count(RouterTelemetry.KeyMoveIdentityRerun).Should().Be(3);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue("nothing was promoted under rules that are not the gate's");
 
         kit.Kit.ApplyRules("S3");

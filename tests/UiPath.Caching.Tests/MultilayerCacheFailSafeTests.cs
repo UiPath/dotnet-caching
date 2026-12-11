@@ -32,7 +32,7 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
 
         value.Should().Be("v1");
         _calls.Should().Be(2, "the warm-up ran, then the generator ran and failed");
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.served")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.served")
             .Which.Properties.Should().Contain("reason", "error").And.Contain("cache.name", KnownCacheProviderNames.InMemory);
     }
 
@@ -297,7 +297,7 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
 
         (await Task.WhenAll(first, joined)).Should().Equal("v1", "v1");
         runs.Should().Be(1, "the second caller joined the first one's run");
-        _telemetry.Events.Count(e => e.Name == "cache.fail_safe.served").Should().Be(1, "one activation, however many callers");
+        _telemetry.Events.Count(e => e.Name == "uipath.caching.fail_safe.served").Should().Be(1, "one activation, however many callers");
     }
 
     [Fact]
@@ -326,14 +326,14 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         _clock.Advance(TimeSpan.FromSeconds(2));
 
         (await pending).Should().Be("v1");
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.served" && e.Properties!["reason"] == "timeout");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.served" && e.Properties!["reason"] == "timeout");
         _cache.LateGenerations.Should().Be(1);
 
         release.SetResult("v2");
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
         (await _cache.GetAsync<string>(Key, policy, Ct)).Should().Be("v2", "the late value replaced the entry");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "stored");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "stored");
     }
 
     [Fact]
@@ -365,11 +365,11 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         (await pending).Should().Be("old");
 
         release.SetResult("new");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
         (await cache.GetAsync<string>(Key, policy, Ct)).Should().Be("new");
         fills.Should().Be(2, "both generated values were stored by the shared tier");
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.background")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.background")
             .Which.Properties.Should().Contain("outcome", "stored");
     }
 
@@ -387,7 +387,7 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         release.SetResult("v2");
 
         (await pending).Should().Be("v2");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact]
@@ -422,7 +422,7 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         release.SetResult("v2");
         await _telemetry.Signal.UntilAsync(() => _cache.RunsInFlight == 0, Ct);
 
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served", "nobody was waiting for the fallback");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served", "nobody was waiting for the fallback");
         _cache.LateGenerations.Should().Be(0);
     }
 
@@ -443,8 +443,8 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
 
         (await _cache.GetAsync<string>(Key, policy, Ct)).Should().BeNull();
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
     }
 
     [Fact]
@@ -463,8 +463,8 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
 
         (await _cache.GetOrAddAsync(Key, Throwing, Lifetime, policy, Ct)).Should().Be("v1");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "failed");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "failed");
     }
 
     [Fact]
@@ -480,8 +480,8 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         first.SetResult("late");
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
         (await _cache.GetAsync<string>(Key, policy, Ct)).Should().Be("v2", "the late generator began before v2 was written");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
     }
 
     [Fact]
@@ -495,8 +495,8 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
 
         (await _cache.GetAsync<string>(Key, policy, Ct)).Should().Be("newer");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
     }
 
     [Fact]
@@ -566,8 +566,8 @@ public sealed class MultilayerCacheFailSafeTests : IDisposable
         await _telemetry.Signal.UntilAsync(() => cache.LateGenerations == 0, Ct);
 
         logger.Warnings.Should().Be(served, "a late generator that ends after dispose is not a failure");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
     }
 
     [Fact]

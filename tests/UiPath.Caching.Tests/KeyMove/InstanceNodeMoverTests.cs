@@ -51,6 +51,61 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_mover_of_an_instance_node_counts_each_key_it_moves_by_its_cache()
+    {
+        await using var kit = await CopyingAsync();
+        await AcknowledgeAsync(kit);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k1"), "v1");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k2"), "v2");
+        var node = Node(kit);
+        var moved = new System.Collections.Concurrent.ConcurrentQueue<(string Cache, string Group)>();
+        node.CountMoved = (cache, group) => moved.Enqueue((cache, group));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            moved.Should().Equal(("c1", kit.Group), ("c1", kit.Group));
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_leader_dry_run_of_an_instance_node_reports_the_movable_keys_by_cache()
+    {
+        await using var kit = await CopyingAsync();
+        var state = await AcknowledgeAsync(kit);
+        using var reader = new ProgressReader("group", kit.Group);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k1"), "v1");
+        var names = kit.Placement.Names(RecordSide.Dst);
+        var store = new StateStore(kit.RawDst, names, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), null!, kit.Time);
+        var fence = new LeaseFence(names.Lead(kit.Group).ToString() + ":test", "leader");
+        await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            (await node.LeaderDryRun!(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
+
+            Totals(reader.Observe()).Should().BeEquivalentTo(new Dictionary<string, double> { ["c1"] = 1 });
+            (await kit.RawDst.HashGetAsync(names.DryRun(kit.Group), "c1:movable")).Should().Be((RedisValue)1);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task An_instance_node_drops_a_mirror_left_after_a_lost_state_once_its_source_authority_settled()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -523,6 +578,36 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_leaders_instance_dry_run_stores_and_reports_the_movable_keys_by_cache_and_a_later_run_with_none_clears_them()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        using var reader = new ProgressReader("group", kit.Group);
+        var state = await kit.SeedAsync();
+        var names = kit.Placement.Names(RecordSide.Dst);
+        names.State(kit.Group).Should().Be(kit.StateKey);
+        var store = new StateStore(kit.RawDst, names, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), null!, kit.Time);
+        var fence = new LeaseFence(names.Lead(kit.Group), "leader");
+        await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
+        var space = Space(kit);
+        var owned = new[] { kit.LibraryPrefix + "c1:a", kit.LibraryPrefix + "c1:b" };
+        foreach (var key in owned)
+        {
+            await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "v");
+        }
+
+        (await DryRun(kit, space, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
+        var first = Totals(reader.Observe());
+        var stored = await kit.RawDst.HashGetAsync(names.DryRun(kit.Group), "c1:movable");
+        await kit.RawSrc.KeyDeleteAsync([.. owned.Select(key => Data(kit, RecordSide.Src, key))]);
+        (await DryRun(kit, space, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
+
+        first.Should().BeEquivalentTo(new Dictionary<string, double> { ["c1"] = 2 });
+        stored.Should().Be((RedisValue)2);
+        Totals(reader.Observe()).Should().BeEmpty("the later run found no key to move");
+        (await kit.RawDst.HashExistsAsync(names.DryRun(kit.Group), "c1:movable")).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task An_instance_dry_run_that_meets_an_instance_change_counts_nothing_and_is_unsettled()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -675,8 +760,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
 
     // Unpaced unless a row asks, so a source with many pages never waits on the fake clock.
     private static InstanceDryRun DryRun(
-        TwoServerKit kit, FakeKeySpace space, InstanceMoverSides? sides = null, Func<string, bool>? holdsLease = null, int count = 500, TimeSpan? pace = null, int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields) =>
-        new(sides ?? MoverParts(kit).Sides, group => MoveScan.For(space, group, MoveSide.Standard), group => InstanceKeyOwners.Of(space, group), holdsLease ?? (_ => true), kit.Time, TimeSpan.FromDays(1), pace ?? TimeSpan.Zero, count, maxHashFields);
+        TwoServerKit kit, FakeKeySpace space, InstanceMoverSides? sides = null, Func<string, bool>? holdsLease = null, int count = 500, TimeSpan? pace = null, int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields, bool byCache = false) =>
+        new(sides ?? MoverParts(kit).Sides, group => MoveScan.For(space, group, MoveSide.Standard), group => InstanceKeyOwners.Of(space, group), holdsLease ?? (_ => true), kit.Time, TimeSpan.FromDays(1), pace ?? TimeSpan.Zero, count, maxHashFields, byCache ? group => InstanceKeyOwners.CacheOf(space, group) : null);
+
+    private static Dictionary<string, double> Totals(IEnumerable<(string Name, double Value, IReadOnlyDictionary<string, string?> Tags)> observed) =>
+        observed.Where(m => m.Name == KeyMoveTelemetry.KeysTotalInstrument).ToDictionary(m => m.Tags["cache"]!, m => m.Value);
 
     private static FakeKeySpace Space(TwoServerKit kit)
     {

@@ -79,7 +79,7 @@ public sealed partial class SourceCapabilitiesTests
 
         result.Select(pair => pair.Value).Should().Equal(null, null, replacement, retained, null, replacement);
         source.BatchReads.Should().Be(3);
-        metrics.Count("local_hit").Should().Be(1);
+        metrics.Count(RouterTelemetry.RouterLocalHit).Should().Be(1);
     }
 
     [Theory]
@@ -381,9 +381,9 @@ public sealed partial class SourceCapabilitiesTests
         calls.Should().ContainSingle().Which.Should().Equal(3);
         source.BatchReads.Should().Be(2);
         source.PointReads.Should().Be(2);
-        metrics.Count("local_hit").Should().Be(0);
-        metrics.Count("redis_hit").Should().Be(2);
-        metrics.Count("miss").Should().Be(1);
+        metrics.Count(RouterTelemetry.RouterLocalHit).Should().Be(0);
+        metrics.Count(RouterTelemetry.RouterRedisHit).Should().Be(2);
+        metrics.Count(RouterTelemetry.RouterMiss).Should().Be(1);
     }
 
     [Theory]

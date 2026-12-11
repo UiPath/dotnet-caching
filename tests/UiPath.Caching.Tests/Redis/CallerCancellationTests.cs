@@ -279,7 +279,7 @@ public class CallerCancellationTests(ITestContextAccessor testContextAccessor) :
 
         await acquiring.Invoking(a => a).Should().ThrowAsync<OperationCanceledException>();
         _telemetry.Exceptions.Should().BeEmpty();
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.distributedlock.unavailable");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.distributedlock.unavailable");
     }
 
     [Fact]
@@ -297,7 +297,7 @@ public class CallerCancellationTests(ITestContextAccessor testContextAccessor) :
 
         await acquiring.Invoking(a => a).Should().ThrowAsync<OperationCanceledException>();
         _telemetry.Exceptions.Should().BeEmpty();
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.distributedlock.unavailable");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.distributedlock.unavailable");
     }
 
     [Fact]
@@ -319,7 +319,7 @@ public class CallerCancellationTests(ITestContextAccessor testContextAccessor) :
         _time.Advance(TimeSpan.FromMilliseconds(50));
 
         await acquiring.Invoking(a => a).Should().ThrowAsync<TimeoutException>();
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.factory.timed_out").Which.Properties!["source"].Should().Be("rehydrate-lock");
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.factory.timed_out").Which.Properties!["source"].Should().Be("rehydrate-lock");
     }
 
     [Fact]

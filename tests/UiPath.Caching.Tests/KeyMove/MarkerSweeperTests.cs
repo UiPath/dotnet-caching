@@ -58,7 +58,7 @@ public class MarkerSweeperTests(RedisContainerFixture fixture)
         using var listener = new System.Diagnostics.Metrics.MeterListener();
         listener.InstrumentPublished = (instrument, l2) =>
         {
-            if (instrument.Meter.Name == KeyMoveTelemetry.MeterName && instrument.Name == "cache.keymove.marker_orphans")
+            if (instrument.Meter.Name == KeyMoveTelemetry.MeterName && instrument.Name == KeyMoveTelemetry.MarkerOrphansInstrument)
             {
                 l2.EnableMeasurementEvents(instrument);
             }

@@ -33,7 +33,7 @@ public sealed class KeyMoveMarkerReadTests(RedisFixture fixture)
         }
 
         kit.Schedule.Steps.Should().NotContain(SchedulePointStep.Publish).And.NotContain(SchedulePointStep.CompareDelete).And.NotContain(SchedulePointStep.ReadSource);
-        meter.Count("cache.keymove.superseded_helped").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveSupersededHelped).Should().Be(1);
         kit.Client.Hints.Has("k", kit.Client.PlanFor(write: false).Identity, MoveSide.InPlace).Should().BeTrue("L has just been deleted, so the miss is a fact");
     }
 
@@ -142,7 +142,7 @@ public sealed class KeyMoveMarkerReadTests(RedisFixture fixture)
 
         await create.Should().ThrowAsync<CacheUnavailableException>();
         kit.Schedule.Steps.Count(s => s == SchedulePointStep.Capture).Should().Be(4, "the first run and three helped reruns");
-        meter.Count("cache.keymove.pending_write").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMovePendingWrite).Should().Be(1);
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 }

@@ -54,7 +54,7 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
         var telemetry = (RecordingTelemetryProvider)node.GetRequiredService<ICachingTelemetryProvider>();
         telemetry.MetricRecorded += metric =>
         {
-            if (metric.Name is "cache.peer_refresh.kept" or "cache.peer_refresh.discarded" or "cache.peer_refresh.dropped")
+            if (metric.Name is "uipath.caching.peer_refresh.kept" or "uipath.caching.peer_refresh.discarded" or "uipath.caching.peer_refresh.dropped")
             {
                 signals._refreshed.TrySetResult();
             }

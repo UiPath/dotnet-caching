@@ -116,7 +116,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
         var lease = await sut.TryAcquireAsync("k", TimeSpan.FromSeconds(5), token);
 
         lease.Should().BeNull("Redis unavailability is distinguishable from contention but for the rehydrate coordinator both map to not-acquired — telemetry preserves the distinction");
-        telemetry.Events.Should().Contain(e => e.Name == "cache.distributedlock.unavailable");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.distributedlock.unavailable");
     }
 
     [Fact]
@@ -155,7 +155,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
         var lease = await sut.AcquireAsync("k", TimeSpan.FromSeconds(5), TimeSpan.Zero, token);
 
         lease.Should().BeSameAs(NoOpAsyncDisposable.Instance);
-        telemetry.Events.Should().NotContain(e => e.Name == "cache.distributedlock.timeout",
+        telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.distributedlock.timeout",
             "a single non-blocking try-acquire is not a timeout — callers that need to distinguish acquired from not-acquired should use TryAcquireAsync (clean null return) rather than the no-op sentinel exposed here");
     }
 
@@ -178,7 +178,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
         var lease = await acquiring;
 
         lease.Should().BeSameAs(NoOpAsyncDisposable.Instance);
-        telemetry.Events.Should().Contain(e => e.Name == "cache.distributedlock.timeout");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.distributedlock.timeout");
     }
 
     [Theory]
@@ -397,7 +397,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
             .LockTakeAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), Arg.Any<CommandFlags>())
             .Returns(true);
 
-        var telemetry = new RefusingTelemetryProvider("cache.distributedlock.acquired");
+        var telemetry = new RefusingTelemetryProvider("uipath.caching.distributedlock.acquired");
         var sut = NewLock(redis, telemetry: telemetry);
         var token = testContextAccessor.Current.CancellationToken;
 
@@ -418,7 +418,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
             .LockTakeAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), Arg.Any<CommandFlags>())
             .Returns(false);
 
-        var telemetry = new RefusingTelemetryProvider("cache.distributedlock.timeout");
+        var telemetry = new RefusingTelemetryProvider("uipath.caching.distributedlock.timeout");
         var sut = NewLock(redis, new CacheOptions { DistributedLockPollInterval = TimeSpan.FromMilliseconds(1) }, telemetry);
         var token = testContextAccessor.Current.CancellationToken;
 
@@ -440,7 +440,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
             .LockTakeAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), Arg.Any<CommandFlags>())
             .Returns<Task<bool>>(_ => throw new RedisException("down"));
 
-        var telemetry = new RefusingTelemetryProvider("cache.distributedlock.unavailable", refuseExceptions: true);
+        var telemetry = new RefusingTelemetryProvider("uipath.caching.distributedlock.unavailable", refuseExceptions: true);
         var sut = NewLock(redis, telemetry: telemetry);
 
         var lease = await sut.AcquireAsync("k", TimeSpan.FromSeconds(5), TimeSpan.Zero, testContextAccessor.Current.CancellationToken);
@@ -456,7 +456,7 @@ public class RedisDistributedLockTests(ITestContextAccessor testContextAccessor)
             .LockTakeAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), Arg.Any<CommandFlags>())
             .Returns<Task<bool>>(_ => throw new RedisException("down"));
 
-        var telemetry = new RefusingTelemetryProvider("cache.distributedlock.unavailable", refuseExceptions: true);
+        var telemetry = new RefusingTelemetryProvider("uipath.caching.distributedlock.unavailable", refuseExceptions: true);
         var sut = NewLock(redis, telemetry: telemetry);
 
         var lease = await sut.TryAcquireAsync("k", TimeSpan.FromSeconds(5), testContextAccessor.Current.CancellationToken);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.OpenTelemetry;
@@ -18,8 +19,10 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDispo
     private static readonly object True = true;
     private static readonly object False = false;
 
-    private readonly ActivitySource _activitySource = new(ActivitySourceName);
-    private readonly Meter _meter = new(MeterName);
+    private static readonly string? Version = typeof(CachingTelemetryProvider).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+    private readonly ActivitySource _activitySource = new(ActivitySourceName, Version);
+    private readonly Meter _meter = new(MeterName, Version);
     private readonly Histogram<double> _metric;
     private readonly Counter<long> _events;
     private readonly Counter<long> _exceptions;

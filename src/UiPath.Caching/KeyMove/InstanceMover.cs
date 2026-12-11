@@ -33,6 +33,7 @@ internal sealed class InstanceMover
     internal const string UnavailableAlert = "instance_mover_unavailable";
     internal const string TargetDiffersAlert = "instance_target_differs";
     internal const string HashRefusedAlert = "instance_hash_refused";
+    private const string InstanceRunner = "instance";
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -41,6 +42,7 @@ internal sealed class InstanceMover
     private readonly Func<CancellationToken, Task<StateRecord?>> _readState;
     private readonly InstanceHeadroomGuard _headroom;
     private readonly InstanceMoverOptions _options;
+    private readonly KeyProgress _progress;
     private Pass? _pass;
     private int _unavailable;
     private bool _differing;
@@ -66,6 +68,7 @@ internal sealed class InstanceMover
         _readState = readState ?? throw new ArgumentNullException(nameof(readState));
         _headroom = headroom ?? throw new ArgumentNullException(nameof(headroom));
         _options = options;
+        _progress = new KeyProgress(group, InstanceRunner);
         ScanPlan = MoveScan.HashOf(_scans);
     }
 
@@ -111,7 +114,11 @@ internal sealed class InstanceMover
     /// Drops the pass and the certificate. The host calls it between steps, never while one runs, when this node loses the leader lease, so a later
     /// lease starts a full pass.
     /// </summary>
-    public void Reset() => Drop();
+    public void Reset()
+    {
+        Drop();
+        _progress.Stop();
+    }
 
     private static KeyResult Classify(InstancePromotionOutcome outcome) => outcome switch
     {
@@ -137,6 +144,7 @@ internal sealed class InstanceMover
         if (!IsMovingState(state))
         {
             Drop();
+            _progress.Stop();
             return InstanceMoverStep.Stopped(StateStop);
         }
 
@@ -195,9 +203,13 @@ internal sealed class InstanceMover
 
         var side = state.Direction == MoverPasses.Reverse ? RecordSide.Dst : RecordSide.Src;
         var units = await _sides.Primaries(side, cancellationToken).ConfigureAwait(false);
-        return units.Count == 0
-            ? (null, PrimariesWait)
-            : (new Pass(state, side, confirming, restarts, start, marks, [.. units]), string.Empty);
+        if (units.Count == 0)
+        {
+            return (null, PrimariesWait);
+        }
+
+        _progress.Begin(full: state.State != KeyMoveStates.Done);
+        return (new Pass(state, side, confirming, restarts, start, marks, [.. units]), string.Empty);
     }
 
     private PassMarks Marks() => new(
@@ -297,6 +309,7 @@ internal sealed class InstanceMover
             case KeyResult.Moved:
                 pass.Moved++;
                 Certificate = null;
+                Count(state, logical, moved: true);
                 break;
             case KeyResult.Settled:
                 break;
@@ -305,11 +318,13 @@ internal sealed class InstanceMover
             case KeyResult.Rolled:
                 _sides.Rolls.Report(_group, logical, outcome == InstancePromotionOutcome.SourceRolled ? pass.Side : Other(pass.Side));
                 Fail(pass);
+                Count(state, logical, moved: false);
                 break;
             default:
                 pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
                 pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
                 Fail(pass);
+                Count(state, logical, moved: false);
                 break;
         }
 
@@ -348,6 +363,22 @@ internal sealed class InstanceMover
         }
     }
 
+    // The counts by cache of the moving passes; the sweep after done only retires keys already moved.
+    private void Count(StateRecord state, string logical, bool moved)
+    {
+        if (state.State == KeyMoveStates.Done)
+        {
+            return;
+        }
+
+        var cache = _options.CacheOf?.Invoke(logical) ?? string.Empty;
+        _progress.Found(cache, moved);
+        if (moved)
+        {
+            _options.Moved?.Invoke(cache);
+        }
+    }
+
     // A pass that fails a key withdraws the certificate at once, not only at its end.
     private void Fail(Pass pass)
     {
@@ -368,6 +399,7 @@ internal sealed class InstanceMover
         }
 
         var ended = pass.Summary();
+        _progress.End();
         ReportDiffers(ended);
         ReportHashRefused(ended);
         var clean = ended.Counted && ended.Failed == 0;

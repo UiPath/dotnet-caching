@@ -361,7 +361,7 @@ public sealed partial class SourceCapabilitiesTests
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         source.AfterPointRead = caller.Cancel;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => node.Cache.TryGetAsync("key", caller.Token).AsTask());
-        meter.Count("stale_served").Should().Be(1);
+        meter.Count(RouterTelemetry.RouterStaleServed).Should().Be(1);
     }
 
     [Fact]
@@ -435,7 +435,7 @@ public sealed partial class SourceCapabilitiesTests
             Ct);
 
         result.Select(pair => pair.Value).Should().Equal(winner, winner);
-        meter.Count("local_hit").Should().Be(1);
+        meter.Count(RouterTelemetry.RouterLocalHit).Should().Be(1);
     }
 
     [Fact]

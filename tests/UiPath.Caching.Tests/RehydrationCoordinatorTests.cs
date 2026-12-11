@@ -91,7 +91,7 @@ public class RehydrationCoordinatorTests
         triggered.Should().BeTrue();
         _clock.Advance(TimeSpan.FromSeconds(2));
         await sut.Completion;
-        telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.timed_out");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.timed_out");
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class RehydrationCoordinatorTests
 
         triggered.Should().BeTrue();
         await sut.Completion;
-        telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.failed");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.failed");
     }
 
     [Fact]
@@ -139,8 +139,8 @@ public class RehydrationCoordinatorTests
         triggered.Should().BeTrue();
         _clock.Advance(TimeSpan.FromSeconds(1));
         await sut.Completion;
-        telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.deduped");
-        var timedOut = telemetry.Events.SingleOrDefault(e => e.Name == "cache.factory.timed_out");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.deduped");
+        var timedOut = telemetry.Events.SingleOrDefault(e => e.Name == "uipath.caching.factory.timed_out");
         timedOut.Should().NotBeNull("the FactoryTimeout helper emits timed_out when the acquire exceeds the bound");
         timedOut!.Properties.Should().ContainKey("source").WhoseValue.Should().Be(
             "rehydrate-lock",
@@ -315,7 +315,7 @@ public class RehydrationCoordinatorTests
         distributedLock.TryAcquireAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(Substitute.For<IAsyncDisposable>());
 
-        var telemetry = new RefusingTelemetryProvider("cache.rehydrate.triggered");
+        var telemetry = new RefusingTelemetryProvider("uipath.caching.rehydrate.triggered");
         var sut = NewCoordinator(distributedLock, telemetry);
         var rehydrated = new TaskCompletionSource();
 
@@ -337,8 +337,8 @@ public class RehydrationCoordinatorTests
     }
 
     [Theory]
-    [InlineData("cache.rehydrate.timed_out")]
-    [InlineData("cache.rehydrate.failed")]
+    [InlineData("uipath.caching.rehydrate.timed_out")]
+    [InlineData("uipath.caching.rehydrate.failed")]
     public async Task SpawnAsync_keeps_the_locks_for_the_cooldown_when_the_telemetry_sink_refuses_the_outcome_event(string refusedEvent)
     {
         // The draining probe gets its own handle, or it would dispose the one under test.
@@ -358,7 +358,7 @@ public class RehydrationCoordinatorTests
             policy,
             Duration,
             "cache",
-            refusedEvent == "cache.rehydrate.failed"
+            refusedEvent == "uipath.caching.rehydrate.failed"
                 ? (_, _) => ValueTask.FromException(new InvalidOperationException("factory failed"))
                 : async (_, ct) => await new TaskCompletionSource().Task.WaitAsync(ct));
 
@@ -406,7 +406,7 @@ public class RehydrationCoordinatorTests
             }).Should().BeTrue();
 
         await sut.Completion;
-        telemetry.Events.Single(e => e.Name == "cache.rehydrate.failed").Properties!["adopted"].Should().Be("1");
+        telemetry.Events.Single(e => e.Name == "uipath.caching.rehydrate.failed").Properties!["adopted"].Should().Be("1");
         var lockOfAdopted = handles.Single(h => h.Key.Contains("adopted", StringComparison.Ordinal)).Value;
         var lockOfGenerated = handles.Single(h => h.Key.Contains("generated", StringComparison.Ordinal)).Value;
         await lockOfAdopted.Received(1).DisposeAsync();
@@ -450,7 +450,7 @@ public class RehydrationCoordinatorTests
         {
             sut.TryTrigger(backedOff, aged, policy, Duration, "cache", (_, _) => throw new InvalidOperationException("boom")).Should().BeTrue();
             await sut.Completion;
-            telemetry.Events.Count(e => e.Name == "cache.rehydrate.failed").Should().Be(failures);
+            telemetry.Events.Count(e => e.Name == "uipath.caching.rehydrate.failed").Should().Be(failures);
         }
 
         sut.TryTriggerBatch(
@@ -464,7 +464,7 @@ public class RehydrationCoordinatorTests
                 throw new InvalidOperationException("upstream is down");
             }).Should().BeTrue();
         await sut.Completion;
-        telemetry.Events.Count(e => e.Name == "cache.rehydrate.failed").Should().Be(5);
+        telemetry.Events.Count(e => e.Name == "uipath.caching.rehydrate.failed").Should().Be(5);
 
         var lockOfFresh = expiries.Single(e => e.Key.Contains("fresh", StringComparison.Ordinal));
         lockOfFresh.Value.Should().Be(TimeSpan.FromSeconds(302 + 1), "the retained lock reflects the generated key's own count of zero, not the adopted key's cap");
@@ -500,7 +500,7 @@ public class RehydrationCoordinatorTests
         time.Advance(TimeSpan.FromMilliseconds(1));
         token.IsCancellationRequested.Should().BeTrue();
         await sut.Completion;
-        telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.timed_out");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.timed_out");
     }
 
     private static CachePolicy RehydratePolicy(

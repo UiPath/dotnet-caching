@@ -11,8 +11,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 {
     private const string MovedField = "moved";
     private const string OomSkipField = "skipped:oom";
-    private const string HealthMetric = "move_health";
-    private const string PauseMetric = "move_paused";
+    private const string HealthMetric = RouterTelemetry.KeyMoveMoverHealth;
+    private const string PauseMetric = RouterTelemetry.KeyMoveMoverPaused;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -242,9 +242,9 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
         seen.Should().Contain((HealthMetric, "state=amber"));
         seen.Should().Contain((HealthMetric, "state=red"));
-        seen.Should().Contain(("move_rate_changes", "direction=down"));
+        seen.Should().Contain((RouterTelemetry.KeyMoveRateChanges, "direction=down"));
         seen.Should().Contain((PauseMetric, "reason=red"));
-        seen.Where(s => s.Name is PauseMetric or HealthMetric or "move_rate_changes").Select(s => s.Tag).Should().OnlyContain(t => t.StartsWith("reason=", StringComparison.Ordinal) || t.StartsWith("state=", StringComparison.Ordinal) || t.StartsWith("direction=", StringComparison.Ordinal));
+        seen.Where(s => s.Name is PauseMetric or HealthMetric or RouterTelemetry.KeyMoveRateChanges).Select(s => s.Tag).Should().OnlyContain(t => t.StartsWith("reason=", StringComparison.Ordinal) || t.StartsWith("state=", StringComparison.Ordinal) || t.StartsWith("direction=", StringComparison.Ordinal));
     }
 
     [Fact]

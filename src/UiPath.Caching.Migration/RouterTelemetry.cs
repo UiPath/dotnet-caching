@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
 
 namespace UiPath.Caching.Migration;
 
@@ -8,32 +9,77 @@ internal static class RouterTelemetry
 {
     public const string MeterName = "UiPath.Caching.Migration";
 
-    private static readonly Meter RouterMeter = new(MeterName);
+    // Instrument names. Every name the library gives an instrument starts with uipath.caching.
+    internal const string RouterLocalHit = "uipath.caching.router.local_hit";
+    internal const string RouterRedisHit = "uipath.caching.router.redis_hit";
+    internal const string RouterStaleServed = "uipath.caching.router.stale_served";
+    internal const string RouterMiss = "uipath.caching.router.miss";
+    internal const string RouterFactoryRuns = "uipath.caching.router.factory_runs";
+    internal const string RouterUnavailable = "uipath.caching.router.unavailable";
+    internal const string RouterUnreadable = "uipath.caching.router.unreadable";
+    internal const string RouterPublishFailed = "uipath.caching.router.publish_failed";
+    internal const string RouterPending = "uipath.caching.router.pending";
+    internal const string RouterModeChange = "uipath.caching.router.mode_change";
+    internal const string RouterLeaveTimedOut = "uipath.caching.router.leave_timed_out";
+    internal const string RouterCleanupTimedOut = "uipath.caching.router.cleanup_timed_out";
+    internal const string RouterLibraryStartFailed = "uipath.caching.router.library_start_failed";
+    internal const string RouterBridge = "uipath.caching.router.bridge";
+    internal const string RouterFormatSwitchHeld = "uipath.caching.router.format_switch_held";
+    internal const string KeyMoveKeysSkipped = "uipath.caching.keymove.keys_skipped";
+    internal const string KeyMoveUnitsActive = "uipath.caching.keymove.units_active";
+    internal const string KeyMoveLeaseTakeovers = "uipath.caching.keymove.lease_takeovers";
+    internal const string KeyMoveMoverPaused = "uipath.caching.keymove.mover_paused";
+    internal const string KeyMoveRateChanges = "uipath.caching.keymove.rate_changes";
+    internal const string KeyMoveMoverHealth = "uipath.caching.keymove.mover_health";
+    internal const string KeyMoveWriteReleaseFailed = "uipath.caching.keymove.write_release_failed";
+    internal const string KeyMoveKeysMoved = "uipath.caching.keymove.keys_moved";
+    internal const string KeyMoveMergeBlocked = "uipath.caching.keymove.merge_blocked";
+    internal const string KeyMoveVersionDeleteFailed = "uipath.caching.keymove.version_delete_failed";
+    internal const string KeyMoveCaptureSlow = "uipath.caching.keymove.capture_slow";
+    internal const string KeyMoveFenceRefused = "uipath.caching.keymove.fence_refused";
+    internal const string KeyMoveGateClosed = "uipath.caching.keymove.gate_closed";
+    internal const string KeyMoveIdentityRerun = "uipath.caching.keymove.identity_rerun";
+    internal const string KeyMovePromotionAbandoned = "uipath.caching.keymove.promotion_abandoned";
+    internal const string KeyMovePromotionExpiring = "uipath.caching.keymove.promotion_expiring";
+    internal const string KeyMoveRetryExhausted = "uipath.caching.keymove.retry_exhausted";
+    internal const string KeyMoveRetrySuperseded = "uipath.caching.keymove.retry_superseded";
+    internal const string KeyMoveUnreadableSource = "uipath.caching.keymove.unreadable_source";
+    internal const string KeyMoveReverseCreateCrossSlot = "uipath.caching.keymove.reverse_create_cross_slot";
+    internal const string KeyMoveReverseCreateUndoFailed = "uipath.caching.keymove.reverse_create_undo_failed";
+    internal const string KeyMovePendingWrite = "uipath.caching.keymove.pending_write";
+    internal const string KeyMoveMarkerKeyTooLong = "uipath.caching.keymove.marker_key_too_long";
+    internal const string KeyMoveSupersededHelped = "uipath.caching.keymove.superseded_helped";
+    internal const string KeyMoveUnmarkDropped = "uipath.caching.keymove.unmark_dropped";
+    internal const string KeyMoveMarkerCapacity = "uipath.caching.keymove.marker_capacity";
+    internal const string KeyMoveMarkerLate = "uipath.caching.keymove.marker_late";
+    internal const string KeyMoveMarkerNoBinding = "uipath.caching.keymove.marker_no_binding";
+
+    private static readonly Meter RouterMeter = new(MeterName, typeof(RouterTelemetry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
     private static readonly ConcurrentDictionary<string, Counter<long>> MoveCounters = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Counter<long>> MarkerCounters = new(StringComparer.Ordinal);
-    private static readonly Counter<long> MoverSkipped = RouterMeter.CreateCounter<long>("move_skipped");
-    private static readonly UpDownCounter<long> MoverUnits = RouterMeter.CreateUpDownCounter<long>("move_units_active");
-    private static readonly Counter<long> MoverTakeovers = RouterMeter.CreateCounter<long>("move_lease_takeovers");
-    private static readonly Counter<long> MoverPaused = RouterMeter.CreateCounter<long>("move_paused");
-    private static readonly Counter<long> MoverRateChange = RouterMeter.CreateCounter<long>("move_rate_changes");
-    private static readonly Counter<long> MoverHealth = RouterMeter.CreateCounter<long>("move_health");
-    private static readonly Counter<long> MoveWriteReleaseFailed = RouterMeter.CreateCounter<long>("move_write_release_failed");
-    private static readonly Counter<long> LocalHit = RouterMeter.CreateCounter<long>("local_hit");
-    private static readonly Counter<long> RedisHit = RouterMeter.CreateCounter<long>("redis_hit");
-    private static readonly Counter<long> Stale = RouterMeter.CreateCounter<long>("stale_served");
-    private static readonly Counter<long> Miss = RouterMeter.CreateCounter<long>("miss");
-    private static readonly Counter<long> FactoryRuns = RouterMeter.CreateCounter<long>("factory_runs");
-    private static readonly Counter<long> Unavailable = RouterMeter.CreateCounter<long>("unavailable");
-    private static readonly Counter<long> Unreadable = RouterMeter.CreateCounter<long>("unreadable");
-    private static readonly Counter<long> PublishFailed = RouterMeter.CreateCounter<long>("publish_failed");
-    private static readonly Counter<long> Pending = RouterMeter.CreateCounter<long>("pending");
-    private static readonly Counter<long> ModeChange = RouterMeter.CreateCounter<long>("mode_change");
-    private static readonly Counter<long> LeaveTimedOut = RouterMeter.CreateCounter<long>("leave_timed_out");
-    private static readonly Counter<long> CleanupTimedOut = RouterMeter.CreateCounter<long>("cleanup_timed_out");
-    private static readonly Counter<long> LibraryStartFailed = RouterMeter.CreateCounter<long>("library_start_failed");
-    private static readonly Counter<long> Bridge = RouterMeter.CreateCounter<long>("bridge");
-    private static readonly Counter<long> FormatSwitchHeld = RouterMeter.CreateCounter<long>("format_switch_held");
+    private static readonly Counter<long> MoverSkipped = RouterMeter.CreateCounter<long>(KeyMoveKeysSkipped);
+    private static readonly UpDownCounter<long> MoverUnits = RouterMeter.CreateUpDownCounter<long>(KeyMoveUnitsActive);
+    private static readonly Counter<long> MoverTakeovers = RouterMeter.CreateCounter<long>(KeyMoveLeaseTakeovers);
+    private static readonly Counter<long> MoverPaused = RouterMeter.CreateCounter<long>(KeyMoveMoverPaused);
+    private static readonly Counter<long> MoverRateChange = RouterMeter.CreateCounter<long>(KeyMoveRateChanges);
+    private static readonly Counter<long> MoverHealth = RouterMeter.CreateCounter<long>(KeyMoveMoverHealth);
+    private static readonly Counter<long> MoveWriteReleaseFailed = RouterMeter.CreateCounter<long>(KeyMoveWriteReleaseFailed);
+    private static readonly Counter<long> LocalHit = RouterMeter.CreateCounter<long>(RouterLocalHit);
+    private static readonly Counter<long> RedisHit = RouterMeter.CreateCounter<long>(RouterRedisHit);
+    private static readonly Counter<long> Stale = RouterMeter.CreateCounter<long>(RouterStaleServed);
+    private static readonly Counter<long> Miss = RouterMeter.CreateCounter<long>(RouterMiss);
+    private static readonly Counter<long> FactoryRuns = RouterMeter.CreateCounter<long>(RouterFactoryRuns);
+    private static readonly Counter<long> Unavailable = RouterMeter.CreateCounter<long>(RouterUnavailable);
+    private static readonly Counter<long> Unreadable = RouterMeter.CreateCounter<long>(RouterUnreadable);
+    private static readonly Counter<long> PublishFailed = RouterMeter.CreateCounter<long>(RouterPublishFailed);
+    private static readonly Counter<long> Pending = RouterMeter.CreateCounter<long>(RouterPending);
+    private static readonly Counter<long> ModeChange = RouterMeter.CreateCounter<long>(RouterModeChange);
+    private static readonly Counter<long> LeaveTimedOut = RouterMeter.CreateCounter<long>(RouterLeaveTimedOut);
+    private static readonly Counter<long> CleanupTimedOut = RouterMeter.CreateCounter<long>(RouterCleanupTimedOut);
+    private static readonly Counter<long> LibraryStartFailed = RouterMeter.CreateCounter<long>(RouterLibraryStartFailed);
+    private static readonly Counter<long> Bridge = RouterMeter.CreateCounter<long>(RouterBridge);
+    private static readonly Counter<long> FormatSwitchHeld = RouterMeter.CreateCounter<long>(RouterFormatSwitchHeld);
 
     public static void CountLocalHit(string cache, string group, Route route) => Add(LocalHit, cache, group, route.Path, route.Reason);
 
@@ -72,40 +118,40 @@ internal static class RouterTelemetry
         }
     }
 
-    /// <summary>A counter of the key move data path: <c>capture_slow</c>, <c>fence_refused</c>, <c>gate_closed</c>, <c>promotion_expiring</c>, <c>identity_rerun</c>, <c>retry_exhausted</c>, <c>unreadable_source</c>.</summary>
-    public static void CountMove(string counter, string cache, string group)
+    /// <summary>A counter of the key move data path, by one of the <c>KeyMove</c> name constants above.</summary>
+    public static void CountMove(string instrument, string cache, string group)
     {
-        var made = MoveCounters.GetOrAdd(counter, name => RouterMeter.CreateCounter<long>("move_" + name));
+        var made = MoveCounters.GetOrAdd(instrument, name => RouterMeter.CreateCounter<long>(name));
         if (made.Enabled)
         {
             made.Add(1, new TagList { { "cache", cache }, { "group", group } });
         }
     }
 
-    /// <summary>A key move counter that also says why, as <c>merge_blocked</c> does: <c>changing</c>, <c>too_large</c>, <c>unreadable</c> or <c>src_residue</c>.</summary>
-    public static void CountMove(string counter, string cache, string group, string reason)
+    /// <summary>A key move counter that also says why, as <c>uipath.caching.keymove.merge_blocked</c> does: <c>changing</c>, <c>too_large</c>, <c>unreadable</c> or <c>src_residue</c>.</summary>
+    public static void CountMove(string instrument, string cache, string group, string reason)
     {
-        var made = MoveCounters.GetOrAdd(counter, name => RouterMeter.CreateCounter<long>("move_" + name));
+        var made = MoveCounters.GetOrAdd(instrument, name => RouterMeter.CreateCounter<long>(name));
         if (made.Enabled)
         {
             made.Add(1, new TagList { { "cache", cache }, { "group", group }, { "reason", reason } });
         }
     }
 
-    /// <summary>A counter of the supersession marker, named <c>cache.keymove.</c> and the counter: <c>unmark_dropped</c>, <c>superseded_helped</c>, <c>pending_write</c>, <c>marker_capacity</c>.</summary>
-    public static void CountMarker(string counter, string cache, string group)
+    /// <summary>A counter of the supersession marker, by one of the <c>KeyMove</c> name constants above.</summary>
+    public static void CountMarker(string instrument, string cache, string group)
     {
-        var made = MarkerCounters.GetOrAdd(counter, name => RouterMeter.CreateCounter<long>("cache.keymove." + name));
+        var made = MarkerCounters.GetOrAdd(instrument, name => RouterMeter.CreateCounter<long>(name));
         if (made.Enabled)
         {
             made.Add(1, new TagList { { "cache", cache }, { "group", group } });
         }
     }
 
-    /// <summary>The mover moved a key: <c>move_moved</c>.</summary>
-    public static void CountMoverMoved(string cache, string group) => CountMove("moved", cache, group);
+    /// <summary>The mover moved a key: <c>uipath.caching.keymove.keys_moved</c>.</summary>
+    public static void CountMoverMoved(string cache, string group) => CountMove(KeyMoveKeysMoved, cache, group);
 
-    /// <summary>The mover left a key in an accepted class or for its next pass: <c>move_skipped</c> with a <c>reason</c> tag, which is a bounded set and never a key.</summary>
+    /// <summary>The mover left a key in an accepted class or for its next pass: <c>uipath.caching.keymove.keys_skipped</c> with a <c>reason</c> tag, which is a bounded set and never a key.</summary>
     public static void CountMoverSkipped(string cache, string group, string reason, long count = 1)
     {
         if (MoverSkipped.Enabled)
@@ -114,13 +160,13 @@ internal static class RouterTelemetry
         }
     }
 
-    /// <summary>A scan unit of the mover started (+1) or stopped (-1) on this node: <c>move_units_active</c>.</summary>
+    /// <summary>A scan unit of the mover started (+1) or stopped (-1) on this node: <c>uipath.caching.keymove.units_active</c>.</summary>
     public static void AddMoverUnits(int delta, string group) => MoverUnits.Add(delta, new TagList { { "group", group } });
 
-    /// <summary>A runner took over a unit with a cursor a lapsed lease left behind: <c>move_lease_takeovers</c>.</summary>
+    /// <summary>A runner took over a unit with a cursor a lapsed lease left behind: <c>uipath.caching.keymove.lease_takeovers</c>.</summary>
     public static void CountMoverLeaseTakeover(string group) => MoverTakeovers.Add(1, new TagList { { "group", group } });
 
-    /// <summary>The mover paused: <c>move_paused</c> with a <c>reason</c> tag from the bounded set <c>red</c>, <c>memory_ceiling</c>, <c>memory_growth</c>, <c>evicted</c>, <c>oom_backoff</c>, <c>schedule</c>, <c>noeviction</c>, <c>pacing</c> (a unit waiting out its rate for more than a few polls).</summary>
+    /// <summary>The mover paused: <c>uipath.caching.keymove.mover_paused</c> with a <c>reason</c> tag from the bounded set <c>red</c>, <c>memory_ceiling</c>, <c>memory_growth</c>, <c>evicted</c>, <c>oom_backoff</c>, <c>schedule</c>, <c>noeviction</c>, <c>pacing</c> (a unit waiting out its rate for more than a few polls).</summary>
     public static void CountMoverPaused(string reason)
     {
         if (MoverPaused.Enabled)
@@ -129,7 +175,7 @@ internal static class RouterTelemetry
         }
     }
 
-    /// <summary>A unit's rate went <c>up</c> or <c>down</c>: <c>move_rate_changes</c> with a <c>direction</c> tag. (The router has no gauges, so the rate shows as its changes.)</summary>
+    /// <summary>A unit's rate went <c>up</c> or <c>down</c>: <c>uipath.caching.keymove.rate_changes</c> with a <c>direction</c> tag. (The router has no gauges, so the rate shows as its changes.)</summary>
     public static void CountMoverRateChange(string direction)
     {
         if (MoverRateChange.Enabled)
@@ -138,7 +184,7 @@ internal static class RouterTelemetry
         }
     }
 
-    /// <summary>One reading of the mover's health: <c>move_health</c> with a <c>state</c> tag (<c>green</c>, <c>amber</c> or <c>red</c>).</summary>
+    /// <summary>One reading of the mover's health: <c>uipath.caching.keymove.mover_health</c> with a <c>state</c> tag (<c>green</c>, <c>amber</c> or <c>red</c>).</summary>
     public static void CountMoverHealth(string state)
     {
         if (MoverHealth.Enabled)

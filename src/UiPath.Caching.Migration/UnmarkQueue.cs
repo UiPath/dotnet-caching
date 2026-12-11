@@ -89,7 +89,7 @@ internal sealed class UnmarkQueue(TimeProvider clock, KeyMoveOptions options, Fu
         }
     }
 
-    private static void Drop(string cache, string group) => RouterTelemetry.CountMarker("unmark_dropped", cache, group);
+    private static void Drop(string cache, string group) => RouterTelemetry.CountMarker(RouterTelemetry.KeyMoveUnmarkDropped, cache, group);
 
     private long Ticks(TimeSpan span) => (long)(span.TotalSeconds * clock.TimestampFrequency);
 

@@ -206,9 +206,9 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
                 await h.StoreWindowedAsync(raw, "A");
                 h.Time.Advance(TimeSpan.FromSeconds(1.9));
                 (await node.Cache.GetOrAddAsync<string>(key, (Func<CancellationToken, Task<string?>>)Nothing, shortLife, Ct)).Should().Be("G", "the local copy answers");
-                await EventAsync(node, "cache.rehydrate.succeeded");
+                await EventAsync(node, "uipath.caching.rehydrate.succeeded");
                 generated.Should().Be(1, "the wrapper offers no adoption read");
-                node.Telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted");
+                node.Telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted");
                 node.Entry(key).Should().NotBeAssignableTo<ObservedEntry>("no entry came from a read of the frame");
                 // The copy is gone after its life; the next read of the key goes through the wrapper and keeps nothing.
                 h.Time.Advance(Passed);
@@ -234,7 +234,7 @@ public sealed class ForwardingTierIntegrationTests(RedisContainerFixture fixture
                 await h.StoreWindowedAsync(raw, "A");
                 node.Deliver(node.PeerEvents.Create(KnownCacheProviderNames.InMemoryRedis, KnownEventTypes.CacheSet, new CacheEventData(key.Name)));
                 await CachePeers.Reported(node.Cache, node.Telemetry, 1);
-                node.Telemetry.Metrics.Should().ContainSingle(m => m.Name == "cache.peer_refresh.dropped" && m.Properties!["reason"] == "not_kept");
+                node.Telemetry.Metrics.Should().ContainSingle(m => m.Name == "uipath.caching.peer_refresh.dropped" && m.Properties!["reason"] == "not_kept");
                 value = "A";
                 break;
             default:

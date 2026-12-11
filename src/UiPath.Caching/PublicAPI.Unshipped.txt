@@ -35,13 +35,13 @@ UiPath.Caching.Redis.RedisConnectionOptions.ConnectTimeout.set -> void
 UiPath.Caching.Redis.RedisConnectionOptions.SyncTimeout.get -> System.TimeSpan?
 UiPath.Caching.Redis.RedisConnectionOptions.SyncTimeout.set -> void
 const UiPath.Caching.Metrics.FormatBlockers = "Caching.Stats.FormatBlockers" -> string!
-const UiPath.Caching.Metrics.FormatEffective = "cache.format.effective" -> string!
-const UiPath.Caching.Metrics.FormatFallback = "cache.format.fallback" -> string!
-const UiPath.Caching.Metrics.FormatNodes = "cache.format.nodes" -> string!
-const UiPath.Caching.Metrics.FormatViewAge = "cache.format.view.age" -> string!
-const UiPath.Caching.Metrics.SerializerRead = "cache.serializer.read" -> string!
-const UiPath.Caching.Metrics.SerializerRewrite = "cache.serializer.rewrite" -> string!
-const UiPath.Caching.Metrics.SerializerWrite = "cache.serializer.write" -> string!
+const UiPath.Caching.Metrics.FormatEffective = "uipath.caching.format.effective" -> string!
+const UiPath.Caching.Metrics.FormatFallback = "uipath.caching.format.fallback" -> string!
+const UiPath.Caching.Metrics.FormatNodes = "uipath.caching.format.nodes" -> string!
+const UiPath.Caching.Metrics.FormatViewAge = "uipath.caching.format.view.age" -> string!
+const UiPath.Caching.Metrics.SerializerRead = "uipath.caching.serializer.read" -> string!
+const UiPath.Caching.Metrics.SerializerRewrite = "uipath.caching.serializer.rewrite" -> string!
+const UiPath.Caching.Metrics.SerializerWrite = "uipath.caching.serializer.write" -> string!
 UiPath.Caching.Redis.RedisCacheProvider.CountFormatsAsync(string! keyPattern, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, long>!>!
 static UiPath.Caching.Config.EventFormatBuilderExtensions.AddEventFormat(this UiPath.Caching.Config.ICachingBuilder! builder, string! name, int formatId, System.Func<System.IServiceProvider!, UiPath.Caching.Broadcast.IEventFormatterProxy<UiPath.Caching.Broadcast.ICacheEvent!>!>! factory, bool write) -> UiPath.Caching.Config.ICachingBuilder!
 UiPath.Caching.Config.EventFormatBuilderExtensions
@@ -131,8 +131,8 @@ UiPath.Caching.Redis.FormatSweepReport.Unreadable.init -> void
 UiPath.Caching.Redis.RedisCacheProvider.CountFormatsByReasonAsync(UiPath.Caching.CacheKey keyPattern, string! group, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Redis.FormatInventoryReport!>!
 UiPath.Caching.Redis.RedisCacheProvider.CountFormatsByReasonAsync(UiPath.Caching.CacheKey keyPattern, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Redis.FormatInventoryReport!>!
 UiPath.Caching.Redis.RedisCacheProvider.SweepFormatsAsync<T>(UiPath.Caching.CacheKey keyPattern, UiPath.Caching.Redis.FormatSweepOptions! options, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Redis.FormatSweepReport!>!
-const UiPath.Caching.Metrics.FormatInventory = "cache.format.inventory" -> string!
-const UiPath.Caching.Metrics.FormatSweep = "cache.format.sweep" -> string!
+const UiPath.Caching.Metrics.FormatInventory = "uipath.caching.format.inventory" -> string!
+const UiPath.Caching.Metrics.FormatSweep = "uipath.caching.format.sweep" -> string!
 UiPath.Caching.Redis.RedisKeyFormat
 UiPath.Caching.Redis.RedisKeyFormat.Build(string! app, string! keyspace, string! name) -> StackExchange.Redis.RedisKey
 UiPath.Caching.Redis.RedisKeyFormat.Id.get -> string!

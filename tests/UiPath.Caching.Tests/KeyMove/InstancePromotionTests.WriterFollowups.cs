@@ -7,8 +7,8 @@ namespace UiPath.Caching.Tests.KeyMove;
 // The writer's default outcome, its breaker blame, its telemetry and its hold on a move that lost a witness or token; a promotion whose replica wait is cancelled.
 public sealed partial class InstancePromotionTests
 {
-    private const string BusyInstrument = "cache.keymove.witness_busy";
-    private const string BrokenInstrument = "cache.keymove.contract_broken";
+    private const string BusyInstrument = KeyMoveTelemetry.WitnessBusyInstrument;
+    private const string BrokenInstrument = KeyMoveTelemetry.ContractBrokenInstrument;
     private const string NoReply = "Timeout awaiting the reply.";
     private const string NewMoveId = "another-move";
     private const string ReadOnlyReply = "READONLY You can't write against a read only replica.";

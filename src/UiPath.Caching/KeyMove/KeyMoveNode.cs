@@ -94,6 +94,9 @@ internal sealed partial class KeyMoveNode
 
     internal Func<StateStore, string, string, LeaseFence, CancellationToken, Task<bool>>? StartDryRun { get; set; }
 
+    /// <summary>Counts a key the instance mover moved, by cache and group, on the same counter as the in-place mover.</summary>
+    internal Action<string, string>? CountMoved { get; set; }
+
     internal KeyMoveSetup Setup => _setup;
 
     internal GroupGate Groups => _groups;

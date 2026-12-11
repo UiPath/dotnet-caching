@@ -271,7 +271,7 @@ public class MultilayerCacheBackgroundWriteTests
         h.Local("k").Should().Be("v");
         h.Clock.Advance(TimeSpan.FromSeconds(2));
         h.Local("k").Should().BeNull();
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]
@@ -284,7 +284,7 @@ public class MultilayerCacheBackgroundWriteTests
         await h.SettledAsync();
 
         h.Log.Should().Equal("write:k=v");
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
         h.Clock.Advance(TimeSpan.FromSeconds(31));
         h.Local("k").Should().BeNull();
     }
@@ -298,7 +298,7 @@ public class MultilayerCacheBackgroundWriteTests
         (await h.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
         await h.SettledAsync();
 
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
         h.Clock.Advance(TimeSpan.FromMinutes(5));
         h.Local("k").Should().Be("v");
     }
@@ -312,7 +312,7 @@ public class MultilayerCacheBackgroundWriteTests
         (await h.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
         await h.SettledAsync();
 
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]
@@ -827,8 +827,8 @@ public class MultilayerCacheBackgroundWriteTests
         // The drain_cancelled event is sent after the write leaves the in-flight count.
         await h.UntilAsync(() => Failures(h.Telemetry, "drain_cancelled") > 0);
 
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "drain_cancelled"), Arg.Any<TelemetryTags<double>>());
-        h.Telemetry.DidNotReceive().TrackEvent("cache.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "write"), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "drain_cancelled"), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.DidNotReceive().TrackEvent("uipath.caching.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "write"), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]
@@ -844,8 +844,8 @@ public class MultilayerCacheBackgroundWriteTests
         // The drain_cancelled event is sent after the write leaves the in-flight count.
         await h.UntilAsync(() => Failures(h.Telemetry, "drain_cancelled") > 0);
 
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "drain_cancelled"), Arg.Any<TelemetryTags<double>>());
-        h.Telemetry.DidNotReceive().TrackEvent("cache.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "write"), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "drain_cancelled"), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.DidNotReceive().TrackEvent("uipath.caching.background_write.failed", Arg.Is<TelemetryTags<string>>(t => Stage(t) == "write"), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]
@@ -957,7 +957,7 @@ public class MultilayerCacheBackgroundWriteTests
         h.Local("k").Should().Be("v");
         h.Clock.Advance(TimeSpan.FromSeconds(2));
         h.Local("k").Should().BeNull();
-        h.Telemetry.Received(1).TrackEvent("cache.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.background_write.failed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]
@@ -1031,7 +1031,7 @@ public class MultilayerCacheBackgroundWriteTests
 
     private static int Failures<T>(T telemetry, string stage)
         where T : class =>
-        telemetry.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "TrackEvent" && c.GetArguments() is ["cache.background_write.failed", TelemetryTags<string> tags, ..] && Stage(tags) == stage);
+        telemetry.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "TrackEvent" && c.GetArguments() is ["uipath.caching.background_write.failed", TelemetryTags<string> tags, ..] && Stage(tags) == stage);
 
 
 

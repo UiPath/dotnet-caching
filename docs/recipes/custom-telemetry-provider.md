@@ -78,7 +78,7 @@ services.AddCaching(
 
 The interface takes tag bags as `TelemetryTags<T>`, a struct that holds up to nine pairs inline, so the hot path is allocation-free when telemetry is disabled. Materializing the tags into a `Dictionary` is only paid when you actually forward the event. If your host telemetry can enumerate `KeyValuePair` pairs directly, skip the dict materialization entirely.
 
-The `eventName` parameter on `TrackEvent` is the library's event name (e.g. `cache.miss`, `cache.write`, `cache.distributedlock.unavailable`). Filter by name if you only want a subset of events forwarded.
+The `eventName` parameter on `TrackEvent` is the library's event name (e.g. `cache.miss`, `cache.write`, `uipath.caching.distributedlock.unavailable`). Filter by name if you only want a subset of events forwarded.
 
 Implement all four methods; a method you do not forward gets an empty body. The interface has no default bodies, so Moq and NSubstitute can mock it, and a test can match the tags it receives, `[new("key", "value")]` included, because `TelemetryTags<T>` compares by value. `Substitute.For<ICachingTelemetryProvider, ITelemetryListening>()` returns false for `IsListening` by default, so configure it to true in a test that expects telemetry, or the scopes and topic metrics are skipped.
 

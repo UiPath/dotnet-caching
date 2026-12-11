@@ -544,7 +544,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         }
     }
 
-    // Who blocks goes to the log and to Caching.Stats.FormatBlockers when the set changes, and never to the cache.format.* metrics, whose tags are bounded:
+    // Who blocks goes to the log and to Caching.Stats.FormatBlockers when the set changes, and never to the uipath.caching.format.* metrics, whose tags are bounded:
     // node ids are not, so a backend that turns a metric's tags into dimensions would see as many as there are nodes.
     private void ReportBlocking(NodeListView view)
     {

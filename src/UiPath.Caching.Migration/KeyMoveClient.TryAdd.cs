@@ -317,7 +317,7 @@ internal sealed partial class KeyMoveClient<T>
         {
             if (++helps > _options.MaxMarkerHelps)
             {
-                RouterTelemetry.CountMarker("pending_write", _p.CacheId, _p.Group);
+                RouterTelemetry.CountMarker(RouterTelemetry.KeyMovePendingWrite, _p.CacheId, _p.Group);
                 throw Unavailable();
             }
 
@@ -650,7 +650,7 @@ internal sealed partial class KeyMoveClient<T>
 
         if (!capture.Captured)
         {
-            Count("gate_closed");
+            Count(RouterTelemetry.KeyMoveGateClosed);
             throw Unavailable();
         }
 

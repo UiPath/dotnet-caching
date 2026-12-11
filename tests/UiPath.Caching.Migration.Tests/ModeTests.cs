@@ -64,8 +64,8 @@ public sealed class ModeTests : RouterTestBase
 
         await node.Cache.TryGetAsync("absent", Ct);
 
-        meters.Count("miss", "path", path).Should().Be(1);
-        meters.Count("miss", "path_reason", reason).Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path", path).Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", reason).Should().Be(1);
         reads.Should().Be(polled, "a call reads the cached answer and never the setting");
     }
 
@@ -99,8 +99,8 @@ public sealed class ModeTests : RouterTestBase
         await node.Cache.TryGetAsync("absent", Ct);
 
         node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
-        meters.Count("miss", "path_reason", "bypass").Should().Be(1);
-        meters.Count("miss", "path_reason", "bypass_flag_error").Should().Be(0);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", "bypass").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", "bypass_flag_error").Should().Be(0);
         flag.Fails = false;
         flag.Value = false;
         var left = NextMode(node);
@@ -123,13 +123,13 @@ public sealed class ModeTests : RouterTestBase
 
         node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
         await node.Cache.TryGetAsync("absent", Ct);
-        meters.Count("miss", "path_reason", "bypass_flag_error").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", "bypass_flag_error").Should().Be(1);
         var left = NextMode(node);
         release.SetResult(false);
 
         (await left.WaitAsync(Ct)).Should().Be(RouterMode.Library);
         await node.Cache.TryGetAsync("absent", Ct);
-        meters.Count("miss", "path_reason", "flag").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", "flag").Should().Be(1);
     }
 
     [Fact]
@@ -424,7 +424,7 @@ public sealed class ModeTests : RouterTestBase
         node.SourceBackend.Writes.Should().Be(1);
         node.LibraryBackend.Reads.Should().Be(0);
         attempts.Should().Be(1);
-        meters.Count("miss", "path_reason", "library_unavailable").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss, "path_reason", "library_unavailable").Should().Be(1);
     }
 
     [Fact]

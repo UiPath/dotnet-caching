@@ -60,8 +60,8 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     public async Task A_forced_reverse_counts_the_exception_and_each_bypassed_gate()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
-        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
-        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
+        using var overrides = new KeyMoveMeterRecorder(KeyMoveTelemetry.GateOverridesInstrument, kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder(KeyMoveTelemetry.ExceptionOperationsInstrument, kit.Group);
         await ToCopiedAsync(kit);
         kit.Fleet.All(n => n.Fl = 2);
         kit.Fleet.Nodes[1].Km = false;
@@ -91,8 +91,8 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         await using var kit = await DriverKit.CreateAsync(fixture, state: stateOptions);
         kit.Kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Kit.Topology.Wait = (_, _) => 1;
-        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
-        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
+        using var overrides = new KeyMoveMeterRecorder(KeyMoveTelemetry.GateOverridesInstrument, kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder(KeyMoveTelemetry.ExceptionOperationsInstrument, kit.Group);
         await ToCopiedAsync(kit);
         kit.Fleet.All(n => n.Fl = 2);
         if (forced)

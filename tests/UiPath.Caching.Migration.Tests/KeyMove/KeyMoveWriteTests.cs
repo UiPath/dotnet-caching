@@ -550,7 +550,7 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
 
         kit.Client.Retries.Count.Should().Be(0);
         kit.Plane.Alerts.Should().ContainSingle(a => a.Code == "retry_exhausted");
-        meter.Count("move_retry_exhausted").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveRetryExhausted).Should().Be(1);
     }
 
     [Fact]

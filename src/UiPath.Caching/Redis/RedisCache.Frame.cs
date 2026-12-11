@@ -490,7 +490,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
             return null;
         }
 
-        Telemetry.TryTrackEvent("cache.fail_safe.served", [new("cache.name", Name), new("reason", "error"), new("source", "redis")]);
+        Telemetry.TryTrackEvent("uipath.caching.fail_safe.served", [new("cache.name", Name), new("reason", "error"), new("source", "redis")]);
         return new CacheResult<T>(kept.Value, null, false);
     }
 

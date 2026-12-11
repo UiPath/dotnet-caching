@@ -94,12 +94,13 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         if (!services.HoldsLease(group))
         {
             stability.Reset(group);
+            ForgetLeadership(group);
             await ForgetPauseAsync(group).ConfigureAwait(false);
             return null;
         }
 
         var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
-        var state = await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
+        var (state, unavailable) = await ReadStepStateOrUnavailableAsync(group, cancellationToken).ConfigureAwait(false);
         var claimState = state;
         if (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && services.CompleteSweep is not null && memory.ConfirmedSweep != state.Id)
         {
@@ -112,8 +113,15 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         {
             stability.Reset(group);
             KeyMoveTelemetry.RecordSweepPending(group, null);
+            if (!unavailable)
+            {
+                ForgetProgress(group, memory);
+            }
+
             return null;
         }
+
+        await RecordProgressAsync(group, state, memory).ConfigureAwait(false);
 
         if (claimRecovery != ClaimOutcome.Done)
         {
@@ -288,16 +296,20 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return RecordBlockedAsync(group, state, StepPlan.Wait(code, detail));
     }
 
-    private async Task<StateRecord?> ReadStepStateAsync(string group, CancellationToken cancellationToken)
+    private async Task<StateRecord?> ReadStepStateAsync(string group, CancellationToken cancellationToken) =>
+        (await ReadStepStateOrUnavailableAsync(group, cancellationToken).ConfigureAwait(false)).State;
+
+    // Unavailable tells a failed read from a removed group: only the second drops the group's progress gauges.
+    private async Task<(StateRecord? State, bool Unavailable)> ReadStepStateOrUnavailableAsync(string group, CancellationToken cancellationToken)
     {
         try
         {
-            return await services.Store.ReadForStepAsync(group, detail => Notify(group, "move_contract_hold_unconfirmed", detail), cancellationToken).ConfigureAwait(false);
+            return (await services.Store.ReadForStepAsync(group, detail => Notify(group, "move_contract_hold_unconfirmed", detail), cancellationToken).ConfigureAwait(false), false);
         }
         catch (Exception ex) when (services.Store.Journal is not null && ContractJournal.Unavailable(ex))
         {
             Notify(group, "move_contract_hold_unconfirmed", "The move state is unavailable.");
-            return null;
+            return (null, true);
         }
     }
 
@@ -482,6 +494,10 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         public (string Id, long Timestamp)? LastDryRun { get; set; }
 
         public (string Id, string Detail)? DryRunPause { get; set; }
+
+        public (string State, string Direction, DateTimeOffset? Entered)? Stage { get; set; }
+
+        public string? TotalsDirection { get; set; }
 
         public string? ConfirmedSweep { get; set; }
 

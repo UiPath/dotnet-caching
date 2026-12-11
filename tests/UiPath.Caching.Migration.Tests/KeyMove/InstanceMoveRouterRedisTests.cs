@@ -407,6 +407,15 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public void The_router_counts_the_keys_its_instance_mover_moves_on_the_router_meter()
+    {
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.KeyMove!.CountMoved.Should().Be((Action<string, string>)RouterTelemetry.CountMoverMoved);
+    }
+
+    [Fact]
     public async Task A_router_with_broadcast_off_hands_its_gates_a_disabled_broadcast_and_no_stream_cache()
     {
         var provider = Router(configure: settings => settings[$"{Section}:BroadcastEnabled"] = "false");

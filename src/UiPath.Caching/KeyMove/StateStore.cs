@@ -7,6 +7,8 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time, ContractJournal? journal = null, InstanceTransitionSequence? instanceSequence = null) : IStateReader
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
+    private const string MovableSuffix = ":movable";
+    private const string UnownedPrefix = "@unowned:";
 
     private readonly ConcurrentDictionary<(string Group, string Token), (RedisKey? Key, string Reason)> _unconfirmed = new();
 
@@ -73,6 +75,22 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     {
         ArgumentException.ThrowIfNullOrEmpty(reason);
         return await scripts.HoldSetAsync(names.State(group), HoldField(kind), reason, fence).ConfigureAwait(false) == MoveScripts.Written;
+    }
+
+    /// <summary>The keys to move per cache from the stored dry run of one direction; empty when none is stored.</summary>
+    public async Task<IReadOnlyDictionary<string, long>> ReadDryRunTotalsAsync(string group, string direction)
+    {
+        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var entry in await stateDatabase.HashGetAllAsync(names.DryRun(group, direction), Master).ConfigureAwait(false))
+        {
+            var field = entry.Name.ToString();
+            if (field.EndsWith(MovableSuffix, StringComparison.Ordinal) && field.Length > MovableSuffix.Length && !field.StartsWith(UnownedPrefix, StringComparison.Ordinal) && entry.Value.TryParse(out long count))
+            {
+                totals[field[..^MovableSuffix.Length]] = count;
+            }
+        }
+
+        return totals;
     }
 
     /// <summary>Replaces the stored dry run report of one direction and, with a stamp, sets the <c>dry</c> field; false when the state no longer holds the expected id.</summary>

@@ -29,7 +29,7 @@ internal sealed class SupersessionHelper(Func<KeyMoveData?> data, Func<string, s
             return SupersessionAction.Rerun;
         }
 
-        RouterTelemetry.CountMarker("superseded_helped", cacheId, group);
+        RouterTelemetry.CountMarker(RouterTelemetry.KeyMoveSupersededHelped, cacheId, group);
         try
         {
             _ = await target.Scripts.UnmarkAsync(target.Names.ControlFor(group, n), source.Names.MarkerField(l), context.Marker.ToString()).ConfigureAwait(false);

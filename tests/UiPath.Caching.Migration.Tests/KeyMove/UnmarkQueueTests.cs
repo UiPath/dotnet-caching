@@ -15,7 +15,7 @@ public sealed class UnmarkQueueTests
         queue.Enqueue("ctl", "sm:3", "v|3", "cache-a", "g").Should().BeFalse();
 
         queue.Count.Should().Be(2);
-        meter.Count("cache.keymove.unmark_dropped").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnmarkDropped).Should().Be(1);
     }
 
     [Fact]

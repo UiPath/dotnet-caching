@@ -98,7 +98,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     }
 
     private static double Outcomes(RecordingTelemetryProvider telemetry) =>
-        telemetry.Metrics.Where(m => m.Name is "cache.peer_refresh.kept" or "cache.peer_refresh.discarded" or "cache.peer_refresh.dropped").Sum(m => m.Value);
+        telemetry.Metrics.Where(m => m.Name is "uipath.caching.peer_refresh.kept" or "uipath.caching.peer_refresh.discarded" or "uipath.caching.peer_refresh.dropped").Sum(m => m.Value);
 
     private ValueTask<bool> Publish(Node from, ICacheEvent @event)
     {
