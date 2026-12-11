@@ -616,6 +616,25 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task An_instance_move_refuses_a_source_prefix_that_is_not_one_hash_tag_and_names_the_prefix_to_set()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        using var src = Substitute.For<IRedisConnector>();
+        using var dst = Substitute.For<IRedisConnector>();
+        src.Database.Returns(mux.GetDatabase().WithKeyPrefix("old:"));
+        dst.Database.Returns(mux.GetDatabase());
+        var sourceOptions = new RedisCacheOptions { KeyPrefix = "old:" };
+        var destinationOptions = new RedisCacheOptions
+        {
+            InstanceMove = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero },
+        };
+
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(dst, sourceOptions, destinationOptions, false, NullLogger.Instance, TestContext.Current.CancellationToken))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*one hash tag and a colon, such as '{app}:'*it is 'old:'.");
+    }
+
+    [Fact]
     public async Task The_views_refuse_a_configured_replica_before_probing_the_keyspace()
     {
         using var src = Substitute.For<IRedisConnector>();

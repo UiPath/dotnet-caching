@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
@@ -13,6 +14,9 @@ namespace UiPath.Caching.KeyMove;
 /// </remarks>
 internal sealed class MoveViews : IDisposable
 {
+    private const string UntaggedSourcePrefix =
+        "The source connector's key prefix must be one hash tag and a colon, such as '{{app}}:', so the move's records share the slot of the app's keys. Set the source connector's key prefix to that form; it is '{0}'.";
+
     private readonly Func<IDatabase> _source;
     private readonly Func<IDatabase> _destination;
 
@@ -90,8 +94,9 @@ internal sealed class MoveViews : IDisposable
             return views;
         }
 
+        var found = views.SourcePrefix;
         views.Dispose();
-        throw new InvalidOperationException("The source connector must expose a database with a tagged connection prefix.");
+        throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, UntaggedSourcePrefix, found));
     }
 
     /// <param name="configured">The configured key prefix of each connector, which the connector's own prefix detection confirms; empty takes the detected one.</param>
