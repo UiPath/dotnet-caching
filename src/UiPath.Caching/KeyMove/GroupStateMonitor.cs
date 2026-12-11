@@ -15,6 +15,8 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     internal Action<Task>? PollScheduled { get; init; }
 
+    internal ISchedulePoint Schedule { get; init; } = NoSchedulePoint.Instance;
+
     private IInstanceStateReader InstanceReader =>
         reader as IInstanceStateReader ?? throw new NotSupportedException("The state reader has no source instance.");
 
@@ -189,6 +191,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     {
         bool read;
         bool changed;
+        IReadOnlyList<string> newAlerts;
         await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -196,6 +199,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
             var after = tracker.View();
             changed = before.Answer != after.Answer || !StateRecord.SameContent(before.State, after.State);
+            var alerts = GroupRuleEvaluator.Evaluate(after, options).Alerts;
+            await Schedule.AtAsync(SchedulePointStep.AlertTake).ConfigureAwait(false);
+            newAlerts = tracker.TakeNewAlerts(alerts);
         }
         finally
         {
@@ -208,7 +214,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             ViewChanged?.Invoke(group);
         }
 
-        RaiseAlerts(tracker);
+        foreach (var code in newAlerts)
+        {
+            Notify(tracker.Registration.Name, code);
+        }
+
         return read;
     }
 
@@ -385,14 +395,6 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         catch (OperationCanceledException)
         {
             // Cancellation ends this background loop.
-        }
-    }
-
-    private void RaiseAlerts(GroupTracker tracker)
-    {
-        foreach (var code in tracker.TakeNewAlerts(GroupRuleEvaluator.Evaluate(tracker.View(), options).Alerts))
-        {
-            Notify(tracker.Registration.Name, code);
         }
     }
 
