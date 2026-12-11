@@ -7,6 +7,7 @@ public class GroupStateMonitorTests
 {
     private const string Group = "g1";
     private const string StateMissing = "state_missing";
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
     private readonly FakeStateReader _reader = new();
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
@@ -551,6 +552,30 @@ public class GroupStateMonitorTests
     }
 
     [Fact]
+    public async Task A_refresh_queues_behind_a_poll_that_has_read_and_not_yet_taken_its_alerts_so_the_missing_state_is_alerted_once()
+    {
+        var reader = new GatedReader();
+        var gate = new ParkingSchedulePoint();
+        var monitor = new GroupStateMonitor(reader, _options, _time, (g, a) => _alerts.Add((g, a))) { Schedule = gate };
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        reader.Next(Task.FromResult<StateRecord?>(null));
+        await monitor.StepAsync(Group, CancellationToken.None);
+        reader.Next(Task.FromResult<StateRecord?>(null));
+        gate.Arm();
+
+        var poll = monitor.StepAsync(Group, CancellationToken.None);
+        await gate.Parked.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S0", 1)));
+        var refresh = monitor.RefreshAsync(Group, CancellationToken.None);
+        gate.Release();
+        await poll.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
+        await refresh.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
+
+        monitor.CurrentState(Group).Should().NotBeNull("the refresh read last, so its record is the view");
+        _alerts.Count(a => a.Alert == StateMissing).Should().Be(1, "the older poll's alerts were taken before the refresh cleared the missing state");
+    }
+
+    [Fact]
     public async Task An_alert_handler_that_refreshes_the_group_is_not_held_up_by_the_poll_that_raised_the_alert()
     {
         var reader = new GatedReader();
@@ -704,6 +729,30 @@ public class GroupStateMonitorTests
         public Task<ControlSample?> ProbeAsync(string group, CancellationToken cancellationToken) => Task.FromResult<ControlSample?>(null);
 
         public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken) => Task.FromResult<ControlSample?>(null);
+    }
+
+    private sealed class ParkingSchedulePoint : ISchedulePoint
+    {
+        private readonly TaskCompletionSource _parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _armed;
+
+        public Task Parked => _parked.Task;
+
+        public void Arm() => Interlocked.Exchange(ref _armed, 1);
+
+        public void Release() => _release.TrySetResult();
+
+        public ValueTask AtAsync(SchedulePointStep step)
+        {
+            if (step != SchedulePointStep.AlertTake || Interlocked.Exchange(ref _armed, 0) == 0)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            _parked.TrySetResult();
+            return new ValueTask(_release.Task);
+        }
     }
 
     private sealed class ThrowingReader : IStateReader

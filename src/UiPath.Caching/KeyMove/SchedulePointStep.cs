@@ -31,4 +31,5 @@ internal enum SchedulePointStep : byte
     FenceObserve,
     ReadLife,
     ReadFrameAgain,
+    AlertTake,
 }
