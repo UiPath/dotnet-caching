@@ -34,8 +34,7 @@ public readonly struct CacheKey : IEquatable<CacheKey>
         {
             CacheKeyCasing.Insensitive => name?.Trim().ToLowerInvariant() ?? string.Empty,
             CacheKeyCasing.Sensitive => name?.Trim() ?? string.Empty,
-            CacheKeyCasing.Verbatim => VerbatimName(name),
-            _ => throw new ArgumentOutOfRangeException(nameof(casing), casing, $"Unsupported {nameof(CacheKeyCasing)} value."),
+            _ => RareName(name, casing),
         };
     }
 
@@ -52,8 +51,7 @@ public readonly struct CacheKey : IEquatable<CacheKey>
         Name = casing switch
         {
             CacheKeyCasing.Insensitive or CacheKeyCasing.Sensitive => Normalize(name, casing),
-            CacheKeyCasing.Verbatim => VerbatimName(name.IsEmpty ? null : name.ToString()),
-            _ => throw new ArgumentOutOfRangeException(nameof(casing), casing, $"Unsupported {nameof(CacheKeyCasing)} value."),
+            _ => RareName(name, casing),
         };
     }
 
@@ -157,6 +155,25 @@ public readonly struct CacheKey : IEquatable<CacheKey>
 
         return true;
     }
+
+    // Out of line so the string constructor stays small enough to inline into every string-key call.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string RareName(string? name, CacheKeyCasing casing) =>
+        casing == CacheKeyCasing.Verbatim ? VerbatimName(name) : throw Unsupported(casing);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string RareName(ReadOnlySpan<char> name, CacheKeyCasing casing)
+    {
+        if (casing != CacheKeyCasing.Verbatim)
+        {
+            throw Unsupported(casing);
+        }
+
+        return VerbatimName(name.IsEmpty ? null : name.ToString());
+    }
+
+    private static ArgumentOutOfRangeException Unsupported(CacheKeyCasing casing) =>
+        new(nameof(casing), casing, $"Unsupported {nameof(CacheKeyCasing)} value.");
 
     private static string VerbatimName(string? name)
     {
