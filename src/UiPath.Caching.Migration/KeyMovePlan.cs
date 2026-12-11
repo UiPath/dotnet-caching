@@ -20,4 +20,6 @@ internal readonly record struct KeyMovePlan(KeyMoveMode Mode, GroupRules Rules)
             return KeyMoveStates.NameOf(act.State, act.Direction);
         }
     }
+
+    public bool SameIdentity(KeyMovePlan other) => Act?.Ep == other.Act?.Ep && Act?.Id == other.Act?.Id;
 }

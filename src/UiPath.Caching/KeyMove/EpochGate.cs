@@ -8,17 +8,19 @@ internal sealed class EpochGate
     private readonly ConcurrentDictionary<string, GroupUnits> _groups = new(StringComparer.Ordinal);
 
     /// <summary>New units are admitted under this identity from now on; an identity below the one in force is ignored.</summary>
-    public void Switch(string group, long ep, string id)
+    /// <returns>Whether the gate moved to the identity.</returns>
+    public bool Switch(string group, long ep, string id)
     {
         var units = _groups.GetOrAdd(group, _ => new GroupUnits());
         lock (units)
         {
             if (units.Current is { } current && (ep < current.Ep || (ep == current.Ep && id == current.Id)))
             {
-                return;
+                return false;
             }
 
             units.Current = (ep, id);
+            return true;
         }
     }
 

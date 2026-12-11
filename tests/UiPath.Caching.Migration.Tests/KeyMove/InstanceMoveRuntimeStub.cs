@@ -26,6 +26,11 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public bool Agrees { get; set; }
 
+    public int CatchUps { get; private set; }
+
+    // What the node's state read finds when a read catches up, such as a state a transition wrote meanwhile.
+    public Func<Task>? CatchingUp { get; set; }
+
     // The database, scripts and names of each instance, for a set cache; a test that moves no set sets none.
     public Func<RecordSide, KeyMoveData> Data { get; set; } = _ => throw new InvalidOperationException("The stub has no data for a set cache.");
 
@@ -62,6 +67,31 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
         }
 
         return InstanceAdmission.Enter(Gate, State, group);
+    }
+
+    // A read is admitted under the durable state a pending one leaves, which the gate shows, as the ack tick switches it to the identity the node acts under.
+    public InstanceAdmission? AdmitRead(string group)
+    {
+        if (SwitchesGate && InstanceAdmission.ReadState(Current) is { } acting)
+        {
+            Gate.Switch(group, acting.Ep, acting.Id);
+        }
+
+        return InstanceAdmission.Enter(Gate, _ => InstanceAdmission.ReadState(Current), group);
+    }
+
+    public async Task CatchUpAsync(string group, CancellationToken cancellationToken)
+    {
+        CatchUps++;
+        if (CatchingUp is { } catchingUp)
+        {
+            await catchingUp();
+        }
+
+        if (InstanceAdmission.ReadState(Current) is { } acting)
+        {
+            Gate.Switch(group, acting.Ep, acting.Id);
+        }
     }
 
     internal static IDatabase Database<TProxy>()

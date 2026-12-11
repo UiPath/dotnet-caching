@@ -10,6 +10,9 @@ namespace UiPath.Caching.Migration;
 /// <summary>The data plane of an instance move on this node: the witness, writer and breaker of its caches, each instance on connections of their own, and each group's transport.</summary>
 internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan, IHostedService, IAsyncDisposable
 {
+    /// <summary>How long a read's catch-up reuses the last state read: the poll of a refused write's wait.</summary>
+    internal static readonly TimeSpan ReadCatchUpReuse = TimeSpan.FromMilliseconds(50);
+
     private readonly KeyMoveNode _node;
     private readonly KeyMoveData _srcData;
     private readonly KeyMoveData _dstData;
@@ -133,6 +136,20 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
     public InstanceAdmission? Admit(string group) => InstanceAdmission.Enter(_node.Gate, State, group);
 
+    public InstanceAdmission? AdmitRead(string group) => InstanceAdmission.Enter(_node.Gate, ReadState, group);
+
+    // A gate behind the adopted state needs no read, as the ack tick would move it there; a state read younger than the poll of a refused write's wait is reused.
+    public async Task CatchUpAsync(string group, CancellationToken cancellationToken)
+    {
+        if (SwitchGate(group))
+        {
+            return;
+        }
+
+        await _node.Monitor.CatchUpAsync(group, ReadCatchUpReuse, cancellationToken).ConfigureAwait(false);
+        SwitchGate(group);
+    }
+
     // The control records are sampled by the driver of the move, which this node does not run yet.
     public bool ControlsAgree(string group, string id) => false;
 
@@ -244,6 +261,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         configurationFactory: cancellationToken => new ValueTask<ConfigurationOptions>(SideConnections.ConfigurationOfAsync(connector, cancellationToken)));
 
     private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. view.Multiplexer.GetServers().Where(server => !server.IsReplica)];
+
+    private StateRecord? ReadState(string group) => InstanceAdmission.ReadState(State(group));
+
+    private bool SwitchGate(string group) => _node.Monitor.RulesFor(group).Acting is { } acting && _node.Gate.Switch(group, acting.Ep, acting.Id);
 
     private sealed record Parts(
         InstanceWitness Reads,

@@ -6,8 +6,12 @@ namespace UiPath.Caching.KeyMove;
 internal sealed class WitnessReadFailures
 {
     private int _source;
+    private int _moved;
 
     public bool SourceUnanswered => Volatile.Read(ref _source) == 1;
+
+    /// <summary>A side answered under another identity than the reader's.</summary>
+    public bool IdentityMoved => Volatile.Read(ref _moved) == 1;
 
     internal void Unanswered(RecordSide side, Exception exception)
     {
@@ -16,4 +20,6 @@ internal sealed class WitnessReadFailures
             Volatile.Write(ref _source, 1);
         }
     }
+
+    internal void Moved() => Volatile.Write(ref _moved, 1);
 }

@@ -26,6 +26,12 @@ internal interface IInstanceMoveRuntime
     /// </summary>
     InstanceAdmission? Admit(string group);
 
+    /// <summary>As <see cref="Admit"/> for a read, which runs under <see cref="InstanceAdmission.ReadState"/>.</summary>
+    InstanceAdmission? AdmitRead(string group);
+
+    /// <summary>Moves the gate to the identity the node acts under and, when it already showed it, reads the group's state first; for a read that found the node behind the move.</summary>
+    Task CatchUpAsync(string group, CancellationToken cancellationToken);
+
     /// <summary>Whether the latest sample of the group's control records on both instances shows the move with this id in one state; false until a sample says so, and again once it is too old.</summary>
     bool ControlsAgree(string group, string id);
 

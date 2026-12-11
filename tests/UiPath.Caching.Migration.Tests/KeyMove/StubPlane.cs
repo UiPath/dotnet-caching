@@ -35,11 +35,15 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public Func<Task>? CatchingUp { get; set; }
 
+    /// <summary>The reuse window of the last catch-up.</summary>
+    public TimeSpan? Reuse { get; private set; }
+
     public GroupRules RulesFor(string group) => Rules;
 
     public async Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken)
     {
         CatchUps++;
+        Reuse = reuse;
         if (CatchingUp is { } catchingUp)
         {
             await catchingUp();

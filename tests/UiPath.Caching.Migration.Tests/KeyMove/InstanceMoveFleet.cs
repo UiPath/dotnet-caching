@@ -161,6 +161,69 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return step;
     }
 
+    /// <summary>Steps the leader's driver once, without the nodes reading the state it wrote.</summary>
+    public async Task StepLeaderAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Stages.StepAsync(Group, Ct);
+        }
+
+        await LeadAsync();
+        await LeaderNode.StepDriverAsync(Group, Ct);
+    }
+
+    /// <summary>Each node reads the state without acknowledging it, so its gate stays where it was.</summary>
+    public async Task ReadStateAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
+        }
+    }
+
+    /// <summary>How long ago the node last read the state.</summary>
+    public TimeSpan? SinceStateRead(int node) => _nodes[node].KeyMove!.Monitor.SnapshotAge();
+
+    /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced.</summary>
+    /// <param name="previousId">The identity the pending state names as the one it leaves; by default the stored one.</param>
+    public async Task<HashEntry[]> StorePendingAsync(string next, string direction, string? previousId = null)
+    {
+        var state = await StateAsync();
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var held = await dst.GetDatabase().HashGetAllAsync(key);
+        await dst.GetDatabase().HashSetAsync(key,
+        [
+            new(StateFields.State, next), new(StateFields.Direction, direction), new(StateFields.Ep, state.Ep + 1), new(StateFields.Id, "pending" + _id),
+            new(StateFields.Durable, "0"), new(StateFields.Prev, StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, previousId ?? state.Id)),
+        ]);
+        return held;
+    }
+
+    public async Task RestoreStateAsync(HashEntry[] held)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        await dst.GetDatabase().KeyDeleteAsync(key);
+        await dst.GetDatabase().HashSetAsync(key, held);
+    }
+
+    /// <summary>Each node reads the state and acknowledges it.</summary>
+    public async Task ApplyAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
+            node.KeyMove.StepAcknowledgement(Group);
+        }
+
+        foreach (var node in _nodes)
+        {
+            (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+        }
+    }
+
     /// <summary>Steps the move until the group is durable in <paramref name="target"/>, moving the clock past the waits between steps.</summary>
     public async Task<StateRecord> AdvanceAsync(string target, string direction = MoverPasses.Forward, int steps = 30)
     {
@@ -362,20 +425,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
 
         Assert.Fail($"The leader could not hold the lease: {Diagnostics()}");
-    }
-
-    private async Task ApplyAsync()
-    {
-        foreach (var node in _nodes)
-        {
-            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
-            node.KeyMove.StepAcknowledgement(Group);
-        }
-
-        foreach (var node in _nodes)
-        {
-            (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
-        }
     }
 
     private async Task<Router> StartNodeAsync(string name)

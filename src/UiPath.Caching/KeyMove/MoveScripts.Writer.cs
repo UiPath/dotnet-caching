@@ -15,6 +15,9 @@ internal sealed partial class MoveScripts
     /// <summary>PGET: a plain read of a one-copy state, from the primary.</summary>
     internal Task<RedisValue> PlainGetAsync(RedisKey key) => _db.StringGetAsync(key, Master);
 
+    /// <summary>The identity a control record holds, from the primary.</summary>
+    internal Task<RedisValue> ControlIdAsync(RedisKey control) => _db.HashGetAsync(control, StateFields.Id, Master);
+
     /// <summary>PSETNX: a plain write of a one-copy state that never replaces a value; false when the key held one.</summary>
     internal Task<bool> PlainSetIfAbsentAsync(RedisKey key, RedisValue value, long px)
     {

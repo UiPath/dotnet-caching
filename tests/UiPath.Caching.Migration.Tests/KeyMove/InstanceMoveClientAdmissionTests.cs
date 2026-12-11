@@ -133,7 +133,7 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task An_operation_runs_only_when_the_gate_shows_the_identity_of_the_state_whichever_was_set_first(bool gateFirst)
+    public async Task A_write_runs_only_when_the_gate_shows_the_identity_of_the_state_whichever_was_set_first(bool gateFirst)
     {
         var sent = 0;
         IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
@@ -145,7 +145,7 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
         runtime.Gate.Switch(rig.Kit.Group, state.Ep, state.Id);
         var next = state with { Ep = state.Ep + 1, Id = "next" };
 
-        // The node adopts a state before its gate shows the identity, or the gate shows it before the state is adopted: the operation waits in both.
+        // The node adopts a state before its gate shows the identity, or the gate shows it before the state is adopted: the write waits in both.
         if (gateFirst)
         {
             runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
@@ -156,16 +156,37 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
         }
 
         var early = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
-        var earlyRead = await rig.Client.ReadAsync("k", Ct);
         var sentEarly = Volatile.Read(ref sent);
         runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
         runtime.Current = next;
         await rig.Client.SetAsync("k", new Item("v"), null, Ct);
 
         early.Outcome.Should().Be(WriteOutcome.NotSent);
-        earlyRead.Kind.Should().Be(ReadOutcome.Unavailable);
         sentEarly.Should().Be(0);
-        Volatile.Read(ref sent).Should().BeGreaterThan(0, "once the gate and the state agree the operation is admitted");
+        Volatile.Read(ref sent).Should().BeGreaterThan(0, "once the gate and the state agree the write is admitted");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_read_whose_node_adopted_a_state_its_gate_does_not_show_yet_moves_the_gate_and_answers(bool hash)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        var state = await rig.UseAsync(KeyMoveStates.Copying);
+        var runtime = rig.Runtime;
+        (await rig.Client.SetAsync("k", new Item("v"), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.HashClient.SetAsync("h", new Dictionary<string, Item?> { ["a"] = new Item("v") }, new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var lagging = new InstanceMoveRuntimeStub { Witness = runtime.Witness, Writer = runtime.Writer, Breaker = runtime.Breaker, Current = state, SwitchesGate = false };
+        lagging.Gate.Switch(rig.Kit.Group, state.Ep - 1, "older");
+        var client = new InstanceMoveClient<Item>(rig.Kit.Group, rig.Cache, key => rig.Kit.LibraryPrefix + key, ItemCodec.Instance, lagging, rig.Kit.Time, () => InstanceMoveRig.Settle);
+        var hashClient = new InstanceMoveHashClient<Item>(
+            rig.Kit.Group, rig.Cache with { MaxHashFields = InstancePromotionOptions.DefaultMaxHashFields }, key => rig.Kit.LibraryPrefix + key, new ItemHashCodec(systemFields: true), lagging, rig.Kit.Time, () => InstanceMoveRig.Settle);
+
+        // The ack tick has not moved the gate to the adopted state: the read moves it, with no state read.
+        var found = hash ? (await hashClient.ReadAsync("h", null, Ct)).Kind : (await client.ReadAsync("k", Ct)).Kind;
+
+        found.Should().Be(ReadOutcome.Found);
+        lagging.CatchUps.Should().Be(1);
     }
 
     private sealed record Operation(string Stage, bool Reads, Func<InstanceMoveClient<Item>, Task> Run);

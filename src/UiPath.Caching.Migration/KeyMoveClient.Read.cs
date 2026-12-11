@@ -87,6 +87,7 @@ internal sealed partial class KeyMoveClient<T>
     private async ValueTask<PathRead<T>> ReadManagedAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
     {
         var run = 0;
+        var caughtUp = false;
         while (true)
         {
             var step = plan.Mode switch
@@ -109,7 +110,8 @@ internal sealed partial class KeyMoveClient<T>
                 return PathRead<T>.Of(ReadOutcome.Unavailable);
             }
 
-            plan = PlanFor(write: false);
+            (plan, caughtUp) = await ReplanAsync(plan, caughtUp, cancellationToken).ConfigureAwait(false);
+
             if (plan.Mode == KeyMoveMode.Plain)
             {
                 return await _plain.ReadAsync(key, cancellationToken).ConfigureAwait(false);
@@ -117,6 +119,19 @@ internal sealed partial class KeyMoveClient<T>
 
             run++;
         }
+    }
+
+    // The plan of a rerun; rules behind the identity the records hold read the state once before it, reusing a read younger than the admission poll.
+    private async ValueTask<(KeyMovePlan Plan, bool CaughtUp)> ReplanAsync(KeyMovePlan stale, bool caughtUp, CancellationToken cancellationToken)
+    {
+        var plan = PlanFor(write: false);
+        if (caughtUp || !plan.SameIdentity(stale))
+        {
+            return (plan, caughtUp);
+        }
+
+        await _p.Plane.CatchUpAsync(_p.Group, _options.AdmissionPoll, cancellationToken).ConfigureAwait(false);
+        return (PlanFor(write: false), true);
     }
 
     // preparing and switching read only L before promotion starts. On a NoOrigin miss, check the identity before returning because promotion may have moved the key.

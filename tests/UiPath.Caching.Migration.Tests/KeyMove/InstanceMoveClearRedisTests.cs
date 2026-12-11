@@ -198,6 +198,10 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
 
+        public InstanceAdmission? AdmitRead(string group) => inner.AdmitRead(group);
+
+        public Task CatchUpAsync(string group, CancellationToken cancellationToken) => inner.CatchUpAsync(group, cancellationToken);
+
         public InstanceAdmission? Admit(string group) => inner.Admit(group);
 
         public IAsyncEnumerable<string> KeysAsync(string group, string cacheId, RecordSide side, CancellationToken cancellationToken) =>
