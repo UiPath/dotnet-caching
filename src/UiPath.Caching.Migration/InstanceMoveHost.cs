@@ -132,7 +132,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     /// <summary>This runtime for a group of this move; null for any other group.</summary>
     public IInstanceMoveRuntime? For(string group) => _transports.ContainsKey(group) ? this : null;
 
-    public StateRecord? State(string group) => _node.Monitor.CurrentState(group);
+    public StateRecord? State(string group) => _node.Monitor.FollowedState(group);
+
+    public bool Unanswered(string group) => _node.Monitor.Unanswered(group);
 
     public InstanceAdmission? Admit(string group) => InstanceAdmission.Enter(_node.Gate, State, group);
 

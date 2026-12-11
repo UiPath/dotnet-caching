@@ -60,6 +60,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     /// <summary>The state the node last read for the group, whether or not it acts on it yet; null for none.</summary>
     public StateRecord? CurrentState(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.View().State : null;
 
+    /// <summary>The state an instance move client acts on: <see cref="GroupTracker.FollowedState"/>.</summary>
+    public StateRecord? FollowedState(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.FollowedState() : null;
+
+    /// <summary>True while no state read of the group has ended; false for a group the monitor does not track.</summary>
+    public bool Unanswered(string group) => _groups.TryGetValue(group, out var tracker) && tracker.Unanswered;
+
     /// <summary>True once the node adopted a durable done snapshot of an instance move with <c>lswept</c> and <c>rel</c>; it stays true.</summary>
     public bool SrcRetired(string group) => _groups.TryGetValue(group, out var tracker) && tracker.View().SrcRetired;
 

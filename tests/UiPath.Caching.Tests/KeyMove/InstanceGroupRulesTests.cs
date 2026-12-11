@@ -191,6 +191,123 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task A_node_that_never_read_a_state_follows_off_while_the_dst_has_no_record_and_the_src_shows_no_move()
+    {
+        var monitor = Monitor(instance: true);
+        monitor.Unanswered(Group).Should().BeTrue();
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        var rules = monitor.RulesFor(Group);
+        rules.Should().Match<GroupRules>(r => r.Reads == ReadRule.Follow && r.Writes == WriteRule.Follow && r.Acting == null && r.Ready);
+        rules.Alerts.Should().BeEmpty();
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off && s.Durable);
+        monitor.Unanswered(Group).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_node_that_never_read_a_state_fails_closed_while_the_record_is_absent_and_the_src_shows_a_move_or_cannot_be_read(bool srcDown)
+    {
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = srcDown ? null : Sample(6, "n", "S1", durable: true, np: 0);
+        _reader.SrcDown = srcDown;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
+        monitor.FollowedState(Group).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Off, "none", "")]
+    [InlineData(KeyMoveStates.Done, "fwd", "")]
+    [InlineData(KeyMoveStates.Done, "fwd", "id")]
+    public async Task A_node_whose_last_known_off_or_done_record_goes_absent_follows_that_state(string state, string direction, string swept)
+    {
+        var monitor = await MonitorAtAsync(FakeStateReader.Record(state, 5, direction: direction, nPop: state == KeyMoveStates.Done ? 1 : 0, swept: swept));
+        _reader.StoredState = null;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.Follow && r.Writes == WriteRule.Follow);
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s =>
+            s.State == state && s.Direction == direction && s.Ep == 5 && s.Id == "id" && s.Durable && s.Swept == swept);
+    }
+
+    [Fact]
+    public async Task A_record_that_goes_absent_again_under_a_newer_last_known_state_stands_for_the_newer_one()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = await MonitorAtAsync(FakeStateReader.Record(KeyMoveStates.Off, 5, direction: "none"));
+        _reader.StoredState = null;
+        await monitor.StepAsync(Group, ct);
+        monitor.FollowedState(Group)!.Ep.Should().Be(5);
+
+        _reader.StoredState = FakeStateReader.Record(KeyMoveStates.Done, 6, id: "n", nPop: 1);
+        await monitor.StepAsync(Group, ct);
+        _reader.StoredState = null;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Done && s.Ep == 6 && s.Id == "n");
+    }
+
+    [Fact]
+    public async Task A_done_record_swept_between_two_absences_stands_for_the_swept_state()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = await MonitorAtAsync(FakeStateReader.Record(KeyMoveStates.Done, 5, nPop: 1));
+        _reader.StoredState = null;
+        await monitor.StepAsync(Group, ct);
+        monitor.FollowedState(Group)!.Swept.Should().BeEmpty();
+
+        _reader.StoredState = FakeStateReader.Record(KeyMoveStates.Done, 5, nPop: 1, swept: "id");
+        await monitor.StepAsync(Group, ct);
+        _reader.StoredState = null;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.FollowedState(Group)!.Swept.Should().Be("id");
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Off, "none")]
+    [InlineData(KeyMoveStates.Done, "fwd")]
+    public async Task A_node_whose_last_known_record_goes_absent_while_the_records_show_a_newer_epoch_has_no_state_to_follow(string state, string direction)
+    {
+        var monitor = await MonitorAtAsync(FakeStateReader.Record(state, 5, direction: direction, nPop: state == KeyMoveStates.Done ? 1 : 0));
+        _reader.StoredState = null;
+        _reader.SampledRecord = Sample(6, "n", "S1", durable: true, np: 0);
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.FollowedState(Group).Should().BeNull("the node missed a move the records show");
+    }
+
+    [Fact]
+    public async Task A_node_whose_last_known_moving_record_goes_absent_has_no_state_to_follow()
+    {
+        var monitor = await MonitorAtAsync(State("S3", 5, nPop: 1));
+        _reader.StoredState = null;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed);
+        monitor.FollowedState(Group).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_node_whose_first_dst_read_failed_is_no_longer_unanswered()
+    {
+        var monitor = Monitor(instance: true);
+        _reader.DstDown = true;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.Unanswered(Group).Should().BeFalse("a failed read is retried by the poll, not by every cache read");
+    }
+
+    [Fact]
     public async Task A_fresh_dst_read_with_a_lower_ep_than_the_sample_stays_identity_conflict()
     {
         var monitor = Monitor(instance: true);

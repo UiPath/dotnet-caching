@@ -14,6 +14,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const int Done = 5;
     private const string GateRefused = "instance_gate_refused";
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
+    private const string NoState = "no state";
 
     private static readonly (string Stage, int Flag)[] Forward =
     [
@@ -44,6 +45,51 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await history.ReadAsync(fleet.Cache(1), "items:b", "S0", Ct);
         history.Violations.Should().BeEmpty();
         (await fleet.StateAsync()).State.Should().Be("S0");
+    }
+
+    [Fact]
+    public async Task Both_nodes_read_and_write_the_source_before_the_move_is_enabled_and_keep_the_values_after_it()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
+        var history = new InstanceMoveHistory();
+
+        await history.SetAsync(fleet.Cache(0), "items:a", new Item("v1"), NoState, Ct);
+        await history.SetAsync(fleet.Cache(1), "items:b", new Item("v1"), NoState, Ct);
+        await history.RemoveAsync(fleet.Cache(0), "items:b", NoState, Ct);
+        await history.ReadAsync(fleet.Cache(1), "items:a", NoState, Ct);
+        await history.ReadAsync(fleet.Cache(0), "items:b", NoState, Ct);
+        (await fleet.TryStateAsync()).Should().BeNull();
+        (await fleet.SourceDataKeysAsync()).Should().ContainSingle(key => key.EndsWith("items:a", StringComparison.Ordinal), fleet.Diagnostics());
+
+        (await fleet.EnableAsync()).Code.Should().Be(MoveScripts.StateCreated, fleet.Diagnostics());
+        await history.ReadAsync(fleet.Cache(0), "items:a", KeyMoveStates.Off, Ct);
+        await history.ReadAsync(fleet.Cache(1), "items:b", KeyMoveStates.Off, Ct);
+
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Both_nodes_keep_reading_and_writing_the_destination_when_the_done_record_goes_absent()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.AdvanceAsync(KeyMoveStates.Done);
+        await fleet.DropStateAsync();
+        await fleet.ReadStateAsync();
+        await load.StageAsync(NoState);
+
+        history.Violations.Should().BeEmpty();
     }
 
     [Fact]

@@ -645,6 +645,20 @@ public class GroupStateMonitorTests
     }
 
     [Fact]
+    public async Task A_catch_up_before_the_first_read_reads_the_state_whatever_reuse_it_allows()
+    {
+        var reader = new GatedReader();
+        var monitor = new GroupStateMonitor(reader, _options, _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        reader.Next(Task.FromResult<StateRecord?>(FakeStateReader.Record("S1", 1)));
+
+        await monitor.CatchUpAsync(Group, TimeSpan.FromMilliseconds(50), CancellationToken.None);
+
+        reader.Reads.Should().Be(1);
+        monitor.CurrentState(Group)!.Ep.Should().Be(1);
+    }
+
+    [Fact]
     public async Task A_catch_up_while_a_write_waits_reads_again_only_once_the_last_read_is_older_than_it_allows()
     {
         var reader = new GatedReader();

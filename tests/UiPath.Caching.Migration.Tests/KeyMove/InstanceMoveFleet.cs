@@ -201,6 +201,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return held;
     }
 
+    /// <summary>Deletes the state record, as a lost destination write would.</summary>
+    public async Task DropStateAsync()
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        (await dst.GetDatabase().KeyDeleteAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group))).Should().BeTrue();
+    }
+
     public async Task RestoreStateAsync(HashEntry[] held)
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);

@@ -26,6 +26,9 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public bool Agrees { get; set; }
 
+    // The node has not read the group's state yet.
+    public bool NoAnswer { get; set; }
+
     public int CatchUps { get; private set; }
 
     // What the node's state read finds when a read catches up, such as a state a transition wrote meanwhile.
@@ -58,6 +61,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     public KeyMoveData DataOf(RecordSide side) => Data(side);
 
     public StateRecord? State(string group) => Current;
+
+    public bool Unanswered(string group) => NoAnswer;
 
     public InstanceAdmission? Admit(string group)
     {
