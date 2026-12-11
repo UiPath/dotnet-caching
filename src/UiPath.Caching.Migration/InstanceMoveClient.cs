@@ -19,7 +19,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     private readonly IInstanceMoveRuntime _runtime;
     private readonly TimeProvider _clock;
     private readonly Func<TimeSpan> _settleWithin;
-    private readonly Action<string, TimeSpan, AdmittedUnit>? _holdAdmission;
+    private readonly InstanceMoveSteps _steps;
     private readonly InstanceRefusedReads _refused = new();
 
     /// <param name="holdAdmission">Takes over the unit of an operation whose outcome is unknown, for the window its command can still land in; without it the client releases the unit when the window ends.</param>
@@ -34,7 +34,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         _runtime = runtime;
         _clock = clock;
         _settleWithin = settleWithin;
-        _holdAdmission = holdAdmission;
+        _steps = new(group, standardKey, runtime, clock, settleWithin, holdAdmission);
     }
 
     public TimeSpan? SettleWithin => _settleWithin();
@@ -286,39 +286,6 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         var result = await (fill
             ? writer.FillAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken)
             : writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken)).ConfigureAwait(false);
-        return Typed(key, result, admission);
-    }
-
-    private WriteResult Typed(string key, InstanceWriteResult result, InstanceAdmission admission)
-    {
-        switch (result.Outcome)
-        {
-            case InstanceWriteOutcome.Applied:
-                return WriteOutcome.Committed;
-            case InstanceWriteOutcome.Unknown:
-                HoldAdmission(key, admission);
-                return WriteResult.UnknownWithin(_settleWithin());
-            default:
-                return WriteOutcome.NotSent;
-        }
-    }
-
-    // A command with no identity may land after the node acknowledges the next one, so its unit stays counted for as long as the command can stay in flight.
-    private void HoldAdmission(string key, InstanceAdmission admission)
-    {
-        if (admission.Detach() is not { } unit)
-        {
-            return;
-        }
-
-        var window = _settleWithin();
-        if (_holdAdmission is { } hold)
-        {
-            hold(key, window, unit);
-        }
-        else
-        {
-            PendingMutations.ReleaseAdmissionAsync(unit, _clock, _clock.After(window)).Forget();
-        }
+        return _steps.Typed(key, result, admission);
     }
 }

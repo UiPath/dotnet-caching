@@ -28,7 +28,7 @@ internal sealed partial class InstanceMoveHashClient<T>
     public ValueTask<WriteResult> SetAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fields);
-        if (LifetimeOf(options.Deadline) is not { } life)
+        if (_steps.LifetimeOf(options.Deadline) is not { } life)
         {
             return RemoveAsync(key, cancellationToken);
         }
@@ -80,7 +80,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         var entries = _codec.EncodeFields(fields, options.Metadata, out var lease);
         using (lease)
         {
-            if (LifetimeOf(options.Deadline) is not { } life || entries.Count == 0)
+            if (_steps.LifetimeOf(options.Deadline) is not { } life || entries.Count == 0)
             {
                 return WriteOutcome.NotSent;
             }
@@ -95,7 +95,7 @@ internal sealed partial class InstanceMoveHashClient<T>
             if (admission.State is { Direction: not MoverPasses.Reverse, State: KeyMoveStates.Preparing or KeyMoveStates.Switching })
             {
                 var filled = await _runtime.Writer.FillHashAsync(_group, _standardKey(key), _cache, admission.State, effect, life, cancellationToken).ConfigureAwait(false);
-                return Typed(key, filled, admission);
+                return _steps.Typed(key, filled, admission);
             }
 
             return await FillPlainAsync(key, effect, life, admission, stored, cancellationToken).ConfigureAwait(false);
@@ -121,8 +121,6 @@ internal sealed partial class InstanceMoveHashClient<T>
             return await write.ConfigureAwait(false);
         }
     }
-
-    private static bool BeforeSweep(InstanceAdmission admission) => admission.State is { State: KeyMoveStates.Done } state && state.Swept != state.Id;
 
     // What a field write needs first in the state: nothing, a promotion of the source copy, proof that no source copy is left, or a whole-key delete.
     // With an origin, copying runs beside preparing and copying-back beside returning. Both write the copy a promotion reads whole, which it cannot
@@ -170,7 +168,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
 
         var result = await _runtime.Writer.WriteHashAsync(_group, logical, _cache, admission.State, effect, life, cancellationToken).ConfigureAwait(false);
-        return Typed(key, result, admission);
+        return _steps.Typed(key, result, admission);
     }
 
     // Ready when the copy a field write lands on holds the whole hash, or no hash: no other copy, a promoted one, or a source copy proven absent.
@@ -198,7 +196,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            NoteSourceFailure(ex, state.Direction == MoverPasses.Reverse ? RecordSide.Dst : RecordSide.Src);
+            _steps.NoteSourceFailure(ex, state.Direction == MoverPasses.Reverse ? RecordSide.Dst : RecordSide.Src);
             return FieldReady.Refused;
         }
     }
@@ -231,18 +229,18 @@ internal sealed partial class InstanceMoveHashClient<T>
 
     private async ValueTask<WriteResult> RefreshCoreAsync(string key, CacheExpiry expiry, RedisValue[] deleted, HashEntry[] set, CancellationToken cancellationToken)
     {
-        if (RefreshLifetimeOf(expiry) is not { } life)
+        if (_steps.RefreshLifetimeOf(expiry) is not { } life)
         {
             return WriteOutcome.NotSent;
         }
 
         using var admission = _runtime.Admit(_group);
-        if (admission is null || PlainTargetOf(admission, key, cancellationToken) is not { } target)
+        if (admission is null || _steps.PlainTargetOf(admission, key, cancellationToken) is not { } target)
         {
             return WriteOutcome.NotSent;
         }
 
-        if (await ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
+        if (await _steps.ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
         {
             return ended;
         }
@@ -253,18 +251,18 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return Unsettled(ex, target.Side, key, admission);
+            return _steps.Unsettled(ex, target.Side, key, admission);
         }
     }
 
     private async ValueTask<WriteResult> FillPlainAsync(string key, InstanceHashEffect effect, long life, InstanceAdmission admission, HashFillBox<T>? stored, CancellationToken cancellationToken)
     {
-        if (PlainTargetOf(admission, key, cancellationToken) is not { } target)
+        if (_steps.PlainTargetOf(admission, key, cancellationToken) is not { } target)
         {
             return WriteOutcome.NotSent;
         }
 
-        if (await ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
+        if (await _steps.ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
         {
             return ended.Outcome == WriteOutcome.Unknown ? ended : WriteOutcome.NotSent;
         }
@@ -278,7 +276,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return Unsettled(ex, target.Side, key, admission);
+            return _steps.Unsettled(ex, target.Side, key, admission);
         }
 
         await KeepWinnerAsync(target, stored).ConfigureAwait(false);
@@ -301,7 +299,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException or FormatException)
         {
-            NoteSourceFailure(ex, target.Side);
+            _steps.NoteSourceFailure(ex, target.Side);
             winner = HashRead<T>.Of(ReadOutcome.Unavailable);
         }
 
@@ -311,109 +309,4 @@ internal sealed partial class InstanceMoveHashClient<T>
         stored.StoredExpiration = winner.Expiration;
         stored.Unreadable = winner.Kind == ReadOutcome.Unreadable;
     }
-
-    // The life in milliseconds, MoveScripts.NoExpiry for none; null when the deadline has passed, so nothing is written.
-    private long? LifetimeOf(DateTimeOffset? deadline)
-    {
-        if (deadline is not { } at || at == DateTimeOffset.MaxValue)
-        {
-            return MoveScripts.NoExpiry;
-        }
-
-        var left = (long)Math.Ceiling((at - _clock.GetUtcNow()).TotalMilliseconds);
-        return left > 0 ? left : null;
-    }
-
-    // A refresh sets a life; one with no deadline or span, or with a life that is over, is not sent.
-    private long? RefreshLifetimeOf(CacheExpiry expiry)
-    {
-        var life = expiry switch
-        {
-            { Deadline: { } at } => LifetimeOf(at),
-            { Relative: { } span } => (long)Math.Ceiling(span.TotalMilliseconds),
-            _ => null,
-        };
-        return life is > 0 ? life : null;
-    }
-
-    // The side that holds the cache while no move runs; a write to the destination waits for a durable state, a read of the life does not.
-    private PlainTarget? PlainTargetOf(InstanceAdmission admission, string key, CancellationToken cancellationToken, bool reads = false)
-    {
-        if (cancellationToken.IsCancellationRequested || InstanceWritePrograms.PlainSide(admission.State) is not { } side)
-        {
-            return null;
-        }
-
-        if (side == RecordSide.Dst && !reads && admission.State is { Durable: false })
-        {
-            return null;
-        }
-
-        if (side == RecordSide.Src && !_runtime.Breaker.Admits())
-        {
-            return null;
-        }
-
-        return new PlainTarget(side, _runtime.Writer.ScriptsOf(side), _runtime.Witness.ScriptsOf(side), _runtime.Writer.DataOf(_group, _standardKey(key), side));
-    }
-
-    // Done before the sweep, a source copy may still be live: it goes first, under the source identity, as a write does. The result of a step that did not land, else null.
-    private async ValueTask<WriteResult?> ClearedAsync(InstanceAdmission admission, string key, CancellationToken cancellationToken)
-    {
-        if (!BeforeSweep(admission))
-        {
-            return null;
-        }
-
-        var stopped = await _runtime.Writer.ClearSourceAsync(_group, _standardKey(key), admission.State, cancellationToken).ConfigureAwait(false);
-        return stopped is { } result ? Typed(key, result, admission) : null;
-    }
-
-    private WriteResult Typed(string key, InstanceWriteResult result, InstanceAdmission admission)
-    {
-        switch (result.Outcome)
-        {
-            case InstanceWriteOutcome.Applied:
-                return WriteOutcome.Committed;
-            case InstanceWriteOutcome.Unknown:
-                HoldAdmission(key, admission);
-                return WriteResult.UnknownWithin(_settleWithin());
-            default:
-                return WriteOutcome.NotSent;
-        }
-    }
-
-    // The result of a write that failed on a side: never sent when the command could not have left and no step landed before it, else unknown, which keeps the unit counted.
-    private WriteResult Unsettled(Exception exception, RecordSide side, string key, InstanceAdmission admission)
-    {
-        NoteSourceFailure(exception, side);
-        if (!BeforeSweep(admission) && MoveScripts.CheckedWriteWasNotSent(exception))
-        {
-            return WriteOutcome.NotSent;
-        }
-
-        HoldAdmission(key, admission);
-        return WriteResult.UnknownWithin(_settleWithin());
-    }
-
-    // A command with no identity may land after the node acknowledges the next one, so its unit stays counted for as long as the command can stay in flight.
-    private void HoldAdmission(string key, InstanceAdmission admission)
-    {
-        if (admission.Detach() is not { } unit)
-        {
-            return;
-        }
-
-        var window = _settleWithin();
-        if (_holdAdmission is { } hold)
-        {
-            hold(key, window, unit);
-        }
-        else
-        {
-            PendingMutations.ReleaseAdmissionAsync(unit, _clock, _clock.After(window)).Forget();
-        }
-    }
-
-    private readonly record struct PlainTarget(RecordSide Side, MoveScripts Effects, MoveScripts Reads, RedisKey Data);
 }
