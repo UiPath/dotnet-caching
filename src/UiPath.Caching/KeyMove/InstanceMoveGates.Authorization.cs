@@ -164,7 +164,7 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var canary = input.ReadCanary is { } read
-            ? await ReadAsync(KeyMoveGateIds.CloseCanary, () => read(input.Start.Group, cancellationToken), failures).ConfigureAwait(false)
+            ? await ReadAsync(KeyMoveGateIds.CloseCanary, () => read(input.Start.Group, input.Start.State, cancellationToken), failures).ConfigureAwait(false)
             : null;
         if (canary is null || canary.Group != input.Start.Group || canary.StateIdentity != input.Start.State.Identity || !canary.Report.Passed || canary.Generations != generations)
         {

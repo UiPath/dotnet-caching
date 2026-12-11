@@ -23,5 +23,5 @@ internal sealed record InstanceMoveGateInput(
 
     public Func<CancellationToken, Task<bool>>? ReadPlainWritesDrained { get; init; }
 
-    public Func<string, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
+    public Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
 }

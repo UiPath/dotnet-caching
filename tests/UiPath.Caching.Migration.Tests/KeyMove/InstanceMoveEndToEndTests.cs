@@ -10,6 +10,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
 {
     private const int Copying = 3;
     private const int Copied = 4;
+    private const int Done = 5;
     private const string GateRefused = "instance_gate_refused";
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
 
@@ -91,6 +92,30 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
 
         history.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_raised_flag_takes_the_move_through_its_two_copy_exit_to_done_and_the_app_keeps_its_values()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+            await load.StageAsync(stage);
+        }
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.AdvanceAsync(KeyMoveStates.Done);
+        await load.StageAsync(KeyMoveStates.Done);
+
+        history.Violations.Should().BeEmpty();
+        await SourceDrainedAsync(fleet);
     }
 
     // From a two-copy stage the way back ends with the reverse exit, and the destination sweep after Off clears its pending field.

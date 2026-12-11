@@ -151,8 +151,8 @@ internal sealed partial class KeyMoveNode
     }
 
     // The mover starts after the wiring, so the close canary is read at call time; a node without a mover has none, and the close gate refuses.
-    private Task<InstanceCanaryEvidence?> CanaryAsync(string group, CancellationToken cancellationToken) =>
-        ReadCanary is { } read ? read(group, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
+    private Task<InstanceCanaryEvidence?> CanaryAsync(string group, StateRecord bound, CancellationToken cancellationToken) =>
+        ReadCanary is { } read ? read(group, bound, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
 
     private InstanceMovePauseSettings PauseSettings(string group) => _setup.PauseSettings?.Invoke() ?? DefaultPause;
 

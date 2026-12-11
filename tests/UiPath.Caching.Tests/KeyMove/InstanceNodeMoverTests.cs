@@ -185,11 +185,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
             await stepped.WaitAsync(Ct);
             var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: []) with { Group = kit.Group }, Ct);
 
-            var read = await gate.ReadCanary!(kit.Group, Ct);
+            var read = await gate.ReadCanary!(kit.Group, state, Ct);
 
             if (mover)
             {
-                read.Should().BeSameAs(await node.ReadCanary!(kit.Group, Ct), "the close gate reads the canary of the node's own mover");
+                read.Should().BeSameAs(await node.ReadCanary!(kit.Group, state, Ct), "the close gate reads the canary of the node's own mover");
                 read!.StateIdentity.Should().Be(state.Identity);
             }
             else
@@ -215,15 +215,15 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
         {
-            var late = (await node.ReadCanary!(kit.Group, Ct))!;
+            var late = (await node.ReadCanary!(kit.Group, state, Ct))!;
             await kit.RawSrc.KeyDeleteAsync(key);
             kit.Time.Advance(ReuseFor - TimeSpan.FromTicks(1));
-            var reused = (await node.ReadCanary(kit.Group, Ct))!;
+            var reused = (await node.ReadCanary(kit.Group, state, Ct))!;
             kit.Time.Advance(TimeSpan.FromTicks(1));
-            var clean = (await node.ReadCanary(kit.Group, Ct))!;
+            var clean = (await node.ReadCanary(kit.Group, state, Ct))!;
             var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
             kit.Generations.Change(RecordSide.Src);
-            var failedOver = (await node.ReadCanary(kit.Group, Ct))!;
+            var failedOver = (await node.ReadCanary(kit.Group, state, Ct))!;
 
             late.Report.Should().Match<DrainReport>(report => !report.Passed && report.Canary == 1);
             reused.Should().BeSameAs(late, "a pass is reused within the window");
@@ -474,7 +474,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     public async Task The_close_canary_of_an_instance_node_counts_no_key_only_other_groups_own_but_counts_a_shared_one()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        await CopiedAsync(kit);
+        var state = await CopiedAsync(kit);
         var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
         var shared = kit.LibraryPrefix + "c1:shared";
         space.OwnersByKey[shared] = ["c1", "c2"];
@@ -484,10 +484,10 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
         {
-            var foreignOnly = (await node.ReadCanary!(kit.Group, Ct))!;
+            var foreignOnly = (await node.ReadCanary!(kit.Group, state, Ct))!;
             await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, shared), "v2");
             kit.Time.Advance(ReuseFor);
-            var withShared = (await node.ReadCanary(kit.Group, Ct))!;
+            var withShared = (await node.ReadCanary(kit.Group, state, Ct))!;
 
             foreignOnly.Report.Passed.Should().BeTrue("another group's move takes the key");
             withShared.Report.Passed.Should().BeFalse("no move takes a shared key, so the close waits");
