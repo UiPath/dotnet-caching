@@ -543,17 +543,19 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task The_instance_dry_run_counts_a_key_of_a_hash_cache_as_one_its_mover_fails_on()
+    public async Task The_instance_dry_run_counts_a_hash_as_movable_and_one_over_the_field_limit_as_one_its_mover_fails_on()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var space = Space(kit);
         space.Kinds["c1"] = KeyMoveKind.Hash;
-        await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:h"), "f", "v");
+        await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:h"), [new HashEntry("f", "v"), new HashEntry("g", "w")]);
+        await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:wide"), [new HashEntry("a", "1"), new HashEntry("b", "2"), new HashEntry("c", "3")]);
 
-        var tally = await DryRun(kit, space).ScanAsync(kit.Group, Ct);
+        var tally = await DryRun(kit, space, maxHashFields: 2).ScanAsync(kit.Group, Ct);
 
-        tally.Movable.Should().Be(0);
-        tally.NotString.Should().Be(1, "the instance promotion moves strings only");
+        tally.Movable.Should().Be(1);
+        tally.HashFields.Should().Be(2);
+        tally.RefusedHashes.Should().Be(1, "the copy takes no hash over the field limit");
         new DryRunStamp(kit.Time.GetUtcNow(), tally.Bytes, tally.Summary()).Unsettled.Should().Be("hash=1");
     }
 
@@ -672,8 +674,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     // Unpaced unless a row asks, so a source with many pages never waits on the fake clock.
-    private static InstanceDryRun DryRun(TwoServerKit kit, FakeKeySpace space, InstanceMoverSides? sides = null, Func<string, bool>? holdsLease = null, int count = 500, TimeSpan? pace = null) =>
-        new(sides ?? MoverParts(kit).Sides, group => MoveScan.For(space, group, MoveSide.Standard), group => InstanceKeyOwners.Of(space, group), holdsLease ?? (_ => true), kit.Time, TimeSpan.FromDays(1), pace ?? TimeSpan.Zero, count);
+    private static InstanceDryRun DryRun(
+        TwoServerKit kit, FakeKeySpace space, InstanceMoverSides? sides = null, Func<string, bool>? holdsLease = null, int count = 500, TimeSpan? pace = null, int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields) =>
+        new(sides ?? MoverParts(kit).Sides, group => MoveScan.For(space, group, MoveSide.Standard), group => InstanceKeyOwners.Of(space, group), holdsLease ?? (_ => true), kit.Time, TimeSpan.FromDays(1), pace ?? TimeSpan.Zero, count, maxHashFields);
 
     private static FakeKeySpace Space(TwoServerKit kit)
     {

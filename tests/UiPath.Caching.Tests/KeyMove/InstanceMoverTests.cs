@@ -56,7 +56,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Only_owned_keys_of_the_scanned_kinds_move_and_a_hash_in_the_plan_blocks_the_certificate(bool typed)
+    public async Task Only_owned_keys_of_the_scanned_kinds_move_and_a_plan_that_names_hashes_moves_them_before_the_certificate(bool typed)
     {
         await using var kit = await OpenAsync(scripts: true);
         await AcknowledgeAsync(kit);
@@ -76,13 +76,36 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         (await kit.RawDst.KeyExistsAsync(foreign)).Should().BeFalse();
         (await kit.RawSrc.KeyExistsAsync(kit.SrcRecord)).Should().BeTrue("a record of the move is never a key to move");
 
-        // A plan that names hashes finds the hash key on every pass; the instance promotion moves strings only, so each pass fails it.
+        // A plan that names hashes copies the hash key; the confirming pass then finds neither kind on the source, and only it certifies the drain.
+        var later = kit.LibraryPrefix + "c1:later";
+        await kit.RawSrc.StringSetAsync(later, "v2");
         var both = Run(kit, typed: typed, owned: kit.LibraryPrefix + "c1:", scans: [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String), new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.Hash)]);
-        var steps = await both.PassesAsync(3);
+        var steps = await both.UntilAsync(InstanceMoverStepKind.Drained);
 
-        steps.Select(step => step.Ended!).Should().OnlyContain(pass => pass.Failed == 1 && !pass.Confirming);
-        both.Mover.Certificate.Should().BeNull();
-        (await kit.RawSrc.HashGetAsync(hash, "f")).Should().Be((RedisValue)"v");
+        steps.First(step => step.Kind == InstanceMoverStepKind.PassEnded).Ended.Should().Be(new InstanceMoverPass(Confirming: false, Counted: true, Restarts: 0, Moved: 2, Failed: 0));
+        steps[^1].Ended.Should().Be(new InstanceMoverPass(Confirming: true, Counted: true, Restarts: 0, Moved: 0, Failed: 0));
+        (await kit.RawDst.HashGetAllAsync(hash)).Should().Equal(new HashEntry("f", "v"));
+        (await kit.RawSrc.KeyExistsAsync(hash)).Should().BeFalse();
+        (await kit.RawDst.StringGetAsync(later)).Should().Be((RedisValue)"v2");
+        both.Mover.Certificate!.ScanPlan.Should().Be(both.Mover.ScanPlan).And.NotBe(strings.Mover.ScanPlan, "the certificate binds the plan that names the hashes");
+    }
+
+    [Fact]
+    public async Task A_hash_the_copy_refuses_fails_every_pass_and_raises_one_alert()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var hash = kit.LibraryPrefix + "c1:wide";
+        await kit.RawSrc.HashSetAsync(hash, [new HashEntry("a", "1"), new HashEntry("b", "2"), new HashEntry("c", "3")]);
+        var run = Run(kit, scans: [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.Hash)], maxHashFields: 2);
+
+        var steps = await run.PassesAsync(3);
+
+        steps.Select(step => step.Ended!).Should().OnlyContain(pass => pass.Failed == 1 && pass.HashRefused == 1 && !pass.Confirming);
+        run.Mover.Certificate.Should().BeNull();
+        run.Reports.Should().ContainSingle(report => report.Kind == InstanceMover.HashRefusedAlert).Which.Detail.Should().Be($"{kit.Group}:1");
+        (await kit.RawSrc.HashLengthAsync(hash)).Should().Be(3);
+        (await kit.RawDst.KeyExistsAsync(hash)).Should().BeFalse();
     }
 
     [Fact]
@@ -324,7 +347,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         string? owned = null,
         Func<int>? units = null,
         int scanCount = 1,
-        Func<string, InstanceKeyOwnership>? ownership = null)
+        Func<string, InstanceKeyOwnership>? ownership = null,
+        int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields)
     {
         var run = new MoverRun();
         var rolls = run.Rolls;
@@ -333,7 +357,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         var src = new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
         var dstSide = new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities with { TypedScan = typed }, [owned ?? kit.LibraryPrefix]);
         var sides = new InstanceMoverSides(src, dstSide, Primaries, kit.Generations, kit.Views.Changes, rolls);
-        var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes))
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes) { MaxHashFields = maxHashFields })
         {
             ScanCount = scanCount,
             UnavailableAlertSteps = 3,

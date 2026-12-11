@@ -24,7 +24,16 @@ internal sealed partial class InstanceWitness
     /// stale behind a published copy, and a copy that then expires looks like a delete, so a later unit deletes the newer source value.
     /// </para>
     /// </remarks>
-    internal async Task<InstancePromotionOutcome> PromoteAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
+    internal Task<InstancePromotionOutcome> PromoteAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken) =>
+        PromoteAsync(group, logical, KeyMoveKind.String, adopted, options, cancellationToken);
+
+    /// <summary>
+    /// <see cref="PromoteAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> of a key of <paramref name="kind"/>. A hash goes as its fields' raw bytes:
+    /// SNAP reads them with their digest, STAGE writes them to a staging hash in the data key's slot on the target, and PUB renames it over the data key.
+    /// The digest stands for the value in every compare, so CMPDEL deletes the source hash only while it holds the fields the snapshot read.
+    /// </summary>
+    internal async Task<InstancePromotionOutcome> PromoteAsync(
+        string group, string logical, KeyMoveKind kind, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(options);
@@ -39,7 +48,7 @@ internal sealed partial class InstanceWitness
         }
 
         var reverse = adopted.Direction == MoverPasses.Reverse;
-        var unit = new PromotionUnit(group, logical, adopted.Id, reverse, options, options.Changes?.Current ?? 0, time.GetTimestamp());
+        var unit = new PromotionUnit(group, logical, adopted.Id, reverse, options, options.Changes?.Current ?? 0, time.GetTimestamp(), kind == KeyMoveKind.Hash);
         try
         {
             return await PromoteCoreAsync(unit, cancellationToken).ConfigureAwait(false);
@@ -74,7 +83,7 @@ internal sealed partial class InstanceWitness
         {
             var mark = changes?.Current ?? 0;
             var reverse = adopted.Direction == MoverPasses.Reverse;
-            return await CleanMarkerCoreAsync(group, logical, adopted.Id, reverse, marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
+            return await CleanMarkerCoreAsync(new MarkerUnit(group, logical, adopted.Id, reverse, HashFields: 0), marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
         }
         catch (OwnershipLostException)
         {
@@ -132,7 +141,7 @@ internal sealed partial class InstanceWitness
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (capture.Code == MoveScripts.LiveSupersession)
         {
-            return await CleanMarkerCoreAsync(unit.Group, unit.Logical, unit.Id, unit.Reverse, capture.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
+            return await CleanMarkerCoreAsync(unit.Marker, capture.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
         }
 
         if (capture.Code != 0)
@@ -140,8 +149,12 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Refused;
         }
 
-        var source = Keys(unit.Group, unit.Logical, unit.Source);
-        var snapshot = await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var (snapshot, entries, refused) = await SourceSnapshotAsync(unit, cancellationToken).ConfigureAwait(false);
+        if (refused is { } hashRefused)
+        {
+            return hashRefused;
+        }
+
         var (stop, witnessed) = await CheckSnapshotAsync(unit, target, snapshot, cancellationToken).ConfigureAwait(false);
         if (stop is { } stopped)
         {
@@ -149,7 +162,7 @@ internal sealed partial class InstanceWitness
         }
 
         var snap = snapshot.GetValueOrDefault();
-        var (unpublished, code) = await PublishAsync(unit, target, capture, snap, witnessed, cancellationToken).ConfigureAwait(false);
+        var (unpublished, code) = await PublishAsync(unit, target, capture, new Snapped(snap, entries), witnessed, cancellationToken).ConfigureAwait(false);
         if (unpublished is { } ended)
         {
             return ended;
@@ -169,12 +182,32 @@ internal sealed partial class InstanceWitness
 
         // CMPDEL: the source copy goes only while it still holds the snapshot, its fence, its marker and exactly the tokens the snapshot saw
         // (a retire and a landed write keep the count, so every member is compared), and only while no connection changed since CAP.
-        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length, Members: snap.Sample.Key.Tokens);
+        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length, Members: snap.Sample.Key.Tokens, Hash: unit.Hash);
         var deleted = await CheckedStepAsync(
             unit.Group, unit.Logical, unit.Source, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.OptionalWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);
         var result = AfterCheckedStep(deleted.Outcome, retires ? InstancePromotionOutcome.SourceRetired : InstancePromotionOutcome.Moved, InstancePromotionOutcome.SourceChanged);
         return unit.Reverse ? await CleanAfterDeleteAsync(unit, result, cancellationToken).ConfigureAwait(false) : result;
+    }
+
+    // SNAP of the unit's source: the string snapshot, or the hash snapshot with its fields. A hash the copy refuses ends the unit with its outcome.
+    private async Task<(InstanceSnapshot? Snapshot, RedisValue[]? Entries, InstancePromotionOutcome? Refused)> SourceSnapshotAsync(PromotionUnit unit, CancellationToken cancellationToken)
+    {
+        var source = Keys(unit.Group, unit.Logical, unit.Source);
+        if (!unit.Hash)
+        {
+            return (await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false), null, null);
+        }
+
+        var read = await scripts(unit.Source).InstanceHashSnapshotAsync(source, unit.Id, unit.Options.MaxHashFields).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return read switch
+        {
+            null => (null, null, null),
+            { Refusal: InstanceHashRefusal.None } hash => (hash.Snapshot, hash.Entries, null),
+            { Refusal: InstanceHashRefusal.TooLarge } => (null, null, InstancePromotionOutcome.HashTooLarge),
+            { Refusal: InstanceHashRefusal.FieldTtl } => (null, null, InstancePromotionOutcome.HashFieldTtl),
+            _ => (null, null, InstancePromotionOutcome.Refused),
+        };
     }
 
     // After the reverse delete of the destination copy landed, a marker the source holds belongs to a write whose own delete of that copy found it gone: it is cleaned now.
@@ -191,7 +224,7 @@ internal sealed partial class InstanceWitness
             var keys = Keys(unit.Group, unit.Logical, unit.Target);
             if (await scripts(unit.Target).InstanceSnapshotAsync(keys, unit.Id, InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is { Marker.IsNull: false } held)
             {
-                _ = await CleanMarkerCoreAsync(unit.Group, unit.Logical, unit.Id, unit.Reverse, held.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
+                _ = await CleanMarkerCoreAsync(unit.Marker, held.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (Unreachable(ex) || ex is OperationCanceledException or OwnershipLostException)
@@ -313,7 +346,7 @@ internal sealed partial class InstanceWitness
     // publish found the same value or a delete on the target. Those two record the unit's token alone, and it is proven the same way before the source
     // delete, so a target that loses the copy or the delete to a failover is seen as rolled.
     private async Task<(InstancePromotionOutcome? Stop, long Code)> PublishAsync(
-        PromotionUnit unit, InstanceWitnessKeys target, InstanceCapture capture, InstanceSnapshot snapshot, RedisValue[] witnessed, CancellationToken cancellationToken)
+        PromotionUnit unit, InstanceWitnessKeys target, InstanceCapture capture, Snapped snapped, RedisValue[] witnessed, CancellationToken cancellationToken)
     {
         if (Abandons(unit))
         {
@@ -323,12 +356,15 @@ internal sealed partial class InstanceWitness
         var effect = target.Key.Effect;
         var local = scripts(unit.Target);
         var token = PromotionToken(unit.Id);
+        var snapshot = snapped.Snapshot;
         var publication = new InstancePublication(
             capture.Fence, snapshot.Value, snapshot.Life, capture.CapturedAt, !unit.Reverse, MoveScripts.NewNonce(), unit.Options.FenceTtlMilliseconds, token, snapshot.Expiry, witnessed);
         var index = Index(unit.Group, unit.Logical, unit.Target, target.Key.TokenDigest);
         var wait = unit.Options.OptionalWait;
         var mark = wait?.Mark(unit.Target) ?? 0;
-        var code = await local.InstancePublishAsync(effect, target.Key.PeerWitnesses, unit.Id, publication, index, () => !Abandons(unit)).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var code = snapped.Entries is { } entries
+            ? await PublishHashAsync(unit, target, entries, publication, index, cancellationToken).ConfigureAwait(false)
+            : await local.InstancePublishAsync(effect, target.Key.PeerWitnesses, unit.Id, publication, index, () => !Abandons(unit)).WaitAsync(cancellationToken).ConfigureAwait(false);
         if (code is not (MoveScripts.Published or MoveScripts.DestinationExists or MoveScripts.DestinationDeleted))
         {
             return (AfterPublish(code), code);
@@ -348,11 +384,27 @@ internal sealed partial class InstanceWitness
         return (proven.Outcome == CheckedMoveOutcome.Applied ? null : InstancePromotionOutcome.Unknown, code);
     }
 
+    // STAGE then PUB of a hash. The staging hash lives as long as the fence, in the data key's slot so the publish can rename it; the publish deletes it on any refusal.
+    private async Task<long> PublishHashAsync(PromotionUnit unit, InstanceWitnessKeys target, RedisValue[] entries, InstancePublication publication, WitnessIndex index, CancellationToken cancellationToken)
+    {
+        var local = scripts(unit.Target);
+        if (!local.UsesScripts)
+        {
+            return MoveScripts.HashScriptsRequired;
+        }
+
+        var effect = target.Key.Effect;
+        var staging = placement.Names(unit.Target).InstanceStaging(unit.Target, unit.Logical, MoveScripts.NewNonce());
+        await local.InstanceStageAsync(staging, entries, unit.Options.FenceTtlMilliseconds).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await local.InstanceHashPublishAsync(effect, target.Key.PeerWitnesses, staging, entries.Length / 2, unit.Id, publication, index, () => !Abandons(unit))
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     // TCH on the side that holds the marker, CLEAN1 through the other side with its control check, WIT and CHK, then CLEAN2. The marker side never deletes the other side's copy.
     // The marker side is the destination forward, the source in reverse: the side the writer's marked write ended its first step on.
-    private async Task<InstancePromotionOutcome> CleanMarkerCoreAsync(
-        string group, string logical, string id, bool reverse, RedisValue marker, Func<bool> abandons, CancellationToken cancellationToken)
+    private async Task<InstancePromotionOutcome> CleanMarkerCoreAsync(MarkerUnit unit, RedisValue marker, Func<bool> abandons, CancellationToken cancellationToken)
     {
+        var (group, logical, id, reverse, hashFields) = unit;
         var (holder, other) = reverse ? (RecordSide.Src, RecordSide.Dst) : (RecordSide.Dst, RecordSide.Src);
         var holderKeys = Keys(group, logical, holder);
         if (await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceRead.Presence | InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } held)
@@ -365,7 +417,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.MarkerKept;
         }
 
-        if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker)
+        if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker, hashFields)
             .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old)
         {
             return InstancePromotionOutcome.Refused;
@@ -386,7 +438,7 @@ internal sealed partial class InstanceWitness
         }
 
         // CLEAN1 checks for a connection change before the script and before each watched attempt.
-        var expected = new CheckedMoveExpectation(id, old.Fence, old.Value, old.Marker);
+        var expected = new CheckedMoveExpectation(id, old.Fence, old.Value, old.Marker, Hash: hashFields > 0);
         var deleted = await CheckedStepAsync(group, logical, other, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(id), null, cancellationToken, abandons)
             .ConfigureAwait(false);
         if (deleted.Outcome is not (CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied))
@@ -419,10 +471,20 @@ internal sealed partial class InstanceWitness
     private Task<bool> HeldAsync(string group, CancellationToken cancellationToken) =>
         scripts(RecordSide.Dst).StateHeldAsync(placement.State(group).Key).WaitAsync(cancellationToken);
 
-    private readonly record struct PromotionUnit(string Group, string Logical, string Id, bool Reverse, InstancePromotionOptions Options, long Mark, long Started)
+    // The key a marker cleanup works on; a hash compares by its digest.
+    private readonly record struct MarkerUnit(string Group, string Logical, string Id, bool Reverse, int HashFields);
+
+    // The snapshot a publish copies, with the fields of a hash; null entries for a string.
+    private readonly record struct Snapped(InstanceSnapshot Snapshot, RedisValue[]? Entries);
+
+    private readonly record struct PromotionUnit(string Group, string Logical, string Id, bool Reverse, InstancePromotionOptions Options, long Mark, long Started, bool Hash = false)
     {
         public RecordSide Source => Reverse ? RecordSide.Dst : RecordSide.Src;
 
         public RecordSide Target => Reverse ? RecordSide.Src : RecordSide.Dst;
+
+        public int HashFields => Hash ? Options.MaxHashFields : 0;
+
+        public MarkerUnit Marker => new(Group, Logical, Id, Reverse, HashFields);
     }
 }

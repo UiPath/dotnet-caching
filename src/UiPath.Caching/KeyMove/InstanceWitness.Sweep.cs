@@ -13,11 +13,19 @@ internal sealed partial class InstanceWitness
     /// destination's witness, then CMPDEL as a checked effect, witnessed on the destination and checked on the source. The destination copy is the
     /// only one a done read uses, so L is residue and goes whatever it holds.
     /// </summary>
-    internal async Task<InstancePromotionOutcome> SweepAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
+    internal Task<InstancePromotionOutcome> SweepAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken) =>
+        SweepAsync(group, logical, KeyMoveKind.String, adopted, options, cancellationToken);
+
+    /// <summary>
+    /// <see cref="SweepAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> of a key of <paramref name="kind"/>. A hash compares by its digest,
+    /// which only the scripts compute, so a source without scripts sweeps no hash.
+    /// </summary>
+    internal async Task<InstancePromotionOutcome> SweepAsync(
+        string group, string logical, KeyMoveKind kind, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(options);
-        if (!IsSweepState(adopted))
+        if (!IsSweepState(adopted) || (kind == KeyMoveKind.Hash && !scripts(RecordSide.Src).UsesScripts))
         {
             return InstancePromotionOutcome.Refused;
         }
@@ -27,7 +35,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.Held;
         }
 
-        var unit = new PromotionUnit(group, logical, adopted.Id, false, options, options.Changes?.Current ?? 0, time.GetTimestamp());
+        var unit = new PromotionUnit(group, logical, adopted.Id, false, options, options.Changes?.Current ?? 0, time.GetTimestamp(), kind == KeyMoveKind.Hash);
         try
         {
             return await SweepCoreAsync(unit, cancellationToken).ConfigureAwait(false);
@@ -45,7 +53,7 @@ internal sealed partial class InstanceWitness
     private async Task<InstancePromotionOutcome> SweepCoreAsync(PromotionUnit unit, CancellationToken cancellationToken)
     {
         var source = Keys(unit.Group, unit.Logical, RecordSide.Src);
-        var snapshot = await scripts(RecordSide.Src).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = await scripts(RecordSide.Src).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot, unit.HashFields).WaitAsync(cancellationToken).ConfigureAwait(false);
         var (stop, _) = await CheckSnapshotAsync(unit, Keys(unit.Group, unit.Logical, RecordSide.Dst), snapshot, cancellationToken).ConfigureAwait(false);
         if (stop is { } stopped)
         {
@@ -58,7 +66,7 @@ internal sealed partial class InstanceWitness
         }
 
         var snap = snapshot.GetValueOrDefault();
-        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length);
+        var expected = new CheckedMoveExpectation(unit.Id, snap.Fence, snap.Value, snap.Marker, snap.Sample.Key.Tokens.Length, Hash: unit.Hash);
         var deleted = await CheckedStepAsync(
             unit.Group, unit.Logical, RecordSide.Src, expected, RedisValue.Null, MoveScripts.NoExpiry, PromotionToken(unit.Id), unit.Options.OptionalWait, cancellationToken, () => Abandons(unit))
             .ConfigureAwait(false);

@@ -10,6 +10,7 @@ namespace UiPath.Caching.KeyMove;
 /// <param name="holdsLease">Whether this node still leads the group; read after each page, so a pass that lost the lease stops and stores nothing.</param>
 /// <param name="life">How long the stored report lives, the start gate's dry run age.</param>
 /// <param name="pace">The wait between two pages of one scan, as the in-place dry run waits.</param>
+/// <param name="maxHashFields">The most fields a hash may have for the mover to copy it, as in its promotion options.</param>
 internal sealed class InstanceDryRun(
     InstanceMoverSides sides,
     Func<string, IReadOnlyList<MoveScan>> scans,
@@ -18,14 +19,16 @@ internal sealed class InstanceDryRun(
     TimeProvider time,
     TimeSpan life,
     TimeSpan pace,
-    int count = 500)
+    int count = 500,
+    int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields)
 {
     internal const string MovableClass = "movable";
     internal const string AmbiguousClass = "ambiguous";
-    internal const string NotStringClass = "hash";
+    internal const string RefusedHashClass = "hash";
     internal const string UnavailableClass = "unavailable";
     internal const string ScannedField = "scanned";
     internal const string BytesField = "estimated_standard_bytes";
+    internal const string HashFieldsField = "hash_fields";
     private const string EndCursor = "0";
 
     /// <summary>Scans the source of the group and stores its stamp for the leader's state <paramref name="id"/>; false when the state or the lease moved on.</summary>
@@ -65,8 +68,8 @@ internal sealed class InstanceDryRun(
         return await sides.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) != before ? Tally.Void() : tally;
     }
 
-    // True for a key the mover moves. A key shared across groups and a key of another kind than string fail the mover's pass.
-    private static bool Classify(InstanceKeyOwnership owner, MoveScan scan, Tally tally)
+    // True for a key the mover may move. A key shared across groups fails the mover's pass.
+    private static bool Classify(InstanceKeyOwnership owner, Tally tally)
     {
         switch (owner)
         {
@@ -76,24 +79,7 @@ internal sealed class InstanceDryRun(
                 tally.Ambiguous++;
                 return false;
             default:
-                if (scan.Kind != KeyMoveKind.String)
-                {
-                    tally.NotString++;
-                    return false;
-                }
-
-                tally.Movable++;
                 return true;
-        }
-    }
-
-    // One pipelined length read per page; a key gone since the scan counts its name only.
-    private static async Task MeasureAsync(InstanceSide view, List<(string Logical, int NameBytes)> keys, Tally tally)
-    {
-        var lengths = await Task.WhenAll(keys.Select(key => view.Database.StringLengthAsync(key.Logical))).ConfigureAwait(false);
-        for (var i = 0; i < keys.Count; i++)
-        {
-            tally.Bytes += lengths[i] + keys[i].NameBytes;
         }
     }
 
@@ -102,6 +88,32 @@ internal sealed class InstanceDryRun(
     {
         byte[]? bytes = physical;
         return bytes?.Length ?? 0;
+    }
+
+    // One pipelined length read per page: the bytes of a string, the fields of a hash. A hash over the copy's field limit stays and fails the mover's pass.
+    // A key gone since the scan counts its name only. Hash bytes are not measured.
+    private async Task MeasureAsync(InstanceSide view, MoveScan scan, List<(string Logical, int NameBytes)> keys, Tally tally)
+    {
+        var hash = scan.Kind == KeyMoveKind.Hash;
+        var lengths = await Task.WhenAll(keys.Select(key => hash ? view.Database.HashLengthAsync(key.Logical) : view.Database.StringLengthAsync(key.Logical))).ConfigureAwait(false);
+        for (var i = 0; i < keys.Count; i++)
+        {
+            tally.Bytes += keys[i].NameBytes;
+            if (!hash)
+            {
+                tally.Movable++;
+                tally.Bytes += lengths[i];
+            }
+            else if (lengths[i] > maxHashFields)
+            {
+                tally.RefusedHashes++;
+            }
+            else
+            {
+                tally.Movable++;
+                tally.HashFields += lengths[i];
+            }
+        }
     }
 
     // False once the pass must stop: this node lost the lease, or an instance changed connection, which voids the pass.
@@ -121,13 +133,13 @@ internal sealed class InstanceDryRun(
             var movable = new List<(string Logical, int NameBytes)>();
             foreach (var key in page.Keys)
             {
-                if (view.TryGetOwnedLogicalKey(key, out var logical) && Classify(ownershipOf(logical), scan, tally))
+                if (view.TryGetOwnedLogicalKey(key, out var logical) && Classify(ownershipOf(logical), tally))
                 {
                     movable.Add((logical, NameBytes(key)));
                 }
             }
 
-            await MeasureAsync(view, movable, tally).ConfigureAwait(false);
+            await MeasureAsync(view, scan, movable, tally).ConfigureAwait(false);
             tally.LeaseLost = !holdsLease(marks.Group);
             if (tally.LeaseLost || marks.Src != sides.Changes.SourceCurrent || marks.Dst != sides.Changes.DestinationCurrent)
             {
@@ -149,7 +161,9 @@ internal sealed class InstanceDryRun(
 
         public long Ambiguous { get; set; }
 
-        public long NotString { get; set; }
+        public long RefusedHashes { get; set; }
+
+        public long HashFields { get; set; }
 
         public long Scanned { get; set; }
 
@@ -163,7 +177,7 @@ internal sealed class InstanceDryRun(
 
         public string Summary() => Voided
             ? Count(UnavailableClass, 1)
-            : string.Join(',', new[] { Count(MovableClass, this.Movable), Count(AmbiguousClass, this.Ambiguous), Count(NotStringClass, this.NotString) }.Where(part => part.Length > 0));
+            : string.Join(',', new[] { Count(MovableClass, this.Movable), Count(AmbiguousClass, this.Ambiguous), Count(RefusedHashClass, this.RefusedHashes) }.Where(part => part.Length > 0));
 
         public IReadOnlyList<KeyValuePair<string, string>> Fields() =>
         [
@@ -171,7 +185,8 @@ internal sealed class InstanceDryRun(
             Field(BytesField, this.Bytes),
             Field(MovableClass, this.Movable),
             Field(AmbiguousClass, this.Ambiguous),
-            Field(NotStringClass, this.NotString),
+            Field(RefusedHashClass, this.RefusedHashes),
+            Field(HashFieldsField, this.HashFields),
             Field(UnavailableClass, this.Voided ? 1 : 0),
         ];
 

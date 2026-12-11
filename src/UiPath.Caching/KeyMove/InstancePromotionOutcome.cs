@@ -62,4 +62,10 @@ internal enum InstancePromotionOutcome
 
     /// <summary>The cleanup deleted the source copy, but the marker changed or went before its compare-and-delete, so the marker stays as the writer left it.</summary>
     MarkerReplaced,
+
+    /// <summary>The source hash has more fields than a copy takes; nothing was published and the source copy stays.</summary>
+    HashTooLarge,
+
+    /// <summary>A field of the source hash has its own TTL, which a copy does not carry; nothing was published and the source copy stays.</summary>
+    HashFieldTtl,
 }

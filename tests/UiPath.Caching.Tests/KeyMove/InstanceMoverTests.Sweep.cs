@@ -33,6 +33,25 @@ public sealed partial class InstanceMoverTests
         (await sweeper.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Stopped(InstanceMover.StateStop));
     }
 
+    [Fact]
+    public async Task The_sweep_deletes_a_source_hash_and_keeps_its_destination_copy()
+    {
+        await using var kit = await OpenDoneAsync();
+        var state = await AcknowledgeAsync(kit);
+        var hash = kit.LibraryPrefix + "h";
+        await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, hash), "f", "old");
+        await kit.RawDst.HashSetAsync(Data(kit, RecordSide.Dst, hash), "f", "new");
+        var run = Run(kit, scans: [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String), new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.Hash)]);
+        var sweeper = Sweeper(kit, run);
+
+        var steps = await SweepUntilAsync(kit, sweeper, InstanceMoverStepKind.Swept);
+
+        steps.Where(step => step.Ended is not null).Should().ContainSingle().Which.Ended!.Moved.Should().Be(1);
+        (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, hash))).Should().BeFalse();
+        (await kit.RawDst.HashGetAsync(Data(kit, RecordSide.Dst, hash), "f")).Should().Be((RedisValue)"new");
+    }
+
     [Theory]
     [InlineData("held")]
     [InlineData("reverse")]
