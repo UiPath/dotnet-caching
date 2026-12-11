@@ -16,11 +16,14 @@ internal sealed partial class MoveScripts
     private const string HashLetter = "h";
     private const string DigestLetter = "d";
 
+    // The value a hash over the field limit reads as, before its field count: never a digest, and never proof of content.
+    private const string OverLimitPrefix = "h2:over:";
+
     // The value of a data key as the instance scripts compare it: the bytes of a string, the digest of a hash, false when absent.
     // The digest is the field count and the word-wise sum mod 2^32 of the SHA1 of each field and value, each prefixed by its length, so the
     // same fields give the same digest on either server whatever order HGETALL returns them in. It tells content apart; it guards nothing.
     // A hash over the limit reads as 'h2:over:' and its count, with no HGETALL: callers pass the field count of the digest they compare with.
-    private const string HeldValueLua = """
+    private const string HeldValueLua = $$"""
         local function hash_digest(entries)
           local words = {0, 0, 0, 0, 0}
           for i = 1, #entries, 2 do
@@ -37,7 +40,7 @@ internal sealed partial class MoveScripts
           local kind = redis.call('TYPE', key)['ok']
           if kind == 'hash' then
             local n = redis.call('HLEN', key)
-            if n > limit then return 'h2:over:' .. n end
+            if n > limit then return '{{OverLimitPrefix}}' .. n end
             return hash_digest(redis.call('HGETALL', key))
           end
           if kind == 'none' then return false end
@@ -153,6 +156,9 @@ internal sealed partial class MoveScripts
 
     // HPTTL, from Redis 7.4.
     private bool HashFieldTtl => _serverVersion is { } version && version >= HashFieldTtlMinimum;
+
+    /// <summary>Whether a hash unit's value read over the field limit: it carries no digest, so no compare may rest on it.</summary>
+    internal static bool IsOverLimit(RedisValue value) => value.StartsWith(OverLimitPrefix);
 
     /// <summary>
     /// SNAP of a hash: <see cref="InstanceSnapshotAsync"/> with the fields of the hash as raw bytes and its digest as the value. A hash over

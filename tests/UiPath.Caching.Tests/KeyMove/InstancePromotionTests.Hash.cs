@@ -111,9 +111,12 @@ public sealed partial class InstancePromotionTests
         await using var kit = await OpenAsync(scripts: true);
         var state = (await kit.ReadStateAsync())!;
         var (one, two, three) = (kit.LibraryPrefix + "hash:d1", kit.LibraryPrefix + "hash:d2", kit.LibraryPrefix + "hash:d3");
+        var (left, right) = (kit.LibraryPrefix + "hash:d4", kit.LibraryPrefix + "hash:d5");
         await kit.RawSrc.HashSetAsync(L(kit, one), [new HashEntry("a", "1"), new HashEntry("b", "2")]);
         await kit.RawSrc.HashSetAsync(L(kit, two), [new HashEntry("b", "2"), new HashEntry("a", "1")]);
         await kit.RawSrc.HashSetAsync(L(kit, three), [new HashEntry("a", "1b2")]);
+        await kit.RawSrc.HashSetAsync(L(kit, left), [new HashEntry("ab", "c")]);
+        await kit.RawSrc.HashSetAsync(L(kit, right), [new HashEntry("a", "bc")]);
         var scripts = kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src");
 
         async Task<RedisValue> DigestAsync(string logical) =>
@@ -121,6 +124,7 @@ public sealed partial class InstancePromotionTests
 
         (await DigestAsync(one)).Should().Be(await DigestAsync(two));
         (await DigestAsync(one)).Should().NotBe(await DigestAsync(three));
+        (await DigestAsync(left)).Should().NotBe(await DigestAsync(right), "the same bytes split at another field and value boundary are other content");
     }
 
     [Fact]

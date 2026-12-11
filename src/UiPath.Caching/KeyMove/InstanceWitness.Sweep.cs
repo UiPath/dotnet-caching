@@ -60,6 +60,11 @@ internal sealed partial class InstanceWitness
             return stopped;
         }
 
+        if (unit.Hash && MoveScripts.IsOverLimit(snapshot.GetValueOrDefault().Value))
+        {
+            return InstancePromotionOutcome.SourceChanged;
+        }
+
         if (await HeldAsync(unit.Group, cancellationToken).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.Held;
