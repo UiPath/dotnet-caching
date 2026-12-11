@@ -30,6 +30,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         {
             Witness = reads,
             Breaker = Breaker,
+            Time = kit.Time,
             Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), new ReplicaWaitHook(options.ReplicaWait ?? ((_, _, _) => Task.FromResult(true)))),
         };
         Client = new InstanceMoveClient<Item>(kit.Group, Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, Runtime, kit.Time, () => Settle);

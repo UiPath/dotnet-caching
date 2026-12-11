@@ -78,9 +78,9 @@ internal sealed partial class InstanceWitness
     /// <summary>The keys of a side's copy of a key, for the one-copy steps of a writer.</summary>
     internal CheckedMoveKeys Effect(string group, string logical, RecordSide side) => placement.Names(side).WitnessRecords(side, group, logical).Effect;
 
-    /// <summary>Whether the control record of the key's slot on the source holds <paramref name="id"/>.</summary>
-    internal async Task<bool> SourceControlHoldsAsync(string group, string logical, string id) =>
-        await ScriptsOf(RecordSide.Src).ControlIdAsync(Effect(group, logical, RecordSide.Src).Control).ConfigureAwait(false) == id;
+    /// <summary>Whether the control record of the key's slot on <paramref name="side"/> holds <paramref name="id"/>.</summary>
+    internal async Task<bool> ControlHoldsAsync(RecordSide side, string group, string logical, string id) =>
+        await ScriptsOf(side).ControlIdAsync(Effect(group, logical, side).Control).ConfigureAwait(false) == id;
 
     /// <summary>The scripts of a side, for the one-copy steps of a writer.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => scripts(side);

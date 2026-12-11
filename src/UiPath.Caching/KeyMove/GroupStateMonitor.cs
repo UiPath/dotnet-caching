@@ -54,6 +54,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     public GroupRules RulesFor(string group) =>
         _groups.TryGetValue(group, out var tracker) ? GroupRuleEvaluator.Evaluate(tracker.View(), options) : GroupRules.Unaffected;
 
+    /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
+    public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
+
     /// <summary>True once the node has made a definitive read of the group's state; false before it, and for a group the monitor does not track.</summary>
     public bool HasRead(string group) => _groups.TryGetValue(group, out var tracker) && tracker.View().SinceRead is not null;
 

@@ -14,7 +14,7 @@ internal static class InstanceSourceMiss
     {
         try
         {
-            if (await runtime.Witness.SourceControlHoldsAsync(group, logical, state.Id).ConfigureAwait(false))
+            if (await runtime.Witness.ControlHoldsAsync(RecordSide.Src, group, logical, state.Id).ConfigureAwait(false))
             {
                 return true;
             }

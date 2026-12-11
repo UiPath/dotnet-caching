@@ -18,6 +18,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private ControlSample? _sample;
     private bool _regressed;
     private long? _readAt;
+    private long _reads;
     private long? _durZeroSince;
     private string? _durZeroIdentity;
     private bool _dstReadFailed;
@@ -32,6 +33,17 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private ActedState? _standingOf;
 
     public GroupRegistration Registration { get; } = registration;
+
+    public long Reads
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _reads;
+            }
+        }
+    }
 
     /// <summary>Held across one snapshot read and its alerts, so a refresh never lands before a poll that read earlier.</summary>
     public SemaphoreSlim Reading { get; } = new(1, 1);
@@ -122,6 +134,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             _answer = record is null ? StateAnswer.Absent : StateAnswer.Present;
             _state = record;
             _readAt = now;
+            _reads++;
             _dstReadFailed = false;
             _dstSampleFailed = false;
             _regressed = false;
