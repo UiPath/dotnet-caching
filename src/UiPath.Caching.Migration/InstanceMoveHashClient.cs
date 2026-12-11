@@ -19,7 +19,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
     private readonly TimeProvider _clock;
     private readonly Func<TimeSpan> _settleWithin;
     private readonly InstancePromotionOptions _promotion;
-    private readonly Action<string, TimeSpan, AdmittedUnit>? _holdAdmission;
+    private readonly InstanceMoveSteps _steps;
     private readonly InstanceRefusedReads _refused = new();
 
     /// <param name="holdAdmission">Takes over the unit of an operation whose outcome is unknown, for the window its command can still land in; without it the client releases the unit when the window ends.</param>
@@ -42,7 +42,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
         _clock = clock;
         _settleWithin = settleWithin;
         _promotion = runtime.Promotion with { MaxHashFields = cache.MaxHashFields > 0 ? cache.MaxHashFields : InstancePromotionOptions.DefaultMaxHashFields };
-        _holdAdmission = holdAdmission;
+        _steps = new(group, standardKey, runtime, clock, settleWithin, holdAdmission);
     }
 
     public TimeSpan? SettleWithin => _settleWithin();
@@ -127,7 +127,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
     public async ValueTask<DateTimeOffset?> ExpireTimeAsync(string key, CancellationToken cancellationToken)
     {
         using var admission = _runtime.Admit(_group);
-        if (admission is null || PlainTargetOf(admission, key, cancellationToken, reads: true) is not { } target)
+        if (admission is null || _steps.PlainTargetOf(admission, key, cancellationToken, reads: true) is not { } target)
         {
             return null;
         }
@@ -138,7 +138,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            NoteSourceFailure(ex, target.Side);
+            _steps.NoteSourceFailure(ex, target.Side);
             return null;
         }
     }
@@ -264,12 +264,4 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
 
     // A source the breaker does not admit: a miss for a cache with an origin, whose loads the router caps, and no answer for one without.
     private HashSnap SourceDownSnap() => HashSnap.Of(_cache.NoOrigin ? ReadOutcome.Unavailable : ReadOutcome.Absent);
-
-    private void NoteSourceFailure(Exception exception, RecordSide side)
-    {
-        if (side == RecordSide.Src && exception is RedisConnectionException or TimeoutException)
-        {
-            _runtime.Breaker.Failed();
-        }
-    }
 }

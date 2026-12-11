@@ -57,7 +57,7 @@ internal sealed partial class InstanceWitness(
 
     /// <summary>Applies a checked string effect and proves its token on the two primaries before returning success; a retry with the same operation id resumes it.</summary>
     /// <remarks>
-    /// The writer seam of the two-copy states. A forward writer built on it must keep the writer rule (D15 O1) that <see cref="PromoteAsync"/> relies on:
+    /// The writer seam of the two-copy states. A forward writer built on it must keep the writer rule that <see cref="PromoteAsync"/> relies on:
     /// every write, delete and TTL refresh deletes the source copy first and ends on the destination, replacing its fence. The no-origin marker variant
     /// writes the destination first, with the marker set to that write's token in the same step, then deletes the source and clears the marker.
     /// No forward effect may end on the source.
@@ -335,7 +335,7 @@ internal sealed partial class InstanceWitness(
         }
     }
 
-    // The verdicts of one confirmation round, and the newest sample of each side for the next one: a peer read after a side's tokens (W4) replaces
+    // The verdicts of one confirmation round, and the newest sample of each side for the next one: a peer read after a side's tokens replaces
     // the older peer, so a peer sampled before a retire is not compared again. A side is rolled only when the tokens its peer witnessed are still
     // missing and still witnessed, null when a read failed.
     private async Task<(bool Source, bool Destination, WitnessSample Src, WitnessSample Dst)?> RolledPairAsync(
@@ -365,7 +365,7 @@ internal sealed partial class InstanceWitness(
         return (sourceRolled, destinationRolled, src, dst);
     }
 
-    // Whether a side that was just sampled (T3) lacks what its peer witnessed before: a miss of a retired or fresh token is a healthy side.
+    // Whether a side that was just sampled lacks what its peer witnessed before: a miss of a retired or fresh token is a healthy side.
     // The peer is read again after the tokens, with its value, and only a token it still witnesses is rolled; true is reported, null when a read failed.
     private async Task<RollVerdict?> RolledAsync(ReadScope scope, RecordSide side, WitnessSample local, WitnessSample peer, string id, CancellationToken cancellationToken)
     {
@@ -398,7 +398,7 @@ internal sealed partial class InstanceWitness(
         return new RollVerdict(true, null);
     }
 
-    // The suspects that the tokens of a side lack in a new read (T3) and that its peer still witnesses in a read after it (W4), in turn: a retired token leaves the
+    // The suspects that the tokens of a side lack in a new read and that its peer still witnesses in a read after it, in turn: a retired token leaves the
     // peer's witnesses before the side's tokens, so it is gone from both, and a fresh one is in the tokens. Null when a read failed.
     private async Task<RedisValue[]?> ConfirmRolledAsync(string group, string logical, RecordSide side, RedisValue[] suspects, string id, CancellationToken cancellationToken)
     {
@@ -415,7 +415,6 @@ internal sealed partial class InstanceWitness(
         return await StillWitnessedAsync(group, logical, side, Missing(suspects, own.Key.Tokens), id, cancellationToken).ConfigureAwait(false);
     }
 
-    // W4: the suspects the peer of the side still witnesses.
     private async Task<RedisValue[]?> StillWitnessedAsync(string group, string logical, RecordSide side, RedisValue[] suspects, string id, CancellationToken cancellationToken)
     {
         if (suspects.Length == 0)
