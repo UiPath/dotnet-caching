@@ -288,7 +288,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         var bootstrap = script.StartsWith("-- bound publication", StringComparison.Ordinal);
         var admitted = values.Length > MoveScripts.ControlGenerationArgument && script.Contains("wr:admitted-control", StringComparison.Ordinal) &&
             values[MoveScripts.ControlGenerationArgument].ToString().Length != 0;
-        return bootstrap || admitted ? new DeferredControlScript(script, keys, values, flags, bootstrap) : null;
+        var proofIndex = script.StartsWith("-- clear finished", StringComparison.Ordinal) ? values.Length - 1 : -1;
+        return bootstrap || admitted || proofIndex >= 0 ? new DeferredControlScript(script, keys, values, flags, bootstrap, proofIndex) : null;
     }
 
     private static SideCapabilities CapabilitiesOf(ConnectionMultiplexer mux, bool scripts)
@@ -331,6 +332,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private static string KindOf(string script) => script switch
     {
         _ when script.StartsWith("-- drop pending", StringComparison.Ordinal) => "DROP",
+        _ when script.StartsWith("-- clear finished", StringComparison.Ordinal) => "CLEAR",
         _ when script.Contains("ARGV[14]", StringComparison.Ordinal) => "TRANSIT",
         _ when script.Contains("'pst'", StringComparison.Ordinal) => "CTLSYNC",
         _ when script.Contains("'rel'", StringComparison.Ordinal) => "DURABLE",
@@ -495,6 +497,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private string KindOfQueuedCommand(string method, object?[] args, RecordSide side) => (method, args) switch
     {
         (nameof(ITransaction.ScriptEvaluateAsync), [string script, ..]) => KindOfTimedScript(script, args, side),
+        (nameof(ITransaction.KeyDeleteAsync), [RedisKey key, ..]) when BeforeExecAsync is not null && key == SrcRecord => "clear",
         (nameof(ITransaction.HashSetAsync), [_, HashEntry[] fields, _]) when BeforeExecAsync is not null && fields.Any(field => field.Name == StateFields.RecordNPop) => "ctlsync",
         (nameof(ITransaction.HashSetAsync), [_, RedisValue field, ..]) when AfterCommitBeginAsync is not null && field == StateFields.CommitBegun => "cmt",
         (nameof(ITransaction.HashSetAsync), [RedisKey key, HashEntry[] entries, _]) when BeforeExecAsync is not null && key == StateKey => StateWriteKind(entries),
@@ -736,17 +739,19 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool NodeLease = false);
 
 
-    private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap)
+    private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap, int ProofIndex = -1)
     {
         public TaskCompletionSource<RedisResult> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void Queue(ITransaction real, ScriptedGenerations generations, RecordSide side)
         {
             var values = (RedisValue[])Values.Clone();
-            var index = Bootstrap ? MoveScripts.DurableGenerationArgument : MoveScripts.ControlGenerationArgument;
+            var index = ProofIndex >= 0 ? ProofIndex : GenerationArgument();
             values[index] = generations.ScriptControlProof(side, values[index].ToString());
             _ = ObserveAsync(real.ScriptEvaluateAsync(Script, Keys, values, Flags));
         }
+
+        private int GenerationArgument() => Bootstrap ? MoveScripts.DurableGenerationArgument : MoveScripts.ControlGenerationArgument;
 
         private async Task ObserveAsync(Task<RedisResult> reply)
         {

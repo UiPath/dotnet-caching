@@ -67,6 +67,9 @@ internal sealed class DriverKit : IAsyncDisposable
         return new DriverKit(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, withMonitor, wrapSequence, retireSweeper, sweeperFactory, sets);
     }
 
+    public static DriverKit Over(StateKit kit, StageDriverOptions? options = null) =>
+        new(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, false, null, true, null, null);
+
     public StageDriver CreateDriver(IMoveClaim? claim = null, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? completeSweep = null, ITransitionSequence? sequence = null) =>
         new(_services with { Claim = claim ?? Claim, CompleteSweep = completeSweep, Sequence = sequence ?? _services.Sequence }, Options, Kit.Options, new FlagViews(Options, Kit.Time), new ViewStability(Kit.Time), Kit.Time);
 

@@ -27,6 +27,7 @@ internal sealed partial class InstanceTransitionSequence(
     GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
 {
     internal const string ForceInitRefusedAlert = "force_init_refused";
+    internal const string EnableRefusedAlert = "enable_refused";
     internal const string ForceInitReplacedAlert = "force_init_replaced";
     private const string RecordSurvives = "record_survives";
     private const string LeaseLostReason = "lease_lost";
