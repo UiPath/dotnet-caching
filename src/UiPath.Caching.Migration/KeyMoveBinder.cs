@@ -47,7 +47,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             throw new InvalidOperationException($"The key move cache '{name}' holds hashes: it needs the router's own Redis hash cache for the in-place format and the application's Redis hash cache for the standard format, so enable the Redis cache provider for both.");
         }
 
-        var fields = maxHashFields ?? _options.MaxHashFields;
+        var fields = maxHashFields ?? cache.MaxHashFields ?? _options.MaxHashFields;
         if (fields < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxHashFields), fields, "A hash that may be promoted has at least one field.");

@@ -13,7 +13,8 @@ internal sealed class InstanceInventoryReader(
     TimeProvider time,
     Func<IEnumerable<IServer>>? dependencyServers = null,
     string? destinationClaimKey = null,
-    IReadOnlySet<string>? receivingStreamKeys = null)
+    IReadOnlySet<string>? receivingStreamKeys = null,
+    int hashCap = 0)
 {
     private const int PageSize = 256;
     private readonly InstanceInventoryCache _cache = new(time);
@@ -21,7 +22,7 @@ internal sealed class InstanceInventoryReader(
     public TimeProvider TimeProvider { get; } = time;
 
     public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
-        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal));
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap);
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -115,6 +116,22 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
+    private static async Task<long> ReadFieldsAsync(IServer primary, int database, RedisKey key)
+    {
+        try
+        {
+            return (long)await primary.ExecuteAsync(database, "HLEN", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
+        }
+        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        {
+            throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
+        }
+        catch (RedisServerException ex) when (ex.Message.StartsWith("WRONGTYPE", StringComparison.Ordinal))
+        {
+            return 0;
+        }
+    }
+
     // One primary at a time, so a failure or a cancellation leaves no other INFO read in flight.
     private static async Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken)
     {
@@ -201,6 +218,7 @@ internal sealed class InstanceInventoryReader(
             Sets = inventory.Sets,
             Streams = inventory.Streams,
             HashKeys = inventory.HashKeys,
+            HashTooLarge = inventory.HashTooLarge,
             ReceivingStreams = inventory.ReceivingStreams,
             ForeignSourceKeysCollected = listing is not null,
             TransferRecords = inventory.TransferRecords,
@@ -299,16 +317,22 @@ internal sealed class InstanceInventoryReader(
             (cursor, var keys) = ParsePage(response);
             // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.
             var types = await Task.WhenAll(keys.Select(key => ReadTypeAsync(primary, database, key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var entries = new List<InventoryEntry>(keys.Length);
             for (var i = 0; i < keys.Length; i++)
             {
-                if (types[i] is { } type)
+                if (types[i] is { } type && Classify(database, keys[i], type) is { Class: not InstanceKeyClass.WriteDeadline } entry)
                 {
-                    var entry = Classify(database, keys[i], type);
-                    if (entry.Class != InstanceKeyClass.WriteDeadline)
-                    {
-                        yield return entry;
-                    }
+                    entries.Add(entry);
                 }
+            }
+
+            // The HLEN commands of a page's owned hashes are pipelined too, one more round trip for the page.
+            var sized = entries.Where(entry => hashCap > 0 && entry is { Class: InstanceKeyClass.Data, Type: RedisType.Hash }).ToArray();
+            var fields = await Task.WhenAll(sized.Select(entry => ReadFieldsAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var tooLarge = sized.Zip(fields).Where(pair => pair.Second > hashCap).Select(pair => pair.First.Key).ToHashSet();
+            foreach (var entry in entries)
+            {
+                yield return tooLarge.Contains(entry.Key) ? entry with { TooLarge = true } : entry;
             }
         }
         while (cursor != "0");
@@ -368,7 +392,7 @@ internal sealed class InstanceInventoryReader(
         return new InventoryEntry(key, type, category, owner, group, admissionGroup);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -405,6 +429,8 @@ internal sealed class InstanceInventoryReader(
 
         public Dictionary<string, long> HashKeys { get; } = new(StringComparer.Ordinal);
 
+        public Dictionary<string, long> HashTooLarge { get; } = new(StringComparer.Ordinal);
+
         public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
 
         public Dictionary<int, long> SlotKeys { get; } = [];
@@ -423,11 +449,7 @@ internal sealed class InstanceInventoryReader(
             Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
             if (entry.Class == InstanceKeyClass.Data)
             {
-                Residue[entry.Owner!] = 1 + Residue.GetValueOrDefault(entry.Owner!);
-                if (entry.Type == RedisType.Hash)
-                {
-                    HashKeys[entry.Owner!] = 1 + HashKeys.GetValueOrDefault(entry.Owner!);
-                }
+                AddData(entry);
             }
             else if (entry.Class == InstanceKeyClass.ForeignSource)
             {
@@ -453,5 +475,21 @@ internal sealed class InstanceInventoryReader(
         }
 
         public void AddSlot(int slot) => SlotKeys[slot] = SlotKeys.GetValueOrDefault(slot) + 1;
+
+        private void AddData(InventoryEntry entry)
+        {
+            var owner = entry.Owner!;
+            Residue[owner] = 1 + Residue.GetValueOrDefault(owner);
+            if (entry.Type != RedisType.Hash)
+            {
+                return;
+            }
+
+            HashKeys[owner] = 1 + HashKeys.GetValueOrDefault(owner);
+            if (entry.TooLarge)
+            {
+                HashTooLarge[owner] = 1 + HashTooLarge.GetValueOrDefault(owner);
+            }
+        }
     }
 }

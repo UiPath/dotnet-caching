@@ -44,6 +44,27 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task An_orphan_marker_of_a_hash_cache_is_cleaned_by_the_digest_of_the_other_copy()
+    {
+        await using var kit = await OpenAsync(reverse: false);
+        var logical = kit.LibraryPrefix + "c1:hash";
+        var (src, dst) = (Records(kit, RecordSide.Src, logical).Effect, Records(kit, RecordSide.Dst, logical).Effect);
+        await kit.RawSrc.HashSetAsync(src.Data, "f", "old");
+        await kit.RawDst.HashSetAsync(dst.Data, "f", "written");
+        await kit.RawDst.StringSetAsync(dst.Marker, "m1");
+        var sweeper = Sweeper(kit, _ => kit.ReadStateAsync(), hashFields: 16);
+
+        await PassAsync(sweeper);
+        kit.Time.Advance(OrphanAfter);
+        await PassAsync(sweeper);
+
+        using var scope = new AssertionScope();
+        (await kit.RawDst.KeyExistsAsync(dst.Marker)).Should().BeFalse();
+        (await kit.RawSrc.KeyExistsAsync(src.Data)).Should().BeFalse();
+        (await kit.RawDst.HashGetAsync(dst.Data, "f")).Should().Be((RedisValue)"written");
+    }
+
+    [Fact]
     public async Task A_marker_that_a_writer_sets_again_starts_its_orphan_time_again()
     {
         await using var kit = await OpenAsync(reverse: false);
@@ -299,7 +320,8 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         List<(int Unit, object[] Arguments)>? scans = null,
         Action<string, string>? report = null,
         int units = 1,
-        IDatabase? src = null)
+        IDatabase? src = null,
+        int hashFields = 0)
     {
         var rolls = new InstanceRollWatch();
         var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(src ?? kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
@@ -317,7 +339,13 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
             rolls);
         var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
         space.CachesByGroup[kit.Group] = ["c1"];
-        return new InstanceMarkerSweeper(kit.Group, witness, sides, InstanceKeyOwners.Of(space, kit.Group), readState, kit.Views.Changes, OrphanAfter, kit.Time, report);
+        if (hashFields > 0)
+        {
+            space.Kinds["c1"] = KeyMoveKind.Hash;
+        }
+
+        return new InstanceMarkerSweeper(
+            kit.Group, witness, sides, InstanceKeyOwners.Of(space, kit.Group), readState, kit.Views.Changes, OrphanAfter, kit.Time, report, hashFields: InstanceKeyOwners.HashFieldsOf(space, kit.Group, hashFields));
     }
 
     private async Task<TwoServerKit> OpenAsync(bool reverse)

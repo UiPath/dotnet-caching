@@ -1,8 +1,12 @@
+using System.Globalization;
+
 namespace UiPath.Caching.Migration;
 
 // The get-or-add forms of the routed hash cache: each fills the whole hash, never a field.
 internal sealed partial class RoutedHashCache<T>
 {
+    private const string TooManyOriginLoads = "Too many origin loads are running for cache '{0}'.";
+
     private static readonly Func<Func<CancellationToken, Task<IDictionary<string, T?>>>, CancellationToken, Task<IDictionary<string, T?>>> Plain = static (generator, token) => generator(token);
 
     ValueTask<IDictionary<string, T?>> IHashCache<T>.GetOrAddAsync(CacheKey cacheKey, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, CancellationToken token) => GetOrAddAsync(KeyOf(cacheKey), generator, default, token);
@@ -96,6 +100,7 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
+            using var origin = EnterOrigin(route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
             var made = await factory(cancellationToken).ConfigureAwait(false) ?? Empty();
 
@@ -116,6 +121,22 @@ internal sealed partial class RoutedHashCache<T>
         {
             _keys.Release(key, state);
         }
+    }
+
+    // A client whose store cannot answer caps the origin loads that run in its place; one over the cap gets no answer.
+    private OriginHold EnterOrigin(Route route)
+    {
+        if (Client(route) is not IOriginCap cap)
+        {
+            return default;
+        }
+
+        if (!cap.TryEnterOrigin(out var counted))
+        {
+            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, TooManyOriginLoads, _registration.Name));
+        }
+
+        return new OriginHold(counted ? cap : null);
     }
 
     private ValueTask<WriteOutcome> FillAsync(string key, IDictionary<string, T?> made, CacheExpiry expiry, Route route, (long Generation, long Epoch) mark, HashFillBox<T>? box, CancellationToken cancellationToken)

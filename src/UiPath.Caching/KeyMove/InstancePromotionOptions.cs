@@ -16,6 +16,9 @@ internal sealed record InstancePromotionOptions(
     /// <summary>The default of <see cref="MaxHashFields"/>, the default most fields of a moving hash cache.</summary>
     internal const int DefaultMaxHashFields = 4096;
 
+    /// <summary>The longest time from before a capture to its snapshot reply that a node allows.</summary>
+    internal static readonly TimeSpan DefaultCaptureToSnapshotMax = TimeSpan.FromMilliseconds(500);
+
     internal long FenceTtlMilliseconds { get; } = FenceTtl >= TimeSpan.FromMilliseconds(1)
         ? (long)FenceTtl.TotalMilliseconds
         : throw new ArgumentOutOfRangeException(nameof(FenceTtl), FenceTtl, "A fence lives at least 1 ms.");

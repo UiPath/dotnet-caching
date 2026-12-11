@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 
@@ -7,6 +8,8 @@ namespace UiPath.Caching.Migration;
 internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCache<T>, ISpanKeyHashCache<T>, IDisposable
     where T : class
 {
+    private const string VersionedInInstanceMove = "Cache '{0}' is versioned, and a versioned cache cannot be part of an instance move.";
+
     private static readonly CacheEntryFactory Entries = new();
 
     private readonly RouterCore _core;
@@ -197,6 +200,11 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
         // A registration that carries its own binding keeps it; otherwise the key move setup binds the library's codecs.
         var binding = _registration.KeyMove ?? library.Binder?.BindHash<T>(_registration.Name, _registration.MaxHashFields);
+        if (library.InstanceMoves?.Invoke(_registration.Group) is { } runtime)
+        {
+            return (InstanceMoveClientFor(library, runtime, binding ?? throw RoutedCache<object>.NoInstanceMoveBinding(_registration.Name)), null);
+        }
+
         if (library.KeyMove is not { } plane || binding is null)
         {
             if (versioned is null)
@@ -244,6 +252,21 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
         return (client, others);
     }
+
+    private InstanceMoveHashClient<T> InstanceMoveClientFor(LibraryParts library, IInstanceMoveRuntime runtime, KeyMoveHashBinding<T> binding)
+    {
+        if (_versionedKeys is not null)
+        {
+            throw new NotSupportedException(string.Format(CultureInfo.InvariantCulture, VersionedInInstanceMove, _registration.Name));
+        }
+
+        var standardKey = _registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } withParts ? withParts : binding.StandardKey;
+        var requirements = new InstanceMoveCacheRequirements(_registration.Name, NoOrigin: binding.NoOrigin, MaxHashFields: binding.MaxHashFields);
+        return new InstanceMoveHashClient<T>(_registration.Group, requirements, standardKey, binding.Standard, runtime, _core.Clock, library.LibrarySettleWithin, HoldSourceAdmission);
+    }
+
+    private void HoldSourceAdmission(string key, TimeSpan settleWithin, AdmittedUnit admission) =>
+        _pending.Begin(key, settleWithin > _registration.PendingWindow ? settleWithin : _registration.PendingWindow, admission: admission);
 
     // The mover promotes through the client's own promotion, so it helps a marked key the way the client does; another live version's keys go through that version's client.
     private void RegisterMover(MoveTargets movers, KeyMoveHashClient<T> client, VersionClients<IHashPathClient<T>>? others)

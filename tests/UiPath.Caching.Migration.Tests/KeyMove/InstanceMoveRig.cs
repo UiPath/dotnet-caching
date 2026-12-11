@@ -33,6 +33,8 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
             Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), new ReplicaWaitHook(options.ReplicaWait ?? ((_, _, _) => Task.FromResult(true)))),
         };
         Client = new InstanceMoveClient<Item>(kit.Group, Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, Runtime, kit.Time, () => Settle);
+        HashClient = new InstanceMoveHashClient<Item>(
+            kit.Group, Cache with { MaxHashFields = InstancePromotionOptions.DefaultMaxHashFields }, key => kit.LibraryPrefix + key, new ItemHashCodec(systemFields: true), Runtime, kit.Time, () => Settle);
     }
 
     public static TimeSpan Settle { get; } = TimeSpan.FromSeconds(30);
@@ -42,6 +44,8 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
     public InstanceMoveRuntimeStub Runtime { get; }
 
     public InstanceMoveClient<Item> Client { get; }
+
+    public InstanceMoveHashClient<Item> HashClient { get; }
 
     public InstanceSourceBreaker Breaker { get; }
 

@@ -65,8 +65,13 @@ internal sealed partial class InstanceWitness
 
     /// <summary>The writer's cleanup of a marker (TCH, CLEAN1 through the other side, WIT, CHK, CLEAN2), for a promoter or the sweeper of the two-copy states of either direction.</summary>
     /// <param name="changes">Connection changes on either instance; a change after this call starts ends the cleanup before CLEAN1.</param>
+    internal Task<InstancePromotionOutcome> CleanMarkerAsync(
+        string group, string logical, StateRecord adopted, RedisValue marker, ConnectionChanges? changes, CancellationToken cancellationToken) =>
+        CleanMarkerAsync(group, logical, adopted, marker, 0, changes, cancellationToken);
+
+    /// <summary><see cref="CleanMarkerAsync(string, string, StateRecord, RedisValue, ConnectionChanges?, CancellationToken)"/> of a key a hash cache keeps with at most <paramref name="hashFields"/> fields, 0 for a string.</summary>
     internal async Task<InstancePromotionOutcome> CleanMarkerAsync(
-        string group, string logical, StateRecord adopted, RedisValue marker, ConnectionChanges? changes, CancellationToken cancellationToken)
+        string group, string logical, StateRecord adopted, RedisValue marker, int hashFields, ConnectionChanges? changes, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         if (!adopted.Durable || adopted.State is not (KeyMoveStates.Copying or KeyMoveStates.Copied) || marker.IsNull)
@@ -83,7 +88,7 @@ internal sealed partial class InstanceWitness
         {
             var mark = changes?.Current ?? 0;
             var reverse = adopted.Direction == MoverPasses.Reverse;
-            return await CleanMarkerCoreAsync(new MarkerUnit(group, logical, adopted.Id, reverse, HashFields: 0), marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
+            return await CleanMarkerCoreAsync(new MarkerUnit(group, logical, adopted.Id, reverse, hashFields), marker, () => changes is not null && changes.ChangedSince(mark), cancellationToken).ConfigureAwait(false);
         }
         catch (OwnershipLostException)
         {
@@ -251,7 +256,7 @@ internal sealed partial class InstanceWitness
         }
 
         var snap = snapshot.GetValueOrDefault();
-        if (await scripts(unit.Target).SampleWitnessAsync(target, unit.Id, readData: false).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } peer)
+        if (await scripts(unit.Target).SampleWitnessAsync(target, unit.Id, WitnessData.None).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } peer)
         {
             return (InstancePromotionOutcome.Refused, []);
         }

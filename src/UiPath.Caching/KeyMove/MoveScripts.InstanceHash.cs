@@ -14,6 +14,8 @@ internal sealed partial class MoveScripts
     internal const int HashChunk = 512;
 
     private const string HashLetter = "h";
+    private const string HashReadNeedsScripts = "A hash is read with its evidence only through scripts.";
+    private const string HashReadDiscarded = "The server discarded the read of a hash.";
     private const string DigestLetter = "d";
 
     // The value a hash over the field limit reads as, before its field count: never a digest, and never proof of content.
@@ -66,6 +68,31 @@ internal sealed partial class MoveScripts
           local entries = redis.call('HGETALL', key)
           if ttls and field_ttl(key, entries) then return false, {2} end
           return hash_digest(entries), {0, entries}
+        end
+        """ + "\n";
+
+    // The hash effect of an instance write on a key, from ARGV first to last: the count field, its seed, then r replaces the hash, m merges fields, f deletes fields.
+    // Each counts the write in the count field, as the library's writes do, and a field delete that leaves only the count removes the key.
+    // A replace or a merge then takes the life in milliseconds; '-1' leaves a replaced hash with none and takes the expiry off a merged one, as the library's merge does.
+    private const string HashEffectLua = """
+        local function count_write(key, version, seed)
+          redis.call('HSETNX', key, version, seed)
+          redis.pcall('HINCRBY', key, version, 1)
+        end
+        local function hash_effect(key, op, first, last, life)
+          local version, seed = ARGV[first], ARGV[first + 1]
+          first = first + 2
+          if op == 'f' then
+            if redis.call('EXISTS', key) == 0 then return end
+            count_write(key, version, seed)
+            for i = first, last, 512 do redis.call('HDEL', key, unpack(ARGV, i, math.min(i + 511, last))) end
+            if redis.call('HLEN', key) == 1 and redis.call('HEXISTS', key, version) == 1 then redis.call('HDEL', key, version) end
+            return
+          end
+          if op == 'r' then redis.call('DEL', key) end
+          for i = first, last, 1024 do redis.call('HSET', key, unpack(ARGV, i, math.min(i + 1023, last))) end
+          count_write(key, version, seed)
+          if life ~= '-1' then redis.call('PEXPIRE', key, life) elseif op == 'm' then redis.call('PERSIST', key) end
         end
         """ + "\n";
 

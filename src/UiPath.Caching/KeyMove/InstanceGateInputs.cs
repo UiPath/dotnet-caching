@@ -98,9 +98,9 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         cache.NoOrigin,
         cache.AtMostOnce,
         cache.HardExpiry,
-        HashFieldsExpire: cache.Kind == KeyMoveKind.Hash,
         Sets: cache.Kind == KeyMoveKind.Set,
-        Streams: gates.StreamCaches.Contains(cache.Name));
+        Streams: gates.StreamCaches.Contains(cache.Name),
+        MaxHashFields: cache.Kind == KeyMoveKind.Hash ? cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields : 0);
 
     private async Task<bool> PlainWritesDrainedAsync(string group, CancellationToken cancellationToken)
     {
@@ -119,13 +119,14 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay);
         var stability = source ? _srcStability : _dstStability;
         var durable = readers.Caches.Any(cache => cache.Group == group && cache.Durable);
+        var hashCap = readers.Caches.Where(cache => cache.Group == group).Select(Requirements).DefaultIfEmpty().Max(requirements => requirements?.MaxHashFields ?? 0);
         return InstanceMoveGateSide.FromReaders(
             side,
             source ? readers.SourceClaim : readers.DestinationClaim,
             source ? new PerReadState(readers.SourceState) : readers.DestinationState,
             source ? gates.SourceAdverts : readers.DestinationAdverts,
             (g, fleet) => stability.Observe(g, fleet, options.AdvertFresh),
-            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time),
+            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap),
             node.Generations,
             new PreflightChecker(topology, state, time),
             capabilities.Of(side),

@@ -22,6 +22,7 @@ internal sealed class InstanceMarkerSweeper
     private readonly Action<string, string>? _report;
     private readonly Action<Task>? _scheduled;
     private readonly int _count;
+    private readonly Func<string, int>? _hashFields;
     private readonly Dictionary<string, long> _firstSeen = new(StringComparer.Ordinal);
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
     private Pass? _pass;
@@ -39,7 +40,8 @@ internal sealed class InstanceMarkerSweeper
         TimeProvider time,
         Action<string, string>? report = null,
         Action<Task>? scheduled = null,
-        int count = 500)
+        int count = 500,
+        Func<string, int>? hashFields = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
@@ -54,6 +56,7 @@ internal sealed class InstanceMarkerSweeper
         _report = report;
         _scheduled = scheduled;
         _count = count;
+        _hashFields = hashFields;
     }
 
     /// <summary>Whether markers are cleaned in the state: durable, unheld, and copying or copied in either direction.</summary>
@@ -210,7 +213,7 @@ internal sealed class InstanceMarkerSweeper
         }
 
         if (_time.GetElapsedTime(first, now) >= _orphanAfter
-            && await _witness.CleanMarkerAsync(_group, logical, state, marker, _changes, cancellationToken).ConfigureAwait(false) == InstancePromotionOutcome.MarkerCleaned)
+            && await _witness.CleanMarkerAsync(_group, logical, state, marker, _hashFields?.Invoke(logical) ?? 0, _changes, cancellationToken).ConfigureAwait(false) == InstancePromotionOutcome.MarkerCleaned)
         {
             _firstSeen.Remove(seen);
         }

@@ -170,6 +170,22 @@ public sealed class HashRegistrationTests : RouterTestBase
     }
 
     [Fact]
+    public void A_hash_cache_in_an_instance_move_group_runs_the_instance_client_and_one_with_no_binding_is_refused()
+    {
+        var runtime = KeyMove.InstanceMoveRuntimeStub.Detached(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var binding = new KeyMoveHashBinding<Item>(new KeyMove.ItemHashCodec(), new KeyMove.ItemHashCodec(systemFields: true), key => key, key => key, NoOrigin: false, MaxHashFields: 64);
+        var cache = new RoutedHashCache<Item>(NewCore(), Hash("h", binding: binding));
+        var unbound = new RoutedHashCache<Item>(NewCore(), Hash("u"));
+
+        cache.Prepare(HashParts() with { InstanceMoves = _ => runtime }).Commit();
+        var prepare = () => unbound.Prepare(HashParts() with { InstanceMoves = _ => runtime });
+
+        var client = cache.Library.Should().BeOfType<InstanceMoveHashClient<Item>>().Subject;
+        client.Requirements.MaxHashFields.Should().Be(64);
+        prepare.Should().Throw<InvalidOperationException>().WithMessage("*'u'*binding*");
+    }
+
+    [Fact]
     public void The_plain_library_path_is_given_the_hash_cache_and_its_shared_tier()
     {
         var cache = new RoutedHashCache<Item>(NewCore(), Hash("h"));

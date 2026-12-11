@@ -44,6 +44,9 @@ internal sealed partial class MoveScripts
         return _db.KeyExpireAsync(key, TimeSpan.FromMilliseconds(px), Master);
     }
 
+    /// <summary>PEXISTS: whether a key exists, from the primary.</summary>
+    internal Task<bool> PlainExistsAsync(RedisKey key) => _db.KeyExistsAsync(key, Master);
+
     /// <summary>PDEL: a plain delete of a one-copy state.</summary>
     internal Task<bool> PlainDeleteAsync(RedisKey key) => _db.KeyDeleteAsync(key, Master);
 

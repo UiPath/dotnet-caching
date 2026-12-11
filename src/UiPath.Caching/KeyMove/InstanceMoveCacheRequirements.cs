@@ -6,6 +6,6 @@ internal sealed record InstanceMoveCacheRequirements(
     bool NoOrigin = false,
     bool AtMostOnce = false,
     bool HardExpiry = false,
-    bool HashFieldsExpire = false,
     bool Sets = false,
-    bool Streams = false);
+    bool Streams = false,
+    int MaxHashFields = 0);

@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Tests.KeyMove;
@@ -92,6 +93,23 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
 
         history.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_hash_cache_registered_without_a_field_cap_moves_its_hashes_under_the_default_cap()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true });
+        HashEntry[] fields = [new("a", "1"), new("b", "2")];
+        await fleet.WriteSourceHashAsync("k1", fields);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        (await fleet.DestinationHashAsync("k1")).Should().BeEquivalentTo(fields, fleet.Diagnostics());
     }
 
     [Fact]

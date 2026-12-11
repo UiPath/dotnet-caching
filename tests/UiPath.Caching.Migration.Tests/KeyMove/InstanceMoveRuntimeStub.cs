@@ -22,6 +22,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public InstanceSourceBreaker Breaker { get; init; } = null!;
 
+    public InstancePromotionOptions Promotion { get; init; } = new(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax);
+
     public bool Agrees { get; set; }
 
     // The database, scripts and names of each instance, for a set cache; a test that moves no set sets none.

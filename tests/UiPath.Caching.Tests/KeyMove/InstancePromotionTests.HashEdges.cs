@@ -199,6 +199,24 @@ public sealed partial class InstancePromotionTests
         (await kit.RawDst.StringGetAsync(dst.Effect.Marker)).Should().Be((RedisValue)"m1");
     }
 
+    [Fact]
+    public async Task A_hash_marker_on_sides_without_scripts_is_refused_and_both_copies_stay()
+    {
+        await using var kit = await OpenAsync(scripts: false);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "hash:unscripted-marker";
+        var dst = Records(kit, RecordSide.Dst, logical);
+        await kit.RawSrc.HashSetAsync(L(kit, logical), "f", "old");
+        await kit.RawDst.HashSetAsync(dst.Effect.Data, "f", "written");
+        await kit.RawDst.StringSetAsync(dst.Effect.Marker, "m1");
+
+        var outcome = await Witness(kit).CleanMarkerAsync(kit.Group, logical, state, "m1", InstancePromotionOptions.DefaultMaxHashFields, null, Ct);
+
+        outcome.Should().Be(InstancePromotionOutcome.Refused);
+        (await kit.RawSrc.HashGetAsync(L(kit, logical), "f")).Should().Be((RedisValue)"old");
+        (await kit.RawDst.StringGetAsync(dst.Effect.Marker)).Should().Be((RedisValue)"m1");
+    }
+
     // A hash's fields in byte order of their names, compared as one ordered list instead of a loose-order match.
     private static string[] Sorted(HashEntry[] entries) =>
         [.. entries.Select(static entry => $"{entry.Name}={entry.Value}").Order(StringComparer.Ordinal)];

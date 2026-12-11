@@ -37,6 +37,11 @@ internal sealed class ScriptedPrimary
     // The keys of each database with their Redis type names; SCAN lists them in one page and TYPE answers from them.
     public Dictionary<int, Dictionary<RedisKey, string>> Databases { get; } = [];
 
+    // The field count HLEN answers for a key; the commands issued are recorded in HashLengthReads.
+    public Dictionary<RedisKey, long> HashLengths { get; } = [];
+
+    public List<RedisKey> HashLengthReads { get; } = [];
+
     // The reply of MODULE LIST; a throw fails the command.
     public Func<RedisResult[]> Modules { get; set; } = () => [];
 
@@ -86,8 +91,19 @@ internal sealed class ScriptedPrimary
         {
             "SCAN" => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
             "TYPE" => RedisResult.Create((RedisValue)(keys.GetValueOrDefault((RedisKey)args.First()) ?? "none")),
+            "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             _ => throw new NotSupportedException(command),
         };
+    }
+
+    private long HashLength(RedisKey key)
+    {
+        lock (HashLengthReads)
+        {
+            HashLengthReads.Add(key);
+        }
+
+        return HashLengths.GetValueOrDefault(key);
     }
 
     private Task<string?> ReadInfo(string section)

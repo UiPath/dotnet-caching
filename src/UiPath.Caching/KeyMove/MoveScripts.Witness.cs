@@ -36,11 +36,11 @@ internal sealed partial class MoveScripts
         end
         """ + "\n";
 
-    private const string SampleWitnessScript = """
+    private const string SampleWitnessScript = InstanceHashBlob.Lua + """
         local identity = redis.call('HGET', KEYS[1], 'id')
         if identity ~= ARGV[1] then return false end
         local value = false
-        if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) end
+        if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) elseif ARGV[2] == 'h' then value = hash_blob(KEYS[2]) end
         local checkpoints = {redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])}
         if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), checkpoints[1], checkpoints[2]} end
         return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
@@ -196,17 +196,17 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns. The checkpoint sets are always read in full.</summary>
-    internal async Task<WitnessSample?> SampleWitnessAsync(InstanceWitnessKeys keys, string id, bool readData, bool full = true)
+    internal async Task<WitnessSample?> SampleWitnessAsync(InstanceWitnessKeys keys, string id, WitnessData data, bool full = true)
     {
         var local = keys.Key;
         var checkpoints = keys.Checkpoints;
         var reply = await EvaluateAsync(
             SampleWitnessScript,
             [local.Effect.Control, local.Effect.Data, local.Effect.Tokens, local.PeerWitnesses, local.TokenDigest, local.PeerDigest, checkpoints.Tokens, checkpoints.PeerWitnesses],
-            [id, readData ? "1" : "0", full ? "1" : "0"]).ConfigureAwait(false);
+            [id, DataLetter(data), full ? "1" : "0"]).ConfigureAwait(false);
         if (reply is null)
         {
-            return await SampleWitnessWatchedAsync(local, checkpoints, id, readData, full).ConfigureAwait(false);
+            return await SampleWitnessWatchedAsync(local, checkpoints, id, data, full).ConfigureAwait(false);
         }
 
         if (reply.IsNull || (RedisResult[]?)reply is not { } parts)
@@ -443,6 +443,13 @@ internal sealed partial class MoveScripts
         new((long)parts[2], ParseDigest((RedisValue[]?)parts[4]), (long)parts[3], ParseDigest((RedisValue[]?)parts[5]));
 
     // The proven token joins its set in the transaction that checks the identity and the token, so a key that changed or went away gets no proven set.
+    private static string DataLetter(WitnessData data) => data switch
+    {
+        WitnessData.Value => "1",
+        WitnessData.Hash => HashLetter,
+        _ => "0",
+    };
+
     private async Task<bool> ProveWatchedAsync(RedisKey control, RedisKey tokens, RedisKey proven, string id, RedisValue token)
     {
         var transaction = _db.CreateTransaction();
@@ -452,11 +459,16 @@ internal sealed partial class MoveScripts
         return await ExecuteAllAsync(transaction, [transaction.SetAddAsync(proven, token, Master)]).ConfigureAwait(false);
     }
 
-    private async Task<WitnessSample?> SampleWitnessWatchedAsync(InstanceKeyRecords local, CheckpointKeys checkpoints, string id, bool readData, bool full)
+    private async Task<WitnessSample?> SampleWitnessWatchedAsync(InstanceKeyRecords local, CheckpointKeys checkpoints, string id, WitnessData data, bool full)
     {
+        if (data == WitnessData.Hash)
+        {
+            throw new NotSupportedException(HashReadNeedsScripts);
+        }
+
         var transaction = _db.CreateTransaction();
         var identity = transaction.HashGetAsync(local.Effect.Control, StateFields.Id, Master);
-        var value = readData ? transaction.StringGetAsync(local.Effect.Data, Master) : Task.FromResult(RedisValue.Null);
+        var value = data == WitnessData.Value ? transaction.StringGetAsync(local.Effect.Data, Master) : Task.FromResult(RedisValue.Null);
         var tokens = full ? transaction.SetMembersAsync(local.Effect.Tokens, Master) : Task.FromResult(Array.Empty<RedisValue>());
         var peer = full ? transaction.SetMembersAsync(local.PeerWitnesses, Master) : Task.FromResult(Array.Empty<RedisValue>());
         var tokenCount = full ? Task.FromResult(0L) : transaction.SetLengthAsync(local.Effect.Tokens, Master);

@@ -219,6 +219,38 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         }
     }
 
+    [Fact]
+    public async Task A_hash_factory_takes_the_origin_cap_while_the_source_is_down()
+    {
+        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1, SrcDownOriginCap = 1 }, Clock, _ => Task.CompletedTask);
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Breaker = breaker });
+        await rig.UseAsync(KeyMoveStates.Preparing);
+        var cache = (IHashCache<Item>)RoutedHash(rig);
+        breaker.Failed();
+        var held = new TaskCompletionSource<IDictionary<string, Item?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runs = 0;
+
+        var first = Load("a");
+        await entered.Task.WaitAsync(Ct);
+        var second = await Record.ExceptionAsync(() => Load("b"));
+
+        // The first load ends before any assertion, so a failing row does not leave it holding the router.
+        held.SetResult(new Dictionary<string, Item?> { ["f"] = new Item("a") });
+        await first;
+        second.Should().BeOfType<CacheUnavailableException>();
+        runs.Should().Be(1);
+
+        async Task Load(string key) => await cache.GetOrAddAsync(new CacheKey(key), _ => Held(), Ct);
+
+        Task<IDictionary<string, Item?>> Held()
+        {
+            runs++;
+            entered.TrySetResult();
+            return runs == 1 ? held.Task : Task.FromResult<IDictionary<string, Item?>>(new Dictionary<string, Item?> { ["f"] = new Item("b") });
+        }
+    }
+
     private static KeyMoveBinding<Item> Binding(InstanceMoveRig rig, bool noOrigin) =>
         new(ItemCodec.Instance, ItemCodec.Instance, key => key, key => rig.Kit.LibraryPrefix + key, noOrigin);
 
@@ -242,6 +274,25 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
             DirectTopics = direct ? new ItemTopic() : null,
         };
         core.UseLibrary(_ => Task.FromResult(parts));
+        router.Start();
+        router.Mode.Should().Be(RouterMode.Library);
+        return routed;
+    }
+
+    private RoutedHashCache<Item> RoutedHash(InstanceMoveRig rig)
+    {
+        var registration = new RouterHashCacheRegistration<Item>
+        {
+            Name = InstanceMoveRig.Name,
+            Group = rig.Kit.Group,
+            Source = new FakeHashBackend([], Clock),
+            RedisKey = key => key,
+            KeyMove = new KeyMoveHashBinding<Item>(new ItemHashCodec(), new ItemHashCodec(systemFields: true), key => key, key => rig.Kit.LibraryPrefix + key, NoOrigin: false, MaxHashFields: 64),
+        };
+        var core = new RouterCore(Clock, TestSettings.Of(_ => true, groups: rig.Kit.Group), NullLogger.Instance);
+        var routed = new RoutedHashCache<Item>(core, registration);
+        var router = Own(new Router(core, [(InstanceMoveRig.Name, typeof(IHashCache<Item>), routed)]));
+        core.UseLibrary(_ => Task.FromResult(Parts(new FakeMigrationCache()) with { HashStore = new FakeMigrationHashCache(), InstanceMoves = _ => rig.Runtime }));
         router.Start();
         router.Mode.Should().Be(RouterMode.Library);
         return routed;

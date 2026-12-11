@@ -134,6 +134,22 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         (await kit.ControlDb.HashGetAsync(kit.Kit.Names.Control(kit.Group, 0), "ep")).HasValue.Should().BeTrue("nor a control record");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_purge_deletes_an_owned_hash_as_it_deletes_a_value(bool useScripts)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts, string.Empty);
+        var hash = await kit.SetAsync(MoveSide.Standard, "a", "h1");
+        await kit.Kit.Db.KeyDeleteAsync(hash);
+        await kit.Kit.Db.HashSetAsync(hash, [new HashEntry("f", "v"), new HashEntry("g", "w")]);
+        var state = await kit.StateAsync();
+
+        await kit.Data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null), Ct);
+
+        (await kit.ExistsAsync(hash)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task The_in_place_purge_deletes_only_the_owned_L_keys()
     {

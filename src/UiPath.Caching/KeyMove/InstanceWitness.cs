@@ -81,7 +81,8 @@ internal sealed partial class InstanceWitness(
 
     /// <summary>As <see cref="ReadAsync"/>, but null when a side did not answer, or answered under another identity, so no value can be told from a miss.</summary>
     /// <param name="failures">Told which side did not answer.</param>
-    internal async Task<RedisValue?> TryReadAsync(string group, string logical, StateRecord adopted, WitnessReadFailures? failures, CancellationToken cancellationToken)
+    internal async Task<RedisValue?> TryReadAsync(
+        string group, string logical, StateRecord adopted, WitnessReadFailures? failures, CancellationToken cancellationToken, WitnessData data = WitnessData.Value)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrEmpty(logical);
@@ -93,8 +94,8 @@ internal sealed partial class InstanceWitness(
         ArgumentException.ThrowIfNullOrEmpty(adopted.Id);
         var src = Keys(group, logical, RecordSide.Src);
         var dst = Keys(group, logical, RecordSide.Dst);
-        return await SampleForReadAsync(src, dst, adopted.Id, failures, cancellationToken).ConfigureAwait(false) is { } pair
-            ? await ConfirmReadAsync(group, logical, src, dst, adopted, pair, failures, cancellationToken).ConfigureAwait(false)
+        return await SampleForReadAsync(src, dst, adopted.Id, data, failures, cancellationToken).ConfigureAwait(false) is { } pair
+            ? await ConfirmReadAsync(new ReadScope(group, logical, data, failures), src, dst, adopted, pair, cancellationToken).ConfigureAwait(false)
             : null;
     }
 
@@ -181,13 +182,14 @@ internal sealed partial class InstanceWitness(
         CancellationToken cancellationToken,
         Func<bool>? abandons = null,
         CheckedBump? bump = null,
-        bool proves = false)
+        bool proves = false,
+        InstanceHashEffect? hash = null)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = scripts(side);
         Func<bool>? owned = abandons is null ? null : () => !abandons();
         var mark = wait?.Mark(side) ?? 0;
-        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned, bump)
+        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned, bump, hash)
             .ConfigureAwait(false);
         if (result.BusyReason is { } busyReason)
         {
@@ -257,14 +259,7 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<RedisValue?> ConfirmReadAsync(
-        string group,
-        string logical,
-        InstanceWitnessKeys src,
-        InstanceWitnessKeys dst,
-        StateRecord adopted,
-        (WitnessSample Src, WitnessSample Dst) pair,
-        WitnessReadFailures? failures,
-        CancellationToken cancellationToken)
+        ReadScope scope, InstanceWitnessKeys src, InstanceWitnessKeys dst, StateRecord adopted, (WitnessSample Src, WitnessSample Dst) pair, CancellationToken cancellationToken)
     {
         const int maxConfirmations = 3;
         var id = adopted.Id;
@@ -287,13 +282,13 @@ internal sealed partial class InstanceWitness(
                 break;
             }
 
-            if (await ConfirmPairAsync(src, dst, id, source, destination, retrySrc, retryDst, failures, cancellationToken).ConfigureAwait(false) is not { } latest)
+            if (await ConfirmPairAsync(scope, src, dst, id, (source, destination), (retrySrc, retryDst), cancellationToken).ConfigureAwait(false) is not { } latest)
             {
                 return null;
             }
 
             // Confirm against the evidence that preceded this request. A confirmation may reveal newer peer evidence.
-            if (await RolledPairAsync(group, logical, id, (retrySrc, retryDst), (source, destination), latest, failures, cancellationToken).ConfigureAwait(false) is not { } rolled)
+            if (await RolledPairAsync(scope, id, (retrySrc, retryDst), (source, destination), latest, cancellationToken).ConfigureAwait(false) is not { } rolled)
             {
                 return null;
             }
@@ -307,10 +302,10 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<(WitnessSample Src, WitnessSample Dst)?> ConfirmPairAsync(
-        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, WitnessSample source, WitnessSample destination, bool retrySrc, bool retryDst, WitnessReadFailures? failures, CancellationToken cancellationToken)
+        ReadScope scope, InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, (WitnessSample Src, WitnessSample Dst) before, (bool Src, bool Dst) retry, CancellationToken cancellationToken)
     {
-        var srcRead = retrySrc ? ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, readData: true, failures: failures) : Task.FromResult<WitnessSample?>(source);
-        var dstRead = retryDst ? ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, readData: true, failures: failures) : Task.FromResult<WitnessSample?>(destination);
+        var srcRead = retry.Src ? ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, scope.Data, failures: scope.Failures) : Task.FromResult<WitnessSample?>(before.Src);
+        var dstRead = retry.Dst ? ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, scope.Data, failures: scope.Failures) : Task.FromResult<WitnessSample?>(before.Dst);
         await Task.WhenAll(srcRead, dstRead).ConfigureAwait(false);
         return await srcRead.ConfigureAwait(false) is { } latestSrc && await dstRead.ConfigureAwait(false) is { } latestDst
             ? (latestSrc, latestDst)
@@ -344,12 +339,12 @@ internal sealed partial class InstanceWitness(
     // the older peer, so a peer sampled before a retire is not compared again. A side is rolled only when the tokens its peer witnessed are still
     // missing and still witnessed, null when a read failed.
     private async Task<(bool Source, bool Destination, WitnessSample Src, WitnessSample Dst)?> RolledPairAsync(
-        string group, string logical, string id, (bool Src, bool Dst) retry, (WitnessSample Src, WitnessSample Dst) before, (WitnessSample Src, WitnessSample Dst) latest, WitnessReadFailures? failures, CancellationToken cancellationToken)
+        ReadScope scope, string id, (bool Src, bool Dst) retry, (WitnessSample Src, WitnessSample Dst) before, (WitnessSample Src, WitnessSample Dst) latest, CancellationToken cancellationToken)
     {
         var (sourceRolled, destinationRolled, src, dst) = (false, false, latest.Src, latest.Dst);
         if (retry.Src)
         {
-            if (await RolledAsync(group, logical, RecordSide.Src, latest.Src, before.Dst, id, failures, cancellationToken).ConfigureAwait(false) is not { } verdict)
+            if (await RolledAsync(scope, RecordSide.Src, latest.Src, before.Dst, id, cancellationToken).ConfigureAwait(false) is not { } verdict)
             {
                 return null;
             }
@@ -359,7 +354,7 @@ internal sealed partial class InstanceWitness(
 
         if (retry.Dst)
         {
-            if (await RolledAsync(group, logical, RecordSide.Dst, latest.Dst, before.Src, id, failures, cancellationToken).ConfigureAwait(false) is not { } verdict)
+            if (await RolledAsync(scope, RecordSide.Dst, latest.Dst, before.Src, id, cancellationToken).ConfigureAwait(false) is not { } verdict)
             {
                 return null;
             }
@@ -372,7 +367,7 @@ internal sealed partial class InstanceWitness(
 
     // Whether a side that was just sampled (T3) lacks what its peer witnessed before: a miss of a retired or fresh token is a healthy side.
     // The peer is read again after the tokens, with its value, and only a token it still witnesses is rolled; true is reported, null when a read failed.
-    private async Task<RollVerdict?> RolledAsync(string group, string logical, RecordSide side, WitnessSample local, WitnessSample peer, string id, WitnessReadFailures? failures, CancellationToken cancellationToken)
+    private async Task<RollVerdict?> RolledAsync(ReadScope scope, RecordSide side, WitnessSample local, WitnessSample peer, string id, CancellationToken cancellationToken)
     {
         if (local.Covers(peer))
         {
@@ -388,7 +383,7 @@ internal sealed partial class InstanceWitness(
             }
 
             var other = Other(side);
-            if (await ConfirmSampleAsync(other, Keys(group, logical, other), id, cancellationToken, readData: true, failures: failures).ConfigureAwait(false) is not { } after)
+            if (await ConfirmSampleAsync(other, Keys(scope.Group, scope.Logical, other), id, cancellationToken, scope.Data, failures: scope.Failures).ConfigureAwait(false) is not { } after)
             {
                 return null;
             }
@@ -399,7 +394,7 @@ internal sealed partial class InstanceWitness(
             }
         }
 
-        reportRolled?.Invoke(group, logical, side);
+        reportRolled?.Invoke(scope.Group, scope.Logical, side);
         return new RollVerdict(true, null);
     }
 
@@ -435,11 +430,11 @@ internal sealed partial class InstanceWitness(
     }
 
     private async Task<WitnessSample?> ConfirmSampleAsync(
-        RecordSide side, InstanceWitnessKeys keys, string id, CancellationToken cancellationToken, bool readData = false, bool full = true, WitnessReadFailures? failures = null)
+        RecordSide side, InstanceWitnessKeys keys, string id, CancellationToken cancellationToken, WitnessData data = WitnessData.None, bool full = true, WitnessReadFailures? failures = null)
     {
         try
         {
-            return await scripts(side).SampleWitnessAsync(keys, id, readData, full).WaitAsync(cancellationToken).ConfigureAwait(false) is { } confirmed && confirmed.Id == id
+            return await scripts(side).SampleWitnessAsync(keys, id, data, full).WaitAsync(cancellationToken).ConfigureAwait(false) is { } confirmed && confirmed.Id == id
                 ? confirmed
                 : null;
         }
@@ -451,23 +446,27 @@ internal sealed partial class InstanceWitness(
     }
 
     // A read first compares sizes and digests, which prove that both copies cover each other when their evidence is equal; only a disagreement fetches the member sets.
-    private async Task<(WitnessSample Src, WitnessSample Dst)?> SampleForReadAsync(InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, WitnessReadFailures? failures, CancellationToken cancellationToken)
+    private async Task<(WitnessSample Src, WitnessSample Dst)?> SampleForReadAsync(
+        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, WitnessData data, WitnessReadFailures? failures, CancellationToken cancellationToken)
     {
-        var summary = await SamplePairAsync(src, dst, id, cancellationToken, readData: true, full: false, failures).ConfigureAwait(false);
+        var summary = await SamplePairAsync(src, dst, id, cancellationToken, data, full: false, failures).ConfigureAwait(false);
         return summary is { } pair && pair.Src.Covers(pair.Dst) && pair.Dst.Covers(pair.Src)
             ? summary
-            : await SamplePairAsync(src, dst, id, cancellationToken, readData: true, failures: failures).ConfigureAwait(false);
+            : await SamplePairAsync(src, dst, id, cancellationToken, data, failures: failures).ConfigureAwait(false);
     }
 
     private async Task<(WitnessSample Src, WitnessSample Dst)?> SamplePairAsync(
-        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, CancellationToken cancellationToken, bool readData = false, bool full = true, WitnessReadFailures? failures = null)
+        InstanceWitnessKeys src, InstanceWitnessKeys dst, string id, CancellationToken cancellationToken, WitnessData data = WitnessData.None, bool full = true, WitnessReadFailures? failures = null)
     {
-        var source = ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, readData, full, failures);
-        var destination = ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, readData, full, failures);
+        var source = ConfirmSampleAsync(RecordSide.Src, src, id, cancellationToken, data, full, failures);
+        var destination = ConfirmSampleAsync(RecordSide.Dst, dst, id, cancellationToken, data, full, failures);
         await Task.WhenAll(source, destination).ConfigureAwait(false);
         return await source.ConfigureAwait(false) is { } l && await destination.ConfigureAwait(false) is { } n ? (l, n) : null;
     }
 
     // A roll verdict, and the peer sample read after the side when one was.
     private readonly record struct RollVerdict(bool Rolled, WitnessSample? Peer);
+
+    // The key a read confirms, what it reads of the data key, and where it notes the sides that did not answer.
+    private readonly record struct ReadScope(string Group, string Logical, WitnessData Data, WitnessReadFailures? Failures);
 }
