@@ -31,7 +31,7 @@ public static class CachingBuilderExtensions
             builder.Services.Configure(configureTelemetryOptions);
         }
 
-        builder.Services.AddSingleton<IResiliencePipelineFactory>(sp =>
+        builder.Services.AddSingleton(sp =>
         {
             var loggerFactory = sp.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
             var resilienceOptions = sp.GetRequiredService<IOptionsMonitor<ResiliencePoliciesOptions>>();
@@ -88,7 +88,7 @@ public static class CachingBuilderExtensions
             return EmptyResiliencePipelineProvider.Instance;
         }
 
-        var factory = serviceProvider.GetRequiredService<IResiliencePipelineFactory>();
+        var factory = serviceProvider.GetRequiredService<ResiliencePipelineFactory>();
         var registry = serviceProvider.GetRequiredService<ResiliencePipelineRegistry>();
 
         return new ResiliencePipelineProvider(factory, registry);

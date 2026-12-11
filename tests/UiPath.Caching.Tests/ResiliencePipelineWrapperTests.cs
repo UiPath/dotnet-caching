@@ -14,7 +14,7 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
-    private IResiliencePipelineFactory _resiliencePipelineFactory = default!;
+    private ResiliencePipelineFactory _resiliencePipelineFactory = default!;
     private int _boolCallCount = 0;
     private int _intCallCount = 0;
 
@@ -190,7 +190,8 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
 
     public ValueTask InitializeAsync()
     {
-        _resiliencePipelineFactory = _fixture.Freeze<IResiliencePipelineFactory>();
+        _resiliencePipelineFactory = Substitute.For<ResiliencePipelineFactory>(NullLoggerFactory.Instance, null, Substitute.For<IOptionsMonitor<ResiliencePoliciesOptions>>());
+        _fixture.Inject(_resiliencePipelineFactory);
         _resiliencePipelineFactory.Create(Arg.Any<string>(), Arg.Any<bool>())
             .Returns(ctx =>
             {

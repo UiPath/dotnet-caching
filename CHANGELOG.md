@@ -119,6 +119,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **The circuit breaker defaults are 200 calls and a 10 s break** (were 500 and 1 minute). `ExceptionsAllowedBeforeBreaking` is the minimum number of calls in the 30 s window, and the breaker opens when 10% or more of them fail; at 500 a process with fewer calls than that never tripped. Replayed against production Redis traffic, 200 cut more timeouts during a sustained outage and opened on no rollout or normal-traffic window, and a 10 s break added fewer source-of-truth loads per timeout it cut than 1 minute and recovers within seconds. Apps that set both values are unchanged. The resilience docs now describe the failure-rate breaker.
 
 - **`IEventSourceMatcherProvider` is removed.** `CreateSourceMatcher` is now a member of `IEventFormatterProxy<T>`, so a custom formatter implements it (return null when it cannot tell the source).
+- **Breaking: `IResiliencePipelineFactory` is removed.** `AddResilienceStrategies` registers `ResiliencePipelineFactory` as itself. Resolve `ResiliencePipelineFactory` instead, and register a subclass that overrides `Create` or `GetBuilder` as `ResiliencePipelineFactory`.
 
 - **`IProfilingSessionCommandReader`, `ProfilingSessionCommandReader` and `ProfileInfo` are removed.** The Redis profiler reads its sessions itself, and `IProfiledCommandProcessor` stays the way to change what each profiled command reports.
 

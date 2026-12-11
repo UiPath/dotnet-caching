@@ -27,8 +27,8 @@ public class PollyCachingBuilderExtensionsTests
         using var providerA = BuildContainer(opt => opt.TelemetryEnabled = true);
         using var providerB = BuildContainer(opt => opt.TelemetryEnabled = false);
 
-        var factoryA = (ResiliencePipelineFactory)providerA.GetRequiredService<IResiliencePipelineFactory>();
-        var factoryB = (ResiliencePipelineFactory)providerB.GetRequiredService<IResiliencePipelineFactory>();
+        var factoryA = providerA.GetRequiredService<ResiliencePipelineFactory>();
+        var factoryB = providerB.GetRequiredService<ResiliencePipelineFactory>();
 
         GetTelemetryOptions(factoryA).Should().NotBeNull();
         GetTelemetryOptions(factoryB).Should().BeNull();

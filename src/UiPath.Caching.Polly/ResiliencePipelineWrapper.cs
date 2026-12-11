@@ -3,7 +3,7 @@ using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Polly;
 
-internal sealed class ResiliencePipelineWrapper(IResiliencePipelineFactory factory, string? scope) : IResiliencePipeline
+internal sealed class ResiliencePipelineWrapper(ResiliencePipelineFactory factory, string? scope) : IResiliencePipeline
 {
     // One typed map per result type: a lookup neither boxes the default nor allocates a factory closure.
     private readonly ConcurrentDictionary<Type, object> _pipelinesByType = new();
