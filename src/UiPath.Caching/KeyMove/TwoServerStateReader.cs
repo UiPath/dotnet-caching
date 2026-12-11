@@ -3,7 +3,7 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>State comes from the Dst. Control evidence can survive on the Src while the Dst is unavailable.</summary>
-internal sealed class TwoServerStateReader(StateStore dstStore, ControlSampler dstSampler, SrcRecordReader srcRecord) : IInstanceStateReader
+internal sealed class TwoServerStateReader(StateStore dstStore, ControlSampler dstSampler, SrcRecordReader srcRecord, FinishedFormatMoveReader? finishedFormat = null) : IInstanceStateReader
 {
     public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) => dstStore.ReadStoredAsync(group, cancellationToken);
 
@@ -18,6 +18,9 @@ internal sealed class TwoServerStateReader(StateStore dstStore, ControlSampler d
 
     public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) =>
         dstSampler.SampleAsync(group, cancellationToken);
+
+    public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) =>
+        finishedFormat?.CheckAsync(group, id, cancellationToken) ?? Task.FromResult(FormatMoveCheck.Other);
 
     private async Task<ControlSample?> MergedAsync(string group, Func<string, CancellationToken, Task<ControlSample?>> dst, CancellationToken cancellationToken)
     {

@@ -123,5 +123,7 @@ public sealed class InstanceControlWatchTests
             Fails ? Task.FromException<ControlSample?>(new TimeoutException("down")) : Task.FromResult(Source);
 
         public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => Task.FromResult(Destination);
+
+        public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) => Task.FromResult(FormatMoveCheck.Other);
     }
 }

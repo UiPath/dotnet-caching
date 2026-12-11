@@ -17,4 +17,5 @@ internal sealed record GroupView(
     TimeSpan? SampleDurZeroFor = null,
     bool DstSampleFailed = false,
     string? SrcReadAlert = null,
-    bool SrcRetired = false);
+    bool SrcRetired = false,
+    bool SampleIsFinishedFormatMove = false);

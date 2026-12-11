@@ -299,6 +299,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             }
 
             var (sample, srcAlert) = evidence.Value;
+            if (record is null && srcAlert is null && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && tracker.NeedsFormatCheck(sample))
+            {
+                await CheckFinishedFormatMoveAsync(tracker, sample, cancellationToken).ConfigureAwait(false);
+            }
+
             tracker.Probed(sample, srcAlert);
             tracker.Read(record);
             return srcAlert is null;
@@ -347,6 +352,19 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             }
 
             return null;
+        }
+    }
+
+    // A failed or unfinished check is not remembered: the sample fails closed until a later poll checks it.
+    private async Task CheckFinishedFormatMoveAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
+    {
+        try
+        {
+            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Left to the next poll.
         }
     }
 
