@@ -52,6 +52,8 @@ internal sealed record InstanceKeyRegistration(
 
     public static string? DryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry");
 
+    public static string? ReverseDryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry:rev");
+
     public static string? SlotControlGroup(string library, string logical)
     {
         var suffix = MoveRecordSuffix(library, logical);

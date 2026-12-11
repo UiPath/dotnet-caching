@@ -12,6 +12,7 @@ internal sealed class FormatMoveRun : IAsyncDisposable
 
     private readonly ConnectionMultiplexer _claimConnection;
     private readonly IScanUnits _units;
+    private readonly IDatabase _control;
     private readonly DoneSweep _sweep;
     private readonly StageDriver _driver;
     private long? _doneAt;
@@ -29,7 +30,8 @@ internal sealed class FormatMoveRun : IAsyncDisposable
         var tokens = new StateAcquisitionTokens(State.Scripts, State.Db, State.Names.State);
         Claim = new RouterMoveClaim(Claims, State.Db, tokens, State.Options, State.Time);
         _units = new MultiplexerScanUnits(() => claimConnection);
-        _sweep = new DoneSweep(_units, State.Topology, State.Db, State.Names, new FakeKeySpace("std", two.Group + ":residue:"), State.Options, State.Time);
+        _control = State.Db.WithKeyPrefix(two.SrcPrefix);
+        _sweep = new DoneSweep(_units, State.Topology, _control, State.Names, new FakeKeySpace("std", two.Group + ":residue:"), State.Options, State.Time);
         _driver = Kit.CreateDriver(Claim, sweeps ? SweepAsync : null);
         Removal = new GroupRemoval(State.Store, State.Scripts, State.Scripts, State.Names, Claim.DropAsync);
     }
@@ -48,12 +50,21 @@ internal sealed class FormatMoveRun : IAsyncDisposable
 
     public string ClaimField => "rt:" + Two.Group;
 
-    public static async Task<FormatMoveRun> StartAsync(TwoServerKit two, bool sweeps)
+    /// <summary>Starts the move; with <paramref name="leaderDryRun"/> no dry run is stamped, so the leader runs its own before the start.</summary>
+    public static async Task<FormatMoveRun> StartAsync(TwoServerKit two, bool sweeps, bool leaderDryRun = false)
     {
         var connection = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},allowAdmin=true,syncTimeout=10000,asyncTimeout=10000");
         var run = new FormatMoveRun(two, connection, sweeps);
         await run.Kit.SetLeaseFenceAsync();
-        await run.Kit.PrepareAsync();
+        if (leaderDryRun)
+        {
+            await run.State.InitAsync(Cache);
+        }
+        else
+        {
+            await run.Kit.PrepareAsync();
+        }
+
         return run;
     }
 
@@ -71,6 +82,13 @@ internal sealed class FormatMoveRun : IAsyncDisposable
     {
         await ToStageAsync(KeyMoveStates.Done);
         return await StepUntilAsync(async state => state.State == KeyMoveStates.Done && state.Swept == state.Id && (await ClaimValueAsync())?.Status == ClaimGrammar.Closed);
+    }
+
+    /// <summary>The leader stops and releases its lease, as the node does when its lease loop ends.</summary>
+    public async Task StopLeaderAsync()
+    {
+        var fence = Kit.Fence!;
+        (await State.Scripts.LeaseReleaseAsync(fence.Key, fence.Token)).Should().BeTrue();
     }
 
     public async Task<ClaimValue?> ClaimValueAsync() =>
@@ -106,7 +124,7 @@ internal sealed class FormatMoveRun : IAsyncDisposable
         throw new Xunit.Sdk.XunitException($"The format move never reached its target; it is at {(await Kit.StateAsync()).State} after {last?.Plan} {last?.Result}. Alerts: {string.Join(" ", Kit.Alerts.TakeLast(6).Select(a => $"{a.Code}{{{a.Detail}}}"))}");
     }
 
-    // The mover's two clean passes stand in for the pass records its units leave; the state, the controls and the claim are the library's own.
+    // The mover's two clean passes stand in for the pass records its units leave under the connection prefix; the state, the controls and the claim are the library's own.
     private async Task<bool> SweepAsync(string group, StateRecord current, LeaseFence fence, CancellationToken cancellationToken)
     {
         _doneAt ??= State.Time.GetTimestamp();
@@ -115,7 +133,7 @@ internal sealed class FormatMoveRun : IAsyncDisposable
             foreach (var unit in work.Units)
             {
                 var pass = State.Names.UnitPass(group, unit.Id, work.Phase, current.Ep);
-                await State.Db.StringSetAsync(pass, PassRecord.Text(current.Id, current.Ep, State.Time.GetElapsedTime(_doneAt.Value).Ticks, 0, ScanSource, work.Plan)).ConfigureAwait(false);
+                await _control.StringSetAsync(pass, PassRecord.Text(current.Id, current.Ep, State.Time.GetElapsedTime(_doneAt.Value).Ticks, 0, ScanSource, work.Plan)).ConfigureAwait(false);
             }
         }
 
