@@ -238,6 +238,9 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
         /// <summary>Runs on the calling thread for each command, before it is sent; a test writes the key there.</summary>
         public Action<string>? OnCommand { get; set; }
 
+        /// <summary>The answer to a TTL read in place of the server's, which counts down on real time.</summary>
+        public Func<TimeSpan?>? ReadTtl { get; set; }
+
         public void Add(string command, CommandFlags flags)
         {
             lock (_entries)
@@ -281,6 +284,11 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
             if (Name(method, args) is { } command)
             {
                 _log.Add(command, args?.OfType<CommandFlags>().LastOrDefault() ?? CommandFlags.None);
+            }
+
+            if (method.Name == nameof(IDatabaseAsync.KeyTimeToLiveAsync) && _log.ReadTtl is { } readTtl)
+            {
+                return Task.FromResult(readTtl());
             }
 
             object? result;
@@ -369,6 +377,8 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
         public byte[] Encode<T>(T value, CachePolicy? policy) => ((IByteCodecCache)Redis).Encode(value, policy);
 
         public void ClearLog() => log.Take();
+
+        public void AnswerTtlWith(Func<TimeSpan?>? ttl) => log.ReadTtl = ttl;
 
         public List<string> Log() => [.. log.Take().Select(c => c.Command)];
 

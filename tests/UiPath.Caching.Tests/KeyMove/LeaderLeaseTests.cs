@@ -110,13 +110,13 @@ public class LeaderLeaseTests(RedisContainerFixture fixture)
     [InlineData(false)]
     public async Task A_holder_whose_lease_expired_on_the_server_learns_it_when_another_node_has_taken_it(bool useScripts)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, LeaseTtl = TimeSpan.FromMilliseconds(300) });
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, LeaseTtl = TimeSpan.FromMinutes(1) });
         var key = kit.Names.Lead(kit.Group);
         var stalled = new LeaderLease(kit.Scripts, key, kit.Options, kit.Time);
         var other = new LeaderLease(kit.Scripts, key, kit.Options, kit.Time);
         await stalled.TryHoldAsync();
 
-        await Task.Delay(450, TestContext.Current.CancellationToken);
+        await kit.Db.KeyDeleteAsync(key);
         (await other.TryHoldAsync()).Should().BeTrue();
 
         (await stalled.TryHoldAsync()).Should().BeFalse();

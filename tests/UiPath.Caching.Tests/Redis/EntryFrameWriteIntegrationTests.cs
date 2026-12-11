@@ -1365,6 +1365,7 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         }
 
         var at = Now;
+        var serverBefore = await ServerNowAsync();
 
         var stored = call switch
         {
@@ -1393,7 +1394,8 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         Ms(frame.Expiration).Should().BeCloseTo(Ms(at + Life), 5);
         frame.Inner.ToArray().Should().Equal(JsonV);
         AssertTtl(ttl, Life);
-        ttl!.Value.Should().BeGreaterThan(Life - Slack, "the TTL is the life, with no window added");
+        var elapsedOnServer = await ServerNowAsync() - serverBefore;
+        (ttl!.Value + elapsedOnServer).Should().BeGreaterThanOrEqualTo(Life - TimeSpan.FromMilliseconds(1), "the TTL is the life less what the server counted since the write, with no window added");
     }
 
     [Fact]
@@ -1720,6 +1722,12 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         actual.Should().HaveCount(expected.Length);
         actual.AsSpan(0, Math.Min(64, actual!.Length)).ToArray().Should().Equal(expected.AsSpan(0, Math.Min(64, expected.Length)).ToArray());
         actual.AsSpan().SequenceEqual(expected).Should().BeTrue("the bytes past the head are the serialized value");
+    }
+
+    private async Task<DateTimeOffset> ServerNowAsync()
+    {
+        var time = (RedisResult[])(await _rig.Db.ExecuteAsync("TIME"))!;
+        return DateTimeOffset.FromUnixTimeMilliseconds(((long)time[0] * 1000) + ((long)time[1] / 1000));
     }
 
     /// <summary>A client-clock node on the built-in JSON serializer itself, or on <paramref name="serializer"/> as it is, where the rig would wrap either.</summary>

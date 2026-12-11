@@ -1238,7 +1238,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         frame.Window.Should().Be(physical - fresh);
 
         await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
-        (await kit.Client.ReadAsync("k", Ct)).Expiration.Should().Be(fresh);
+        var reverse = (await kit.Client.ReadAsync("k", Ct)).Expiration;
+        reverse.Should().BeAfter(kit.Clock.GetUtcNow()).And.BeOnOrBefore(fresh, "the reverse read counts the server's TTL, which runs on real time");
         (await new ForeignHash(kit).ReadEnvelopeAsync("k")).Should().Be((fresh, physical));
     }
 
