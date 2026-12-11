@@ -192,7 +192,7 @@ public class FailSafePeerTests
 
         peers.Store.Values.Should().BeEmpty();
         a.Published.Should().HaveCount(announced);
-        telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.served");
+        telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.served");
     }
 
     [Fact]

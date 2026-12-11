@@ -30,7 +30,7 @@ Alphabetical lookup for terms used across the docs.
 
 **Generated expiration** — A lifetime the generator picks for the value it returns, instead of the policy. `GetOrAddWithExpirationAsync` takes a `GeneratedValue<T>`; a null expiration leaves it to the policy.
 
-**Generator** — The caller's function that makes a value on a miss. The `FactoryTimeout` option and the `cache.factory.timed_out` event say "factory"; the docs say generator.
+**Generator** — The caller's function that makes a value on a miss. The `FactoryTimeout` option and the `uipath.caching.factory.timed_out` event say "factory"; the docs say generator.
 
 **Hash field** — One named value inside a hash cache entry. All fields share the entry's one TTL. Not a setting. Names of the form `_word_`, such as `_metadata_` and `_version_`, are reserved.
 

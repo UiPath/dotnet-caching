@@ -9,9 +9,9 @@ namespace UiPath.Caching.Tests;
 public class PeerRefreshTests
 {
     private const string Key = "k";
-    private const string Dropped = "cache.peer_refresh.dropped";
-    private const string Kept = "cache.peer_refresh.kept";
-    private const string Discarded = "cache.peer_refresh.discarded";
+    private const string Dropped = "uipath.caching.peer_refresh.dropped";
+    private const string Kept = "uipath.caching.peer_refresh.kept";
+    private const string Discarded = "uipath.caching.peer_refresh.discarded";
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     private static readonly TimeSpan InMemoryRedisCacheOptionsTimeout = new InMemoryRedisCacheOptions().Timeout;

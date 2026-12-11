@@ -78,8 +78,8 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
 
         (await node.Cache.GetAsync<string>(_key, null, Ct)).Should().Be("old");
 
-        telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.served", "a fallback's event keeps its meaning");
-        var record = telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.stale_read").Subject;
+        telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served", "a fallback's event keeps its meaning");
+        var record = telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.stale_read").Subject;
         record.Properties.Should().Contain("source", "redis");
         record.Metrics.Should().Contain("count", 1);
     }
@@ -133,7 +133,7 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         entry.Found.Should().BeTrue();
         entry.IsStale.Should().BeFalse();
         entry.Value.Should().Be("live");
-        telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.stale_read");
+        telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.stale_read");
     }
 
     [Theory]

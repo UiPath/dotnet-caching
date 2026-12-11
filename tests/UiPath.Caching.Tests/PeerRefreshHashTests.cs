@@ -62,7 +62,7 @@ public class PeerRefreshHashTests
 
         Held(b).Should().BeEquivalentTo(c.Redis.Fields());
         b.InnerReads.Should().Be(before + 1);
-        telemetry.Metrics.Where(m => m.Name == "cache.peer_refresh.dropped").Should().BeEmpty();
+        telemetry.Metrics.Where(m => m.Name == "uipath.caching.peer_refresh.dropped").Should().BeEmpty();
     }
 
     [Fact]

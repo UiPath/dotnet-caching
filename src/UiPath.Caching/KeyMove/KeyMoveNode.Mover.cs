@@ -65,7 +65,7 @@ internal sealed partial class KeyMoveNode
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
-        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap());
+        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
@@ -90,6 +90,8 @@ internal sealed partial class KeyMoveNode
         {
             Report = Report,
             Ownership = OwnershipOf(group),
+            CacheOf = CacheOf(group),
+            Moved = cache => CountMoved?.Invoke(cache, group),
         };
         var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time);
         var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options);
@@ -100,6 +102,8 @@ internal sealed partial class KeyMoveNode
     private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(_setup.KeySpace, group);
 
     private int HashCap(string? group = null) => _setup.Caches.Where(cache => cache.Kind == KeyMoveKind.Hash && (group is null || cache.Group == group)).Select(cache => cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields).DefaultIfEmpty(InstancePromotionOptions.DefaultMaxHashFields).Max();
+
+    private Func<string, string> CacheOf(string group) => InstanceKeyOwners.CacheOf(_setup.KeySpace, group);
 
     private IReadOnlyList<MoveScan> ScansOf(string group) => MoveScan.For(_setup.KeySpace, group, MoveSide.Standard);
 

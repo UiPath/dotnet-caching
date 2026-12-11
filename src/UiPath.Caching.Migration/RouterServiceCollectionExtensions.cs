@@ -571,7 +571,7 @@ public static class RouterServiceCollectionExtensions
         var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
         var state = ReadKeyMoveState(setup.State, section);
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time);
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved };
     }
 
     // The node's scans wait the mover's least scan interval between pages, on the mover's clock.

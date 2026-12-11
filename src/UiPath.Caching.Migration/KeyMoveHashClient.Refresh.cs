@@ -89,7 +89,7 @@ internal sealed partial class KeyMoveHashClient<T>
             }
 
             // The identity changed, or the key moved: the refresh runs again under the rules in force.
-            Count("identity_rerun");
+            Count(RouterTelemetry.KeyMoveIdentityRerun);
             if (run >= _options.MaxReruns)
             {
                 return WriteOutcome.NotSent;

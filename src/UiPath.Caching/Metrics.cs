@@ -16,18 +16,18 @@ public static class Metrics
     public const string Read = $".{nameof(Read)}";
     public const string MessageId = $".{nameof(MessageId)}";
 
-    public const string FormatEffective = "cache.format.effective";
-    public const string FormatFallback = "cache.format.fallback";
-    public const string FormatViewAge = "cache.format.view.age";
-    public const string FormatNodes = "cache.format.nodes";
+    public const string FormatEffective = "uipath.caching.format.effective";
+    public const string FormatFallback = "uipath.caching.format.fallback";
+    public const string FormatViewAge = "uipath.caching.format.view.age";
+    public const string FormatNodes = "uipath.caching.format.nodes";
     public const string FormatBlockers = Prefix + "FormatBlockers";
 
-    public const string FormatSweep = "cache.format.sweep";
-    public const string FormatInventory = "cache.format.inventory";
+    public const string FormatSweep = "uipath.caching.format.sweep";
+    public const string FormatInventory = "uipath.caching.format.inventory";
 
-    public const string SerializerRead = "cache.serializer.read";
-    public const string SerializerWrite = "cache.serializer.write";
-    public const string SerializerRewrite = "cache.serializer.rewrite";
+    public const string SerializerRead = "uipath.caching.serializer.read";
+    public const string SerializerWrite = "uipath.caching.serializer.write";
+    public const string SerializerRewrite = "uipath.caching.serializer.rewrite";
 
     public const string TopicName = nameof(TopicName);
     public const string SequenceNumber = nameof(SequenceNumber);

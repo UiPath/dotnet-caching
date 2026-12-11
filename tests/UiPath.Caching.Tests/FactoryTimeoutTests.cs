@@ -4,7 +4,7 @@ namespace UiPath.Caching.Tests;
 
 public class FactoryTimeoutTests
 {
-    private const string TimedOutEvent = "cache.factory.timed_out";
+    private const string TimedOutEvent = "uipath.caching.factory.timed_out";
 
     [Fact]
     public async Task RunAsync_still_throws_TimeoutException_when_the_telemetry_sink_refuses_the_record()

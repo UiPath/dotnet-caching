@@ -26,7 +26,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
         _options = parts.Options;
         _waits = new WritePlanWaits(parts.Plane, parts.Group, parts.Clock, _options.AdmissionPoll, () => PlanFor(write: true));
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
-        _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count("retry_superseded"));
+        _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count(RouterTelemetry.KeyMoveRetrySuperseded));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
         _helper = new SupersessionHelper(() => _p.Destination, parts.InPlaceKey, parts.StandardKey, parts.Group, parts.CacheId, parts.SourceData);
         _reads = new HashReads<T>(parts);
@@ -96,7 +96,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private void ExhaustedStep(string key)
     {
-        Count("retry_exhausted");
+        Count(RouterTelemetry.KeyMoveRetryExhausted);
         _p.Plane.Alert(_p.Group, "retry_exhausted", $"{_p.CacheId}:{key}");
     }
 

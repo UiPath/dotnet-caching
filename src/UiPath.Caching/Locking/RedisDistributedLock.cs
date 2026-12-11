@@ -5,9 +5,9 @@ namespace UiPath.Caching.Redis;
 
 internal sealed class RedisDistributedLock : IDistributedLock, IReportsLockContention
 {
-    private const string EventAcquired = "cache.distributedlock.acquired";
-    private const string EventTimeout = "cache.distributedlock.timeout";
-    private const string EventUnavailable = "cache.distributedlock.unavailable";
+    private const string EventAcquired = "uipath.caching.distributedlock.acquired";
+    private const string EventTimeout = "uipath.caching.distributedlock.timeout";
+    private const string EventUnavailable = "uipath.caching.distributedlock.unavailable";
     private const string PropOperation = "operation";
     private const string PropKey = "key";
     private const string PropContended = "contended";

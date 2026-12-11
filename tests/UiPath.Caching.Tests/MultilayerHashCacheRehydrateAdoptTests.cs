@@ -8,8 +8,8 @@ namespace UiPath.Caching.Tests;
 public class MultilayerHashCacheRehydrateAdoptTests
 {
     private const string Key = "k";
-    private const string Adopted = "cache.rehydrate.adopted";
-    private const string Succeeded = "cache.rehydrate.succeeded";
+    private const string Adopted = "uipath.caching.rehydrate.adopted";
+    private const string Succeeded = "uipath.caching.rehydrate.succeeded";
 
     private static readonly TimeSpan Duration = TimeSpan.FromMinutes(10);
     private static readonly CachePolicy Window = new() { DistributedExpiration = Duration, LocalExpiration = Duration };

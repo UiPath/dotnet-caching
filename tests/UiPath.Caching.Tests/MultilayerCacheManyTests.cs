@@ -322,7 +322,7 @@ public class MultilayerCacheManyTests
         h.Count("remove:").Should().Be(10);
         h.Log.Where(l => l.StartsWith("event:", StringComparison.Ordinal)).Should().Equal($"event:{KnownEventTypes.TopicInvalidated}:*");
         h.Log[^1].Should().Be($"event:{KnownEventTypes.TopicInvalidated}:*", "after every delete");
-        h.Telemetry.Received(1).TrackEvent("cache.batch.topic_invalidation", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(1).TrackEvent("uipath.caching.batch.topic_invalidation", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]

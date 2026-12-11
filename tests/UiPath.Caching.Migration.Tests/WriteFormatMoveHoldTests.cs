@@ -220,7 +220,7 @@ public sealed class WriteFormatMoveHoldTests
         {
             InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Meter.Name == RouterTelemetry.MeterName && instrument.Name == "format_switch_held")
+                if (instrument.Meter.Name == RouterTelemetry.MeterName && instrument.Name == RouterTelemetry.RouterFormatSwitchHeld)
                 {
                     l.EnableMeasurementEvents(instrument);
                 }

@@ -30,7 +30,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     public async Task A_reverse_inventory_counts_standard_keys_without_measuring_a_canary()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        using var counted = new KeyMoveMeterRecorder("cache.keymove.canary_keys", kit.Group);
+        using var counted = new KeyMoveMeterRecorder(KeyMoveTelemetry.CanaryKeysInstrument, kit.Group);
         kit.Space.MaxTtl["b"] = TimeSpan.FromMinutes(10);
         await kit.SetAsync(MoveSide.Standard, "b", "k1", TimeSpan.FromHours(1));
         await kit.SetAsync(MoveSide.Standard, "b", "mv2");
@@ -53,7 +53,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
     public async Task The_canary_counts_keys_whose_life_says_they_were_written_after_S3_and_needs_the_time_of_S3()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
-        using var counted = new KeyMoveMeterRecorder("cache.keymove.canary_keys", kit.Group);
+        using var counted = new KeyMoveMeterRecorder(KeyMoveTelemetry.CanaryKeysInstrument, kit.Group);
         kit.Kit.Time.Advance(TimeSpan.FromDays(1));
         kit.Space.MaxTtl["a"] = TimeSpan.FromMinutes(10);
         await kit.SetAsync(MoveSide.InPlace, "a", "long", TimeSpan.FromHours(1));

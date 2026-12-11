@@ -17,8 +17,8 @@ public sealed class OutcomeTests : RouterTestBase
 
         value.Should().Be(new Item("stored"));
         factory.Runs.Should().Be(0);
-        meters.Count("unavailable").Should().Be(1);
-        meters.Count("redis_hit", "path_reason", "other_client_read").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterUnavailable).Should().Be(1);
+        meters.Count(RouterTelemetry.RouterRedisHit, "path_reason", "other_client_read").Should().Be(1);
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public sealed class OutcomeTests : RouterTestBase
         var value = await node.Cache.GetOrAddAsync("k", _ => throw new InvalidOperationException("the other client reads it"), default, Ct);
 
         value.Should().Be(new Item("stored"));
-        meters.Count("unreadable").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterUnreadable).Should().Be(1);
     }
 
     [Fact]
@@ -91,8 +91,8 @@ public sealed class OutcomeTests : RouterTestBase
         var value = await node.Cache.TryGetAsync("k", Ct);
 
         value.Should().BeNull();
-        meters.Count("miss").Should().Be(1);
-        meters.Count("unreadable", "path_reason", "other_client_unreadable").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterMiss).Should().Be(1);
+        meters.Count(RouterTelemetry.RouterUnreadable, "path_reason", "other_client_unreadable").Should().Be(1);
         Store.Should().ContainKey("k");
         node.LibraryBackend.Removes.Should().Be(0);
         node.SourceBackend.Removes.Should().Be(0);

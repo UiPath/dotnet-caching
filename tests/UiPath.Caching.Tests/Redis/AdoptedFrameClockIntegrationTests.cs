@@ -217,7 +217,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
                 }
 
                 (await cache.GetOrAddAsync<string>(key, (Func<CancellationToken, Task<string?>>)Generate, shortLife, Ct)).Should().Be("G", "the local copy answers");
-                await EventAsync(rehydrating, "cache.rehydrate.adopted");
+                await EventAsync(rehydrating, "uipath.caching.rehydrate.adopted");
                 generatedAgain.Should().Be(0, "the rehydrate adopted the frame instead of generating");
                 rehydrating.Entry(key).Should().BeAssignableTo<ObservedEntry>("the adoption keeps the entry with its bounds");
                 break;
@@ -434,7 +434,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         h.StepBackThenAdvance(HalfSecond);
         h.ClearLog();
         (await node.Cache.GetOrAddAsync<string>(key, generate, policy, Ct)).Should().Be("A", "the local copy answers while the rehydrate runs");
-        await EventAsync(node, "cache.rehydrate.succeeded");
+        await EventAsync(node, "uipath.caching.rehydrate.succeeded");
 
         ran.Should().Be(1);
         var writes = h.TakeLog(writes: true).Where(c => c is "SET" or "EVAL" or "EVALSHA").ToList();

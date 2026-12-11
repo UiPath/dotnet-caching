@@ -18,8 +18,8 @@ namespace UiPath.Caching.Tests.Redis;
 [Trait("Category", "Integration")]
 public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixture) : IAsyncDisposable
 {
-    private const string Served = "cache.fail_safe.served";
-    private const string StaleReadEvent = "cache.fail_safe.stale_read";
+    private const string Served = "uipath.caching.fail_safe.served";
+    private const string StaleReadEvent = "uipath.caching.fail_safe.stale_read";
     private const string Ignored = "ignores FailSafeAllowStaleReads";
     private static readonly TimeSpan Life = TimeSpan.FromSeconds(10);
     private static readonly CachePolicy FailSafe = FrameWriteRig.Windowed(distributed: Life);

@@ -41,8 +41,8 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
 
         arrived.Should().BeTrue();
         seen.Should().OnlyContain(v => v == "old" || v == "new", "the peer serves its copy until the refresh replaces it, and never misses");
-        (await EventuallyAsync(() => Task.FromResult(telemetry.Metrics.Skip(before).Any(m => m.Name == "cache.peer_refresh.kept")))).Should().BeTrue("the peer's own refresh read installed the new value");
-        telemetry.Metrics.Skip(before).Where(m => m.Name == "cache.peer_refresh.started").Sum(m => m.Value).Should().Be(1, "a drop-and-read-through would start no refresh");
+        (await EventuallyAsync(() => Task.FromResult(telemetry.Metrics.Skip(before).Any(m => m.Name == "uipath.caching.peer_refresh.kept")))).Should().BeTrue("the peer's own refresh read installed the new value");
+        telemetry.Metrics.Skip(before).Where(m => m.Name == "uipath.caching.peer_refresh.started").Sum(m => m.Value).Should().Be(1, "a drop-and-read-through would start no refresh");
     }
 
     [Fact]
@@ -74,9 +74,9 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
             (await EventuallyAsync(async () => await peer.GetAsync<string>(key, null, Ct) == "new")).Should().BeTrue($"the peer refreshes {key.Name}");
         }
 
-        (await EventuallyAsync(() => Task.FromResult(telemetry.Metrics.Skip(before).Where(m => m.Name == "cache.peer_refresh.started").Sum(m => m.Value) >= 20))).Should().BeTrue();
-        telemetry.Metrics.Skip(before).Where(m => m.Name == "cache.peer_refresh.started").Sum(m => m.Value).Should().Be(20);
-        telemetry.Metrics.Skip(before).Count(m => m.Name == "cache.peer_refresh.read_ms").Should().BeLessThanOrEqualTo(2);
+        (await EventuallyAsync(() => Task.FromResult(telemetry.Metrics.Skip(before).Where(m => m.Name == "uipath.caching.peer_refresh.started").Sum(m => m.Value) >= 20))).Should().BeTrue();
+        telemetry.Metrics.Skip(before).Where(m => m.Name == "uipath.caching.peer_refresh.started").Sum(m => m.Value).Should().Be(20);
+        telemetry.Metrics.Skip(before).Count(m => m.Name == "uipath.caching.peer_refresh.read_ms").Should().BeLessThanOrEqualTo(2);
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
         await writer.RemoveAsync<string>(key, Ct);
 
         (await EventuallyAsync(async () => await peer.GetAsync<string>(key, Ct) is null)).Should().BeTrue("a removal is dropped, not refreshed");
-        telemetry.Metrics.Skip(before).Should().NotContain(m => m.Name == "cache.peer_refresh.started", "a removal starts no refresh");
+        telemetry.Metrics.Skip(before).Should().NotContain(m => m.Name == "uipath.caching.peer_refresh.started", "a removal starts no refresh");
     }
 
     public void Dispose()

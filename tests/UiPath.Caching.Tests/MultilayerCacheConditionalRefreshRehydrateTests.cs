@@ -8,8 +8,8 @@ namespace UiPath.Caching.Tests;
 
 public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposable
 {
-    private const string Succeeded = "cache.rehydrate.succeeded";
-    private const string Triggered = "cache.rehydrate.triggered";
+    private const string Succeeded = "uipath.caching.rehydrate.succeeded";
+    private const string Triggered = "uipath.caching.rehydrate.triggered";
     private static readonly CacheKey Key = new("k");
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
     private static readonly CachePolicy Policy = new()
@@ -77,7 +77,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
         entry.Expiration.Should().Be(_clock.GetUtcNow() + Lifetime);
         entry.Metadata!["etag"].Should().Be("old-tag");
         entry.Metadata.Should().ContainKey("last-modified");
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.conditional_refresh.not_modified" && e.Properties!["kind"] == "rehydrate");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.conditional_refresh.not_modified" && e.Properties!["kind"] == "rehydrate");
     }
 
     [Fact]
@@ -217,9 +217,9 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
         var saved = GeneratorContext<string>.WithPrevious("old", "old-tag").NotModified();
 
         (await RefreshConditionallyAsync((_, _) => Task.FromResult(saved))).Should().Be("old");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is Succeeded or "cache.rehydrate.failed"), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is Succeeded or "uipath.caching.rehydrate.failed"), Ct);
 
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.failed");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.failed");
         (await ReadAsync()).Expiration.Should().Be(expiration);
     }
 
@@ -230,7 +230,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
         Age();
 
         (await RefreshConditionallyAsync(Fail)).Should().Be("old");
-        await FinishedAsync("cache.rehydrate.failed");
+        await FinishedAsync("uipath.caching.rehydrate.failed");
         (await ReadAsync()).Value.Should().Be("old");
 
         _clock.Advance(TimeSpan.FromMinutes(7));

@@ -64,7 +64,7 @@ internal sealed class RedisTestSignals(Action? changed = null)
             after: (method, args, result) =>
             {
                 if (method.Name is nameof(ICachingTelemetryProvider.TrackEvent) or nameof(ICachingTelemetryProvider.TrackMetric)
-                    && args[0] is string name && (name.StartsWith("cache.peer_refresh.", StringComparison.Ordinal) || name.StartsWith("cache.rehydrate.", StringComparison.Ordinal) || (name.StartsWith(Metrics.Topic, StringComparison.Ordinal) && name.EndsWith(Metrics.Read, StringComparison.Ordinal))))
+                    && args[0] is string name && (name.StartsWith("uipath.caching.peer_refresh.", StringComparison.Ordinal) || name.StartsWith("uipath.caching.rehydrate.", StringComparison.Ordinal) || (name.StartsWith(Metrics.Topic, StringComparison.Ordinal) && name.EndsWith(Metrics.Read, StringComparison.Ordinal))))
                 {
                     Pulse();
                 }

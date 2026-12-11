@@ -14,7 +14,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAccessor)
 {
 
-    private const string UnreadableMetric = "cache.serializer.unreadable";
+    private const string UnreadableMetric = "uipath.caching.serializer.unreadable";
 
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly IDatabase _database = Substitute.For<IDatabase>();

@@ -310,7 +310,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         var read = HashReads<T>.RecoverFields(snap, parts.InPlace, fields);
         if (read.Kind == ReadOutcome.Unreadable)
         {
-            Count("unreadable_source");
+            Count(RouterTelemetry.KeyMoveUnreadableSource);
         }
 
         return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, read);
@@ -411,13 +411,13 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         if (parts.Clock.GetElapsedTime(pass.Started, pass.Replied) > Options.CaptureToSnapshotMax)
         {
-            Count("capture_slow");
+            Count(RouterTelemetry.KeyMoveCaptureSlow);
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
         }
 
         if (parts.Clock.GetElapsedTime(pass.Started) > Options.PromotionTimeout || pass.ConnectionChanged())
         {
-            Count("promotion_abandoned");
+            Count(RouterTelemetry.KeyMovePromotionAbandoned);
             return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
         }
 
@@ -489,12 +489,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
                     return HashPromotionResult<T>.Of(HashPromotionStatus.Restart);
                 }
 
-                Count("fence_refused");
+                Count(RouterTelemetry.KeyMoveFenceRefused);
                 return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
             case MoveScripts.IdentityMismatch:
                 return pass.Unit.Readmit() ? HashPromotionResult<T>.Of(HashPromotionStatus.Replan) : HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
             case MoveScripts.PastDeadline:
-                Count("promotion_expiring");
+                Count(RouterTelemetry.KeyMovePromotionExpiring);
                 return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
             default:
                 return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);

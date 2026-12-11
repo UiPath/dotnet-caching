@@ -408,7 +408,7 @@ public sealed class GeneratedStorageTests : IDisposable
         release.SetResult(new GeneratedValue<string>(Generated, _clock.GetUtcNow() + Lifetime) { Storage = GeneratedStorage.None });
         await LateSettledAsync();
 
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.background")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.background")
             .Which.Properties.Should().Contain("outcome", "not_stored");
     }
 

@@ -2,6 +2,7 @@ using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -690,6 +691,26 @@ public sealed class DryRunTests(RedisFixture fixture)
         var probe = await kit.Target.ProbeAsync("k", Hour, true, Ct);
 
         probe.Class.Should().Be(DryRunClasses.Movable);
+    }
+
+    [Fact]
+    public async Task The_leaders_start_dry_run_reports_the_movable_keys_by_cache()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        using var reader = new ProgressReader("group", kit.Kit.Group);
+        await kit.SeedAsync("k0", "k1");
+        var store = new StateStore(kit.Db, kit.Kit.Names, kit.Kit.Scripts, null!, kit.Kit.Clock);
+        var caches = StateRecord.EncodeCaches([kit.Kit.Cid]);
+        (await kit.Kit.Scripts.InitAsync(kit.Kit.Names.State(kit.Kit.Group), caches, StateRecord.HashOfCaches(caches), 0, 1)).Code.Should().Be(MoveScripts.StateCreated);
+        var id = (await store.ReadAsync(kit.Kit.Group, Ct))!.Id;
+        var fence = new LeaseFence(kit.Kit.Names.Lead(kit.Kit.Group), "leader");
+        await kit.Db.StringSetAsync(fence.Key, fence.Token);
+        var setup = new KeyMoveSetup([], null!, null!, kit.Space, null, string.Empty);
+        var service = new DryRunService(setup, null!, (_, _) => Runner(kit), kit.Kit.Clock);
+
+        (await service.RunBeforeStartAsync(store, kit.Kit.Group, id, fence, Ct)).Should().BeTrue();
+
+        reader.Observe().Where(m => m.Name == KeyMoveTelemetry.KeysTotalInstrument).Select(m => (m.Tags["cache"], m.Value)).Should().Equal((kit.Kit.Cid, 2d));
     }
 
     private static RedisResult Page(string cursor, params string[] keys) =>

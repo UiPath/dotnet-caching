@@ -187,7 +187,7 @@ public class MultilayerHashCacheManyTests
         (await h.Cache.RemoveManyAsync<string>(Keys(10), Ct)).Should().BeEmpty();
 
         h.Log.Where(l => l.StartsWith("event:", StringComparison.Ordinal)).Should().Equal($"event:{KnownEventTypes.TopicInvalidated}:*", $"event:{KnownEventTypes.TopicInvalidated}:*");
-        h.Telemetry.Received(2).TrackEvent("cache.batch.topic_invalidation", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        h.Telemetry.Received(2).TrackEvent("uipath.caching.batch.topic_invalidation", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
     }
 
     [Fact]

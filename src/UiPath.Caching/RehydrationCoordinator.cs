@@ -15,13 +15,13 @@ internal sealed class RehydrationCoordinator(
     KeyMasker? masker = null)
 {
 
-    private const string EventTriggered = "cache.rehydrate.triggered";
-    private const string EventSucceeded = "cache.rehydrate.succeeded";
-    private const string EventAdopted = "cache.rehydrate.adopted";
-    private const string EventAdoptReadFailed = "cache.rehydrate.adopt_read_failed";
-    private const string EventFailed = "cache.rehydrate.failed";
-    private const string EventDeduped = "cache.rehydrate.deduped";
-    private const string EventTimedOut = "cache.rehydrate.timed_out";
+    private const string EventTriggered = "uipath.caching.rehydrate.triggered";
+    private const string EventSucceeded = "uipath.caching.rehydrate.succeeded";
+    private const string EventAdopted = "uipath.caching.rehydrate.adopted";
+    private const string EventAdoptReadFailed = "uipath.caching.rehydrate.adopt_read_failed";
+    private const string EventFailed = "uipath.caching.rehydrate.failed";
+    private const string EventDeduped = "uipath.caching.rehydrate.deduped";
+    private const string EventTimedOut = "uipath.caching.rehydrate.timed_out";
     private const string TagCacheName = "cache.name";
     private const string TagCacheKey = "cache.key";
     private const string TagKind = "kind";

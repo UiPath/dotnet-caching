@@ -11,7 +11,7 @@ namespace UiPath.Caching.Tests.Redis;
 [Trait("Category", "Integration")]
 public sealed class ConditionalRefreshRehydrateIntegrationTests(RedisContainerFixture fixture) : IDisposable
 {
-    private const string Triggered = "cache.rehydrate.triggered";
+    private const string Triggered = "uipath.caching.rehydrate.triggered";
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
     private static readonly CachePolicy Policy = new()
     {
@@ -87,7 +87,7 @@ public sealed class ConditionalRefreshRehydrateIntegrationTests(RedisContainerFi
         var context = await RefreshAsync(a, static context => context.Modified(null));
 
         context.HasPreviousValue.Should().BeFalse();
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.adopt_read_failed" && e.Properties!["reason"] == "error");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed" && e.Properties!["reason"] == "error");
     }
 
     [Fact]
@@ -200,8 +200,8 @@ public sealed class ConditionalRefreshRehydrateIntegrationTests(RedisContainerFi
     {
         _telemetry.Events.Should().Contain(e => e.Name == Triggered);
         await _telemetry.Signal.UntilAsync(
-            () => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.succeeded" or "cache.rehydrate.failed"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.succeeded");
+            () => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.succeeded" or "uipath.caching.rehydrate.failed"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.succeeded");
     }
 
     private async Task<RedisKey> SeedAgedAsync(ICache a, ConnectionMultiplexer raw)

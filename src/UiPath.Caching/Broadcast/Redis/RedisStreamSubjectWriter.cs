@@ -16,8 +16,8 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     private const string PropTopicKey = "TopicKey";
     private const string PropTransportId = "TransportId";
     private const string PropEventId = "EventId";
-    private const string EventDoorbellMissed = "cache.topic.doorbell_missed";
-    private const string EventDoorbellRecovered = "cache.topic.doorbell_recovered";
+    private const string EventDoorbellMissed = "uipath.caching.topic.doorbell_missed";
+    private const string EventDoorbellRecovered = "uipath.caching.topic.doorbell_recovered";
     private readonly RedisStreamContext _context;
     private readonly IRedisConnector _redis;
     private readonly IStreamPort _stream;

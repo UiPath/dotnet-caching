@@ -123,7 +123,7 @@ public class EventFormatNegotiationTests
         Settle(sut, View(Node("node-id-that-must-not-be-a-tag", Both)));
 
         _telemetry.Metrics.Should().Contain(m => m.Name == Metrics.FormatEffective && m.Properties!["kind"] == "event" && m.Properties["format"] == "02" && Math.Abs(m.Value - 1) < double.Epsilon);
-        _telemetry.Metrics.Where(m => m.Name.StartsWith("cache.format.", StringComparison.Ordinal))
+        _telemetry.Metrics.Where(m => m.Name.StartsWith("uipath.caching.format.", StringComparison.Ordinal))
             .SelectMany(m => (IEnumerable<string>?)m.Properties?.Values ?? [])
             .Should().NotContain(value => value.Contains("node-id", StringComparison.Ordinal));
     }
@@ -136,7 +136,7 @@ public class EventFormatNegotiationTests
         sut.Observe(new NodeListView([Stored(Node("a", Both))], ["urn:legacy"], Complete: true));
 
         _telemetry.Metrics.Should().Contain(m => m.Name == Metrics.FormatBlockers && m.Properties!["nodes"] == "urn:legacy");
-        _telemetry.Metrics.Where(m => m.Name.StartsWith("cache.format.", StringComparison.Ordinal))
+        _telemetry.Metrics.Where(m => m.Name.StartsWith("uipath.caching.format.", StringComparison.Ordinal))
             .SelectMany(m => (IEnumerable<string>?)m.Properties?.Values ?? [])
             .Should().NotContain("urn:legacy");
     }

@@ -101,7 +101,7 @@ public sealed class StaleReadTests : IDisposable
 
         cache.Dispose();
 
-        _telemetry.Events.Where(e => e.Name == "cache.fail_safe.stale_read").Select(e => e.Metrics!["count"]).Should().Equal(1, 2);
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.fail_safe.stale_read").Select(e => e.Metrics!["count"]).Should().Equal(1, 2);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class StaleReadTests : IDisposable
         var entry = await _cache.GetCacheEntryAsync<string>(Key, StaleReads, Ct);
         entry.Found.Should().BeTrue();
         entry.IsStale.Should().BeFalse();
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.fail_safe.stale_read");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.stale_read");
     }
 
     [Fact]
@@ -264,7 +264,7 @@ public sealed class StaleReadTests : IDisposable
         entry.IsStale.Should().BeTrue();
         entry.Metadata!["etag"].Should().Be("e:v1", "the stale entry carries the validators for a caller that revalidates itself");
         contexts.Should().ContainSingle("only the warm-up ran the generator");
-        _telemetry.Events.Should().NotContain(e => e.Name.StartsWith("cache.rehydrate", StringComparison.Ordinal));
+        _telemetry.Events.Should().NotContain(e => e.Name.StartsWith("uipath.caching.rehydrate", StringComparison.Ordinal));
     }
 
     [Fact]

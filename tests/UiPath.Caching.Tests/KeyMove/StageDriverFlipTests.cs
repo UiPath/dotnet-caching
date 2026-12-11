@@ -88,7 +88,7 @@ public class StageDriverFlipTests(RedisContainerFixture fixture)
     public async Task X5_is_abandoned_when_the_adverts_fail_a_recheck_before_commit(string change, string? gate)
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
-        using var overrides = new KeyMoveMeterRecorder("cache.keymove.gate_overrides", kit.Group);
+        using var overrides = new KeyMoveMeterRecorder(KeyMoveTelemetry.GateOverridesInstrument, kit.Group);
         var copied = await ToCopiedAsync(kit);
         for (var n = 0; n < 4; n++)
         {

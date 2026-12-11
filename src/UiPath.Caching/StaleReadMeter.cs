@@ -4,10 +4,10 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching;
 
 /// <summary>Counts the stale values plain reads returned, and reports them at most once per source and interval: a plain read has no cooldown to limit its events.</summary>
-/// <remarks>Its own event, so <c>cache.fail_safe.served</c> keeps one event per fallback.</remarks>
+/// <remarks>Its own event, so <c>uipath.caching.fail_safe.served</c> keeps one event per fallback.</remarks>
 internal sealed partial class StaleReadMeter(string cacheName, ICachingTelemetryProvider telemetry, TimeProvider clock, ILogger logger)
 {
-    private const string StaleReadEvent = "cache.fail_safe.stale_read";
+    private const string StaleReadEvent = "uipath.caching.fail_safe.stale_read";
 
     private readonly ConcurrentDictionary<string, SourceCounter> _sources = new(StringComparer.Ordinal);
     private readonly ILogger _logger = logger;

@@ -134,10 +134,10 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
 
         await Sut.GetOrAddAsync(_cacheKey, Generator, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         await WaitForAsync(() => acquiredLock.ReceivedCalls().Any(), token);
         generatorCalls.Should().Be(0);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.succeeded");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.succeeded");
         await acquiredLock.Received(1).DisposeAsync();
     }
 
@@ -166,7 +166,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         generatorCalls.Should().Be(0);
         inner.Count("ReadForAdoptionAsync:" + _cacheKey.Name).Should().Be(1);
     }

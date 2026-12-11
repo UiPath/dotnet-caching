@@ -208,8 +208,8 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         var value = await cache.GetAsync("bad", Ct);
 
         value.Should().BeNull();
-        meters.Count("unreadable").Should().BeGreaterThanOrEqualTo(1);
-        meters.Count("unreadable", "path_reason", "other_client_unreadable").Should().Be(1);
+        meters.Count(RouterTelemetry.RouterUnreadable).Should().BeGreaterThanOrEqualTo(1);
+        meters.Count(RouterTelemetry.RouterUnreadable, "path_reason", "other_client_unreadable").Should().Be(1);
         (await Db.KeyExistsAsync(RedisKeyOf("bad"))).Should().BeTrue("the library does not delete what it cannot read");
     }
 

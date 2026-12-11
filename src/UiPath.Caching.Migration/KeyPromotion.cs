@@ -410,7 +410,7 @@ internal sealed class KeyPromotion<T>
         if (!capture.Captured)
         {
             // The cache gate is closed (a Clear is running) or absent: a miss, with no hint.
-            Count("gate_closed");
+            Count(RouterTelemetry.KeyMoveGateClosed);
             return PromotionResult<T>.Of(PromotionKind.GateClosed, ReadOutcome.Absent);
         }
 
@@ -499,7 +499,7 @@ internal sealed class KeyPromotion<T>
     {
         if (kind == ReadOutcome.Unreadable)
         {
-            Count("unreadable_source");
+            Count(RouterTelemetry.KeyMoveUnreadableSource);
         }
 
         if (kind == ReadOutcome.Absent)
@@ -514,7 +514,7 @@ internal sealed class KeyPromotion<T>
     {
         if (!run.Quiet)
         {
-            Count("unreadable_source");
+            Count(RouterTelemetry.KeyMoveUnreadableSource);
         }
 
         var unreadable = PromotionResult<T>.Of(PromotionKind.Unreadable, ReadOutcome.Unreadable);
@@ -565,13 +565,13 @@ internal sealed class KeyPromotion<T>
     {
         if (_p.Clock.GetElapsedTime(started, replied) > _options.CaptureToSnapshotMax)
         {
-            Count("capture_slow");
+            Count(RouterTelemetry.KeyMoveCaptureSlow);
             return "capture_slow";
         }
 
         if (_p.Clock.GetElapsedTime(started) > _options.PromotionTimeout || data.ConnectionEvents() != events)
         {
-            Count("promotion_abandoned");
+            Count(RouterTelemetry.KeyMovePromotionAbandoned);
             return "abandoned";
         }
 
@@ -739,12 +739,12 @@ internal sealed class KeyPromotion<T>
                 // A mutation happened: start again.
                 return (false, PromotionResult<T>.Of(PromotionKind.Restart));
             case MoveScripts.FenceMoved:
-                Count("fence_refused");
+                Count(RouterTelemetry.KeyMoveFenceRefused);
                 return (false, PromotionResult<T>.Of(PromotionKind.FenceRefused, uncached));
             case MoveScripts.IdentityMismatch:
                 return (false, new PromotionResult<T>(PromotionKind.IdentityAtPublish, uncached, run.Unit.Readmit()));
             case MoveScripts.PastDeadline:
-                Count("promotion_expiring");
+                Count(RouterTelemetry.KeyMovePromotionExpiring);
                 return (false, PromotionResult<T>.Of(PromotionKind.Expiring, uncached));
             default:
                 return (false, PromotionResult<T>.Of(PromotionKind.Refused, uncached));

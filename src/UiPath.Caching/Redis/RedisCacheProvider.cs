@@ -118,7 +118,7 @@ public sealed class RedisCacheProvider : ICacheProvider
     public Task<FormatInventoryReport> CountFormatsByReasonAsync(CacheKey keyPattern, CancellationToken token = default) =>
         CountFormatsByReasonAsync(keyPattern, DefaultSweepGroup, token);
 
-    /// <summary>As <see cref="CountFormatsByReasonAsync(CacheKey, CancellationToken)"/>, tracking <c>cache.format.inventory</c> under <paramref name="group"/> so an inventory of one set of keys does not replace the gauge of another.</summary>
+    /// <summary>As <see cref="CountFormatsByReasonAsync(CacheKey, CancellationToken)"/>, tracking <c>uipath.caching.format.inventory</c> under <paramref name="group"/> so an inventory of one set of keys does not replace the gauge of another.</summary>
     public async Task<FormatInventoryReport> CountFormatsByReasonAsync(CacheKey keyPattern, string group, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(group);

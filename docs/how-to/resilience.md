@@ -114,7 +114,7 @@ public class OrderService(ICache<Order> cache, IOrderRepository repo)
 node is already rehydrating this key — or its cooldown is still active, or the lock backend
 is unavailable), the foreground caller serves the still-live entry from the cache and
 rehydration is skipped this cycle. The next call past the soft-TTL threshold will retry.
-Backend-failure visibility is preserved separately via the `cache.distributedlock.unavailable`
+Backend-failure visibility is preserved separately via the `uipath.caching.distributedlock.unavailable`
 telemetry event.
 
 **Cooldown semantics:** `Rehydrate.BaseCooldown` doubles after each failure up to
@@ -151,13 +151,13 @@ its budget is abandoned and the factory runs.
 The `Name` field on `RehydrateOptions` surfaces on telemetry as the `profile` dimension
 across all rehydrate events:
 
-- `cache.rehydrate.triggered` — rehydration has started for a key.
-- `cache.rehydrate.succeeded` — factory completed and the new value was stored. A batch that adopted some of its keys adds an `adopted` tag with their count.
-- `cache.rehydrate.adopted` — the shared tier already held a copy not yet past the threshold for every key, and each was kept locally, so the factory did not run. A copy that could not be kept, because the key changed while it was read, is generated instead. Each rehydration does one shared-tier read first, which counts in the Redis read metrics.
-- `cache.rehydrate.failed` — factory threw an exception. In a batch that adopted some keys, only the generated keys count as failed and keep their cooldown; the event carries the `adopted` tag.
-- `cache.rehydrate.timed_out` — the run exceeded `TimeoutFraction * duration` (at least 1 second) plus the read budget. It carries the `adopted` tag when a batch had adopted some keys.
-- `cache.rehydrate.adopt_read_failed` — the shared-tier read before the factory failed (`reason` = `error`, including a Redis error the plain read would have answered as a miss) or outlasted its budget (`reason` = `timeout`), so the factory ran instead.
-- `cache.rehydrate.deduped` — a concurrent rehydration was already in flight; skipped.
+- `uipath.caching.rehydrate.triggered` — rehydration has started for a key.
+- `uipath.caching.rehydrate.succeeded` — factory completed and the new value was stored. A batch that adopted some of its keys adds an `adopted` tag with their count.
+- `uipath.caching.rehydrate.adopted` — the shared tier already held a copy not yet past the threshold for every key, and each was kept locally, so the factory did not run. A copy that could not be kept, because the key changed while it was read, is generated instead. Each rehydration does one shared-tier read first, which counts in the Redis read metrics.
+- `uipath.caching.rehydrate.failed` — factory threw an exception. In a batch that adopted some keys, only the generated keys count as failed and keep their cooldown; the event carries the `adopted` tag.
+- `uipath.caching.rehydrate.timed_out` — the run exceeded `TimeoutFraction * duration` (at least 1 second) plus the read budget. It carries the `adopted` tag when a batch had adopted some keys.
+- `uipath.caching.rehydrate.adopt_read_failed` — the shared-tier read before the factory failed (`reason` = `error`, including a Redis error the plain read would have answered as a miss) or outlasted its budget (`reason` = `timeout`), so the factory ran instead.
+- `uipath.caching.rehydrate.deduped` — a concurrent rehydration was already in flight; skipped.
 
 If multiple typed caches share the same `RehydrateOptions` block — for example via
 `DefaultCachePolicy` — giving them a common `Name` lets you group their rehydrate activity
@@ -682,17 +682,17 @@ var location = await cache.GetOrAddWithExpirationAsync(key, this, static async (
 A generator that signals a transient error by returning `null` instead of throwing gets no
 fallback, and drops the kept value: throw for failures you want fail-safe to cover.
 
-**Telemetry.** `cache.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`, `source` =
+**Telemetry.** `uipath.caching.fail_safe.served` (tags `cache.name`, `reason` = `error` or `timeout`, `source` =
 `local` or `redis`) once per fallback run, with a warning log; misses served during the cooldown are
 not counted one by one. `source` is `redis` when the served value is a copy this node took from Redis,
 and `local` for a value the node held itself. Stale plain reads have their own event,
-`cache.fail_safe.stale_read` (tags `cache.name` and `source`, metric `count`), so `cache.fail_safe.served`
+`uipath.caching.fail_safe.stale_read` (tags `cache.name` and `source`, metric `count`), so `uipath.caching.fail_safe.served`
 still counts one event per fallback. Each cache reports at most once per source every 30 seconds, with an
 information log. The count covers the reads since the previous report, and a count still pending is
 reported when the cache is disposed.
-`cache.fail_safe.background` (tag `outcome` = `stored`, `discarded`, `not_stored` or `failed`) for each generator
+`uipath.caching.fail_safe.background` (tag `outcome` = `stored`, `discarded`, `not_stored` or `failed`) for each generator
 that finished after the soft timeout. `not_stored` is a value whose generator asked to keep it nowhere
-(`GeneratedStorage.None`). `cache.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
+(`GeneratedStorage.None`). `uipath.caching.conditional_refresh.not_modified` (tags `cache.name`, `kind` = `miss`
 or `rehydrate`) for each [conditional refresh](choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)
 generator that confirmed the previous value, the value kept by fail-safe included.
 

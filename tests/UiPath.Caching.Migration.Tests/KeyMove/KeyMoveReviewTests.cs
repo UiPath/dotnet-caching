@@ -91,7 +91,7 @@ public sealed class KeyMoveReviewTests(RedisFixture fixture)
 
         (await kit.GetAsync(kit.N("k"))).Should().Be("newer");
         kit.Client.Retries.Count.Should().Be(0);
-        meter.Count("move_retry_superseded").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveRetrySuperseded).Should().Be(1);
     }
 
     [Fact]

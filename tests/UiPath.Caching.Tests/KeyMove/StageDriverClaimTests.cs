@@ -243,7 +243,7 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         await using var kit = await DriverKit.CreateAsync(fixture);
         kit.Facts.Claims = true;
         kit.Facts.AcceptRefill = true;
-        using var exceptions = new KeyMoveMeterRecorder("cache.keymove.exception_operations", kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder(KeyMoveTelemetry.ExceptionOperationsInstrument, kit.Group);
         var doneState = await ToDoneAsync(kit);
         kit.Claim.Calls.Clear();
 

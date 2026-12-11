@@ -69,7 +69,7 @@ public sealed class RehydrateAdoptIntegrationTests(RedisContainerFixture fixture
         }
         versionOfA = "v2";
         (await a.GetOrAddAsync(key, GenerateA, Policy, Ct)).Should().Be("v1");
-        (await EventuallyAsync(() => Tracked(telemetryA, "cache.rehydrate.succeeded"))).Should().BeTrue("node a refreshed the key");
+        (await EventuallyAsync(() => Tracked(telemetryA, "uipath.caching.rehydrate.succeeded"))).Should().BeTrue("node a refreshed the key");
         generatedByA.Should().Be(2);
         (await LockGoneAsync(key)).Should().BeTrue("node a released the key's rehydrate lock, so node b can win it");
 
@@ -83,8 +83,8 @@ public sealed class RehydrateAdoptIntegrationTests(RedisContainerFixture fixture
 
         generatedByB.Should().Be(0);
         served.Should().OnlyContain(v => v == "v1" || v == "v2");
-        (await EventuallyAsync(() => Tracked(telemetryB, "cache.rehydrate.adopted"))).Should().BeTrue("the value is kept before the run reports it");
-        Tracked(telemetryB, "cache.rehydrate.succeeded").Should().BeFalse();
+        (await EventuallyAsync(() => Tracked(telemetryB, "uipath.caching.rehydrate.adopted"))).Should().BeTrue("the value is kept before the run reports it");
+        Tracked(telemetryB, "uipath.caching.rehydrate.succeeded").Should().BeFalse();
         telemetryB.Metrics.Should().Contain(m => m.Name.Contains("ReadSnapshotAsync", StringComparison.Ordinal), "the adoption read is the snapshot read of the built-in Redis cache");
     }
 

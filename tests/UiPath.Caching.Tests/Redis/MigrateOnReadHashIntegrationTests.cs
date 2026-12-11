@@ -576,7 +576,7 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
         (await harness.Hashes().GetAsync<string>(key, policy, Ct)).Should().BeEquivalentTo(fresh);
         await harness.Migrator.WhenIdleAsync(Ct);
         harness.Outcomes("done").Should().Be(0);
-        harness.Telemetry.Metrics.Should().NotContain(m => m.Name == "cache.serializer.unreadable");
+        harness.Telemetry.Metrics.Should().NotContain(m => m.Name == "uipath.caching.serializer.unreadable");
     }
 
     [Theory]

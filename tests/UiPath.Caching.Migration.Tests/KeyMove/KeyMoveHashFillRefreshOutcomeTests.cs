@@ -316,7 +316,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         clock.Advance(TimeSpan.FromHours(1));
         await kit.Client.Retries.RunDueAsync(all: true);
 
-        meter.Count("move_retry_exhausted").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveRetryExhausted).Should().Be(1);
         kit.Kit.Plane.Alerts.Should().ContainSingle(a => a.Code == "retry_exhausted");
         kit.Client.Retries.Count.Should().Be(0);
     }

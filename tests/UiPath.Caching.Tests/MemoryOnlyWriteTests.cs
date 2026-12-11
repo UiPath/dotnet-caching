@@ -302,7 +302,7 @@ public class MemoryOnlyWriteTests
         clock.Advance(policy.FactoryTimeout.Value);
 
         await FluentActions.Awaiting(() => pending).Should().ThrowAsync<TimeoutException>();
-        var timedOut = telemetry.Events.Should().ContainSingle(e => e.Name == "cache.factory.timed_out").Subject;
+        var timedOut = telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.factory.timed_out").Subject;
         timedOut.Properties!["cache.key"].Should().StartWith("batch:");
     }
 
@@ -324,7 +324,7 @@ public class MemoryOnlyWriteTests
             Ct);
 
         result.Select(r => r.Value).Should().Equal("gen:1", "gen:2");
-        telemetry.Events.Should().NotContain(e => e.Name == "cache.factory.timed_out");
+        telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.factory.timed_out");
         (await node.Cache.GetAsync<string>("a", Ct)).Should().Be("gen:1");
     }
 

@@ -10,9 +10,9 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     internal const long Untracked = -1;
 
 
-    private const string FailedEvent = "cache.background_write.failed";
-    private const string FillRefusedMetric = "cache.background_write.fill_refused";
-    private const string CoalescedMetric = "cache.background_write.coalesced";
+    private const string FailedEvent = "uipath.caching.background_write.failed";
+    private const string FillRefusedMetric = "uipath.caching.background_write.fill_refused";
+    private const string CoalescedMetric = "uipath.caching.background_write.coalesced";
     private const string TagCache = "cache.name";
     private const string TagReason = "reason";
     // Keys share counters by stripe; locks are shared by more stripes than counters are, so a cache with many stripes keeps few locks.

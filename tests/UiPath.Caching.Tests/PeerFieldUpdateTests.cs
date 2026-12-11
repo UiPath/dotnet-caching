@@ -398,7 +398,7 @@ public class PeerFieldUpdateTests
         await CachePeers.Reported(node.Cache, telemetry, 1);
         CachePeers.WriteInFlight(node.Cache, "k").Should().BeTrue();
         node.Local.TryGetValue("k", out _).Should().BeFalse();
-        telemetry.Metrics.Should().Contain(m => m.Name == "cache.peer_refresh.dropped" && m.Properties!["reason"] == "declined");
+        telemetry.Metrics.Should().Contain(m => m.Name == "uipath.caching.peer_refresh.dropped" && m.Properties!["reason"] == "declined");
 
         release.SetResult();
         await node.Settled();
@@ -820,9 +820,9 @@ public class PeerFieldUpdateTests
 
         c.Redis.Fields()!["x"].Should().Be("new");
         (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
-        telemetry.Metrics.Where(m => m.Name.StartsWith("cache.peer_refresh.", StringComparison.Ordinal) && m.Name != "cache.peer_refresh.started" && m.Name != "cache.peer_refresh.read_ms")
+        telemetry.Metrics.Where(m => m.Name.StartsWith("uipath.caching.peer_refresh.", StringComparison.Ordinal) && m.Name != "uipath.caching.peer_refresh.started" && m.Name != "uipath.caching.peer_refresh.read_ms")
             .Select(m => m.Name + (m.Properties!.TryGetValue("reason", out var reason) ? ":" + reason : string.Empty))
-            .Should().Equal("cache.peer_refresh.discarded:newer_local");
+            .Should().Equal("uipath.caching.peer_refresh.discarded:newer_local");
     }
 
     [Fact]

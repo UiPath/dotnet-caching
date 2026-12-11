@@ -229,8 +229,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await WaitForAsync(() => acquiredLock.ReceivedCalls().Any(), token);
         generator.Calls.Should().Be(0);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.adopted");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.succeeded");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.adopted");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.succeeded");
         await acquiredLock.Received(1).DisposeAsync();
         await _innerCache.DidNotReceive().SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
     }
@@ -267,11 +267,11 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, generator.Run, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.adopted" or "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.adopted" or "uipath.caching.rehydrate.succeeded"), token);
         generator.Calls.Should().Be(snapshot == "fresh" ? 0 : 1);
         inner.Calls.Count(call => call.StartsWith("ReadSnapshotAsync:", StringComparison.Ordinal)).Should().Be(1);
         inner.Count(nameof(ICache.GetCacheEntryAsync)).Should().Be(1);
-        _telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"])
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"])
             .Should().Equal(fails ? ErrorReason : []);
     }
 
@@ -321,9 +321,9 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, generator.Run, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         generator.Calls.Should().Be(1);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted" || e.Name == "cache.rehydrate.adopt_read_failed");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted" || e.Name == "uipath.caching.rehydrate.adopt_read_failed");
         await _innerCache.Received(1).GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
     }
 
@@ -337,7 +337,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, generator.Run, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         generator.Calls.Should().Be(0);
     }
 
@@ -362,10 +362,10 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, generator.Run, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         generator.Calls.Should().Be(1);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted");
-        _telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"])
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted");
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"])
             .Should().Equal(inner == "throws" ? ErrorReason : []);
     }
 
@@ -384,10 +384,10 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         await Sut.GetOrAddAsync(_cacheKey, generator.Run, short2s, token);
         _clock.Advance(TimeSpan.FromMilliseconds(250));
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         generator.Calls.Should().Be(1);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.timed_out");
-        _telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.timed_out");
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
     }
 
     [Theory]
@@ -496,9 +496,9 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         await Sut.GetOrAddAsync(_cacheKey, _ => Task.FromResult<string?>("rehydrated"), RehydratePolicy(duration: TimeSpan.FromSeconds(2)), token);
 
         _clock.Advance(TimeSpan.FromSeconds(2));
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.timed_out" or "cache.rehydrate.failed"), token);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.timed_out");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.failed");
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.timed_out" or "uipath.caching.rehydrate.failed"), token);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.timed_out");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.failed");
     }
 
     [Fact]

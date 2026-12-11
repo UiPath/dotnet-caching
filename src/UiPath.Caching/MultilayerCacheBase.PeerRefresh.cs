@@ -92,12 +92,12 @@ public abstract partial class MultilayerCacheBase
     /// <summary>Reads the keys peers wrote again, off the dispatcher thread and in batches, and keeps what it read in place of the held entries.</summary>
     private protected sealed partial class PeerRefresher(MultilayerCacheBase cache) : IDisposable
     {
-        private const string MetricStarted = "cache.peer_refresh.started";
-        private const string MetricKept = "cache.peer_refresh.kept";
-        private const string MetricDiscarded = "cache.peer_refresh.discarded";
-        private const string MetricDropped = "cache.peer_refresh.dropped";
-        private const string EventDropped = "cache.peer_refresh.dropped";
-        private const string MetricReadMs = "cache.peer_refresh.read_ms";
+        private const string MetricStarted = "uipath.caching.peer_refresh.started";
+        private const string MetricKept = "uipath.caching.peer_refresh.kept";
+        private const string MetricDiscarded = "uipath.caching.peer_refresh.discarded";
+        private const string MetricDropped = "uipath.caching.peer_refresh.dropped";
+        private const string EventDropped = "uipath.caching.peer_refresh.dropped";
+        private const string MetricReadMs = "uipath.caching.peer_refresh.read_ms";
         private const string TagCache = "cache.name";
         private const string TagReason = "reason";
         private const string ReasonIdle = "idle";

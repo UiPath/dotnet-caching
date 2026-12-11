@@ -96,7 +96,7 @@ internal sealed partial class KeyMoveHashClient<T>
                 return fields is null ? step.Read : step.Read.Only(fields);
             }
 
-            Count("identity_rerun");
+            Count(RouterTelemetry.KeyMoveIdentityRerun);
             if (run >= _options.MaxReruns)
             {
                 return HashRead<T>.Of(ReadOutcome.Unavailable);

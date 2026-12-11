@@ -1773,7 +1773,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         result.Outcome.Should().Be(expected, "a peer row in the source slot answers the same before and after the create");
         (await kit.ExistsAsync(kit.L(key))).Should().Be(sourceExists);
         (await kit.ExistsAsync(kit.N(key))).Should().Be(!sourceExists);
-        metrics.Count("move_reverse_create_cross_slot").Should().Be(sourceExists && (arrivesAtFill || !servable) ? 1 : 0, "a servable row there before the add is answered by its read, before the slots are checked");
+        metrics.Count(RouterTelemetry.KeyMoveReverseCreateCrossSlot).Should().Be(sourceExists && (arrivesAtFill || !servable) ? 1 : 0, "a servable row there before the add is answered by its read, before the slots are checked");
     }
 
     [Theory]
@@ -1839,7 +1839,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
             (await kit.ExistsAsync(kit.N(key))).Should().BeFalse("the create is undone while it still holds its own value");
         }
 
-        metrics.Count("move_reverse_create_cross_slot").Should().Be(1);
+        metrics.Count(RouterTelemetry.KeyMoveReverseCreateCrossSlot).Should().Be(1);
     }
 
     [Theory]
@@ -1864,7 +1864,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         status.Should().Be(expected);
         (await kit.ExistsAsync(kit.N(key))).Should().Be(kept);
-        metrics.Count("move_reverse_create_cross_slot").Should().Be(counted ? 1 : 0);
+        metrics.Count(RouterTelemetry.KeyMoveReverseCreateCrossSlot).Should().Be(counted ? 1 : 0);
     }
 
     [Fact]
@@ -1956,7 +1956,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var act = async () => await kit.Client.ConfirmCrossSlotCreateAsync(kit.Plane.Data!, inPlace, standard, kit.Id, create);
 
         await act.Should().ThrowAsync<TimeoutException>();
-        metrics.Count("move_reverse_create_undo_failed").Should().Be(1);
+        metrics.Count(RouterTelemetry.KeyMoveReverseCreateUndoFailed).Should().Be(1);
         (await kit.ExistsAsync(kit.N(key))).Should().BeTrue("the undo did not run, so the create is still there and the add must not say it is not");
     }
 
@@ -2003,7 +2003,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var result = await ((IPathClient<Item>)kit.Client).TryCreateAsync(key, new Item("created"), null, Ct);
 
         result.Outcome.Should().Be(AddOutcome.Unknown);
-        metrics.Count("move_reverse_create_undo_failed").Should().Be(1);
+        metrics.Count(RouterTelemetry.KeyMoveReverseCreateUndoFailed).Should().Be(1);
     }
 
     [Fact]

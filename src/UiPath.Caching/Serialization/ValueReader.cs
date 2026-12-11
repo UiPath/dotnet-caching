@@ -6,7 +6,7 @@ namespace UiPath.Caching.Serialization;
 /// <summary>Reads a stored value by its format header: headerless bytes go to the JSON proxy, headered ones to the registered serializer of that id.</summary>
 internal sealed class ValueReader(ISerializerProxy<byte[]> json, ValueSerializerRegistry registry)
 {
-    public const string UnreadableMetric = "cache.serializer.unreadable";
+    public const string UnreadableMetric = "uipath.caching.serializer.unreadable";
 
     // The default proxy writes JSON, and a marked proxy promises the same first bytes; a subclass or another proxy may store bytes that start with a header byte.
     private readonly bool _proxyIsHeaderFree = IsHeaderFree(json);

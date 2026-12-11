@@ -185,7 +185,7 @@ Support releases the exact quarantined identity under the destination lease. If 
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.
 
-During `returning`, a same-slot conditional create on a custom in-place source layout checks both keys and retires an observed, nonservable in-place row in one script. For different Redis Cluster slots, the create checks that the in-place key is physically absent, then creates the standard key only if absent and under the same move identity. An in-place row that would require cross-slot retirement causes an unsent result and increments `move_reverse_create_cross_slot` with the cache and group tags.
+During `returning`, a same-slot conditional create on a custom in-place source layout checks both keys and retires an observed, nonservable in-place row in one script. For different Redis Cluster slots, the create checks that the in-place key is physically absent, then creates the standard key only if absent and under the same move identity. An in-place row that would require cross-slot retirement causes an unsent result and increments `uipath.caching.keymove.reverse_create_cross_slot` with the cache and group tags.
 
 A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
 
@@ -199,7 +199,7 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 | --- | --- | --- | --- | --- |
 | `UseBypassWhen` on the router | Off: no setting means the library path | Live, polled every 2 seconds by default | On or off at any time. Leaving bypass waits for subscriptions and pending writes. | Ignored for a group that has cut over or switched. A node in bypass blocks a start. |
 | `UseCutoverWhen` on the router (or `UseFlags`) | No cutover | Live, polled every 2 seconds by default | On at any time. Off before the group's switch is recorded. | Once the switch is recorded the group stays on the library path whatever the setting says. The record is never undone. |
-| `UseWriteFormatWhen` on the router (or `UseFlags`) | `null`, the envelope | Live, polled every 30 seconds by default | `messagepack` writes MessagePack once the group is cut over, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`format_switch_held`). Converted values stay MessagePack and still read. |
+| `UseWriteFormatWhen` on the router (or `UseFlags`) | `null`, the envelope | Live, polled every 30 seconds by default | `messagepack` writes MessagePack once the group is cut over, acknowledged and switched and the gate is open. `json` writes the envelope on the next write. | No switch while the group's keys move (`uipath.caching.router.format_switch_held`). Converted values stay MessagePack and still read. |
 | `FormatNegotiation:Mode` | `Auto` | Restart | `Auto` or `Force` | None. |
 | `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
 | Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |
@@ -232,14 +232,26 @@ A group whose caches write entry frames with a stale window (`FailSafeDistribute
 
 The meter `UiPath.Caching.KeyMove` has these counters:
 
-- `cache.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and forced reverse.
-- `cache.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
-- `cache.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
-- `cache.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
-- `cache.keymove.marker_cleanup_failures`, tagged `group`: cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
-- `cache.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
-- `cache.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
-- `cache.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
+- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and forced reverse.
+- `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
+- `uipath.caching.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
+- `uipath.caching.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
+- `uipath.caching.keymove.marker_cleanup_failures`, tagged `group`: cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
+- `uipath.caching.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
+- `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
+- `uipath.caching.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
+
+Progress of each group, from the state and counts the leader and the movers already hold. No cache call writes them, and only the leader reads Redis for them: once on its first step after it takes the lease, and again when the direction changes.
+
+- `uipath.caching.keymove.stage`, a gauge of 1 tagged `group`, `stage` (as the status shows it, such as `copying` or `returning`), `direction` and `held` (`none`, `operator` or `automatic`). Only the group's leader reports it.
+- `uipath.caching.keymove.stage_durable`, a gauge tagged `group`: 1 while the state is durable.
+- `uipath.caching.keymove.stage_age`, a gauge in seconds tagged `group`, `stage` and `direction`: how long ago the group entered its stage, at the leader's last step. The entry time is the clock of the node that made the transition, so clock skew between nodes shifts the age.
+- `uipath.caching.keymove.stage_duration`, a histogram in seconds tagged `group`, `stage` and `direction`: the time spent in a stage the leader saw the group leave, from the stored entry times. A transition across a change of leader is not recorded. Its count is the number of transitions.
+- `uipath.caching.keymove.keys_total`, a gauge tagged `group` and `cache`: the keys the leader's last start dry run found to move. A new leader, or one that sees the direction change, reads the stored report of that direction once.
+- `uipath.caching.keymove.keys_left`, a gauge tagged `group` and `cache`: the keys the last full pass of the movers on this node found and did not move. It is an estimate: writes during the move add keys. A drained group reads 0. A node drops its value once it sees another node hold the unit or start its next pass, so the sum across nodes counts each unit once, except while a node that ended a pass waits for its next attempt, at most one pass interval (`MoverPassInterval`).
+- `uipath.caching.keymove.keys_moved` (meter `UiPath.Caching.Migration`), tagged `cache` and `group`, counts the keys both movers moved; the percent done is its sum over `uipath.caching.keymove.keys_total`.
+
+The stage and age gauges stop for a group that is removed, or done and swept. A failed read of the state keeps them as they were.
 
 `UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. Match the IDs shown in `BlockingGates` to the checks in the stage and controls tables. A stalled replication barrier reports `transition.barrier`.
 

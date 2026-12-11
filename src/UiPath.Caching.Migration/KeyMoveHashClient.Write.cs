@@ -298,7 +298,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         if (replanned)
         {
-            Count("identity_rerun");
+            Count(RouterTelemetry.KeyMoveIdentityRerun);
             if (run.Number >= _options.MaxReruns)
             {
                 throw Unavailable();
@@ -376,7 +376,7 @@ internal sealed partial class KeyMoveHashClient<T>
         // A key whose field would be too long fails closed before any step; the permit is taken before the unit is admitted, so a wait for one never holds up a transition.
         if (Encoding.UTF8.GetByteCount(InPlace(run.KeyName)) > _options.MarkerKeyMax)
         {
-            RouterTelemetry.CountMarker("marker_key_too_long", _p.CacheId, _p.Group);
+            RouterTelemetry.CountMarker(RouterTelemetry.KeyMoveMarkerKeyTooLong, _p.CacheId, _p.Group);
             return Turn.Done(run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent);
         }
 
@@ -415,7 +415,7 @@ internal sealed partial class KeyMoveHashClient<T>
         run.Attempted = true;
         run.Applied |= form.MarkerValue is not null;
         run.RefusedUnder = unit.Refused ? (unit.Ep, unit.Id) : null;
-        Count("identity_rerun");
+        Count(RouterTelemetry.KeyMoveIdentityRerun);
         if (run.Number >= _options.MaxReruns)
         {
             return Turn.Done(run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent);
@@ -502,7 +502,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private WriteResult Blocked(string reason)
     {
-        RouterTelemetry.CountMove("merge_blocked", _p.CacheId, _p.Group, reason);
+        RouterTelemetry.CountMove(RouterTelemetry.KeyMoveMergeBlocked, _p.CacheId, _p.Group, reason);
         return WriteOutcome.NotSent;
     }
 
@@ -547,9 +547,9 @@ internal sealed partial class KeyMoveHashClient<T>
     {
         var refusal = code switch
         {
-            MoveScripts.RecordFull => "marker_capacity",
-            MoveScripts.Late => "marker_late",
-            _ => "marker_no_binding",
+            MoveScripts.RecordFull => RouterTelemetry.KeyMoveMarkerCapacity,
+            MoveScripts.Late => RouterTelemetry.KeyMoveMarkerLate,
+            _ => RouterTelemetry.KeyMoveMarkerNoBinding,
         };
         RouterTelemetry.CountMarker(refusal, _p.CacheId, _p.Group);
         return form.Prior ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent;
@@ -619,7 +619,7 @@ internal sealed partial class KeyMoveHashClient<T>
                     // A retry is never run again as an ordinary write, which would carry no fence condition.
                     if (sent.Code is MoveScripts.Superseded or MoveScripts.IdentityMismatch)
                     {
-                        Count("retry_superseded");
+                        Count(RouterTelemetry.KeyMoveRetrySuperseded);
                         return true;
                     }
                 }

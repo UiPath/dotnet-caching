@@ -7,7 +7,7 @@ internal static class FactoryTimeout
     public const string SourceForeground = "foreground";
     public const string SourceRehydrateLock = "rehydrate-lock";
 
-    private const string EventName = "cache.factory.timed_out";
+    private const string EventName = "uipath.caching.factory.timed_out";
     private const string TagCacheName = "cache.name";
     private const string TagCacheKey = "cache.key";
     private const string TagSource = "source";

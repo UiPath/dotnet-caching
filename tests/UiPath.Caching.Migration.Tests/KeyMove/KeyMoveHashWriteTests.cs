@@ -212,7 +212,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         var result = await kit.Client.SetAsync("key", KeyMoveHashKit.Items(("value", "1")), Replace(), Ct);
 
         result.Outcome.Should().Be(WriteOutcome.NotSent);
-        meter.Count("cache.keymove.marker_late").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerLate).Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.N("key"))).Should().BeFalse();
     }
 
@@ -476,7 +476,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         var merged = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct);
 
         merged.Outcome.Should().Be(WriteOutcome.NotSent);
-        meter.Count("move_merge_blocked", "reason", "changing").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "changing").Should().Be(1);
         (await kit.FieldsAsync(kit.N("k"))).Should().NotContainKey("d", "the merge is never written while L still holds the hash");
         (await kit.FieldsAsync(kit.L("k"))).Should().ContainKey("late");
     }
@@ -493,7 +493,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        meter.Count("move_merge_blocked", "reason", "too_large").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "too_large").Should().Be(1);
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(big, "a merge that fails closed leaves the hash where it is, dropped or not");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
 
@@ -514,7 +514,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        meter.Count("move_merge_blocked", "reason", "unreadable").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "unreadable").Should().Be(1);
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(junk);
     }
 
@@ -530,7 +530,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         await kit.SetAsync(kit.N("m"), new Dictionary<string, string> { ["z"] = "0" });
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
-        meter.Count("move_merge_blocked", "reason", "src_residue").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "src_residue").Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("a partial N would hide the fields of L");
 
         (await kit.Client.SetAsync("m", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
@@ -664,7 +664,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 
         (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["other"] = "node" });
         kit.Client.Retries.Count.Should().Be(0);
-        meter.Count("move_retry_superseded").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveRetrySuperseded).Should().Be(1);
     }
 
     [Fact]
@@ -694,7 +694,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         await kit.Client.Retries.RunDueAsync(all: true);
 
         (await kit.FieldsAsync(kit.N("k"))).Should().ContainKey("a", "the retry never deletes a field a newer write set");
-        meter.Count("move_retry_superseded").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveRetrySuperseded).Should().Be(1);
     }
 
     [Fact]

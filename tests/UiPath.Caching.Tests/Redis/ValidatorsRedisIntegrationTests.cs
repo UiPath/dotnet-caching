@@ -202,8 +202,8 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
                 release.SetResult();
             }
 
-            await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-            _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "stored");
+            await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+            _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "stored");
         }
         else
         {
@@ -376,8 +376,8 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
 
     private async Task FinishRehydrateAsync(bool succeeds = true)
     {
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.succeeded" or "cache.rehydrate.failed" or "cache.rehydrate.adopted" or "cache.rehydrate.timed_out"), Ct);
-        var expected = succeeds ? "cache.rehydrate.succeeded" : "cache.rehydrate.failed";
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.succeeded" or "uipath.caching.rehydrate.failed" or "uipath.caching.rehydrate.adopted" or "uipath.caching.rehydrate.timed_out"), Ct);
+        var expected = succeeds ? "uipath.caching.rehydrate.succeeded" : "uipath.caching.rehydrate.failed";
         _telemetry.Events.Should().Contain(e => e.Name == expected);
     }
 

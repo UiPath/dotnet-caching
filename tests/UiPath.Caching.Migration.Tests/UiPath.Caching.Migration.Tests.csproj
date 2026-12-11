@@ -28,6 +28,7 @@
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeRoles.cs" Link="Support\TwoServers\FakeRoles.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\ReplicaWaitHook.cs" Link="Support\TwoServers\ReplicaWaitHook.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeKeySpace.cs" Link="Support\TwoServers\FakeKeySpace.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ProgressReader.cs" Link="Support\TwoServers\ProgressReader.cs" />
   </ItemGroup>
 
   <ItemGroup>

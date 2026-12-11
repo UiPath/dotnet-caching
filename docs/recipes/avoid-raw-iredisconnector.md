@@ -82,7 +82,7 @@ finally { await connector.Database.StringDecrementAsync(throttleKey); }
 
 Hand-rolled patterns on `IRedisConnector.Database` skip every safety net the lib provides:
 
-- **No telemetry** — `cache.miss`, `cache.write`, `cache.distributedlock.unavailable` events don't fire for hand-rolled code. You lose visibility into how the cache is actually used.
+- **No telemetry** — `cache.miss`, `cache.write`, `uipath.caching.distributedlock.unavailable` events don't fire for hand-rolled code. You lose visibility into how the cache is actually used.
 - **No resilience** — the Polly pipeline (`AddResilienceStrategies`) wraps every `ICache` call with retry and circuit-breaker. Hand-rolled `StringSetAsync` calls bypass it.
 - **No L1** — `InMemoryRedis` consumers get free in-process caching on top of Redis. Hand-rolled `StringGet` hits Redis on every call.
 - **No test coverage** — the lib has years of coverage on edge cases (cluster reconfigurations, planned maintenance, hung connections). Hand-rolled code reinvents them.

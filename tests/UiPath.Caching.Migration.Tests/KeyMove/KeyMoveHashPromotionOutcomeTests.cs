@@ -104,7 +104,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         read.Kind.Should().Be(ReadOutcome.Found);
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Original);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
-        meter.Count("move_identity_rerun").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveIdentityRerun).Should().Be(1);
     }
 
     [Fact]
@@ -137,7 +137,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         var read = await kit.Client.ReadAsync("k", null, Ct);
 
         read.Kind.Should().Be(ReadOutcome.Unreadable);
-        meter.Count("move_unreadable_source").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(1);
         ((string?)await kit.Db.StringGetAsync(kit.L("k"))).Should().Be("not a hash");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
@@ -166,7 +166,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         using var meter = new MeterCollector(kit.Kit.Cid);
 
         (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Unreadable);
-        meter.Count("move_unreadable_source").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(1);
         await kit.Kit.SetStateAsync("S1", nPop: 0);
 
         (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Unreadable);
@@ -206,7 +206,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
 
         read.Kind.Should().Be(ReadOutcome.Found);
         read.Uncached.Should().BeTrue();
-        meter.Count("move_capture_slow").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveCaptureSlow).Should().Be(1);
         await AssertNotPromotedAsync(kit);
     }
 
@@ -229,7 +229,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
 
         read.Kind.Should().Be(ReadOutcome.Found);
         read.Uncached.Should().BeTrue();
-        meter.Count("move_promotion_abandoned").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMovePromotionAbandoned).Should().Be(1);
         await AssertNotPromotedAsync(kit);
     }
 
@@ -315,9 +315,9 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         var recovered = await kit.Client.ReadAsync("k", ["good", "broken"], Ct);
 
         recovered.Fields.Should().BeEquivalentTo(KeyMoveHashKit.Items(("good", "value")));
-        meter.Count("move_unreadable_source").Should().Be(0);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(0);
         (await kit.Client.ReadAsync("k", ["broken"], Ct)).Kind.Should().Be(ReadOutcome.Unreadable);
-        meter.Count("move_unreadable_source").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnreadableSource).Should().Be(1);
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(source);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
@@ -370,7 +370,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
         var read = await kit.Client.ReadAsync("k", null, Ct);
 
         read.Kind.Should().Be(ReadOutcome.Found);
-        meter.Count("move_promotion_expiring").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMovePromotionExpiring).Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 
@@ -423,7 +423,7 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
 
         result.Outcome.Should().Be(WriteOutcome.Committed);
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string>(Original) { ["d"] = "4" });
-        meter.Count("move_identity_rerun").Should().BeGreaterThanOrEqualTo(1);
+        meter.Count(RouterTelemetry.KeyMoveIdentityRerun).Should().BeGreaterThanOrEqualTo(1);
 
         await using var strict = await StagedAsync(options: new KeyMoveOptions { MaxReruns = 0 });
         strict.Kit.Schedule.Hook = async (step, _) =>

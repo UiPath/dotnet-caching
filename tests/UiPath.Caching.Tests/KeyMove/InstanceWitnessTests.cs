@@ -135,8 +135,8 @@ public sealed partial class InstanceWitnessTests(TwoServerFixture fixture)
         var state = (await kit.ReadStateAsync())!;
         var key = kit.LibraryPrefix + "watch-contention";
         await using var abort = await WatchAbortHarness.CreateAsync(kit.RawDst, TwoServerFixture.Dst!, kit.DstRecord, int.MaxValue);
-        using var capacity = new KeyMoveMeterRecorder("cache.keymove.witness_busy", kit.Group);
-        using var contention = new KeyMoveMeterRecorder("cache.keymove.checked_busy", kit.Group);
+        using var capacity = new KeyMoveMeterRecorder(KeyMoveTelemetry.WitnessBusyInstrument, kit.Group);
+        using var contention = new KeyMoveMeterRecorder(KeyMoveTelemetry.CheckedBusyInstrument, kit.Group);
         var clock = new ManualTimeProvider();
         var witness = WithDatabases(kit, kit.RawSrc, abort.Database, time: clock);
         var effect = EffectAsync(witness, kit, state.Id, key, RecordSide.Dst, RedisValue.Null, "value");
@@ -420,7 +420,7 @@ public sealed partial class InstanceWitnessTests(TwoServerFixture fixture)
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "saturated";
-        using var metrics = new KeyMoveMeterRecorder("cache.keymove.witness_busy", kit.Group);
+        using var metrics = new KeyMoveMeterRecorder(KeyMoveTelemetry.WitnessBusyInstrument, kit.Group);
         var dst = Records(kit, RecordSide.Dst, logical);
         var src = Records(kit, RecordSide.Src, logical);
         var tokens = Enumerable.Range(0, 4096).Select(i => (RedisValue)($"old/{i}")).ToArray();

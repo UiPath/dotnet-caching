@@ -45,6 +45,11 @@ internal sealed class DryRunService(KeyMoveSetup setup, KeyMoveNode node, Func<s
         var stamp = forward ? new DryRunStamp(time.GetUtcNow(), report.EstimatedStandardBytes, report.Summary(), leaderStateId) : null;
         cancellationToken.ThrowIfCancellationRequested();
         var written = await store.StoreDryRunAsync(group, direction, id, stamp, report.Fields(), setup.Driver.DryRunMaxAge, fence).ConfigureAwait(false);
+        if (leader && written)
+        {
+            KeyMoveTelemetry.RecordKeysTotal(group, report.Caches.Where(cache => cache.Key.Length > 0).ToDictionary(cache => cache.Key, cache => cache.Value.Counts.GetValueOrDefault(DryRunClasses.Movable), StringComparer.Ordinal));
+        }
+
         return (report, written);
     }
 }

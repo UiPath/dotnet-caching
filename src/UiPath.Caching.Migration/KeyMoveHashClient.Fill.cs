@@ -58,7 +58,7 @@ internal sealed partial class KeyMoveHashClient<T>
                 return result;
             }
 
-            Count("identity_rerun");
+            Count(RouterTelemetry.KeyMoveIdentityRerun);
             if (run >= _options.MaxReruns)
             {
                 return WriteOutcome.NotSent;

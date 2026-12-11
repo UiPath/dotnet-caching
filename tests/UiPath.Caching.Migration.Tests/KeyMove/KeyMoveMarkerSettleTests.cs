@@ -262,7 +262,7 @@ public sealed class KeyMoveMarkerSettleTests(RedisFixture fixture)
 
         result.Outcome.Should().Be(WriteOutcome.NotSent);
         kit.Schedule.Steps.Should().BeEmpty();
-        meter.Count("cache.keymove.marker_key_too_long").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerKeyTooLong).Should().Be(1);
         kit.Client.Permits.InFlight.Should().Be(0);
     }
 

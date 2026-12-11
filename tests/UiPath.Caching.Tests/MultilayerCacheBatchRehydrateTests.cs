@@ -164,11 +164,11 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         var calls = Snapshot(rehydrateCalls);
         calls.Should().HaveCount(1);
         calls[0].Should().BeEquivalentTo(States2);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted");
         await WaitForAsync(() => _stored.TryGetValue((CacheKey)"b", out var v) && v == "fresh:2", token);
         _innerSetCalls.ToArray().Single().Should().Equal((CacheKey)"b");
         _memoryCache.TryGetValue("a", out ICacheEntry<string?>? local).Should().BeTrue();
@@ -195,9 +195,9 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         generatorCalls.Should().Be(0);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.succeeded");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.succeeded");
         _innerSetCalls.Should().BeEmpty();
         _memoryCache.TryGetValue("b", out ICacheEntry<string?>? local).Should().BeTrue();
         local!.Value.Should().Be("B-by-peer");
@@ -234,12 +234,12 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         // The read in flight holds both refreshed values when "a" is removed.
         await Sut.RemoveAsync<string>((CacheKey)"a", token);
         release.SetResult();
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
 
         var calls = Snapshot(rehydrateCalls);
         calls.Should().HaveCount(1);
         calls[0].Should().BeEquivalentTo(States1, "the removed key's fill was refused, so it is generated");
-        _telemetry.Events.Single(e => e.Name == "cache.rehydrate.succeeded").Properties!["adopted"].Should().Be("1");
+        _telemetry.Events.Single(e => e.Name == "uipath.caching.rehydrate.succeeded").Properties!["adopted"].Should().Be("1");
         _memoryCache.TryGetValue("b", out ICacheEntry<string?>? kept).Should().BeTrue();
         kept!.Value.Should().Be("B-by-peer");
         _memoryCache.TryGetValue("a", out ICacheEntry<string?>? other);
@@ -265,12 +265,12 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         var calls = Snapshot(rehydrateCalls);
         calls.Should().HaveCount(1);
         calls[0].Should().BeEquivalentTo(States1And2);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted");
-        _telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("error");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted");
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("error");
     }
 
     [Fact]
@@ -293,9 +293,9 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             token);
 
         _clock.Advance(TimeSpan.FromMilliseconds(250));
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         generatorCalls.Should().Be(1);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.timed_out");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.timed_out");
     }
 
     [Fact]
@@ -324,15 +324,15 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
                 token);
 
             _clock.Advance(TimeSpan.FromMilliseconds(250));
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
             generatorCalls.Should().Be(1);
 
             late.SetResult();
 
-            _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted");
+            _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted");
             _memoryCache.TryGetValue("a", out ICacheEntry<string?>? held);
             held?.Value.Should().NotBe("A-by-peer", "the late read is not kept");
-            _telemetry.Events.Where(e => e.Name == "cache.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
+            _telemetry.Events.Where(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed").Select(e => e.Properties!["reason"]).Should().Equal("timeout");
         }
         finally
         {
@@ -366,7 +366,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         generatorCalls.Should().Be(0);
         inner.Calls.Should().BeEquivalentTo(nameof(ICache.GetCacheEntriesAsync), "ReadSnapshotAsync:a", "ReadSnapshotAsync:b");
     }
@@ -402,9 +402,9 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.adopted" or "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.adopted" or "uipath.caching.rehydrate.succeeded"), token);
         generated.Should().Equal(1L);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopt_read_failed");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopt_read_failed");
     }
 
     [Fact]
@@ -426,9 +426,9 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"), token);
         Snapshot(rehydrateCalls).Should().ContainSingle().Which.Should().BeEquivalentTo(States1);
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.adopted" || e.Name == "cache.rehydrate.adopt_read_failed");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.adopted" || e.Name == "uipath.caching.rehydrate.adopt_read_failed");
         await _innerCache.Received(1).GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
     }
 
@@ -452,7 +452,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.adopted"), token);
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.adopted"), token);
         await WaitForAsync(() => _memoryCache.TryGetValue("a", out ICacheEntry<string?>? marker) && marker!.Value is null, token);
         generatorCalls.Should().Be(0);
         _memoryCache.TryGetValue("b", out ICacheEntry<string?>? value).Should().BeTrue();
@@ -473,8 +473,8 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             RehydratePolicy(),
             token);
 
-        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.failed"), token);
-        var failed = _telemetry.Events.Single(e => e.Name == "cache.rehydrate.failed");
+        await WaitForAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.failed"), token);
+        var failed = _telemetry.Events.Single(e => e.Name == "uipath.caching.rehydrate.failed");
         failed.Properties!["adopted"].Should().Be("1");
         failed.Properties["exception_type"].Should().Be(nameof(InvalidOperationException));
         _memoryCache.TryGetValue("a", out ICacheEntry<string?>? adopted).Should().BeTrue();
@@ -769,7 +769,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
 
         await done.Task.WaitAsync(token);
         await WaitForAsync(
-            () => _telemetry.Events.Any(e => e.Name == "cache.rehydrate.succeeded"),
+            () => _telemetry.Events.Any(e => e.Name == "uipath.caching.rehydrate.succeeded"),
             token);
         var sizes = _telemetry.Events
             .Where(e => e.Properties is not null && e.Properties.ContainsKey("batch.size"))

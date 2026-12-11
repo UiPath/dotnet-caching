@@ -178,7 +178,7 @@ public sealed class AcmeRedisTests(RedisFixture fixture) : AcmeNodeTests(fixture
         await writer.SetAsync(key, new Profile("second", 2), policy, Ct);
         await decoded.Task.WaitAsync(Ct);
         // A topic barrier ends dispatch, but the refresh installs the value asynchronously.
-        await telemetry.WaitForMetricAsync("cache.peer_refresh.kept", "cache.name", KnownCacheProviderNames.InMemoryRedis, Ct);
+        await telemetry.WaitForMetricAsync("uipath.caching.peer_refresh.kept", "cache.name", KnownCacheProviderNames.InMemoryRedis, Ct);
         (await reader.GetAsync<Profile>(key, policy, Ct)).Should().Be(new Profile("second", 2), "the reader applied the peer's write");
         readerEvents.Decoded.Should().NotBeEmpty("the reader's plugin decoded a body that started with its id, so the writer did not fall back to JSON");
     }

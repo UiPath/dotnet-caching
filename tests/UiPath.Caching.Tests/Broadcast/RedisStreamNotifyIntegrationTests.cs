@@ -414,7 +414,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 
         log.Records.Should().Contain(r => r.Level == LogLevel.Warning && r.Message.Contains("with no doorbell"), "two entries in a row came unannounced");
         topicB.DoorbellShortened.Should().BeTrue();
-        telemetry.Received(1).TrackEvent("cache.topic.doorbell_missed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        telemetry.Received(1).TrackEvent("uipath.caching.topic.doorbell_missed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
 
         (await a.PublishAsync(Event("urn:a", "3"), TestContext.Current.CancellationToken)).Should().BeTrue();
 

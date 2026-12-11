@@ -33,7 +33,7 @@ public sealed class FailSafeRedisIntegrationTests(RedisContainerFixture fixture)
 
         (await b.Layered.GetOrAddAsync<string>(key, Failing, Policy, Ct)).Should().Be("old");
 
-        _telemetry.Events.Where(e => e.Name == "cache.fail_safe.served").Should().ContainSingle()
+        _telemetry.Events.Where(e => e.Name == "uipath.caching.fail_safe.served").Should().ContainSingle()
             .Which.Properties.Should().Contain("reason", "error").And.Contain("source", "redis");
     }
 

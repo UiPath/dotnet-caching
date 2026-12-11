@@ -1023,8 +1023,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         node.IsLocal("expired").Should().BeFalse();
         source.PointReads.Should().Be(0);
         source.BatchReads.Should().Be(1);
-        meter.Count("unreadable").Should().Be(1);
-        meter.Count("unavailable").Should().Be(1);
+        meter.Count(RouterTelemetry.RouterUnreadable).Should().Be(1);
+        meter.Count(RouterTelemetry.RouterUnavailable).Should().Be(1);
     }
 
     [Theory]

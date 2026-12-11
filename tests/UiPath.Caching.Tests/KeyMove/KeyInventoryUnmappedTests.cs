@@ -68,9 +68,9 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         (await kit.Inventory.RunAsync(kit.Group, Ct))!.Canary.Should().BeNull();
         var unknown = gauges.Read();
 
-        first.Should().BeEquivalentTo(new Dictionary<string, long> { ["cache.keymove.inventory_written_after_copying"] = 1, ["cache.keymove.inventory_expected_unmapped"] = 1 });
-        second.Should().BeEquivalentTo(new Dictionary<string, long> { ["cache.keymove.inventory_written_after_copying"] = 2, ["cache.keymove.inventory_expected_unmapped"] = 2 });
-        unknown.Should().BeEquivalentTo(new Dictionary<string, long> { ["cache.keymove.inventory_expected_unmapped"] = 3 });
+        first.Should().BeEquivalentTo(new Dictionary<string, long> { [KeyMoveTelemetry.InventoryWrittenAfterCopyingInstrument] = 1, [KeyMoveTelemetry.InventoryExpectedUnmappedInstrument] = 1 });
+        second.Should().BeEquivalentTo(new Dictionary<string, long> { [KeyMoveTelemetry.InventoryWrittenAfterCopyingInstrument] = 2, [KeyMoveTelemetry.InventoryExpectedUnmappedInstrument] = 2 });
+        unknown.Should().BeEquivalentTo(new Dictionary<string, long> { [KeyMoveTelemetry.InventoryExpectedUnmappedInstrument] = 3 });
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         {
             _listener.InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == KeyMoveTelemetry.MeterName && instrument.Name.StartsWith("cache.keymove.inventory_", StringComparison.Ordinal))
+                if (instrument.Meter.Name == KeyMoveTelemetry.MeterName && instrument.Name.StartsWith("uipath.caching.keymove.inventory_", StringComparison.Ordinal))
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }

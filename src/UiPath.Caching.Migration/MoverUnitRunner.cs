@@ -37,6 +37,7 @@ internal sealed class MoverUnitRunner
     private readonly MoveSide _side;
     private readonly string _token = MoveScripts.NewNonce();
     private readonly long? _s3At;
+    private readonly KeyProgress? _progress;
     private long _renewedAt;
     private bool _alertedAmbiguity;
 
@@ -44,6 +45,7 @@ internal sealed class MoverUnitRunner
     public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null, string? sweepPlan = null, IReadOnlySet<string>? sweepCaches = null)
     {
         _s3At = s3At;
+        _progress = sweepPlan is null && direction != DoneSweep.Confirm ? new KeyProgress(group, unit.Id) : null;
         (_group, _unit, _moveId, _identity, _stillAllowed, _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts) = (group, unit, moveId, identity, stillAllowed, plane, space, targets, connectorPrefix, options, rate, time, alerts);
         _direction = direction;
         _sweepPlan = sweepPlan;
@@ -87,6 +89,7 @@ internal sealed class MoverUnitRunner
         finally
         {
             RouterTelemetry.AddMoverUnits(-1, _group);
+            _progress?.Stop();
             if (held is not null)
             {
                 try
@@ -160,6 +163,8 @@ internal sealed class MoverUnitRunner
         var code = await data.Scripts.LeaseAsync(pass.Lease, _token, pass.LeaseMs).ConfigureAwait(false);
         if (code == MoveScripts.LeaseHeldByAnother)
         {
+            // Another runner reports the unit from here on, so this node stops counting it twice.
+            _progress?.Stop();
             return null;
         }
 
@@ -178,6 +183,7 @@ internal sealed class MoverUnitRunner
         }
 
         _alertedAmbiguity = false;
+        _progress?.Begin(full: cursor is { Pattern: 0, Cursor: "0" });
         VersionScan? versions = null;
         if (_sweepPlan is null)
         {
@@ -215,7 +221,7 @@ internal sealed class MoverUnitRunner
             }
 
             var (next, keys, kind) = scan.Value;
-            var tally = new Tally(_group, versionSkips);
+            var tally = new Tally(_group, versionSkips, _progress);
             if (!await MoveBatchAsync(pass, versions?.Space ?? _space, keys, kind, tally, ownership, cancellationToken).ConfigureAwait(false))
             {
                 await FlushAsync(data, tally).ConfigureAwait(false);
@@ -296,11 +302,17 @@ internal sealed class MoverUnitRunner
     {
         // Passes of a unit start at least MoverPassInterval apart, whichever runner holds it: the life of a key counts it, so no clock of another node does.
         var pace = pass.Data.Names.UnitPace(_group, _unit.Id, _sweepPlan is null ? _direction : DoneSweep.Replica, _moveId);
-        if (!await pass.Data.Db.StringSetAsync(pace, "1", _options.MoverPassInterval, When.NotExists, Master).ConfigureAwait(false))
+        if (!await pass.Data.Db.StringSetAsync(pace, _token, _options.MoverPassInterval, When.NotExists, Master).ConfigureAwait(false))
         {
-            var left = await pass.Data.Db.KeyTimeToLiveAsync(pace, Master).ConfigureAwait(false);
+            var paced = await pass.Data.Db.StringGetWithExpiryAsync(pace, Master).ConfigureAwait(false);
+            if (paced.Value != _token)
+            {
+                // The latest pass is another runner's, and it reports the unit.
+                _progress?.Stop();
+            }
+
             await pass.Data.Scripts.LeaseReleaseAsync(pass.Lease, _token).ConfigureAwait(false);
-            return (null, left ?? _options.MoverPollInterval);
+            return (null, paced.Expiry ?? _options.MoverPollInterval);
         }
 
         // The pass is stored as it starts, so a runner that dies before its first batch leaves a pass another can take, not a pace key that blocks the next.
@@ -510,6 +522,8 @@ internal sealed class MoverUnitRunner
 
         if (finished)
         {
+            _progress?.End();
+
             // The unit is free for another runner while this one waits for the next pass.
             await pass.Data.Scripts.LeaseReleaseAsync(pass.Lease, _token).ConfigureAwait(false);
             return (null, _options.MoverPassInterval);
@@ -819,7 +833,7 @@ internal sealed class MoverUnitRunner
         }
     }
 
-    private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long>? versionSkips)
+    private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long>? versionSkips, KeyProgress? progress)
     {
         public Dictionary<string, long> Counts { get; } = [];
 
@@ -849,6 +863,7 @@ internal sealed class MoverUnitRunner
         public void Moved(string cacheId)
         {
             RouterTelemetry.CountMoverMoved(cacheId, group);
+            progress?.Found(cacheId, moved: true);
             Add("moved");
         }
 
@@ -859,6 +874,7 @@ internal sealed class MoverUnitRunner
             if (!Accepted.Contains(reason))
             {
                 Failed++;
+                progress?.Found(cacheId, moved: false);
             }
         }
 

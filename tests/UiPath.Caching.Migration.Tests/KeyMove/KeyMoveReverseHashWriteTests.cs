@@ -112,7 +112,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
             : await kit.Client.RemoveFieldsAsync("k", ["a"], Ct);
 
         result.Outcome.Should().Be(WriteOutcome.NotSent);
-        meter.Count("move_merge_blocked", "reason", "reverse_barrier").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "reverse_barrier").Should().Be(1);
         kit.Kit.Schedule.Steps.Should().BeEmpty();
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(Original);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
@@ -226,7 +226,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         var expected = fenceMoved ? Original : new Dictionary<string, string> { ["x"] = "9" };
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(expected);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        meter.Count("move_retry_superseded").Should().Be(fenceMoved ? 1 : 0);
+        meter.Count(RouterTelemetry.KeyMoveRetrySuperseded).Should().Be(fenceMoved ? 1 : 0);
     }
 
     [Theory]
@@ -284,7 +284,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
-        meter.Count("move_merge_blocked", "reason", reason).Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", reason).Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("a partial L would hide the fields of N");
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(held);
     }

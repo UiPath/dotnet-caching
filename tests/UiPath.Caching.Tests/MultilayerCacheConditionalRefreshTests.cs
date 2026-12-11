@@ -107,11 +107,11 @@ public sealed class MultilayerCacheConditionalRefreshTests : IDisposable
         _clock.Advance(TimeSpan.FromSeconds(30));
         static Task<GeneratorResult<string>> Refresh(int _, GeneratorContext<string> context, CancellationToken token) => Task.FromResult(context.Modified("v2"));
         (await ((ICache)cache).GetOrAddAsync<string, int>(Key, 0, Refresh, policy, Ct)).Should().Be("v1");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.triggered");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.triggered");
 
         _clock.Advance(TimeSpan.FromSeconds(20));
         (await ((ICache)cache).GetOrAddAsync<string, int>(Key, 0, Refresh, policy, Ct)).Should().Be("v1");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.succeeded" or "cache.rehydrate.failed"), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.succeeded" or "uipath.caching.rehydrate.failed"), Ct);
         var refreshed = await cache.GetCacheEntryAsync<string>(Key, policy, Ct);
         refreshed.Value.Should().Be("v2");
         refreshed.Metadata.Should().BeSameAs(shown);
@@ -156,10 +156,10 @@ public sealed class MultilayerCacheConditionalRefreshTests : IDisposable
 
         _clock.Advance(TimeSpan.FromSeconds(3.5));
         (await ((ICache)cache).GetOrAddAsync<string, int>(second, 0, Refresh, policy, Ct)).Should().Be("seed");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.triggered");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.triggered");
         (await ((ICache)cache).GetOrAddAsync<string, int>(first, 0, Refresh, policy, Ct)).Should().Be("seed");
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.rehydrate.triggered");
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.succeeded" or "cache.rehydrate.failed"), Ct);
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.rehydrate.triggered");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.succeeded" or "uipath.caching.rehydrate.failed"), Ct);
 
         var refreshed = await cache.GetCacheEntryAsync<string>(first, policy, Ct);
         refreshed.Value.Should().Be("refreshed");

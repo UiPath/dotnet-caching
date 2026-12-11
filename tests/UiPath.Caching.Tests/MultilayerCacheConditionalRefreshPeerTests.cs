@@ -99,7 +99,7 @@ public class MultilayerCacheConditionalRefreshPeerTests
 
         b.Local.TryGetValue(Key, out _).Should().BeFalse();
         b.Inner.SingleReads.Should().Be(before, "an idle entry starts no refresh read");
-        telemetry.Metrics.Where(m => m.Name == "cache.peer_refresh.dropped").Select(m => m.Properties!["reason"]).Should().Equal("idle");
+        telemetry.Metrics.Where(m => m.Name == "uipath.caching.peer_refresh.dropped").Select(m => m.Properties!["reason"]).Should().Equal("idle");
     }
 
     private static async Task WarmAsync(CachePeers.Node node, CachePolicy policy)

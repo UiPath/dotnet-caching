@@ -27,7 +27,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
 
     private ICache Cache => _cache;
 
-    private IEnumerable<EventRecord> NotModifiedEvents => _telemetry.Events.Where(e => e.Name == "cache.conditional_refresh.not_modified");
+    private IEnumerable<EventRecord> NotModifiedEvents => _telemetry.Events.Where(e => e.Name == "uipath.caching.conditional_refresh.not_modified");
 
     [Fact]
     public async Task After_expiry_the_kept_value_and_its_validators_reach_the_generator()
@@ -143,7 +143,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
 
         (await Cache.GetOrAddAsync(Key, 0, Answering(_ => throw new InvalidOperationException("down")), FailSafe, Ct)).Should().Be("v1");
 
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.served")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.served")
             .Which.Properties.Should().Contain("reason", "error");
     }
 
@@ -178,8 +178,8 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         release.SetResult();
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
 
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "stored");
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "stored");
         var entry = await _cache.GetCacheEntryAsync<string>(Key, SoftTimeout, Ct);
         entry.Value.Should().Be("v1");
         entry.Expiration.Should().Be(called + Lifetime, "a late value keeps the deadline its call drew, as any late value does");
@@ -203,7 +203,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         release.SetResult();
         (await joined).Should().Be("v1");
         (await _cache.GetCacheEntryAsync<string>(Key, plain, Ct)).Found.Should().BeFalse();
-        _telemetry.Events.Should().ContainSingle(e => e.Name == "cache.fail_safe.background")
+        _telemetry.Events.Should().ContainSingle(e => e.Name == "uipath.caching.fail_safe.background")
             .Which.Properties.Should().Contain("outcome", "discarded");
     }
 
@@ -222,9 +222,9 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         await _cache.RemoveAsync<string>(Key, Ct);
         release.SetResult();
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
 
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
         (await Cache.GetOrAddAsync(Key, 0, Answering(c => c.Modified("v2")), SoftTimeout, Ct)).Should().Be("v2");
         _contexts[^1].HasPreviousValue.Should().BeFalse("the removal dropped the kept value and the late NotModified did not put it back");
     }
@@ -354,7 +354,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         _cache.LateStoreStarting = () => _cache.RemoveAsync<string>(Key, Ct).AsTask().GetAwaiter().GetResult();
 
         release.SetResult();
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
         (await joined).Should().Be("joined-own");
         _contexts.Should().HaveCount(2);
         _contexts[1].HasPreviousValue.Should().BeFalse();
@@ -385,7 +385,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         var fallbacks = 0;
         _telemetry.EventRecorded += record =>
         {
-            if (record.Name == "cache.fail_safe.served" && ++fallbacks <= 2)
+            if (record.Name == "uipath.caching.fail_safe.served" && ++fallbacks <= 2)
             {
                 // Replace the kept value after it was chosen but before it reaches the joiner.
                 _cache.SetAsync(Key, $"v{fallbacks}", Lifetime, FailSafe, Ct).AsTask().GetAwaiter().GetResult();
@@ -454,10 +454,10 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         _cache.LateStoreStarting = () => _cache.SetAsync(Key, "written", Lifetime, SoftTimeout, Ct).AsTask().GetAwaiter().GetResult();
         release.SetResult();
         await _telemetry.Signal.UntilAsync(() => _cache.LateGenerations == 0, Ct);
-        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "cache.fail_safe.background"), Ct);
+        await _telemetry.Signal.UntilAsync(() => _telemetry.Events.Any(e => e.Name == "uipath.caching.fail_safe.background"), Ct);
 
         _contexts.Should().ContainSingle().Which.PreviousValue.Should().Be("v1");
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.background" && e.Properties!["outcome"] == "discarded");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.background" && e.Properties!["outcome"] == "discarded");
         var entry = await _cache.GetCacheEntryAsync<string>(Key, SoftTimeout, Ct);
         entry.Value.Should().Be("written");
         entry.Expiration.Should().BeBefore(_clock.GetUtcNow().AddHours(1), "the late NotModified was not stored");

@@ -80,11 +80,11 @@ public sealed class ConditionalRefreshAcrossNodesIntegrationTests(RedisContainer
         Age(Second, TimeSpan.FromSeconds(9));
 
         (await RefreshConditionallyAsync(b, policy, UnexpectedGenerator)).Should().Be("value");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.triggered");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.triggered");
 
         Age(Second, TimeSpan.FromSeconds(8));
         (await RefreshConditionallyAsync(b, policy, UnexpectedGenerator)).Should().Be("value");
-        _telemetry.Events.Should().NotContain(e => e.Name == "cache.rehydrate.triggered");
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.rehydrate.triggered");
 
         Age(TimeSpan.FromSeconds(7), Second);
         await AssertBackgroundContextAsync(b, policy);
@@ -140,7 +140,7 @@ public sealed class ConditionalRefreshAcrossNodesIntegrationTests(RedisContainer
         })).Should().Be("value");
 
         AssertContext(seen, Tag);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.fail_safe.served" && e.Properties!["source"] == "redis");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.fail_safe.served" && e.Properties!["source"] == "redis");
     }
 
     [Fact]
@@ -193,9 +193,9 @@ public sealed class ConditionalRefreshAcrossNodesIntegrationTests(RedisContainer
         }
 
         await _telemetry.Signal.UntilAsync(
-            () => _telemetry.Metrics.Any(m => m.Name is "cache.peer_refresh.kept" or "cache.peer_refresh.dropped" or "cache.peer_refresh.discarded"),
+            () => _telemetry.Metrics.Any(m => m.Name is "uipath.caching.peer_refresh.kept" or "uipath.caching.peer_refresh.dropped" or "uipath.caching.peer_refresh.discarded"),
             Ct);
-        _telemetry.Metrics.Should().Contain(m => m.Name == "cache.peer_refresh.kept");
+        _telemetry.Metrics.Should().Contain(m => m.Name == "uipath.caching.peer_refresh.kept");
         _rig.Log.Take();
         var entry = await b.Cache.GetCacheEntryAsync<string>(_key, Policy, Ct);
         entry.Value.Should().Be("value");
@@ -266,11 +266,11 @@ public sealed class ConditionalRefreshAcrossNodesIntegrationTests(RedisContainer
             seen = context;
             return Task.FromResult(context.NotModified());
         })).Should().Be("value");
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.triggered");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.triggered");
         await _telemetry.Signal.UntilAsync(
-            () => _telemetry.Events.Any(e => e.Name is "cache.rehydrate.succeeded" or "cache.rehydrate.failed" or "cache.rehydrate.adopted"),
+            () => _telemetry.Events.Any(e => e.Name is "uipath.caching.rehydrate.succeeded" or "uipath.caching.rehydrate.failed" or "uipath.caching.rehydrate.adopted"),
             Ct);
-        _telemetry.Events.Should().Contain(e => e.Name == "cache.rehydrate.succeeded");
+        _telemetry.Events.Should().Contain(e => e.Name == "uipath.caching.rehydrate.succeeded");
         AssertContext(seen, expectedTag);
     }
 

@@ -165,7 +165,7 @@ public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
         kit.Client.Unmarks.Count.Should().Be(1);
         await kit.Client.Unmarks.RunDueAsync(all: true);
 
-        meter.Count("cache.keymove.unmark_dropped").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveUnmarkDropped).Should().Be(1);
         kit.Client.Unmarks.Count.Should().Be(0);
         (await kit.MarkerAsync("k")).Should().NotBeNull();
 
@@ -219,7 +219,7 @@ public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
         (await kit.FenceAsync("k")).Should().BeNull();
         (await kit.MarkerAsync("k")).Should().BeNull();
         kit.Client.Unmarks.Count.Should().Be(0);
-        meter.Count("cache.keymove.marker_capacity").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerCapacity).Should().Be(1);
     }
 
     [Fact]
@@ -285,7 +285,7 @@ public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.FenceAsync("k")).Should().BeNull();
         (await kit.MarkerAsync("k")).Should().BeNull();
-        meter.Count("cache.keymove.marker_no_binding").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerNoBinding).Should().Be(1);
     }
 
     [Fact]
@@ -301,7 +301,7 @@ public sealed class KeyMoveMarkerWriteTests(RedisFixture fixture)
         result.Outcome.Should().Be(WriteOutcome.NotSent);
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.MarkerAsync("k")).Should().BeNull();
-        meter.Count("cache.keymove.marker_late").Should().Be(1);
+        meter.Count(RouterTelemetry.KeyMoveMarkerLate).Should().Be(1);
         kit.Client.Permits.InFlight.Should().Be(0, "the reply came, so the permit is back");
     }
 

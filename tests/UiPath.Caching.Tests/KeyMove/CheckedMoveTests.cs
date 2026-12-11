@@ -432,7 +432,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
             (await recovered.ReadAsync(group, ct))!.HasContractHold.Should().BeTrue();
             var otherLeader = new CheckedMove(env.Scripts, recovered, RecordSide.Src, _ => { }, clock);
             var changed = Expected() with { Data = "new" };
-            using var busy = new KeyMoveMeterRecorder("cache.keymove.checked_busy", group);
+            using var busy = new KeyMoveMeterRecorder(KeyMoveTelemetry.CheckedBusyInstrument, group);
             (await otherLeader.ApplyAsync(group, keys, changed, "wrong", MoveScripts.NoExpiry, "another", peerKey, ct)).Should().Be(CheckedMoveOutcome.Busy);
             busy.Measured.Should().Contain(entry => entry.Value == 1 && entry.Tags["reason"] == "journal_pending");
             await recovered.RetryContractHoldsAsync(group, retries.Add, ct);

@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
+using UiPath.Caching.KeyMove;
 using UiPath.Caching.OpenTelemetry;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
@@ -45,6 +48,40 @@ public class OpenTelemetryCachingTelemetryProviderTests
         m.Should().ContainSingle();
         m[0].Value.Should().Be(1);
         m[0].Tags["exception.type"].Should().Be("System.InvalidOperationException");
+    }
+
+    [Fact]
+    public void The_activity_source_and_every_meter_of_the_library_carry_its_version()
+    {
+        var expected = typeof(CachingTelemetryProvider).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var keyMoveExpected = typeof(KeyMoveTelemetry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        using var provider = new CachingTelemetryProvider();
+        KeyMoveTelemetry.RecordStageDuration("version-probe", "off", "none", TimeSpan.Zero);
+        var sources = new ConcurrentQueue<string?>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source =>
+            {
+                if (source.Name == CachingTelemetryProvider.ActivitySourceName)
+                {
+                    sources.Enqueue(source.Version);
+                }
+
+                return false;
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var meters = new ConcurrentQueue<(string Name, string? Version)>();
+        using var meterListener = new MeterListener
+        {
+            InstrumentPublished = (instrument, _) => meters.Enqueue((instrument.Meter.Name, instrument.Meter.Version)),
+        };
+        meterListener.Start();
+
+        expected.Should().NotBeNullOrEmpty();
+        sources.Should().NotBeEmpty().And.OnlyContain(version => version == expected);
+        meters.Where(m => m.Name == CachingTelemetryProvider.MeterName).Should().NotBeEmpty().And.OnlyContain(m => m.Version == expected);
+        meters.Where(m => m.Name == KeyMoveTelemetry.MeterName).Should().NotBeEmpty().And.OnlyContain(m => m.Version == keyMoveExpected);
     }
 
     [Fact]

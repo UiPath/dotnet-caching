@@ -16,6 +16,13 @@ internal static class InstanceKeyOwners
         return key => space.OwnersOf(group, MoveSide.Standard, key, KeyMoveKind.Hash).Any(caches.Contains) ? maxHashFields : 0;
     }
 
+    /// <summary>The cache of a key that one cache of <paramref name="group"/> owns alone; empty for any other key.</summary>
+    public static Func<string, string> CacheOf(IGroupKeySpace space, string group)
+    {
+        var caches = space.CacheIds(group).ToHashSet(StringComparer.Ordinal);
+        return key => space.OwnersOf(group, MoveSide.Standard, key) is [var only] && caches.Contains(only) ? only : string.Empty;
+    }
+
     private static InstanceKeyOwnership Classify(IReadOnlyList<string> owners, HashSet<string> caches)
     {
         var inside = owners.Count(caches.Contains);

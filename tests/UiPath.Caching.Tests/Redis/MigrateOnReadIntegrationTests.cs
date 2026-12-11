@@ -795,7 +795,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
         await cache.SetAsync(key, "x", policy: null, Ct);
         await cache.GetAsync<string>(key, policy: null, Ct);
 
-        telemetry.Metrics.Where(m => m.Name.StartsWith("cache.serializer.", StringComparison.Ordinal)).Should().BeEmpty();
+        telemetry.Metrics.Where(m => m.Name.StartsWith("uipath.caching.serializer.", StringComparison.Ordinal)).Should().BeEmpty();
         provider.GetService<ValueMigration>().Should().BeNull();
     }
 

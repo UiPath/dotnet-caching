@@ -436,7 +436,7 @@ with the new lifetime. An inner cache that does not offer such a read, a custom 
 `IHashCache`, never adopts: its rehydrations run the generator as before. If the shared copy is not yet
 past the threshold (more than `1 - Threshold` of the lifetime left), because another node
 already refreshed it, the node keeps it locally and does not run the generator, and
-telemetry records `cache.rehydrate.adopted` instead of `cache.rehydrate.succeeded`. A
+telemetry records `uipath.caching.rehydrate.adopted` instead of `uipath.caching.rehydrate.succeeded`. A
 missing copy, a copy without a deadline, an aged copy, a read that fails or outlasts its
 own budget (a quarter of the rehydrate timeout, at most 2 s, added on top of the timeout),
 a copy that could not be kept locally because the key changed meanwhile, or a disconnected
@@ -520,8 +520,8 @@ its policy says, because its payload may be memory the caller reclaims on return
   that is safe, and costs only refills. Only
   topics built on the library's own Redis providers hear these events before the keys' tokens; a custom `ITopic` gets no such
   guarantee, and a fill that commits while its event is delivered may then keep the older value. Each refused fill is counted in the
-  `cache.background_write.fill_refused` metric, tagged `reason`: `changed` when the stripe's change counter moved since the read began (a peer's event, a local apply, a write's end or a touch),
-  `in_flight` when this node's write to the key or its stripe was still running, `untracked` when the read began before counting started, and `superseded` for a miss fill whose own key was written or removed while its generator ran (see [Miss fills](#miss-fills)). A queued background write of a key that a newer write of the key replaces is counted in the `cache.background_write.coalesced` metric.
+  `uipath.caching.background_write.fill_refused` metric, tagged `reason`: `changed` when the stripe's change counter moved since the read began (a peer's event, a local apply, a write's end or a touch),
+  `in_flight` when this node's write to the key or its stripe was still running, `untracked` when the read began before counting started, and `superseded` for a miss fill whose own key was written or removed while its generator ran (see [Miss fills](#miss-fills)). A queued background write of a key that a newer write of the key replaces is counted in the `uipath.caching.background_write.coalesced` metric.
 
 ### Refresh on a peer's write
 
@@ -547,11 +547,11 @@ value the local tier declined after one re-read because a key sharing its stripe
 `RefreshLocalRetryWindow` (default 100 ms) has not passed since the first write the copy misses, and drop after it; a value declined
 because a write of the key, or of a key sharing its stripe, is still in flight drops after the one re-read.
 
-Outcomes are reported as metrics per drained batch, tagged with the cache name: `cache.peer_refresh.started` (keys read),
+Outcomes are reported as metrics per drained batch, tagged with the cache name: `uipath.caching.peer_refresh.started` (keys read),
 `.kept`, `.discarded` (a newer local write won) and `.dropped` (tagged `reason`: `idle`, `expired`, `timed_out`, `failed`,
 `not_found`, `still_dirty`, `declined`, `overflow`, `not_kept`: a reread the cache may not keep, such as an entry without its
 bounds from an inner cache the library does not know, which drops the held copy), plus `.read_ms` per read. A drop with reason `timed_out` or `failed` also
-raises a `cache.peer_refresh.dropped` event.
+raises a `uipath.caching.peer_refresh.dropped` event.
 
 Opt out per policy (`RefreshLocalOnPeerWrite: false`) for read-after-peer-write data such as revocations.
 
@@ -584,7 +584,7 @@ and no JSON text starts with a byte a header can be. The reader looks at the fir
 the serializer registered for it, anything else is JSON. Unless the policy limits what it reads, it does this
 whatever the reading policy writes, so a key written as JSON, then MessagePack, then JSON again reads correctly each
 time. A policy that sets `Serializer.Read` reads only the formats it lists, plus the one it writes: any other
-registered format, and JSON when it is not listed, is a miss (counted in `cache.serializer.unreadable`, tagged with the
+registered format, and JSON when it is not listed, is a miss (counted in `uipath.caching.serializer.unreadable`, tagged with the
 format id, or `headerless` for bytes with no header) and the key is left as it is. Hash fields and a hash's
 `_metadata_` field follow the same rule; `_version_` stays a plain number and is never inspected.
 
@@ -626,7 +626,7 @@ A node that cannot read a format treats the value as a miss, and what happens to
   Warning) and keeps the key; the generator rewrites it as JSON. In a batch read one `JsonException` misses
   every key of the batch, and a hash misses whole, its `_metadata_` included.
 - A 3.2.0 node with a serializer registered, reading an id none of its serializers owns, removes the key and
-  counts it in `cache.serializer.unreadable`, but only if the key still holds the bytes it read. A newer value
+  counts it in `uipath.caching.serializer.unreadable`, but only if the key still holds the bytes it read. A newer value
   another node wrote in between, or a lagging replica's stale read, survives the removal. A hash with such a
   field misses whole and is left in place, still counted: removing it could drop what another node just
   wrote, and removing the one field would leave the rest looking like a complete hash.
@@ -734,8 +734,8 @@ An app with no Redis connection has no node list at all, and `write: true` write
 
 #### Telemetry of the switch
 
-`cache.format.effective` is 1 while a format is written and 0 while it is not, tagged `kind` (`value` or `event`) and `format`, and `policy` for a value. `cache.format.fallback` counts transitions to JSON, tagged
-`reason`, `kind` and `policy`; the reasons are `missing_format`, `unaccounted_group`, `unaccounted_subscriber`, `subscriber_deficit`, `transport_unknown`, `no_view` and `view_stale`. `cache.format.nodes` and `cache.format.view.age` are the live and
+`uipath.caching.format.effective` is 1 while a format is written and 0 while it is not, tagged `kind` (`value` or `event`) and `format`, and `policy` for a value. `uipath.caching.format.fallback` counts transitions to JSON, tagged
+`reason`, `kind` and `policy`; the reasons are `missing_format`, `unaccounted_group`, `unaccounted_subscriber`, `subscriber_deficit`, `transport_unknown`, `no_view` and `view_stale`. `uipath.caching.format.nodes` and `uipath.caching.format.view.age` are the live and
 blocking nodes and the age of the view. Who blocks is kept off these metrics, whose tags are bounded: the node ids, or the Pub/Sub channels (or `(patterns)`) with a surplus or a deficit, are in a Warning log and on the separate `Caching.Stats.FormatBlockers`, each time the set
 changes. Those are as many values as there are nodes, so a backend that turns a metric's tags into dimensions will see them as one each: alert on the metric's value, not on its tags. A fallback of an event has no `policy` tag.
 
@@ -762,15 +762,15 @@ An app with a serializer registered counts every value it reads or writes, and w
 
 | Metric | Tags | Counts |
 |---|---|---|
-| `cache.serializer.read` | `format`, `cache` (`Redis` for strings, `RedisHash` for hashes) | A value read from Redis (a field, for a hash) by the format it was stored in: `json`, or the name its serializer is registered under. |
-| `cache.serializer.write` | `format`, `cache` | A value written (a field, for a hash), by format. `json` while the node list holds the format back. |
-| `cache.serializer.rewrite` | `outcome`, `cache` | An offered value, by `done`, `changed` (the key moved on first), `lossy` (it would not come out the same, or the target serializer threw for it), `held` (the node list held the format back by the time it was to be written), `ratelimited`, `dropped` (a limit reached, or shutting down) or `failed`. A hash counts `done`, `changed`, `lossy` and `held` by field, and the others by field offered. `ratelimited` and `dropped` are reported once a second at most, as a count, not once per read. |
+| `uipath.caching.serializer.read` | `format`, `cache` (`Redis` for strings, `RedisHash` for hashes) | A value read from Redis (a field, for a hash) by the format it was stored in: `json`, or the name its serializer is registered under. |
+| `uipath.caching.serializer.write` | `format`, `cache` | A value written (a field, for a hash), by format. `json` while the node list holds the format back. |
+| `uipath.caching.serializer.rewrite` | `outcome`, `cache` | An offered value, by `done`, `changed` (the key moved on first), `lossy` (it would not come out the same, or the target serializer threw for it), `held` (the node list held the format back by the time it was to be written), `ratelimited`, `dropped` (a limit reached, or shutting down) or `failed`. A hash counts `done`, `changed`, `lossy` and `held` by field, and the others by field offered. `ratelimited` and `dropped` are reported once a second at most, as a count, not once per read. |
 
-`cache.serializer.unreadable` and `cache.format.*` ([telemetry of the switch](#telemetry-of-the-switch)) keep their meaning. Alert on:
+`uipath.caching.serializer.unreadable` and `uipath.caching.format.*` ([telemetry of the switch](#telemetry-of-the-switch)) keep their meaning. Alert on:
 
-- `cache.serializer.rewrite` with `outcome` `failed` above zero for several minutes: Redis refused or timed out a rewrite, with a Warning in the log. Values keep reading, and nothing is lost.
-- `cache.serializer.unreadable` rising after the switch: a node cannot read a format, as after a rollback or a deploy that lost the registration.
-- `cache.format.effective` at 0 for the format you set, long after the node list should agree: no migration starts while it holds.
+- `uipath.caching.serializer.rewrite` with `outcome` `failed` above zero for several minutes: Redis refused or timed out a rewrite, with a Warning in the log. Values keep reading, and nothing is lost.
+- `uipath.caching.serializer.unreadable` rising after the switch: a node cannot read a format, as after a rollback or a deploy that lost the registration.
+- `uipath.caching.format.effective` at 0 for the format you set, long after the node list should agree: no migration starts while it holds.
 
 Watch, without alerting: `ratelimited` and `dropped` mean reads find values faster than they are rewritten, so the drain takes longer, which is harmless; `lossy` counts values that cannot migrate and stay in their format until written; `changed` is hot keys.
 
@@ -787,18 +787,18 @@ Two readings, taken together:
   ```
 
   A headerless value counts as `json` (`CacheValueFormats.JsonName`), a registered id under its serializer's name, an entry frame as `frame` (and as `frame_windowed` too when it has a stale window), and anything else as `unknown`. A frame is counted as `frame` whatever format its value is in. On a cache with `FrameClock = Client` and `EntryMetadataEnabled`, every value written while the frame write gate is open sits in a frame, so the inventory does not show how far a migration has come there. `MigrateOnRead` and the sweep leave frames as they are, so such a value changes format only when it is written again. A value that never expires, or that `RefreshAsync` keeps alive, never migrates. A string counts once, except a frame with a stale window: `frame_windowed` overlaps `frame`, so that string counts under both, and the counts can add up to more than the keys. `CountFormatsAsync` and `CountFormatsByKeyAsync` return these two buckets too. A hash is counted once under each format any of its user fields is in, so a hash with fields in two formats appears under both, the counts can add up to more than the keys, and `json` at zero means no field is left in JSON (the question a drain asks); `_version_` and `_metadata_` are not looked at. A hash is sampled, not counted whole: its first 256 user fields in HSCAN order, a hundred to a page, so one of more than 256 fields can still hold JSON in a field the inventory did not reach. A pattern is a SCAN glob over the names, so `*` and `?` match as they do in Redis, and the glob characters of what the key strategy adds (the connector's key prefix, the application name, the separators) are escaped, so an application called `app[1]` is not read as `app1`. The scan runs on every primary, one after the other, with at most 32 commands in flight, and walks the whole keyspace of each twice (once for strings, once for hashes, 500 keys a page); run it off peak. The token is checked between pages. Other key types and empty values are not counted, and a key that moves between shards during a reshard can be counted twice. The obsolete shard-tag key strategy needs a pattern that carries its own `{tag}`.
-- **What is still read.** `cache.serializer.read` with `format` `json` falls to zero as the values are rewritten or expire. It shows what the fleet depends on now, which a scan taken once does not.
+- **What is still read.** `uipath.caching.serializer.read` with `format` `json` falls to zero as the values are rewritten or expire. It shows what the fleet depends on now, which a scan taken once does not.
 
-The old format is drained when the inventory shows no `json` and `cache.serializer.read` shows none over a window as long as your longest `DistributedExpiration`. Values that are `lossy`, equal to `default(T)`, or over the size limit leave only by a write or by expiry; when only those remain, stop waiting, since they read as they always did. Draining does not retire the JSON decoder: under `Auto`, `Read` must keep `json`, because the writer falls back to it.
+The old format is drained when the inventory shows no `json` and `uipath.caching.serializer.read` shows none over a window as long as your longest `DistributedExpiration`. Values that are `lossy`, equal to `default(T)`, or over the size limit leave only by a write or by expiry; when only those remain, stop waiting, since they read as they always did. Draining does not retire the JSON decoder: under `Auto`, `Read` must keep `json`, because the writer falls back to it.
 
 #### Counting by reason and sweeping what reads do not reach
 
 `MigrateOnRead` moves only what a read finds. A value nobody reads, a key with no TTL and a key that was skipped stay in the old format, so two more calls on `RedisCacheProvider` work through them. Both are for an operator and run off the request path: they cost commands per key that a request never pays.
 
-- **`CountFormatsByReasonAsync(CacheKey keyPattern, token)`** is the inventory with the reason a value is where it is, as a `FormatInventoryReport` (`ByFormat` is what `CountFormatsAsync` returns, `ByReason`, `Scanned`). The reasons are `format_json`, `format_<name>` for a registered serializer, `format_unknown`, `format_frame` (a value stored in an entry frame), `format_frame_windowed` (a frame with a stale window, also counted as `format_frame`), `empty` (the cached-null marker), `oversize` (a headerless string over 256 KiB; a frame is never `oversize`, whatever its length, because the sweep leaves frames as they are), `no_ttl` (a string with no lifetime) and `hash_sampled` (a hash, which is sampled at its first 256 user fields and never swept). One key can have several reasons. Each string costs a `PTTL`, and a headerless one a `STRLEN`, besides the three-byte read. A value equal to `default(T)` or one that would not come out the same needs the type, so only the sweep reports those. The count of each reason is also tracked as `cache.format.inventory{reason,group}`, with `group` set to `default` or to the `group` argument of the overload `CountFormatsByReasonAsync(keyPattern, group, token)`, so inventories of two sets of keys do not replace each other's gauge.
+- **`CountFormatsByReasonAsync(CacheKey keyPattern, token)`** is the inventory with the reason a value is where it is, as a `FormatInventoryReport` (`ByFormat` is what `CountFormatsAsync` returns, `ByReason`, `Scanned`). The reasons are `format_json`, `format_<name>` for a registered serializer, `format_unknown`, `format_frame` (a value stored in an entry frame), `format_frame_windowed` (a frame with a stale window, also counted as `format_frame`), `empty` (the cached-null marker), `oversize` (a headerless string over 256 KiB; a frame is never `oversize`, whatever its length, because the sweep leaves frames as they are), `no_ttl` (a string with no lifetime) and `hash_sampled` (a hash, which is sampled at its first 256 user fields and never swept). One key can have several reasons. Each string costs a `PTTL`, and a headerless one a `STRLEN`, besides the three-byte read. A value equal to `default(T)` or one that would not come out the same needs the type, so only the sweep reports those. The count of each reason is also tracked as `uipath.caching.format.inventory{reason,group}`, with `group` set to `default` or to the `group` argument of the overload `CountFormatsByReasonAsync(keyPattern, group, token)`, so inventories of two sets of keys do not replace each other's gauge.
 - **`SweepFormatsAsync<T>(CacheKey keyPattern, FormatSweepOptions options, token)`** rewrites the strings under the pattern into the format the default policy writes, in place, by the same conversion a read's rewrite uses: the lossless check, the compare-and-set that keeps the exact expiry (a transaction when the server refuses scripts), and no event. A writer or a delete that comes between the read and the write wins, and a deleted key is never created. It never calls the origin. It looks at strings only, on every primary one after another, and it throws `InvalidOperationException` when no serializer is registered or the default policy writes JSON. A key already in the target format costs one two-byte read and is not paced.
 - **Limits.** `RatePerSecond` (50 by default) paces the keys taken in full (a current, recent or oversize key is not paced); the read rate of `MigrateOnRead` is separate. The sweep shares that feature's one-minute window per key and its byte budget, so a key a read offered a moment ago is skipped, and a key found lossy is not looked at again for an hour. `MaxValueBytes` (256 KiB, never more) leaves a bigger value as oversize. The node list is asked again for each key, and the first refusal ends the pass, so a node that joins without the format stops it. `Budget` ends a pass before the next key it would take in full once it has passed (an overrun of at most one key's turn; a pass always takes one key, so each one moves on), and `NextCursor` of the report, passed back as `Cursor`, continues from the start of the page it stopped in, whose finished keys are then current. A Redis error that is not the key's own (a timeout, a dropped connection, a busy or loading server) ends the pass the same way, with the report and a cursor, instead of throwing; `Completed` is true when every primary has been scanned to its end. Cancelling throws and leaves what was written as it is.
-- **Reading the report.** `Converted` and `Changed` (a writer got there first) are the writes; `Lossy`, `DefaultOrEmpty`, `Oversize` are the residue that leaves only by a write or by expiry; `Held` means the node list does not allow the format now (the pass ends) or the byte budget was full (counted, and the pass goes on); `Current`, `Unreadable` (an id nobody registered), `Framed` (a value stored in an entry frame, which a sweep leaves as it is) and `Recent` are skipped. Each outcome is tracked as `cache.format.sweep{outcome,group}`; `FormatSweepOptions.Group` names the group tag.
+- **Reading the report.** `Converted` and `Changed` (a writer got there first) are the writes; `Lossy`, `DefaultOrEmpty`, `Oversize` are the residue that leaves only by a write or by expiry; `Held` means the node list does not allow the format now (the pass ends) or the byte budget was full (counted, and the pass goes on); `Current`, `Unreadable` (an id nobody registered), `Framed` (a value stored in an entry frame, which a sweep leaves as it is) and `Recent` are skipped. Each outcome is tracked as `uipath.caching.format.sweep{outcome,group}`; `FormatSweepOptions.Group` names the group tag.
 
 Run a pass off peak, at a rate the Redis server can spare, and run the inventory again after it: what is left in `format_json` should be the residue reasons only.
 

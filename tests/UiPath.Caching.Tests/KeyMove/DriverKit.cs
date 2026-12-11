@@ -79,8 +79,8 @@ internal sealed class DriverKit : IAsyncDisposable
     public static DriverKit Over(StateKit kit, StageDriverOptions? options = null) =>
         new(kit, options ?? new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero }, false, null, true, null, null);
 
-    public StageDriver CreateDriver(IMoveClaim? claim = null, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? completeSweep = null, ITransitionSequence? sequence = null) =>
-        new(_services with { Claim = claim ?? Claim, CompleteSweep = completeSweep, Sequence = sequence ?? _services.Sequence }, Options, Kit.Options, new FlagViews(Options, Kit.Time), new ViewStability(Kit.Time), Kit.Time);
+    public StageDriver CreateDriver(IMoveClaim? claim = null, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>>? completeSweep = null, ITransitionSequence? sequence = null, StateStore? store = null) =>
+        new(_services with { Claim = claim ?? Claim, CompleteSweep = completeSweep, Sequence = sequence ?? _services.Sequence, Store = store ?? _services.Store }, Options, Kit.Options, new FlagViews(Options, Kit.Time), new ViewStability(Kit.Time), Kit.Time);
 
     public async Task SetLeaseFenceAsync()
     {
@@ -144,7 +144,7 @@ internal sealed class DriverKit : IAsyncDisposable
     {
         try
         {
-            await Kit.Db.KeyDeleteAsync([Kit.Names.DryRun(Group), Kit.Names.Lead(Group)]);
+            await Kit.Db.KeyDeleteAsync([Kit.Names.DryRun(Group), Kit.Names.DryRun(Group, MoverPasses.Reverse), Kit.Names.Lead(Group)]);
         }
         finally
         {
