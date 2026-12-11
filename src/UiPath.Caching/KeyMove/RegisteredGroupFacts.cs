@@ -5,7 +5,7 @@ internal sealed class RegisteredGroupFacts(
     IReadOnlyList<KeyMoveCache> caches,
     bool claimWired = false,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? sourceless = null,
-    IReadOnlyCollection<string>? instanceGroups = null) : IGroupFacts, ISourcelessGroups, INewSideSetGroups, IInstanceMoveGroups
+    IReadOnlyCollection<string>? instanceGroups = null) : IGroupFacts
 {
     /// <summary>A NoOrigin cache among the managed ones makes the group enter switching.</summary>
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => Managed(group, cacheIds).Any(c => c.NoOrigin);

@@ -21,7 +21,7 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     public async Task<bool> InitializeAsync(string group, CancellationToken cancellationToken = default)
     {
         var name = Registered(group);
-        if (setup.Facts is ISourcelessGroups { } registered && registered.SourcelessCaches(name) is { Count: > 0 } sourceless)
+        if (setup.Facts.SourcelessCaches(name) is { Count: > 0 } sourceless)
         {
             throw new InvalidOperationException($"Group '{name}' has caches registered with no source ({string.Join(", ", sourceless)}), so a move cannot start on it: a node that restarted during the move could not attach them. Register their sources first.");
         }

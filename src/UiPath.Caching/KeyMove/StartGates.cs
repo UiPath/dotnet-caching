@@ -44,14 +44,14 @@ internal static class StartGates
 
     /// <summary>The caches of the group registered with no source, here or on any fresh node; empty for none.</summary>
     public static string Sourceless(StepInput i) =>
-        Holders(i, i.Facts is ISourcelessGroups registered ? registered.SourcelessCaches(i.Group) : [], a => a.SourcelessOf(i.Group));
+        Holders(i, i.Facts.SourcelessCaches(i.Group), a => a.SourcelessOf(i.Group));
 
     /// <summary>The set caches of the group keyed on the new side, here or on any fresh node, which only a done group allows; empty for none.</summary>
     public static string NewSideSets(StepInput i) =>
-        Holders(i, i.Facts is INewSideSetGroups registered ? registered.NewSideSetCaches(i.Group) : [], a => a.NewSideSetsOf(i.Group));
+        Holders(i, i.Facts.NewSideSetCaches(i.Group), a => a.NewSideSetsOf(i.Group));
 
     /// <summary>The group's sides are two instances, where a set keys the same on both.</summary>
-    public static bool SidesOnInstances(StepInput i) => i.Facts is INewSideSetGroups registered && registered.SidesOnInstances(i.Group);
+    public static bool SidesOnInstances(StepInput i) => i.Facts.SidesOnInstances(i.Group);
 
     /// <summary>The advertised nodes whose advert is not fresh.</summary>
     public static string StaleNodes(StepInput i) => string.Join(',', i.Advertised.Where(a => !i.Fresh.Contains(a)).Select(a => a.Node));

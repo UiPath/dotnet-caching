@@ -53,7 +53,7 @@ internal sealed partial class StageDriver
         return await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false) ? decision.Bind(recovering) : null;
     }
 
-    private bool IsInstanceGroup(string group) => services.Facts is IInstanceMoveGroups groups && groups.InstanceMove(group);
+    private bool IsInstanceGroup(string group) => services.Facts.InstanceMove(group);
 
     // Only an instance group reads gate inputs, so an in-place group's pass reads nothing more.
     private async Task<InstanceMoveGateInput?> GateInputAsync(string group, StepInput input, CancellationToken cancellationToken) =>

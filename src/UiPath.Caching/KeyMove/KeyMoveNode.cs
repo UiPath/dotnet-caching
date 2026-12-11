@@ -67,7 +67,7 @@ internal sealed partial class KeyMoveNode
             _monitor,
             group => _recycled.TryGetValue(group, out var ep) ? ep : null,
             _versions.Own,
-            setup.Facts is ISourcelessGroups registered ? registered.SourcelessCaches : null,
+            setup.Facts.SourcelessCaches,
             NewSideSets(setup.Caches, setup.Groups));
     }
 
